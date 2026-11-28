@@ -164,3 +164,12 @@ test('journal: check evidence is refused for an attempt that has not ended (revi
   s.end();
   assert.equal(s.m.recordEvidence({ commandId: cmd(), attemptId: s.attemptId, kind: 'check', digest: 'a'.repeat(64) }).ok, true);
 });
+
+test('V1M-T11 review N2: a gate refusal before the canaries or between checks is interrupted, never a check failure or evidence', { skip }, async () => {
+  const s = await setup(); s.end();
+  assert.equal((await verify(opts(s, { gate: () => false }))).reason, 'interrupted');
+  let n = 0;
+  const r = await verify(opts(s, { checks: [{ id: 'unit', timeoutSec: 60 }, { id: 'lint', timeoutSec: 60 }], gate: () => n++ < 2 }));
+  assert.equal(r.reason, 'interrupted');
+  assert.equal(s.m.evidenceValidity(s.attemptId, 'check'), 'unavailable');
+});

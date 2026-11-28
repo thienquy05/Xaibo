@@ -26,7 +26,8 @@ export function runSync(file: string, args: readonly string[], o: { timeoutMs: n
  *  onExit(null, null). Writes after exit, or to a closed pipe, return false. */
 /** V1M-T07 review M4: with onOverflow, a line longer than maxLine is reported and dropped whole (never passed on as fragments). */
 export interface HoldOptions { env: NodeJS.ProcessEnv; cwd?: string; maxLine?: number; onLine(line: string): void; onOverflow?(): void; onExit(code: number | null, signal: NodeJS.Signals | null): void; /** V1M-T10 review L3: a trailing line without a newline at close (it is not delivered). */ onPartial?: () => void; }
-export interface Held { write(s: string): boolean; end(): void }
+/** pid: the spawned process (sudo for mission launches); undefined when the spawn failed (V1M-T11 review L1). */
+export interface Held { write(s: string): boolean; end(): void; pid?: number }
 export function hold(file: string, args: readonly string[], o: HoldOptions): Held {
   let done = false;
   const exit = (code: number | null, signal: NodeJS.Signals | null) => { if (!done) { done = true; o.onExit(code, signal); } };
@@ -59,6 +60,7 @@ export function hold(file: string, args: readonly string[], o: HoldOptions): Hel
   child.on('error', () => exit(null, null));
   child.on('close', (code, signal) => { if (buf && !dropping) o.onPartial?.(); exit(code, signal); });
   return {
+    ...(child.pid !== undefined ? { pid: child.pid } : {}),
     write: (s) => { if (done || !child.stdin!.writable) return false; child.stdin!.write(s); return true; },
     end: () => { if (child.stdin!.writable) child.stdin!.end(); },
   };

@@ -283,7 +283,7 @@ export function tierFor(i: { files: ChangeFile[]; declared: 'small' | 'large'; s
   return { tier: reasons.size ? 'large' : 'small', reasons: [...reasons] };
 }
 
-const canon = (x: unknown): unknown => (Array.isArray(x) ? x.map(canon) : isObj(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, canon(x[k])])) : x);
+export const canon = (x: unknown): unknown => (Array.isArray(x) ? x.map(canon) : isObj(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, canon(x[k])])) : x);
 /** Canonical bytes for the policy snapshot (putSnapshot 'policy') that T11 binds into the grant. */
 export const policyBytes = (p: Policy): Uint8Array => new TextEncoder().encode(JSON.stringify(canon(p)));
 

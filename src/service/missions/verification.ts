@@ -25,6 +25,8 @@ export async function verify(o: {
   store: MissionStore; attemptId: string; authorStop: { stopped: boolean; survivors: string[] }; worktree: string; head: string; base: string;
   oidFormat: OidFormat; baseTree: { mode: string; oid: string; path: string }[]; scope: { writePaths: string[] }; checks: CheckSpec[]; snapshotRoot: string;
   allowedUids: number[]; identity: Identity; run: CheckRunner; canaries: CheckSpec[]; canaryRun?: CheckRunner;
+  /** V1M-T11 review N2: authority before the canaries and before EACH check; a refusal is 'interrupted', never a check failure. */
+  gate?: () => boolean;
   containment: { record: ContainmentRecord | null; current: { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string } };
 }): Promise<{ ok: boolean; reason: string; body: Record<string, unknown>; evidenceId?: string }> {
   const fail = (reason: string, extra: Record<string, unknown> = {}) => ({ ok: false, reason, body: { schema: 1, attemptId: o.attemptId, ok: false, reason, ...extra } });
@@ -45,12 +47,14 @@ export async function verify(o: {
   if ('problem' in ch) return fail(ch.problem);
   if (ch.deleted.length) return fail('deletion');
   if (ch.changed.some((p) => !o.scope.writePaths.includes(p))) return fail('unclaimed-change');
+  if (o.gate && !o.gate()) return fail('interrupted');
   for (const c of o.canaries ?? []) { // review H3: each canary must be refused under the real profile, or containment is broken
     const r = await (o.canaryRun ?? o.run)({ id: c.id, snapshotDir: snap.dir, timeoutMs: c.timeoutSec * 1000 });
     if ((r.exit === 0 && !r.timedOut && !r.signal) || r.timedOut || !r.cleaned || !r.stopped) return fail('canary'); // ambiguous is not refused
   }
   const commands: Record<string, unknown>[] = [];
   for (const c of o.checks) { // review M9: run, stop and clean (inside the runner), then re-hash; only then the next check
+    if (o.gate && !o.gate()) return fail('interrupted', { commands });
     const t0 = performance.now();
     const r = await o.run({ id: c.id, snapshotDir: snap.dir, timeoutMs: c.timeoutSec * 1000 });
     commands.push({ id: c.id, exit: r.exit, signal: r.signal, timedOut: r.timedOut, ms: Math.round(performance.now() - t0), cut: r.cut });
@@ -60,6 +64,7 @@ export async function verify(o: {
     if (r.signal) return fail('signal', { commands });
     if (r.exit !== 0) return fail('check-failed', { commands });
   }
+  if (o.gate && !o.gate()) return fail('interrupted', { commands }); // code review L8: authority also before evidence is recorded
   const after = freeze({ worktree: o.worktree, into: o.snapshotRoot, allowedUids: o.allowedUids, oidFormat: o.oidFormat });
   if (after.ok) rmSync(after.snapshot.dir, { recursive: true, force: true });
   if (!after.ok || after.snapshot.digest !== snap.digest) return fail('changed-during-check', { commands });

@@ -27,7 +27,7 @@ const EVIDENCE_KINDS = ['check', 'review', 'snapshot', 'ingest'] as const;
 // SQLite primary codes that mean the store itself failed: READONLY, IOERR, CORRUPT, FULL, CANTOPEN, NOTADB (review M8).
 const STORAGE = new Set([8, 10, 11, 13, 14, 26]); // + READONLY (code review L7)
 
-export type Refusal = 'halted' | 'invalid' | 'not-found' | 'conflict' | 'unavailable' | 'not-running' | 'stopped' | 'busy' | 'evidence' | 'failed';
+export type Refusal = 'halted' | 'invalid' | 'not-found' | 'conflict' | 'unavailable' | 'not-running' | 'stopped' | 'busy' | 'evidence' | 'failed' | 'authority' | 'unknown-ownership';
 export type Result<T> = { ok: true; value: T; duplicate?: true } | { ok: false; code: Refusal };
 export type HaltReason = 'read-only' | 'journal-failed' | 'stopped';
 export type EvidenceKind = typeof EVIDENCE_KINDS[number];
@@ -73,7 +73,11 @@ function usageOk(u: unknown): u is LaunchUsage {
 const exitOk = (e: unknown): e is { code: number | null; signal: string | null } => !!e && typeof e === 'object'
   && ((e as { code: unknown }).code === null || Number.isSafeInteger((e as { code: unknown }).code))
   && ((e as { signal: unknown }).signal === null || (typeof (e as { signal: unknown }).signal === 'string' && /^SIG[A-Z0-9]{1,16}$/.test((e as { signal: string }).signal)))
-  && ((e as { code: unknown }).code !== null || (e as { signal: unknown }).signal !== null);
+;
+/** V1M-T11 review L1: exit (null, null) is only a reconciled restart, never a launch that ran. */
+const exitFits = (e: { code: number | null; signal: string | null }, u: LaunchUsage) => e.code !== null || e.signal !== null || u.gaps.includes('restart');
+const RESTART_USAGE: LaunchUsage = { tokens: { uncachedInput: null, cacheRead: null, cacheWrite: null, output: null }, tokenCoverage: 'unavailable', amountUsd: null,
+  basis: 'token_table', coverage: 'unavailable', gaps: ['restart'], messages: 0 };
 /** V1M-T10 review M10: unknown on either side counts as the same family. */
 export const sameFamily = (a: string | null, b: string | null) => { const fa = a ? familyOf(a) : null, fb = b ? familyOf(b) : null; return fa === null || fb === null || fa === fb; };
 
@@ -178,6 +182,37 @@ export function createMissionStore(o: MissionStoreOptions) {
   /** V1M-T10 (review H2, M6, M7): the run's spend over every launch that launched (attempts with a pid, reviews with launched_at).
    *  Known subtotals only, never zero for unknown; an unrecorded ended launch is a gap; running launches are counted, not priced
    *  (T11 reserves each running launch's budget cap). Tokens per component, null when any launch's component is unknown. */
+  /** One usage row (shared by recordUsage, endAttempt, endReview and reconcileLaunches). */
+  const insertUsage = (d: DatabaseSync, launchId: string, runId: string, kind: 'attempt' | 'review', exit: { code: number | null; signal: string | null }, u: LaunchUsage) => {
+    if (d.prepare('SELECT 1 FROM mission_usage WHERE launch_id = ?').get(launchId)) refuse('conflict');
+    d.prepare(`INSERT INTO mission_usage (launch_id, run_id, launch_kind, tokens, token_coverage, amount_usd, basis, coverage, gaps, messages, price_revision_id, exit_code, exit_signal, recorded_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(launchId, runId, kind, JSON.stringify(TOKEN_KEYS.map((k) => u.tokens[k])), u.tokenCoverage, u.amountUsd,
+      u.basis, u.coverage, JSON.stringify(u.gaps), u.messages, u.priceRevisionId ?? null, exit.code, exit.signal, now());
+  };
+  /** An extra journal row inside the current transaction (park reasons, restart facts), keyed under the command id. */
+  const journalRow = (d: DatabaseSync, key: string, e: { runId: string; kind: string; subject: string; from?: string | null; to?: string | null; detail?: string }) =>
+    d.prepare(`INSERT INTO mission_journal (command_id, request_digest, approval_id, run_id, at, kind, subject, from_state, to_state, actor, result, detail)
+      VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 'service', 'null', ?)`).run(key, sha(key), e.runId, now(), e.kind, e.subject, e.from ?? null, e.to ?? null, e.detail ?? null);
+  /** V1M-T11 review N6/M5(c): a stopped or reconciled launch parks its task with the reason, in the same transaction. */
+  const parkTask = (d: DatabaseSync, run: RunRow, taskId: string, reason: string, key: string) => {
+    const t = loadTask(d, run.id, taskId);
+    if (!['pending', 'ready', 'claimed', 'running', 'awaiting-evidence'].includes(t)) return;
+    setTask(d, run.id, taskId, 'parked');
+    if (!liveAttempts(d, run.id, taskId)) releaseClaims(d, run.id, taskId);
+    journalRow(d, key, { runId: run.id, kind: 'task', subject: taskId, from: t, to: 'parked', detail: JSON.stringify({ reason }) });
+  };
+  /** Ended launches whose spend or tokens are not fully known (grace candidates), plus restart intents, minus acknowledged ones. */
+  const coverageLaunches = (runId: string): string[] => read(() => {
+    const ids = (db.prepare(`SELECT a.id FROM mission_attempts a LEFT JOIN mission_usage u ON u.launch_id = a.id WHERE a.run_id = ? AND a.pid IS NOT NULL AND a.state IN ('ended', 'abandoned')
+        AND (u.launch_id IS NULL OR u.coverage != 'full' OR u.token_coverage != 'full')
+      UNION ALL SELECT r.id FROM mission_reviews r LEFT JOIN mission_usage u ON u.launch_id = r.id WHERE r.run_id = ? AND r.launched_at IS NOT NULL AND r.state IN ('ended', 'abandoned')
+        AND (u.launch_id IS NULL OR u.coverage != 'full' OR u.token_coverage != 'full')
+      UNION ALL SELECT subject FROM mission_journal WHERE run_id = ? AND kind = 'restart-intent'`).all(runId, runId, runId) as { id: string }[]).map((r) => r.id);
+    const acked = new Set((db.prepare("SELECT detail FROM mission_journal WHERE run_id = ? AND kind = 'resume'").all(runId) as { detail: string | null }[])
+      .flatMap((r) => { const a = bodyOf(r.detail)?.acknowledged; return Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string') : []; }));
+    return ids.filter((id) => !acked.has(id));
+  }, []);
+
   const runSpend = (runId: string) => {
     return read(() => {
       const launches = db.prepare(`SELECT id, state FROM mission_attempts WHERE run_id = ? AND pid IS NOT NULL
@@ -186,7 +221,7 @@ export function createMissionStore(o: MissionStoreOptions) {
         { launch_id: string; tokens: string; token_coverage: string; amount_usd: number | null; coverage: string; gaps: string }[]).map((r) => [r.launch_id, r]));
       const tokens: Tokens = { uncachedInput: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
       const gaps = new Set<string>();
-      let amount = 0, known = false, recorded = 0, running = 0, unpriced = 0, tokenGap = false;
+      let amount = 0, known = false, recorded = 0, running = 0, unpriced = 0, tokenGap = false, tokensKnown = 0;
       for (const l of launches) {
         const u = rows.get(l.id);
         if (!u) {
@@ -200,15 +235,18 @@ export function createMissionStore(o: MissionStoreOptions) {
         if (u.amount_usd !== null) { amount += u.amount_usd; known = true; } else unpriced++;
         if (u.coverage !== 'full') for (const g of JSON.parse(u.gaps) as string[]) gaps.add(g);
         const t = JSON.parse(u.tokens) as (number | null)[];
-        TOKEN_KEYS.forEach((k, i) => { tokens[k] = tokens[k] === null || t[i] === null ? null : tokens[k]! + t[i]!; });
+        TOKEN_KEYS.forEach((k, i) => { tokens[k] = tokens[k] === null || t[i] === null ? null : tokens[k]! + t[i]!; tokensKnown += t[i] ?? 0; });
         if (u.token_coverage !== 'full') tokenGap = true;
       }
+      // V1M-T11 review M5(e): an intent abandoned at restart may have spawned; its spend is unknown, never zero
+      const restartIntents = (db.prepare("SELECT count(*) AS n FROM mission_journal WHERE run_id = ? AND kind = 'restart-intent'").get(runId) as { n: number }).n;
+      if (restartIntents) { gaps.add('restart-intent'); unpriced += restartIntents; tokenGap = true; }
       return {
-        amountUsd: known ? amount : null, coverage: (!known ? 'unavailable' : gaps.size ? 'partial' : 'full') as 'full' | 'partial' | 'unavailable',
+        amountUsd: known ? amount : null, tokensKnown, coverage: (!known ? 'unavailable' : gaps.size ? 'partial' : 'full') as 'full' | 'partial' | 'unavailable',
         gaps: [...gaps].sort(), tokens, tokenCoverage: (!launches.length ? 'unavailable' : tokenGap ? 'partial' : 'full') as 'full' | 'partial' | 'unavailable',
         launches: launches.length, recorded, running, unpriced,
       };
-    }, { amountUsd: null, coverage: 'unavailable' as const, gaps: ['halted'], tokens: { uncachedInput: null, cacheRead: null, cacheWrite: null, output: null } as Tokens, tokenCoverage: 'unavailable' as const, launches: 0, recorded: 0, running: 0, unpriced: 0 });
+    }, { amountUsd: null, coverage: 'unavailable' as const, gaps: ['halted'], tokens: { uncachedInput: null, cacheRead: null, cacheWrite: null, output: null } as Tokens, tokenCoverage: 'unavailable' as const, launches: 0, recorded: 0, running: 0, unpriced: 0, tokensKnown: 0 });
   };
 
   /** V1M-T10: each task's facts, kept separate; only journal evidence sets checked or reviewed (never success text, exit 0 or a
@@ -669,6 +707,8 @@ export function createMissionStore(o: MissionStoreOptions) {
     /** Restart (review M6): running and approved runs pause; nothing resumes without the owner. Attempts wait for T05/T11. */
     reconcileOnStart(): number {
       if (halted) return 0;
+      // V1M-T11 (carried T10): the Stop latch lived only in memory; a stopping run is latched again before anything else
+      for (const r of db.prepare("SELECT id FROM mission_runs WHERE state = 'stopping'").all() as { id: string }[]) latched.add(r.id);
       const runs = db.prepare("SELECT id FROM mission_runs WHERE state IN ('running', 'approved') AND schema_version <= ?").all(MISSION_SCHEMA) as { id: string }[];
       let paused = 0;
       for (const { id } of runs) {
@@ -695,7 +735,7 @@ export function createMissionStore(o: MissionStoreOptions) {
       return read(() => (db.prepare('SELECT state, publication FROM mission_tasks WHERE run_id = ? AND task_id = ?').get(runId, taskId) as { state: TaskState; publication: string } | undefined) ?? null, null);
     },
     attempt(attemptId: string) {
-      return read(() => (db.prepare('SELECT state, n, task_id AS taskId, pid, pid_start AS pidStart FROM mission_attempts WHERE id = ?').get(attemptId) as { state: AttemptState; n: number; taskId: string } | undefined) ?? null, null);
+      return read(() => (db.prepare('SELECT state, n, task_id AS taskId, run_id AS runId, principal, contract_digest AS contractDigest, pid, pid_start AS pidStart FROM mission_attempts WHERE id = ?').get(attemptId) as { state: AttemptState; n: number; taskId: string; runId: string; principal: string; contractDigest: string } | undefined) ?? null, null);
     },
     /** Missing evidence is unavailable, never a pass. */
     evidenceValidity(attemptId: string, kind: EvidenceKind): 'valid' | 'invalidated' | 'unavailable' {
@@ -710,18 +750,190 @@ export function createMissionStore(o: MissionStoreOptions) {
     /** V1M-T10 (review H2, M1, M9, L5): one write-once usage row per launch that really launched, recorded after it exited (the
      *  observed exit is required); run and kind come from the launch row; usage after a Stop is still recorded. */
     recordUsage(c: { commandId: string; kind: 'attempt' | 'review'; launchId: string; exit: { code: number | null; signal: string | null }; usage: LaunchUsage }): Result<string> {
-      if ((c.kind !== 'attempt' && c.kind !== 'review') || !str(c.launchId) || !exitOk(c.exit) || !usageOk(c.usage)) return INVALID;
+      if ((c.kind !== 'attempt' && c.kind !== 'review') || !str(c.launchId) || !exitOk(c.exit) || !usageOk(c.usage) || !exitFits(c.exit, c.usage)) return INVALID;
       return act(c.commandId, { kind: 'usage', launchKind: c.kind, launchId: c.launchId, exit: c.exit, usage: c.usage }, (d) => {
         const row = (c.kind === 'attempt'
           ? d.prepare('SELECT run_id, state, pid AS marker FROM mission_attempts WHERE id = ?').get(c.launchId)
           : d.prepare('SELECT run_id, state, launched_at AS marker FROM mission_reviews WHERE id = ?').get(c.launchId)) as { run_id: string; state: string; marker: number | null } | undefined ?? refuse('not-found');
         if (row.marker === null || (c.kind === 'attempt' ? row.state !== 'ended' : row.state !== 'ended' && row.state !== 'abandoned')) refuse('invalid');
-        if (d.prepare('SELECT 1 FROM mission_usage WHERE launch_id = ?').get(c.launchId)) refuse('conflict');
-        const u = c.usage;
-        d.prepare(`INSERT INTO mission_usage (launch_id, run_id, launch_kind, tokens, token_coverage, amount_usd, basis, coverage, gaps, messages, price_revision_id, exit_code, exit_signal, recorded_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(c.launchId, row.run_id, c.kind, JSON.stringify(TOKEN_KEYS.map((k) => u.tokens[k])), u.tokenCoverage, u.amountUsd,
-          u.basis, u.coverage, JSON.stringify(u.gaps), u.messages, u.priceRevisionId ?? null, c.exit.code, c.exit.signal, now());
+        insertUsage(d, c.launchId, row.run_id, c.kind, c.exit, c.usage);
         return { value: c.launchId, runId: row.run_id, kind: 'usage', subject: c.launchId, actor: 'supervisor' };
+      });
+    },
+
+    /** V1M-T11: Stop wins over everything: the in-memory latch or a run already stopping or stopped. */
+    /** Run ids in the given states (Quit and restart walk them). */
+    runIds: (states: RunState[]): string[] => read(() => (db.prepare(`SELECT id FROM mission_runs WHERE state IN (${states.map(() => '?').join(', ')}) ORDER BY created_at`).all(...states.filter((s) => RUN_STATES.includes(s))) as { id: string }[]).map((r) => r.id), []),
+    stopped: (runId: string): boolean => latched.has(runId) || read(() => { const r = db.prepare('SELECT state FROM mission_runs WHERE id = ?').get(runId) as { state: string } | undefined; return r?.state === 'stopping' || r?.state === 'stopped'; }, true),
+    /** Review L5: the latest journal time of the run (a wall clock behind it refuses). */
+    lastJournalAt: (runId: string): number | null => read(() => (db.prepare('SELECT max(at) AS t FROM mission_journal WHERE run_id = ?').get(runId) as { t: number | null }).t, null),
+    /** Wall time runs from the first approved -> running; a resume never resets it. */
+    runStartedAt: (runId: string): number | null => read(() => (db.prepare("SELECT min(at) AS t FROM mission_journal WHERE run_id = ? AND kind = 'run' AND to_state = 'running'").get(runId) as { t: number | null }).t, null),
+    coverageLaunches: (runId: string): string[] => coverageLaunches(runId),
+    /** Review H4: the grace of one launch starts once, journaled (a restart cannot reset it); write false only reads (resume mode).
+     *  A failed journal write fails closed (the grace counts as long expired). */
+    graceStart(runId: string, launchId: string, write: boolean): number | null {
+      const seen = read(() => (db.prepare("SELECT min(at) AS t FROM mission_journal WHERE run_id = ? AND kind = 'grace' AND subject = ?").get(runId, launchId) as { t: number | null }).t, null);
+      if (seen !== null || !write) return seen;
+      const r = act('grace:' + runId + ':' + launchId, { kind: 'grace', runId, launchId }, () => ({ value: now(), runId, kind: 'grace', subject: launchId, actor: 'service' }));
+      return r.ok ? r.value : 0;
+    },
+
+    /** V1M-T11 review H4/N5/N6: an attempt's end and its usage in one transaction (no transient unrecorded launch); a stopped launch or
+     *  a run that is no longer running parks the task with the reason. The caller's command id is end:attempt:<id>. */
+    endAttempt(c: { commandId: string; attemptId: string; exit: { code: number | null; signal: string | null }; usage: LaunchUsage; stopReason?: string }): Result<string> {
+      if (!str(c.attemptId) || !exitOk(c.exit) || !usageOk(c.usage) || !exitFits(c.exit, c.usage) || (c.stopReason !== undefined && !REASON.test(c.stopReason))) return INVALID;
+      return act(c.commandId, { kind: 'end', launchKind: 'attempt', attemptId: c.attemptId, exit: c.exit, usage: c.usage, stopReason: c.stopReason ?? null }, (d) => {
+        const a = d.prepare('SELECT run_id, task_id, state, pid FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string; task_id: string; state: string; pid: number | null } | undefined ?? refuse('not-found');
+        if (a.state !== 'launched' || a.pid === null) refuse('invalid');
+        const run = loadRun(d, a.run_id);
+        allow('attempt', run, 'launched', 'ended', 'supervisor');
+        d.prepare("UPDATE mission_attempts SET state = 'ended', updated_at = ? WHERE id = ?").run(now(), c.attemptId);
+        insertUsage(d, c.attemptId, run.id, 'attempt', c.exit, c.usage);
+        const reason = c.stopReason ?? (run.state !== 'running' || latched.has(run.id) ? 'authority' : undefined);
+        if (reason) parkTask(d, run, a.task_id, reason, c.commandId + ':park');
+        // code review L9: as transitionAttempt: a parked or failed task, or a run that ended, releases claims once nothing is live
+        if (!liveAttempts(d, run.id, a.task_id) && ['parked', 'failed'].includes(loadTask(d, run.id, a.task_id))) releaseClaims(d, run.id, a.task_id);
+        if (['stopped', 'completed', 'failed'].includes(run.state) && !liveAttempts(d, run.id)) d.prepare('UPDATE mission_claims SET released_at = ? WHERE run_id = ? AND released_at IS NULL').run(now(), run.id);
+        return { value: c.attemptId, runId: run.id, kind: 'attempt', subject: c.attemptId, from: 'launched', to: 'ended', actor: 'supervisor', ...(reason ? { detail: JSON.stringify({ reason }) } : {}) };
+      });
+    },
+
+    /** A review launch's end: a review without a verdict yet is abandoned (a verdict needs completeReview); usage either way. */
+    endReview(c: { commandId: string; reviewId: string; exit: { code: number | null; signal: string | null }; usage: LaunchUsage }): Result<string> {
+      if (!str(c.reviewId) || !exitOk(c.exit) || !usageOk(c.usage) || !exitFits(c.exit, c.usage)) return INVALID;
+      return act(c.commandId, { kind: 'end', launchKind: 'review', reviewId: c.reviewId, exit: c.exit, usage: c.usage }, (d) => {
+        const r = d.prepare('SELECT run_id, state, launched_at FROM mission_reviews WHERE id = ?').get(c.reviewId) as { run_id: string; state: string; launched_at: number | null } | undefined ?? refuse('not-found');
+        if (r.launched_at === null || r.state === 'intent') refuse('invalid');
+        if (r.state === 'launched') d.prepare("UPDATE mission_reviews SET state = 'abandoned', updated_at = ? WHERE id = ?").run(now(), c.reviewId);
+        insertUsage(d, c.reviewId, r.run_id, 'review', c.exit, c.usage);
+        return { value: c.reviewId, runId: r.run_id, kind: 'review', subject: c.reviewId, from: r.state, to: r.state === 'launched' ? 'abandoned' : r.state, actor: 'supervisor' };
+      });
+    },
+
+    /** V1M-T11 review H5/N2: from any run state: pause if still running, drop every queued intent that is not in flight (attempts and
+     *  reviews), journal the reason. Stopping leases is main's part and never waits for this. */
+    loseAuthorityJournal(c: { commandId: string; runId: string; reason: string; inflight: string[] }): Result<{ paused: boolean; dropped: string[] }> {
+      if (!REASON.test(c.reason) || !Array.isArray(c.inflight) || c.inflight.length > MAX_ITEMS || !c.inflight.every(str)) return INVALID;
+      return act(c.commandId, { kind: 'lose', runId: c.runId, reason: c.reason, inflight: c.inflight }, (d) => {
+        const run = loadRun(d, c.runId);
+        let paused = false;
+        if (run.state === 'running') { allow('run', run, 'running', 'paused', 'service'); setRun(d, run.id, 'paused', c.reason); paused = true; }
+        const keep = new Set(c.inflight);
+        const pick = (table: string) => (d.prepare(`SELECT id FROM ${table} WHERE run_id = ? AND state = 'intent' ORDER BY created_at, rowid`).all(run.id) as { id: string }[]).map((r) => r.id).filter((id) => !keep.has(id));
+        const attempts = pick('mission_attempts'), reviews = pick('mission_reviews');
+        for (const id of attempts) d.prepare("UPDATE mission_attempts SET state = 'abandoned', updated_at = ? WHERE id = ?").run(now(), id);
+        for (const id of reviews) d.prepare("UPDATE mission_reviews SET state = 'abandoned', updated_at = ? WHERE id = ?").run(now(), id);
+        return { value: { paused, dropped: [...attempts, ...reviews] }, runId: run.id, kind: 'authority', subject: run.id, from: run.state, to: paused ? 'paused' : run.state, actor: 'service', detail: JSON.stringify({ reason: c.reason }) };
+      });
+    },
+
+    /** V1M-T11 code review R1: a spawn whose launch the store refused: its intent is abandoned and its possible spend becomes a
+     *  restart-intent fact (unknown, never zero), in one transaction. */
+    unrecordedSpawn(c: { commandId: string; attemptId: string }): Result<string> {
+      if (!str(c.attemptId)) return INVALID;
+      return act(c.commandId, { kind: 'unrecorded', attemptId: c.attemptId }, (d) => {
+        const a = d.prepare('SELECT run_id, task_id, state, pid FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string; task_id: string; state: string; pid: number | null } | undefined ?? refuse('not-found');
+        if (a.pid !== null || (a.state !== 'intent' && a.state !== 'abandoned')) refuse('invalid');
+        if (a.state === 'intent') d.prepare("UPDATE mission_attempts SET state = 'abandoned', updated_at = ? WHERE id = ?").run(now(), c.attemptId);
+        if (!d.prepare("SELECT 1 FROM mission_journal WHERE kind = 'restart-intent' AND subject = ?").get(c.attemptId)) journalRow(d, c.commandId + ':fact', { runId: a.run_id, kind: 'restart-intent', subject: c.attemptId });
+        return { value: c.attemptId, runId: a.run_id, kind: 'attempt', subject: c.attemptId, from: a.state, to: 'abandoned', actor: 'supervisor', detail: '{"reason":"unrecorded"}' };
+      });
+    },
+
+    /** V1M-T11 review M2: the M20 facts of an authority loss, for the report (bounded). */
+    recordAuthorityLost(c: { commandId: string; runId: string; reason: string; decidedAt: number; detectedAt: number; results: { leaseId: string; runId: string; stopped: boolean; survivors: string[]; elapsedMs?: number; code?: string }[] }): Result<string> {
+      if (!REASON.test(c.reason) || !Number.isFinite(c.decidedAt) || !Number.isFinite(c.detectedAt) || !Array.isArray(c.results) || c.results.length > MAX_ITEMS) return INVALID;
+      const results = c.results.map((r) => ({ leaseId: String(r.leaseId).slice(0, 64), stopped: r.stopped === true, survivors: Array.isArray(r.survivors) ? r.survivors.length : 0, elapsedMs: Number.isFinite(r.elapsedMs) ? r.elapsedMs : null, code: typeof r.code === 'string' ? r.code.slice(0, 32) : null }));
+      let detail = JSON.stringify({ reason: c.reason, decidedAt: c.decidedAt, detectedAt: c.detectedAt, results });
+      while (detail.length > 4000 && results.length) { results.pop(); detail = JSON.stringify({ reason: c.reason, decidedAt: c.decidedAt, detectedAt: c.detectedAt, results, truncated: true }); }
+      return act(c.commandId, { kind: 'authority-lost', runId: c.runId, detail }, (d) => {
+        const run = loadRun(d, c.runId);
+        return { value: run.id, runId: run.id, kind: 'authority-lost', subject: run.id, actor: 'supervisor', detail };
+      });
+    },
+
+    /** V1M-T11 review H1/N1/M5: called by main only after its supervisor confirmed (or failed to confirm) every lease. A confirmed run:
+     *  intents abandoned (a restart-intent fact when its principal had an active lease), launched attempts ended with a restart usage
+     *  row, launched reviews abandoned with one, their tasks parked 'restart', a stopping run stopped. Anything else with launches or
+     *  intents stays as it is, paused as unknown ownership. Nothing resumes. */
+    reconcileLaunches(c: { commandId: string; confirmedRuns: string[]; leasesUnavailable: boolean; activePrincipals: string[]; spawned?: string[] }): Result<{ reconciled: string[]; unknown: string[] }> {
+      if (!Array.isArray(c.confirmedRuns) || !c.confirmedRuns.every(str) || !Array.isArray(c.activePrincipals) || !c.activePrincipals.every((p) => text(p, 128)) || typeof c.leasesUnavailable !== 'boolean'
+        || (c.spawned !== undefined && !(Array.isArray(c.spawned) && c.spawned.length <= MAX_ITEMS && c.spawned.every(str)))) return INVALID;
+      return act(c.commandId, { kind: 'reconcile', confirmedRuns: c.confirmedRuns, leasesUnavailable: c.leasesUnavailable, activePrincipals: c.activePrincipals, spawned: c.spawned ?? [] }, (d) => {
+        const reconciled: string[] = [], unknown: string[] = [];
+        // code review L5: a run of a newer schema is never touched (and never blocks the others)
+        const runs = d.prepare("SELECT id FROM mission_runs WHERE state IN ('approved', 'running', 'paused', 'stopping') AND schema_version <= ?").all(MISSION_SCHEMA) as { id: string }[];
+        const spawned = new Set(c.spawned ?? []);
+        const confirmed = new Set(c.leasesUnavailable ? [] : c.confirmedRuns);
+        const active = new Set(c.activePrincipals);
+        const RESTART = { code: null, signal: null };
+        for (const { id } of runs) {
+          const run = loadRun(d, id);
+          const intents = d.prepare("SELECT id, task_id, principal FROM mission_attempts WHERE run_id = ? AND state = 'intent'").all(id) as { id: string; task_id: string; principal: string }[];
+          const live = d.prepare("SELECT id, task_id FROM mission_attempts WHERE run_id = ? AND state = 'launched'").all(id) as { id: string; task_id: string }[];
+          const rIntents = d.prepare("SELECT id FROM mission_reviews WHERE run_id = ? AND state = 'intent'").all(id) as { id: string }[];
+          const rLive = d.prepare("SELECT id FROM mission_reviews WHERE run_id = ? AND state = 'launched'").all(id) as { id: string }[];
+          const open = intents.length + live.length + rIntents.length + rLive.length > 0;
+          if (!confirmed.has(id)) {
+            if (open || c.leasesUnavailable) {
+              if (run.state === 'running' || run.state === 'approved') setRun(d, id, 'paused', 'unknown-ownership');
+              else if (run.state === 'paused') d.prepare("UPDATE mission_runs SET pause_reason = 'unknown-ownership', updated_at = ? WHERE id = ?").run(now(), id);
+              unknown.push(id);
+            }
+            continue;
+          }
+          const key = (what: string, x: string) => c.commandId + ':' + what + ':' + x;
+          for (const a of intents) {
+            d.prepare("UPDATE mission_attempts SET state = 'abandoned', updated_at = ? WHERE id = ?").run(now(), a.id);
+            // code review H2: a spawn main saw (its end is pending) or a principal with an active lease may have spent; unknown, never zero
+            if (active.has(a.principal) || spawned.has(a.id)) journalRow(d, key('restart-intent', a.id), { runId: id, kind: 'restart-intent', subject: a.id });
+            parkTask(d, run, a.task_id, 'restart', key('park', a.id));
+          }
+          for (const a of live) {
+            d.prepare("UPDATE mission_attempts SET state = 'ended', updated_at = ? WHERE id = ?").run(now(), a.id);
+            insertUsage(d, a.id, id, 'attempt', RESTART, RESTART_USAGE);
+            parkTask(d, run, a.task_id, 'restart', key('park', a.id));
+          }
+          // code review R1: spawns main reported whose intent was already abandoned (pid never recorded) are unknown spend too
+          for (const s of d.prepare("SELECT id FROM mission_attempts WHERE run_id = ? AND state = 'abandoned' AND pid IS NULL").all(id) as { id: string }[]) {
+            if (spawned.has(s.id) && !d.prepare("SELECT 1 FROM mission_journal WHERE kind = 'restart-intent' AND subject = ?").get(s.id)) journalRow(d, key('restart-intent', s.id), { runId: id, kind: 'restart-intent', subject: s.id });
+          }
+          for (const r of rIntents) d.prepare("UPDATE mission_reviews SET state = 'abandoned', updated_at = ? WHERE id = ?").run(now(), r.id);
+          for (const r of rLive) {
+            d.prepare("UPDATE mission_reviews SET state = 'abandoned', updated_at = ? WHERE id = ?").run(now(), r.id);
+            insertUsage(d, r.id, id, 'review', RESTART, RESTART_USAGE);
+          }
+          if (run.state === 'stopping') {
+            setRun(d, id, 'stopped', null);
+            d.prepare('UPDATE mission_claims SET released_at = ? WHERE run_id = ? AND released_at IS NULL').run(now(), id);
+          } else if (run.state === 'paused' && run.pause_reason === 'unknown-ownership') {
+            d.prepare("UPDATE mission_runs SET pause_reason = 'restart', updated_at = ? WHERE id = ?").run(now(), id);
+          }
+          reconciled.push(id);
+        }
+        return { value: { reconciled, unknown }, runId: null, kind: 'reconcile', subject: 'launches', actor: 'service', detail: JSON.stringify({ reconciled: reconciled.length, unknown: unknown.length }) };
+      });
+    },
+
+    /** V1M-T11 review N4/M6: resume is one transaction tied to the single-use approval: the run is paused (not as unknown ownership),
+     *  unlatched, its grant is the approved one, no attempt is live, and check() (authorize in resume mode, which never writes) passes;
+     *  then paused -> running and the current coverage gaps are acknowledged (grace clocks stop; unknown spend stays reserved). */
+    resumeRun(c: { commandId: string; runId: string; approval: Approval; check: () => { ok: boolean } }): Result<string[]> {
+      if (!approvalOk(c.approval) || typeof c.check !== 'function') return INVALID;
+      const { approvalId, grantDigest } = c.approval;
+      return act(c.commandId, { kind: 'resume', runId: c.runId, approvalId, grantDigest }, (d) => {
+        const run = loadRun(d, c.runId);
+        if (run.state !== 'paused') refuse('invalid');
+        if (run.pause_reason === 'unknown-ownership') refuse('unknown-ownership');
+        if (latched.has(run.id)) refuse('stopped');
+        if (run.grant_digest === null || run.grant_digest !== grantDigest) refuse('conflict');
+        if (liveAttempts(d, run.id) || d.prepare("SELECT 1 FROM mission_reviews WHERE run_id = ? AND state IN ('intent', 'launched')").get(run.id)) refuse('busy');
+        if (!c.check().ok) refuse('authority');
+        allow('run', run, 'paused', 'running', 'owner');
+        setRun(d, run.id, 'running', null);
+        const acknowledged = coverageLaunches(run.id).slice(0, 64);
+        return { value: acknowledged, runId: run.id, kind: 'resume', subject: run.id, from: 'paused', to: 'running', actor: 'owner', approvalId, detail: JSON.stringify({ acknowledged }) };
       });
     },
 

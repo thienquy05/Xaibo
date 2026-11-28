@@ -1,0 +1,37 @@
+// XAIBO-PROD-642 (V1M-T11; design .handoff/v1m-t11-design.md v3): the service side of the main <-> service mission port. Main owns
+// the supervisor and every spawn; the store and authority live here. T11 wires this in-process (tests and the future service
+// handler); the authenticated IPC transport and its exposure only on the main <-> service channel (never the renderer) are T15.
+import { authorize, type Action, type Authorized } from './grant.ts';
+import type { LaunchUsage } from './ingestion.ts';
+import type { MissionStore } from './journal.ts';
+import type { Admission, Policy } from './policy.ts';
+
+type Exit = { code: number | null; signal: string | null };
+type LeaseStop = { leaseId: string; runId: string; stopped: boolean; survivors: string[]; elapsedMs?: number; code?: string };
+
+export function createInProcessPort(o: { store: MissionStore; admission: Admission; global: () => Policy | null; denied?: string[] | null; verify?: () => { ok: true } | { ok: false; code: string }; now: () => number; reconcileWorktrees?: () => Promise<number> }) {
+  const base = (runId: string) => ({ store: o.store, runId, now: o.now(), admission: o.admission, global: o.global(), ...(o.denied !== undefined ? { denied: o.denied } : {}), ...(o.verify ? { verify: o.verify } : {}) });
+  return {
+    authorize: async (c: { runId: string; action: Action; attemptId?: string; live?: { usd: number; tokens: number } }): Promise<Authorized> =>
+      authorize({ ...base(c.runId), action: c.action, ...(c.attemptId !== undefined ? { attemptId: c.attemptId } : {}), ...(c.live ? { live: c.live } : {}) }),
+    cheapCheck: async (c: { runId: string; live: { usd: number; tokens: number } }): Promise<Authorized> => authorize({ ...base(c.runId), action: 'check', cheap: true, live: c.live }),
+    attempt: async (id: string) => o.store.attempt(id),
+    launched: async (c: { attemptId: string; pid: number; pidStart: number; session: string }) =>
+      o.store.transitionAttempt({ commandId: 'launched:attempt:' + c.attemptId, attemptId: c.attemptId, to: 'launched', actor: 'supervisor', pid: c.pid, pidStart: c.pidStart, session: c.session }),
+    unrecordedSpawn: async (id: string) => o.store.unrecordedSpawn({ commandId: 'unrecorded:attempt:' + id, attemptId: id }),
+    abandonAttempt: async (id: string) => o.store.transitionAttempt({ commandId: 'abandon:attempt:' + id, attemptId: id, to: 'abandoned', actor: 'service' }),
+    endAttempt: async (c: { commandId: string; attemptId: string; exit: Exit; usage: LaunchUsage; stopReason?: string }) => o.store.endAttempt(c),
+    endReview: async (c: { commandId: string; reviewId: string; exit: Exit; usage: LaunchUsage }) => o.store.endReview(c),
+    loseAuthority: async (c: { commandId: string; runId: string; reason: string; inflight: string[] }) => o.store.loseAuthorityJournal(c),
+    recordAuthorityLost: async (c: { commandId: string; runId: string; reason: string; decidedAt: number; detectedAt: number; results: LeaseStop[] }) => o.store.recordAuthorityLost(c),
+    reconcileLaunches: async (c: { commandId: string; confirmedRuns: string[]; leasesUnavailable: boolean; activePrincipals: string[]; spawned?: string[] }) => o.store.reconcileLaunches(c),
+    requestStop: async (runId: string) => o.store.requestStop(runId, 'owner'),
+    /** Code review M1: resume = authorize in resume mode + paused -> running + gap acknowledgment, one transaction. */
+    resume: async (c: { runId: string; approval: { approvalId: string; grantDigest: string } }) =>
+      o.store.resumeRun({ commandId: 'resume:' + c.approval.approvalId, runId: c.runId, approval: c.approval, check: () => authorize({ ...base(c.runId), action: 'check', resume: true }) }),
+    runningRuns: async () => o.store.runIds(['running']),
+    openRuns: async () => o.store.runIds(['approved', 'running', 'paused', 'stopping']),
+    reconcileWorktrees: async () => (o.reconcileWorktrees ? o.reconcileWorktrees() : 0),
+  };
+}
+export type MissionPort = ReturnType<typeof createInProcessPort>;

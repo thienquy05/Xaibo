@@ -19,6 +19,10 @@ export type { Held, HoldOptions };
 export type LeaseState = 'active' | 'failed' | 'takeover';
 export interface Lease { id: string; user: string; role: Role; runId: string; slot: number; state: LeaseState; at: number }
 export interface StopResult { stopped: boolean; elapsedMs: number; survivors: string[] }
+/** V1M-T11 review N1: one record per lease, non-ok results included, so a run is confirmed only from what really happened. */
+export interface LeaseStop { leaseId: string; runId: string; stopped: boolean; survivors: string[]; elapsedMs?: number; code?: string }
+/** V1M-T11 review N2: what a spawn is for, so authority loss never abandons an intent whose process already started. */
+export interface Flight { kind: 'attempt' | 'review'; id: string }
 type R<T> = { ok: true; value: T } | { ok: false; code: string };
 export const LEASE_SCHEMA = 1;
 const SUDO = '/usr/bin/sudo';
@@ -62,6 +66,12 @@ export function createSupervisor(o: SupervisorOptions) {
   const watches = new Map<string, Watch>();
   const launches = new Map<string, Launch[]>();
   const stopping = new Set<string>();
+  // V1M-T11 review H2: the run gate is main-side and synchronous; acquire() and launch() refuse a blocked run
+  const blockedRuns = new Set<string>();
+  let blockedAll = false;
+  const isBlocked = (runId: string) => blockedAll || blockedRuns.has(runId);
+  const flights = new Map<object, { leaseId: string; runId: string; flight: Flight }>();
+  const inProgress = new Map<string, { after: 'end' | 'takeover'; p: Promise<R<StopResult>> }>(); // review M1: a second stop awaits the first
   const as = (user: string, ...args: string[]) => ['-n', '-u', user, o.launcher, ...args];
 
   const persist = (next: Lease[]): boolean => {
@@ -161,7 +171,17 @@ export function createSupervisor(o: SupervisorOptions) {
     });
   }
 
-  async function stopLease(id: string, after: 'end' | 'takeover'): Promise<R<StopResult>> {
+  function stopLease(id: string, after: 'end' | 'takeover'): Promise<R<StopResult>> {
+    const running = inProgress.get(id);
+    // code review M5: a different kind of stop (takeover during an end) never borrows the other's outcome
+    if (running) return running.after === after ? running.p : running.p.then((): R<StopResult> => ({ ok: false, code: 'not-active' }));
+    const p = stopLeaseOnce(id, after);
+    inProgress.set(id, { after, p });
+    p.finally(() => inProgress.delete(id)).catch(() => { /* the caller sees the rejection */ }); // code review L6
+    return p;
+  }
+
+  async function stopLeaseOnce(id: string, after: 'end' | 'takeover'): Promise<R<StopResult>> {
     const l = leases.find((x) => x.id === id);
     if (!l) return { ok: false, code: 'not-found' };
     if (l.state !== 'active' || stopping.has(id)) return { ok: false, code: 'not-active' };
@@ -190,12 +210,16 @@ export function createSupervisor(o: SupervisorOptions) {
     return { ok: true, value: { stopped, elapsedMs, survivors: seen.survivors ?? [] } };
   }
 
+  const stopLeases = (ls: Lease[], reason: string): Promise<LeaseStop[]> => Promise.all(ls.map((l) => api.stop(l.id, reason).then((r): LeaseStop => (r.ok
+    ? { leaseId: l.id, runId: l.runId, stopped: r.value.stopped, survivors: r.value.survivors, elapsedMs: r.value.elapsedMs }
+    : { leaseId: l.id, runId: l.runId, stopped: false, survivors: [], code: r.code }), (): LeaseStop => ({ leaseId: l.id, runId: l.runId, stopped: false, survivors: [], code: 'error' })))); // code review L6
+
   const api = {
-    budgetMs: o.budgetMs ?? 5_000,
+    budgetMs: o.budgetMs ?? 4_000, // V1M-T11 (M20): a 1 s watchdog tick plus a 4 s stop stays within 5 s of authority loss
 
     /** At start, before any lease: every journaled active lease is killed through the launcher and confirmed (design §4);
      *  stopped: false means containment is unconfirmed and the owner needs setup.ts emergencyStop. */
-    async reconcile(): Promise<R<{ id: string; stopped: boolean }[]>> {
+    async reconcile(): Promise<R<{ id: string; stopped: boolean; user: string; runId: string }[]>> {
       let stored: Lease[];
       try {
         const raw = JSON.parse(readFileSync(file, 'utf8')) as { schema?: unknown; leases?: unknown };
@@ -206,12 +230,12 @@ export function createSupervisor(o: SupervisorOptions) {
         stored = [];
       }
       leases = stored;
-      const out: { id: string; stopped: boolean }[] = [];
+      const out: { id: string; stopped: boolean; user: string; runId: string }[] = [];
       for (const l of stored.filter((x) => x.state === 'active')) {
         // re-review B: the watcher's own sweep may have been frozen; kill (no grace), look, kill again, like a lost watcher
         const seen = await finish(l, clock() + api.budgetMs, null);
         const stopped = clean(seen);
-        out.push({ id: l.id, stopped });
+        out.push({ id: l.id, stopped, user: l.user, runId: l.runId }); // V1M-T11: the principal had an active lease at restart
         if (!persist(stopped ? leases.filter((x) => x.id !== l.id) : leases.map((x) => (x.id === l.id ? { ...x, state: 'failed' as const } : x)))) return { ok: false, code: 'unavailable' };
       }
       ready = true;
@@ -221,6 +245,7 @@ export function createSupervisor(o: SupervisorOptions) {
     async acquire(c: { runId: string; slot: number; role: Role }): Promise<{ ok: true; lease: Lease } | { ok: false; code: string }> {
       if (!ready) return { ok: false, code: 'unavailable' };
       if (typeof c?.runId !== 'string' || !ID.test(c.runId) || !Number.isSafeInteger(c.slot) || c.slot < 0 || !(ROLES as string[]).includes(c.role)) return { ok: false, code: 'invalid' };
+      if (isBlocked(c.runId)) return { ok: false, code: 'blocked' };
       const user = (o.principals[c.role] ?? []).find((u) => NAME[c.role].test(u) && !busy(u));
       if (!user) return { ok: false, code: 'no-principal' };
       const lease: Lease = { id: newId(), user, role: c.role, runId: c.runId, slot: c.slot, state: 'active', at: now() };
@@ -239,12 +264,14 @@ export function createSupervisor(o: SupervisorOptions) {
 
     /** The launcher builds the argv from the pinned contract (D-M-06 decision 8): main passes only ids, the cwd and a session.
      *  Every launch is tracked until its sudo child exits, so Stop can wait for it (review H2). */
-    launch(id: string, c: { contract: string; cwd: string; session?: string; paths?: string[]; onLine: (line: string) => void; onOverflow?: () => void; onPartial?: () => void; onExit: HoldOptions['onExit'] }): R<{ held: Held }> {
+    launch(id: string, c: { contract: string; cwd: string; session?: string; paths?: string[]; launch?: Flight; onLine: (line: string) => void; onOverflow?: () => void; onPartial?: () => void; onExit: HoldOptions['onExit'] }): R<{ held: Held }> {
       if (typeof c?.contract !== 'string' || !CONTRACT.test(c.contract) || typeof c.cwd !== 'string' || !path.isAbsolute(c.cwd) || CONTROL.test(c.cwd)
         || (c.session !== undefined && (typeof c.session !== 'string' || !UUID.test(c.session)))
         || (c.paths !== undefined && !(Array.isArray(c.paths) && c.paths.length <= MAX_CLAIMS && c.paths.every(claimable)))) return { ok: false, code: 'invalid' };
       const l = leases.find((x) => x.id === id);
       if (!l) return { ok: false, code: 'not-found' };
+      if (isBlocked(l.runId)) return { ok: false, code: 'blocked' };
+      if (c.launch !== undefined && !((c.launch.kind === 'attempt' || c.launch.kind === 'review') && typeof c.launch.id === 'string' && ID.test(c.launch.id))) return { ok: false, code: 'invalid' };
       const w = watches.get(id);
       if (l.state !== 'active' || stopping.has(id) || !w?.alive) return { ok: false, code: 'not-active' };
       if (pending(id).length) return { ok: false, code: 'busy' }; // V1M-T07 review M2: one live launch per lease
@@ -252,10 +279,14 @@ export function createSupervisor(o: SupervisorOptions) {
       const entry: Launch = { alive: true, done: new Promise<void>((r) => { resolve = r; }) };
       const list = launches.get(id) ?? [];
       launches.set(id, [...list.filter((x) => x.alive), entry]);
-      const held = o.hold(SUDO, as(l.user, 'run', id, c.contract, c.cwd, ...(c.session ? [c.session] : []), ...(c.paths ?? [])), {
+      if (c.launch) flights.set(entry, { leaseId: id, runId: l.runId, flight: { kind: c.launch.kind, id: c.launch.id } }); // same tick as the spawn
+      let held: Held;
+      try {
+        held = o.hold(SUDO, as(l.user, 'run', id, c.contract, c.cwd, ...(c.session ? [c.session] : []), ...(c.paths ?? [])), {
         env: {}, onLine: c.onLine, maxLine: 2 << 20, ...(c.onOverflow ? { onOverflow: c.onOverflow } : {}), ...(c.onPartial ? { onPartial: c.onPartial } : {}),
-        onExit: (code, signal) => { entry.alive = false; resolve(); c.onExit(code, signal); },
+        onExit: (code, signal) => { entry.alive = false; flights.delete(entry); resolve(); c.onExit(code, signal); },
       });
+      } catch (e) { flights.delete(entry); entry.alive = false; resolve(); throw e; } // code review L7: no stale flight
       return { ok: true, value: { held } };
     },
 
@@ -279,10 +310,17 @@ export function createSupervisor(o: SupervisorOptions) {
 
     leases: (): Lease[] => leases.map((l) => ({ ...l })),
 
-    async stopAll(reason: string): Promise<StopResult[]> {
-      const rs = await Promise.all(leases.filter((l) => l.state === 'active').map((l) => api.stop(l.id, reason)));
-      return rs.flatMap((r) => (r.ok ? [r.value] : []));
-    },
+    /** Every active lease, non-ok results included (V1M-T11 review N1). */
+    stopAll: (reason: string): Promise<LeaseStop[]> => stopLeases(leases.filter((l) => l.state === 'active'), reason),
+    /** V1M-T11: every active lease of one run, in parallel; a stop already in progress is awaited (review M1). */
+    stopRun: (runId: string, reason: string): Promise<LeaseStop[]> => stopLeases(leases.filter((l) => l.runId === runId && l.state === 'active'), reason),
+    blockRun: (runId: string): void => { blockedRuns.add(runId); },
+    unblockRun: (runId: string): void => { blockedRuns.delete(runId); },
+    /** Service failure or restart: every run, known or not, until reconcileLaunches completes (review low: clearAll). */
+    blockAll: (): void => { blockedAll = true; },
+    clearAll: (): void => { blockedAll = false; },
+    blocked: (runId: string): boolean => isBlocked(runId),
+    inflight: (runId: string): Flight[] => [...flights.values()].filter((f) => f.runId === runId).map((f) => ({ ...f.flight })),
   };
   return api;
 }

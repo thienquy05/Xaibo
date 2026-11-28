@@ -349,10 +349,11 @@ export function approvedInputs(o: { store: MissionStore; runId: string }): (Snap
 /** Approved inputs still on disk as approved? A changed, missing or unreadable input (or snapshot) pauses an approved or running
  *  run (reason inputs-changed) with a fresh command id each time; a draft run has no pause edge and only reports. T11 calls this
  *  before every dispatch and before resume. Always the snapshot's own worktree and root. */
-export function verifyInputs(o: { store: MissionStore; runId: string; denied: string[] | null }): { ok: true } | { ok: false; code: 'changed'; artifacts: string[] } | { ok: false; code: 'unavailable' } {
+export function verifyInputs(o: { store: MissionStore; runId: string; denied: string[] | null; pause?: boolean }): { ok: true } | { ok: false; code: 'changed'; artifacts: string[] } | { ok: false; code: 'unavailable' } {
   const run = o.store.run(o.runId);
   if (!run || run === 'unavailable') return { ok: false, code: 'unavailable' };
-  const pause = () => (run.state === 'approved' || run.state === 'running'
+  // V1M-T11 review H5: authorize uses pause:false; the caller's loseAuthority pauses, drops and stops in one place
+  const pause = () => (o.pause !== false && (run.state === 'approved' || run.state === 'running')
     ? o.store.transitionRun({ commandId: randomUUID(), runId: o.runId, to: 'paused', actor: 'service', reason: 'inputs-changed' }).ok : true);
   const s = approvedInputs(o);
   if (s === 'unavailable') { pause(); return { ok: false, code: 'unavailable' }; }

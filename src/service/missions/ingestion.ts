@@ -52,6 +52,16 @@ export function createAccountant(o: { session: string; cwd: string; table: Model
       }
       if (e.type === 'result' && ++results === 1) result = e;
     },
+    /** V1M-T11 review M7: the running launch's known spend so far (priced messages and known tokens), for the watchdog; no gaps here. */
+    peek(): { usd: number; tokens: number } {
+      let usd = 0, tokens = 0;
+      for (const { model, u, q } of msgs.values()) {
+        for (const k of ['uncachedInput', 'cacheRead', 'cacheWrite', 'output'] as const) tokens += u[k] ?? 0;
+        const c = priceRequest({ ...u, cacheWriteInPrompt: true }, ratesFor(o.table, 'claude', model), q, model);
+        if (c.amountUsd !== null) usd += c.amountUsd;
+      }
+      return { usd: Number.isFinite(usd) ? usd : 0, tokens: Number.isFinite(tokens) ? tokens : 0 };
+    },
     overflow(): void { gaps.add('overflow'); },
     partial(): void { gaps.add('partial-line'); },
     finish(): LaunchUsage {

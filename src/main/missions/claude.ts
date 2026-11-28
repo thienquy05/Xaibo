@@ -287,6 +287,8 @@ interface LaunchSupervisor {
  *  same paths, launch, send the prompt once and close stdin; the first monitor stop stops the lease. ponytail: a write that fails
  *  after write() returned (EPIPE later) is not seen here; T10's transcript promptSha comparison is the backstop (code review F12). */
 export function startAuthor(o: BindOptions & { supervisor: LaunchSupervisor; intentDigest: string; apiKeySource?: string; agents?: string[]; skills?: string[]; table: ModelList;
+  /** V1M-T11 review L4: per-launch turn and time limits from the observed stream (service limits.ts createLimitGuard). */
+  guard?: { line(l: string): string | null; tick(): string | null };
   onStop: (why: string) => void;
   onEnd: (e: { terminal: string; native: string | null; hints: number; stopped: boolean; stopReason: string | null; result: Record<string, unknown> | null; exit: { code: number | null; signal: string | null }; usage: LaunchUsage }) => void }) {
   const b = bindLaunch(o);
@@ -297,13 +299,16 @@ export function startAuthor(o: BindOptions & { supervisor: LaunchSupervisor; int
   // V1M-T10 review M8: the accountant sees every line of the bound stream, including lines after a monitor stop and overflow events
   const accountant = createAccountant({ session: o.binding.session, cwd: o.cwd, table: o.table });
   let stopped = false, stopReason: string | null = null;
+  let ticker: NodeJS.Timeout | null = null;
   const stop = (why: string) => { if (stopped) return; stopped = true; stopReason = why; o.onStop(why); void o.supervisor.stop(o.binding.leaseId, why); };
   const r = o.supervisor.launch(o.binding.leaseId, { contract: o.contract, cwd: o.cwd, session: o.binding.session, paths: o.paths,
-    onLine: (l) => { accountant.line(l); const v = monitor.line(l); if (v) stop(v.stop); }, onOverflow: () => { accountant.overflow(); stop(monitor.overflow().stop); },
+    onLine: (l) => { accountant.line(l); const g = o.guard?.line(l); if (g) stop(g); const v = monitor.line(l); if (v) stop(v.stop); },
+    onOverflow: () => { accountant.overflow(); stop(monitor.overflow().stop); },
     onPartial: () => accountant.partial(),
-    onExit: (code, signal) => o.onEnd({ ...monitor.end({ code, signal }), hints: monitor.hints, stopped, stopReason, result: monitor.result(), exit: { code, signal }, usage: accountant.finish() }) }); // V1M-T08 review H2
+    onExit: (code, signal) => { if (ticker) clearInterval(ticker); o.onEnd({ ...monitor.end({ code, signal }), hints: monitor.hints, stopped, stopReason, result: monitor.result(), exit: { code, signal }, usage: accountant.finish() }); } }); // V1M-T08 review H2
   if (!r.ok) return r;
+  if (o.guard) ticker = setInterval(() => { const t = o.guard!.tick(); if (t) stop(t); }, 1_000);
   if (!r.value.held.write(o.prompt)) stop('prompt');
   r.value.held.end();
-  return r;
+  return { ok: true as const, value: { held: r.value.held, live: () => accountant.peek() } };
 }

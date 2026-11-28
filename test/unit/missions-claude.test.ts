@@ -356,3 +356,25 @@ test('V1M-T10 code review: a clean stream reaches onEnd with its reported cost; 
   c2.onExit(0, null);
   assert.ok(ends[1]!.usage.gaps.includes('overflow') && ends[1]!.usage.gaps.includes('partial-line'), JSON.stringify(ends[1]!.usage.gaps));
 });
+
+test('V1M-T11 review L4/M7: a limit guard stops the launch through the stop path; the live spend reading is exposed while it runs', async () => {
+  const { createLimitGuard } = await import('../../src/service/missions/limits.ts');
+  const k = launchKit();
+  const b = bindLaunch(k.base);
+  assert.ok(b.ok);
+  type Cb = { onLine: (l: string) => void; onExit: (c: number | null, s: NodeJS.Signals | null) => void };
+  let cb: Cb | null = null;
+  const stops: string[] = [];
+  const sup = { launch: (_id: string, c: Cb) => { cb = c; return { ok: true as const, value: { held: { write: () => true, end: () => {} } } }; },
+    stop: async (_id: string, why: string) => { stops.push(why); return { ok: true as const, value: { stopped: true, elapsedMs: 1, survivors: [] } }; } };
+  const guard = createLimitGuard({ session: S, turns: 1, minutes: 60, now: () => 0 });
+  const r = startAuthor({ ...k.base, supervisor: sup, intentDigest: b.digest, table: TABLE, guard, onStop: () => {}, onEnd: () => {} });
+  assert.ok(r.ok);
+  const c = cb as unknown as Cb;
+  const msg = (id: string) => JSON.stringify({ type: 'assistant', session_id: S, parent_tool_use_id: null, message: { id, model: 'fixture', usage: { input_tokens: 7, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
+  c.onLine(init({ cwd: k.wt })); c.onLine(msg('m1'));
+  assert.deepEqual(r.ok && r.value.live(), { usd: 0, tokens: 10 }, 'unpriced model: tokens known, no dollars invented');
+  c.onLine(msg('m2'));
+  assert.ok(stops.includes('turn-limit'), JSON.stringify(stops));
+  c.onExit(0, null);
+});

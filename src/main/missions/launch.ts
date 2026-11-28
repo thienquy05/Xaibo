@@ -1,0 +1,66 @@
+// XAIBO-PROD-642 (V1M-T11; design .handoff/v1m-t11-design.md v3; carried from T08/T10): one author launch end to end. Only a fresh
+// intent with current authority launches; the supervisor marks it in flight in the same tick as the spawn; the launch is recorded
+// (pid is sudo's, ponytail: pid_start is the launch clock, not the process start time; identity is the lease, and no reconcile path reads
+// either); the end and its usage go through the port with a deterministic command id, kept in pending ends until delivered; a stopped
+// launch parks its task; a refusal that pauses loses authority.
+import type { LaunchUsage } from '../../service/missions/ingestion.ts';
+import { createLimitGuard } from '../../service/missions/limits.ts';
+import type { MissionPort } from '../../service/missions/port.ts';
+import { loseAuthority, type AuthoritySupervisor, type PendingEnds } from './authority.ts';
+
+type Exit = { code: number | null; signal: string | null };
+const RESTART_USAGE: LaunchUsage = { tokens: { uncachedInput: null, cacheRead: null, cacheWrite: null, output: null }, tokenCoverage: 'unavailable', amountUsd: null,
+  basis: 'token_table', coverage: 'unavailable', gaps: ['restart'], messages: 0 };
+type StartResult = { ok: true; value: { held: { pid?: number } } } | { ok: false; code: string };
+type StartFn = (o: Record<string, unknown> & { supervisor: unknown; onStop: (why: string) => void; onEnd: (e: { exit: Exit; usage: LaunchUsage }) => void }) => StartResult;
+type LaunchSupervisor = Pick<AuthoritySupervisor, 'blockRun' | 'inflight' | 'stopRun' | 'blocked'> & {
+  launch?: (id: string, c: Record<string, unknown>) => unknown; stop?: (id: string, reason: string) => Promise<unknown>;
+};
+
+export async function launchAttempt(o: {
+  port: MissionPort; supervisor: LaunchSupervisor; runId: string; leaseId: string; attemptId: string; session: string; pending: PendingEnds; now: () => number;
+  start: StartFn; startOptions: Record<string, unknown>;
+}): Promise<{ ok: true } | { ok: false; code: string; pause?: string }> {
+  const a = await o.port.attempt(o.attemptId);
+  if (!a || a.state !== 'intent' || a.runId !== o.runId) return { ok: false, code: 'not-intent' }; // review M5(d): never twice
+  const auth = await o.port.authorize({ runId: o.runId, action: 'dispatch', attemptId: o.attemptId });
+  if (!auth.ok) {
+    if (auth.pause) await loseAuthority({ port: o.port, supervisor: o.supervisor, runId: o.runId, reason: auth.pause, detectedAt: o.now(), now: o.now });
+    return auth;
+  }
+  if (o.supervisor.blocked(o.runId)) return { ok: false, code: 'blocked' };
+  const flight = { kind: 'attempt' as const, id: o.attemptId };
+  // review N2: the supervisor marks the spawn in flight; the wrapper only adds what the spawn is for
+  const supervisor = { ...o.supervisor, launch: (id: string, c: Record<string, unknown>) => o.supervisor.launch?.(id, { ...c, launch: flight }) };
+  let stopReason: string | undefined;
+  let recorded: Promise<boolean> = Promise.resolve(false);
+  const lose = (reason: string) => loseAuthority({ port: o.port, supervisor: o.supervisor, runId: o.runId, reason, detectedAt: o.now(), now: o.now });
+  const finish = async (e: { exit: Exit; usage: LaunchUsage }) => {
+    if (!(await recorded)) return; // code review L1/H2: an end only for a launch the store recorded
+    const key = 'end:attempt:' + o.attemptId;
+    o.pending.add({ key, kind: 'attempt', id: o.attemptId, exit: e.exit, usage: e.usage, ...(stopReason ? { stopReason } : {}) });
+    const res = await o.port.endAttempt({ commandId: key, attemptId: o.attemptId, exit: e.exit, usage: e.usage, ...(stopReason ? { stopReason } : {}) }).catch(() => null);
+    if (res?.ok) o.pending.remove(key);
+    if (stopReason === 'ambiguous') { await lose('coverage'); return; } // review L4: an ambiguous count pauses the run
+    const after = await o.port.authorize({ runId: o.runId, action: 'check' }).catch(() => null);
+    if (after && !after.ok && after.pause) await lose(after.pause);
+  };
+  // code review M3: the grant's per-launch limits always apply
+  const guard = createLimitGuard({ session: o.session, turns: auth.limits.attempt.turns, minutes: auth.limits.attempt.minutes, now: o.now });
+  const r = o.start({ ...o.startOptions, supervisor, guard, onStop: (why) => { stopReason ??= why; }, onEnd: (e) => { void finish(e); } });
+  const pid = r.ok ? r.value.held.pid : undefined;
+  if (!r.ok || !pid) { // review L1: a spawn that never started is abandoned, never launched, and has no usage
+    await o.port.abandonAttempt(o.attemptId);
+    return r.ok ? { ok: false, code: 'spawn' } : r;
+  }
+  const launched = o.port.launched({ attemptId: o.attemptId, pid, pidStart: o.now(), session: o.session }).then((l) => l, () => null);
+  recorded = launched.then((l) => l?.ok === true);
+  const l = await launched;
+  if (l?.ok) return { ok: true };
+  // code review H2: a process that runs without a recorded launch is stopped at once (its spend becomes a restart fact if needed)
+  await o.supervisor.stop?.(o.leaseId, 'unrecorded');
+  // code review R1: its possible spend is recorded as unknown at once, or kept for the restart when the service cannot answer
+  const fact = await o.port.unrecordedSpawn(o.attemptId).catch(() => null);
+  if (!fact?.ok) o.pending.add({ key: 'end:attempt:' + o.attemptId, kind: 'attempt', id: o.attemptId, exit: { code: null, signal: null }, usage: RESTART_USAGE });
+  return { ok: false, code: l ? l.code : 'unrecorded' };
+}

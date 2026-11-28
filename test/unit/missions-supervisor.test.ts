@@ -313,3 +313,36 @@ test('restart: journaled leases are stopped through the launcher and confirmed b
   assert.equal(g2.sup.leases()[0]?.state, 'failed');
   assert.deepEqual(await g2.sup.acquire({ runId: 'r2', slot: 0, role: 'author' }), { ok: false, code: 'no-principal' });
 });
+
+test('V1M-T11 review H2/N1/N2: a blocked run gets no lease and no launch; in-flight launches are listed; stopRun reports every lease, awaiting one already stopping', async () => {
+  const h = harness();
+  ok(await h.sup.reconcile());
+  const a = ok(await h.sup.acquire({ runId: 'r1', slot: 0, role: 'author' }));
+  const W = '/Library/Application Support/Xaibo/missions.noindex/w1';
+  h.sup.blockRun('r1');
+  assert.equal(h.sup.blocked('r1'), true);
+  assert.deepEqual(await h.sup.acquire({ runId: 'r1', slot: 1, role: 'reviewer' }), { ok: false, code: 'blocked' });
+  assert.deepEqual(h.sup.launch(a.lease.id, { contract: 'claude-author', cwd: W, launch: { kind: 'attempt', id: 'A1' }, onLine() {}, onExit() {} }), { ok: false, code: 'blocked' });
+  h.sup.unblockRun('r1');
+  ok(h.sup.launch(a.lease.id, { contract: 'claude-author', cwd: W, launch: { kind: 'attempt', id: 'A1' }, onLine() {}, onExit() {} }));
+  assert.deepEqual(h.sup.inflight('r1'), [{ kind: 'attempt', id: 'A1' }], 'marked in the same tick as the spawn');
+  assert.deepEqual(h.sup.leases().map((l) => [l.id, l.runId]), [[a.lease.id, 'r1']]);
+  h.sup.blockAll();
+  assert.deepEqual(await h.sup.acquire({ runId: 'r2', slot: 0, role: 'reviewer' }), { ok: false, code: 'blocked' }, 'blockAll covers runs not yet known');
+  h.sup.clearAll();
+  const first = h.sup.stop(a.lease.id, 'monitor');
+  const res = await h.sup.stopRun('r1', 'authority');
+  assert.deepEqual(res.map((r) => [r.leaseId, r.runId, r.stopped]), [[a.lease.id, 'r1', true]], 'a stop already in progress is awaited, not reported as not-active');
+  ok(await first);
+  assert.deepEqual(h.sup.inflight('r1'), [], 'the launch ended');
+  assert.deepEqual(await h.sup.stopRun('r1', 'again'), [], 'no lease left');
+});
+
+test('V1M-T11 code review M5: a takeover arriving during an end stop is refused, never turned into an end', async () => {
+  const h = harness();
+  ok(await h.sup.reconcile());
+  const a = ok(await h.sup.acquire({ runId: 'r1', slot: 0, role: 'author' }));
+  const end = h.sup.stop(a.lease.id, 'end');
+  assert.deepEqual(await h.sup.takeover(a.lease.id), { ok: false, code: 'not-active' });
+  ok(await end);
+});
