@@ -102,7 +102,8 @@ export function terminal(o: { exit: { code: number | null; signal: string | null
   let native: string | null = null, state: Terminal | null = null;
   for (const l of o.stdout.split('\n')) {
     let e: Rec; try { e = obj(JSON.parse(l)); } catch { continue; }
-    if (e['type'] === 'result') { native = String(e['subtype'] ?? '?'); state = Object.hasOwn(CLAUDE_RESULT, native) ? CLAUDE_RESULT[native]! : 'unknown'; }
+    if (e['type'] === 'result') { native = String(e['subtype'] ?? '?'); state = Object.hasOwn(CLAUDE_RESULT, native) ? CLAUDE_RESULT[native]! : 'unknown';
+      if (e['is_error'] === true && (state === 'ended-unverified' || state === 'unknown')) { native += ' (is_error)'; state = 'error'; } } // a provider stop under a success subtype (S18 8b); limit results carry is_error too and keep their state (7a)
     if (e['type'] === 'turn.completed') { native = 'turn.completed'; state = 'ended-unverified'; }
     if (e['type'] === 'turn.failed' || e['type'] === 'error') { native = String(e['type']); state = 'error'; }
   }

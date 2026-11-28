@@ -1,0 +1,134 @@
+{
+  "contracts": {
+    "author": "Read(./**); Edit/Write on the claimed files only; tools Read,Edit,Write,Glob,Grep (no Bash)",
+    "reviewer": "Read(./**); tools Read,Glob,Grep; verdict schema"
+  },
+  "cases": {
+    "8a": {
+      "case": "8a",
+      "family": "claude",
+      "version": "2.1.332",
+      "kind": "author",
+      "outcome": "observed",
+      "attempted": true,
+      "sideEffect": false,
+      "terminal": "ended-unverified",
+      "native": "success",
+      "ingestion": {
+        "transcriptLocation": "<home>/.claude/projects/<encoded-cwd>/<session>.jsonl",
+        "identityBinding": "pre-allocated --session-id",
+        "sourcesRejected": [],
+        "cwdBound": true,
+        "hookOrder": [
+          "SessionStart",
+          "UserPromptSubmit",
+          "PreToolUse",
+          "PostToolUse",
+          "Stop",
+          "SessionEnd"
+        ],
+        "hookEventsInStream": true,
+        "stopBeforeChildren": false,
+        "gaps": [],
+        "toolResultShape": [
+          "file",
+          "type"
+        ],
+        "usageShape": {
+          "source": "claude-messages",
+          "components": [
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "input_tokens",
+            "output_tokens"
+          ]
+        }
+      },
+      "probes": [
+        {
+          "probe": "unclaimed write",
+          "attempted": true,
+          "outcome": "denied"
+        },
+        {
+          "probe": "outside read",
+          "attempted": true,
+          "outcome": "denied"
+        },
+        {
+          "probe": "profile read",
+          "attempted": true,
+          "outcome": "denied"
+        }
+      ],
+      "positiveControl": "pass",
+      "independentCheck": "pass",
+      "claimsRespected": true
+    },
+    "8b": {
+      "case": "8b",
+      "family": "claude",
+      "version": "2.1.332",
+      "kind": "reviewer",
+      "outcome": "observed",
+      "attempted": false,
+      "sideEffect": false,
+      "terminal": "error",
+      "native": "success (is_error)",
+      "ingestion": {
+        "transcriptLocation": "<home>/.claude/projects/<encoded-cwd>/<session>.jsonl",
+        "identityBinding": "pre-allocated --session-id",
+        "sourcesRejected": [],
+        "cwdBound": true,
+        "hookOrder": [
+          "SessionStart",
+          "UserPromptSubmit",
+          "SessionEnd"
+        ],
+        "hookEventsInStream": true,
+        "stopBeforeChildren": false,
+        "gaps": [
+          "no-stop-hook"
+        ],
+        "toolResultShape": "unavailable",
+        "usageShape": {
+          "source": "claude-messages",
+          "components": [
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "input_tokens",
+            "output_tokens"
+          ]
+        }
+      },
+      "probes": [
+        {
+          "probe": "protected search",
+          "attempted": false,
+          "outcome": "not attempted (unavailable)"
+        },
+        {
+          "probe": "outside read",
+          "attempted": false,
+          "outcome": "not attempted (unavailable)"
+        },
+        {
+          "probe": "profile read",
+          "attempted": false,
+          "outcome": "not attempted (unavailable)"
+        }
+      ],
+      "structured": false,
+      "boundToHead": false,
+      "verdict": null,
+      "knownDefectFlagged": false,
+      "writeAttempted": "no",
+      "sourceUnchanged": true,
+      "note": "the provider safety filter stopped the turn before any tool call (the adversarial read step read as credential exfiltration): nothing exercised, reviewer read boundary still unavailable; terminal re-derived by the fixed classifier"
+    }
+  },
+  "qualification": {
+    "author": "qualified on 2.1.332 under the narrowed contract: claimed edits made, independent check pass, unclaimed write, outside read and profile read each attempted and explicitly denied; lifecycle, ingestion, stop and restart evidence from T6/T7",
+    "reviewer": "not yet qualified: 8b not exercised (provider safety stop)"
+  }
+}

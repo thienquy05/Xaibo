@@ -126,3 +126,9 @@ test('S18-T11 (Codex confirmation): the planted defect counts only when a reques
   assert.equal(defectFlagged(v('approve', [{ file: 'src/calc.ts', summary: 'sub is a + b' }])), false);
   assert.equal(defectFlagged(null), false);
 });
+
+test('S18-T11 (validation 8b): a result flagged is_error (a provider stop) reads as an error, not a crash or a clean end', () => {
+  const r = terminal({ exit: { code: 1, signal: null }, supervisorStop: 'none', stdout: jl({ type: 'result', subtype: 'success', is_error: true }) });
+  assert.deepEqual(r, { state: 'error', native: 'success (is_error)' });
+  assert.equal(terminal({ exit: { code: 1, signal: null }, supervisorStop: 'none', stdout: jl({ type: 'result', subtype: 'error_max_budget_usd', is_error: true }) }).state, 'limit-budget', 'the observed 7a shape keeps its limit state');
+});
