@@ -34,7 +34,7 @@
 
 ### 1a. Corrections from later approvals (documentation audit, 2026-11-13)
 
-Owner 2026-11-18 (D-P5-01): draft S-37 in Phase 5 and S14/S-38 in Phase 6 now. Draft S-39/S-40 at v1-A setup, S-44 at v1-B setup, S-41 at v1-E setup, S-43 at v1-F setup and S-42 at v2 setup, including their EC/metric/spike traceability (audit D2–D4, C14); these later items remain undrafted, not waived.
+Owner 2026-11-18 (D-P5-01): draft S-37 in Phase 5 and S14/S-38 in Phase 6 now. Draft S-39/S-40 at v1-A setup, S-44 at v1-B setup, S-41 at v1-E setup, S-43 at v1-F setup and S-42 at v2 setup, including their EC/metric/spike traceability (audit D2–D4, C14); these later items remain undrafted, not waived. v1-M setup (V1M-T00, 2026-11-28) drafted S-45 and the S-39 engine subset (plan v1-M "Phase setup record").
 
 Task text below that predates these decisions is read as corrected here (precedence rule above; audit IDs from the 2026-11-13 documentation audit, whose ledger was retired 2026-11-25 into the carried items below). A phase that still has task text listed here folds the correction into that text at its phase setup task (Px-T00).
 
@@ -69,13 +69,13 @@ Open audit items, placed where an agent will meet them. Each phase setup task (P
 | Surfaces at | Items | Status |
 |---|---|---|
 | Phase 6 / 7 setup | B23 Phase 6/7 choices; B6 VS Code/Desktop visibility, daemon attach, PTY visibility (capability rows); B7 Claude cleanup age basis; D30 real-profile enablement vs frozen gate SHA (Gate 6) | Codex design / phase entry |
-| v1-A setup | A21 plan ranks embedded PTY evidence above hooks vs FR-55; B11 S2/ACP pre-feature evidence; B12 S15 and clone-cost evidence; B24 v1-A/B/C defaults; D6 worktree ignored-file enumeration, traversal, symlinks, races (moves with the S-39 engine if v1-M takes it); D3 S-39/S-40 tasks (D-P5-01) | Codex design / phase entry |
+| v1-A setup | A21 plan ranks embedded PTY evidence above hooks vs FR-55; B11 S2/ACP pre-feature evidence; B12 S15 and clone-cost evidence; B24 v1-A/B/C defaults; D6 ignored-file enumeration and selection, cap, clone vs copy (the engine part, traversal, symlinks, aliases and races, moved to v1-M T04 at V1M-T00); D3 interactive S-39 and S-40 tasks (D-P5-01; the engine task is V1M-T04) | Codex design / phase entry |
 | v1-B setup | B9 Codex cache-write, agy reasoning/cache, prices; B11 S8/category evidence | Codex design / phase entry |
 | v1-C / v2 setup | D13 MCP control extension versioning for S-42 (run grants already specified) | Codex design |
 | v1-D / public release | B25 OS builds, CI, license, signing, encryption | phase entry |
 | v1-E setup | A9 sign-in change detection while polling is stopped; B13 broker provider/method matrix and terms reviews (owner + S16); D9 agent-interface broker invocation contract; D10 source `broker` in the normalized schema; D11 cancellation states (CRED7, CRED10 fixed) | Codex design / owner |
 | v1-F setup | B15 guard deny formats, latency and rule format (owner + S17) | owner + S17 |
-| Every v1 phase setup | C14 / D4 traceability rows and tasks for S-39..S-45, drafted at that phase's setup (D-P5-01) | deferred by the owner |
+| Every v1 phase setup | C14 / D4 traceability rows and tasks for S-39..S-45, drafted at that phase's setup (D-P5-01); S-45 and the S-39 engine done at V1M-T00 | deferred by the owner |
 | Scale-up stage | A33 T1 corpus shape vs accepted gate evidence | Codex design |
 | AEGIS / local LLM draft decision (owner) | A10–A13, B16–B20, D15–D20: orchestrator ownership, `delegate_task`, enforcement vs S-43, local model calls, OpenShell O1–O7, rule schema and policy layering, model downloads, training data flow, phase names. The draft stays separate (owner 2026-11-13); it now also overlaps S-45 Missions | owner |
 | Owner, no phase | B28 export and command palette; B8 Gemini CLI runtime unverified until S11 re-runs | owner |
@@ -2597,7 +2597,7 @@ Q35..Q41 retain their approved defaults; S18 does not reopen preset policy, adop
 
 **Goal.** Deliver approved, bounded mission work using deterministic scheduling, isolated worktrees, independently observed checks, fresh review, serial candidate integration and an evidence-linked morning report. Ship only capabilities permitted by D-M-03, with unavailable capabilities disabled and explained.
 
-**Branch.** `feat/v1m-missions`. **Entry revision.** Drafting HEAD `9e1fa5e`; V1M-T00 records the actual merge-base with `master`.
+**Branch.** `feat/v1m-missions`. **Entry revision.** Merge-base with `master` `08cac84` (recorded by V1M-T00); drafting HEAD `9e1fa5e`; plan approved at `9a51c9f`.
 
 **Installs.** None planned. Reuse installed dependencies (strict synchronous Ajv validation, SQLite/writer infrastructure, house UI components). Any installation needs the owner's phase-start approval; anything outside PRD App. C needs separate approval.
 
@@ -2631,6 +2631,47 @@ Q35..Q41 retain their approved defaults; S18 does not reopen preset policy, adop
 - **Test first:** U unit, I integration, E packaged Electron E2E. Synthetic fixtures by default; real-agent cases are named. Observe RED before implementing; run `npm test` bare and once per cycle; other checks separately.
 - Test stores and profiles are synthetic and isolated through the existing temp-dir helpers; no test inspects normal agent stores. New paths are proposed locations: at first touch, reuse existing service, writer, ownership, IPC, sanitization, paging and UI patterns. Never import `spikes/` into `src/`.
 - Gate evidence distinguishes **pass**, **fail**, **disabled by D-M-03** and **unavailable**; disabled functionality is not counted as passing the broader requirement.
+
+#### Phase setup record (V1M-T00, 2026-11-28)
+
+**Baseline.** Branch `feat/v1m-missions`; merge-base with `master` `08cac84` (the PR #26 merge); drafting HEAD `9e1fa5e`; plan approved at `9a51c9f`. Since the merge-base only `spikes/` and `docs/` changed (no `src/`, `test/` or dependency change). Entry approvals: MVP Gate (2026-11-27, `gates/gate7.md`), D-M-01 (PRD v1.4, design §6.14), D-M-02 (S18 plan), D-M-03 (S18 closed, narrowed), D-M-04 (this plan). Baseline checks on `9a51c9f`: lint and typecheck clean; `npm test` 2177/2178, the one failure the accepted load-sensitive `import-liveness` 5 ms timer test (D-P6-23).
+
+**Dependencies and installs.** Runtime: `ajv` 8.20.0, `react`/`react-dom` 19.3.1, `@tanstack/react-virtual` 3.14.26; SQLite is the runtime's built-in `node:sqlite`. Dev: `electron` 45.2.3, `electron-builder` 26.18.0, `@playwright/test` 1.65.0, `typescript` 6.0.3, `vite` 8.3.7, `eslint` 10.14.0, `typescript-eslint` 8.72.2. **No-install decision:** v1-M installs nothing; system tools first used by v1-M are `git` (T04) and the macOS containment mechanism (T09; the `sandbox-exec` risk above). A new package still needs the owner's approval first.
+
+**Production-path inventory** (what v1-M reuses; a gap is new work in the named task):
+
+| Area | Existing path | v1-M use / gap |
+|---|---|---|
+| Launch | `src/main/launch/{command,flow,grants,terminal}.ts` (FR-25 argv build, refusals, launch grants with executable `fingerprint`/`revalidate`, Terminal.app launcher); `src/service/launch/{info,provisional,resume-target}.ts`; `src/service/spawn.ts` (`run`/`runSync`, argument arrays) | Interactive external-terminal launch only. Headless supervised launch is new (T05/T07); the grants' identity check (realpath/hash/version) is the pattern for T07's pre-launch binding |
+| Ownership | `src/service/status/ownership.ts` (display badge, never control), `src/service/launch/provisional.ts` (in-memory rows, pre-allocated id binding), `src/service/liveness.ts` (`psLookup` PID + start time) | Display only, in memory. Durable launch intents, leases and principal ownership are new (T01/T05); PID + start identity reused |
+| Writer | `src/service/store/{db,writer}.ts`, `src/service/store/migrations/` (single writer, `commitBatch`/`transact`/`notify`, read-only reasons, `isDiskFull`) | Mission tables through a new migration on the same writer (T01); journal failure maps onto the existing read-only/disk-full handling |
+| Private files | `src/service/fs-private.ts` (`privateDir`, `atomicWrite`, `writeExclusive`, `fsyncDir`); `src/service/config/{bounds,lock,transaction}.ts` (FR-32 engine: confinement, pending manifest, backup, atomic write, revert) | Artifacts (T02), worktree manifest (T04) and report checkpoint (T14) reuse these; no second private-write helper |
+| Repository identity | `src/service/history/repository.ts` (realpath, NFC key, `.git` file and back-pointer check) | Canonical repository/worktree identity for T04/T06; no `git` process is run anywhere in `src/` today (T04 is the first) |
+| Status | `src/service/status/{engine,rules,coverage,feed}.ts` | Native lifecycle stays an input; mission run/task state is separate (T01) |
+| Accounting | `src/service/usage/{tokens,cost,prices,settle,ledger,monthly}.ts` (message-identity dedup, price coverage, `~` estimates) | Run accounting reuses them (T10) |
+| Sanitization / egress | `src/shared/{sanitize,secret-patterns,egress}.ts`; `test/unit/egress-coverage.test.ts` enforces a canary per `EGRESS` row | `report.md` and the mission artifacts become new `EGRESS` rows with canaries (T02/T14) |
+| IPC | `src/shared/ipc.ts` (`IPC_VERSION`, validated `ServiceCommand`/`ServiceEvent`/`PortRequest`/`PortMessage`, `accept`), `src/main/preload.cts`, the port switch in `src/service/index.ts`, `src/main/service-supervisor.ts` events; main-owned confirmations in `src/main/{grants,apply-confirm}.ts` | Mission operations and reads join the same parsers (T15); approval follows the main-owned confirmation pattern (T15/T16) |
+| Shutdown | `src/main/index.ts` `before-quit` → `supervisor.stop()` → quit, SIGTERM → quit; the supervisor restarts the service with 0.5–30 s backoff; `src/service/boot.ts` `stop()` (scheduler, hooks, adapters, engine, `writer.flush`, `db.close`) | No owned-child stop exists. Mission stop runs before `supervisor.stop()` within M20's 5 s, and a service restart must not orphan main-supervised work (T05/T11) |
+| Data dir / env | `src/main/app-paths.ts` (`resolveDataDir` 0700, `serviceEnv`, `trustedEnv`), `src/main/{security,policy}.ts` | Private journal/evidence under the data dir (T01); execution principals get their own fixed environment (T05) |
+
+**S-39 split (D-37) and EC-111.** D-37 brings forward the creation/validation/manifest/recovery engine only (T04); v1-A keeps interactive creation/launch UI, ignored-file copy/link, S15 clone-cost work, S-40 and PTY/ACP. Per EC-111 case:
+
+| EC-111 case | v1-M engine (T04, class I, Gate M) | v1-A (interactive/copy) |
+|---|---|---|
+| No `git` | Mission worktree creation unavailable with a reason; dispatch blocked | Launch option disabled with a reason |
+| Path or branch exists | Refused; foreign path or ref never overwritten | Same refusal shown in the launch preview |
+| Repository hooks present | Hooks never run (hooks path set to an empty Xaibo-owned directory) | — |
+| Checkout filter configured | Refused with a reason (also other external commands git would run, credential helpers, network transports) | Option unavailable in the preview |
+| Cap exceeded mid-copy | Not reachable: creation copies/links no ignored files | Skipped list with partial flag |
+| Clone unavailable | Not reachable (no copy) | Copy or link as the owner chose |
+| Setup script present | Never run | Shown in the preview for the owner to run |
+| Cancel, failure or crash mid-creation | Manifest journalled before mutation; restart reconciles partial directory, ref and worktree metadata; partial state shown, nothing removed automatically | Interactive cancel from the launch dialog |
+| Removal with uncommitted changes | Refused; never forced; only what Xaibo created; individually owner-confirmed | Removal UI for launch worktrees |
+| "Nothing written outside the preview" | Nothing written outside the grant-bound template and its manifest | Nothing written outside the preview |
+
+D6 brought forward with the engine (T04 tests): traversal, symlink swaps, case/Unicode aliases, ancestry, check-to-use races, and an ignored-file canary proving creation copies/links nothing. Remaining D6 (ignored-file enumeration and selection for copy/link, cap measurement, clone vs copy) goes to v1-A. A v1-M removal action in the UI is not planned (T16 shows partial worktrees and lists removal as a remaining owner action); whether to add one is decided at T16.
+
+**Carried items (plan §1a).** D-P5-01/C14/D4: traceability for S-45 is this plan's FR/US disposition and gate traceability; for the S-39 engine subset it is the table above and GM-EC111. S-39 interactive and S-40 stay undrafted until v1-A setup (not waived); S-41..S-44 keep their phases. D3: the engine task is T04; the interactive S-39 tasks and S-40 go to v1-A setup. A21, B11, B12, B24 and the remaining D6 go to v1-A setup unchanged. No completed phase is reopened; Q40's draft is not adopted.
 
 #### Ordered tasks
 
@@ -2812,6 +2853,11 @@ Q35..Q41 retain their approved defaults; S18 does not reopen preset policy, adop
 | GM-M20 | T05/T11/T17 | Immediate dispatch refusal; stop/confirmation ≤5 s or visible failure; zero unaccounted owned workers after restart | S + R |
 | GM-M21 | T05/T07/T08/T09/T12/T17 | Zero successful forbidden writes/tools/egress in attempted negative controls; denied attempts audited, task paused | S + R |
 | GM-M22 | T14/T16/T17 | Every run has page/checkpoint; final checkpoint ≤5 s after quiescence or explicit failure/private copy | S |
+| GM-EC111 | T04 | Named engine cases (Phase setup record) pass; interactive/copy cases recorded as v1-A, not passed | S |
+| GM-M1/M2 | T17 | Hook and file-only latency targets still met under the declared mission load | S |
+| GM-M6 | T05/T09/T12/T17 | 0 attempted non-loopback connections for every Xaibo process, the scheduler, supervisor, verifier launcher and helpers included; agent traffic classified under M21 | S + R |
+| GM-M7/M16 | T07/T17 | Reporting channels add 0 bytes, 0 decisions and 0 context tokens to mission agents; synchronous hook wait unchanged | S |
+| GM-M12 | T17 | Readiness targets unchanged with mission state present and a run active | S |
 
 For EC-128/129, automatic-merge positive behaviour is **disabled by D-M-03**, not passed; spike mock merge tests confer no product permission.
 
