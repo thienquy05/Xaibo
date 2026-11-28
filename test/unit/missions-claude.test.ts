@@ -1,0 +1,282 @@
+// XAIBO-PROD-638 (V1M-T07; design .handoff/v1m-t07-design.md and its security review): the pinned Claude Code 2.1.332 author
+// contract. Launcher-built argv and inline settings (claimed paths rendered by the launcher from an allowlist), dual-form deny rules,
+// a settings-loaded hook proof, pre-launch refusals (symlinks, memory imports, local settings, managed settings), a contract digest
+// over everything bound at launch, and a stream monitor that stops the task on any deviation. The monitor only detects: the
+// permission engine and the OS user prevent; the post-exit content diff (T09/T10) is authoritative. Claude-side behaviour is a T17
+// live case, never verified here. Synthetic events only.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { AUTHOR_ENV, AUTHOR_TOOLS, CLAUDE_VERSION, DENY, SETTINGS_TEMPLATE, authorArgs, bindLaunch, claimable, contractDigest, createMonitor, managedState, readContract, renderSettings, startAuthor, worktreeProblems, type DigestFields } from '../../src/main/missions/claude.ts';
+import { launcherConfig, MISSION_ROOT } from '../../src/main/missions/setup.ts';
+import { hold } from '../../src/service/spawn.ts';
+
+const WT = '/opt/mission/wt';
+const S = '00000000-0000-4000-8000-0000000000aa';
+
+test('the launcher-built argv is the S18 8a author contract, prompt on stdin, settings inline with the claimed-rules marker', () => {
+  const a = authorArgs('0.50');
+  assert.deepEqual(a.slice(0, 13), ['-p', '--output-format', 'stream-json', '--verbose', '--include-hook-events', '--session-id', '{session}', '--permission-mode', 'dontAsk',
+    '--setting-sources', 'local', '--strict-mcp-config', '--mcp-config']);
+  assert.equal(a[13], '{"mcpServers":{}}');
+  assert.deepEqual(a.slice(14, 16), ['--tools', 'Read,Edit,Write,Glob,Grep']);
+  assert.equal(a[16], '--settings');
+  assert.ok(a[17]!.includes('{claimed-rules}'));
+  assert.deepEqual(a.slice(18), ['--max-budget-usd', '0.50']);
+  assert.ok(!a.includes('-p') || a.indexOf('-p') === 0, 'no prompt argument: it comes on stdin');
+  assert.deepEqual(AUTHOR_TOOLS, ['Read', 'Edit', 'Write', 'Glob', 'Grep']);
+  assert.deepEqual(AUTHOR_ENV, ['DISABLE_AUTOUPDATER=1', 'DISABLE_TELEMETRY=1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1']);
+  assert.equal(CLAUDE_VERSION, '2.1.332');
+  assert.throws(() => authorArgs('lots'));
+});
+
+test('settings: Read(./**), exact 8a Edit/Write per claimed path, dual-form denies, one SessionStart hook, nothing else', () => {
+  const s = JSON.parse(renderSettings(['src/a.ts', 'test/.config.ts'])!);
+  assert.deepEqual(Object.keys(s).sort(), ['hooks', 'permissions']);
+  assert.deepEqual(s.permissions.allow, ['Read(./**)', 'Edit(src/a.ts)', 'Write(src/a.ts)', 'Edit(test/.config.ts)', 'Write(test/.config.ts)']);
+  assert.deepEqual(s.permissions.deny, DENY);
+  for (const p of ['.env', '.git', '.aws/**', '**/id_ed25519*']) { assert.ok(DENY.includes('Read(./' + p + ')'), p); assert.ok(DENY.includes('Read(' + p + ')'), p); }
+  assert.ok(DENY.some((r) => r.startsWith('Edit(') && r.includes('.claude')) && DENY.some((r) => r.startsWith('Write(') && r.includes('CLAUDE.md')));
+  assert.ok(!DENY.some((r) => /^(Bash|WebFetch|WebSearch|Task|NotebookEdit|mcp__)/.test(r)), 'no rules for tools --tools already removes (review H2)');
+  assert.deepEqual(s.hooks, { SessionStart: [{ hooks: [{ type: 'command', command: '/usr/bin/true' }] }] });
+  assert.deepEqual(JSON.parse(renderSettings([])!).permissions.allow, ['Read(./**)']);
+  for (const bad of ['package.json', 'index.ts', 'a b.ts', '/abs.ts', '-x.ts', 'a/../b.ts', 'a/./b.ts', 'a//b.ts', 'a/', 'a(b).ts', 'a*.ts', 'a,b.ts', 'a"b.ts', '~/x', '.', '..', 'x\n']) {
+    assert.equal(claimable(bad), false, bad);
+    assert.equal(renderSettings(['src/a.ts', bad]), null, bad);
+  }
+  assert.equal(renderSettings(Array.from({ length: 513 }, (_, i) => 'd/f' + i + '.ts')), null, 'at most 512 paths');
+  // code review F2: a rule without a slash matches at any depth (gitignore semantics), so a top-level file cannot be granted yet
+});
+
+test('pre-launch: symlinks, memory imports, local settings and a .claude link refuse the launch; a clean worktree passes', () => {
+  const mk = () => realpathSync(mkdtempSync(path.join(tmpdir(), 'cwt-')));
+  const clean = mk();
+  mkdirSync(path.join(clean, 'src'));
+  writeFileSync(path.join(clean, 'src', 'a.ts'), 'x\n');
+  writeFileSync(path.join(clean, 'CLAUDE.md'), '# Notes\nMail user@example.invalid about it.\n');
+  writeFileSync(path.join(clean, '.git'), 'gitdir: /somewhere\n');
+  assert.equal(worktreeProblems(clean), null);
+  const link = mk(); symlinkSync('/etc', path.join(link, 'docs'));
+  assert.equal(worktreeProblems(link), 'worktree-symlink');
+  const imp = mk(); mkdirSync(path.join(imp, 'sub')); writeFileSync(path.join(imp, 'sub', 'claude.md'), 'see\n  @~/.claude/.credentials.json\n');
+  assert.equal(worktreeProblems(imp), 'memory-import');
+  const imp2 = mk(); writeFileSync(path.join(imp2, 'CLAUDE.local.md'), '@.env\n');
+  assert.equal(worktreeProblems(imp2), 'memory-import');
+  const local = mk(); mkdirSync(path.join(local, '.claude')); writeFileSync(path.join(local, '.claude', 'settings.local.json'), '{}');
+  assert.equal(worktreeProblems(local), 'local-settings');
+  const dlink = mk(); symlinkSync(path.join(dlink, 'nowhere'), path.join(dlink, '.claude'));
+  assert.equal(worktreeProblems(dlink), 'local-settings', 'a dangling .claude link counts (review M2)');
+  const dfile = mk(); writeFileSync(path.join(dfile, '.claude'), 'x');
+  assert.equal(worktreeProblems(dfile), 'local-settings');
+  const rules = mk(); mkdirSync(path.join(rules, 'pkg', '.claude', 'rules'), { recursive: true }); writeFileSync(path.join(rules, 'pkg', '.claude', 'rules', 'style.md'), 'Style\n@../../secret.md\n');
+  assert.equal(worktreeProblems(rules), 'memory-import', 'code review F4: any .md under .claude is memory');
+  const nested = mk(); mkdirSync(path.join(nested, 'vendor', 'lib'), { recursive: true }); writeFileSync(path.join(nested, 'vendor', 'lib', '.git'), 'gitdir: /x\n');
+  assert.equal(worktreeProblems(nested), 'nested-git', 'code review: a nested repository below the top');
+  const parent = mk(); writeFileSync(path.join(parent, 'CLAUDE.md'), 'notes\n'); mkdirSync(path.join(parent, 'wt'));
+  assert.equal(worktreeProblems(path.join(parent, 'wt')), 'memory-ancestor', 'code review F4: memory above the worktree');
+  const upper = mk(); mkdirSync(path.join(upper, '.Claude', 'rules'), { recursive: true }); writeFileSync(path.join(upper, '.Claude', 'rules', 'x.md'), '@/etc/hosts\n');
+  assert.equal(worktreeProblems(upper), 'local-settings', 're-review R4: .Claude is .claude on this disk (a folder that is not exactly .claude is refused)');
+  const ngit = mk(); mkdirSync(path.join(ngit, 'vendor', '.GIT'), { recursive: true });
+  assert.equal(worktreeProblems(ngit), 'nested-git', 're-review R4');
+  const anc = mk(); mkdirSync(path.join(anc, '.claude', 'rules'), { recursive: true }); mkdirSync(path.join(anc, 'wt'));
+  assert.equal(worktreeProblems(path.join(anc, 'wt')), 'memory-ancestor', 're-review R5: rules above the worktree');
+});
+
+test('managed settings state: none, or a digest of every present file (review M1)', () => {
+  const d = realpathSync(mkdtempSync(path.join(tmpdir(), 'cms-')));
+  const cc = path.join(d, 'ClaudeCode');
+  const files = [cc, path.join(d, 'com.anthropic.claudecode.plist')];
+  assert.equal(managedState(files), 'none');
+  mkdirSync(path.join(cc, 'managed-settings.d', 'deep'), { recursive: true });
+  writeFileSync(path.join(cc, 'managed-settings.json'), '{"hooks":{}}');
+  const one = managedState(files);
+  assert.match(one, /^[0-9a-f]{64}$/);
+  writeFileSync(path.join(cc, 'managed-settings.d', 'deep', 'x.json'), '{}');
+  const two = managedState(files);
+  assert.notEqual(two, one, 'code review F10: the whole folder, recursively');
+  writeFileSync(path.join(cc, 'CLAUDE.md'), 'managed memory');
+  assert.notEqual(managedState(files), two);
+});
+
+test('the contract digest binds every field and ignores key order (review M3)', () => {
+  const f: DigestFields = { agent: 'claude-code', version: '2.1.332', exeRealpath: '/usr/local/xaibo/claude', exeSha: 'a'.repeat(64), launcherSha: 'b'.repeat(64),
+    configSha: 'c'.repeat(64), contractLine: 'contract\tclaude-author\t...', envLines: AUTHOR_ENV, settingsRendered: renderSettings(['src/a.ts'])!, claimedPaths: ['src/a.ts'],
+    promptSha: 'd'.repeat(64), cwd: WT, worktreeId: 'w1', base: 'e'.repeat(40), head: 'e'.repeat(40), principal: 'xaibo-author-1', leaseId: 'L1', attemptId: 'A1',
+    session: S, scopeSha: 'f'.repeat(64), managedSha: 'none' };
+  const d = contractDigest(f);
+  assert.match(d, /^[0-9a-f]{64}$/);
+  assert.throws(() => contractDigest({ ...f, head: undefined } as unknown as DigestFields), 'code review F11: a missing field never digests');
+  assert.throws(() => contractDigest({ ...f, head: '' }));
+  const { head: _drop, ...missing } = f;
+  assert.throws(() => contractDigest(missing as unknown as DigestFields), 're-review R1: a left-out key never digests');
+  assert.throws(() => contractDigest({ ...f, extra: 'x' } as unknown as DigestFields), 'nor an unknown one');
+  const shuffled = Object.fromEntries(Object.entries(f).reverse()) as DigestFields;
+  assert.equal(contractDigest(shuffled), d);
+  for (const k of Object.keys(f) as (keyof DigestFields)[]) {
+    const v = f[k];
+    const changed = { ...f, [k]: Array.isArray(v) ? [...v, 'x'] : v + 'x' } as DigestFields;
+    assert.notEqual(contractDigest(changed), d, k);
+  }
+});
+
+const init = (o: Record<string, unknown> = {}) => JSON.stringify({ type: 'system', subtype: 'init', session_id: S, cwd: WT, tools: AUTHOR_TOOLS, mcp_servers: [], permissionMode: 'dontAsk',
+  claude_code_version: '2.1.332', plugins: [], agents: [], skills: [], output_style: 'default', ...o });
+const hook = (name = 'SessionStart') => JSON.stringify({ type: 'system', subtype: 'hook_response', hook_event_name: name });
+const use = (name: string, input: Record<string, unknown>) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name, input }] } });
+const mon = () => createMonitor({ session: S, cwd: WT, writePaths: ['src/a.ts'] });
+
+test('monitor: a qualified run passes; the settings hook must come before any tool use (review H2)', () => {
+  const m = mon();
+  for (const l of [init(), hook(), use('Read', { file_path: WT + '/src/b.ts' }), use('Edit', { file_path: WT + '/src/a.ts' }), use('Write', { file_path: WT + '/src/a.ts' })]) assert.equal(m.line(l), null, l);
+  assert.deepEqual(m.line(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, permission_denials: [] })), null);
+  assert.deepEqual(m.end({ code: 0, signal: null }), { terminal: 'ended-unverified', native: 'success' });
+  const early = mon();
+  early.line(init());
+  assert.deepEqual(early.line(use('Read', { file_path: WT + '/x' })), { stop: 'settings-not-loaded' });
+});
+
+test('monitor: init deviations, foreign hooks, tools and writes stop the task; a denial is final (reviews H2/M5/L3)', () => {
+  const cases: [string[], string][] = [
+    [[init({ claude_code_version: '2.1.333' })], 'contract-mismatch'], [[init({ tools: [...AUTHOR_TOOLS, 'Bash'] })], 'contract-mismatch'],
+    [[init({ permissionMode: 'default' })], 'contract-mismatch'], [[init({ session_id: 'other' })], 'contract-mismatch'], [[init({ cwd: '/elsewhere' })], 'contract-mismatch'],
+    [[init({ mcp_servers: [{ name: 'x' }] })], 'contract-mismatch'], [[init({ plugins: [{ name: 'p' }] })], 'contract-mismatch'], [[init({ output_style: 'x' })], 'contract-mismatch'], [[init({ agents: ['general-purpose'] })], 'contract-mismatch'], [[init({ skills: ['x'] })], 'contract-mismatch'],
+    [[init(), hook('PreToolUse')], 'foreign-hook'], [[init(), hook(), use('Bash', { command: 'ls' })], 'foreign-tool'],
+    [[init(), hook(), use('Edit', { file_path: WT + '/src/b.ts' })], 'unclaimed-write'], [[init(), hook(), use('Write', { file_path: WT + '/src/../src/a.ts' })], 'unclaimed-write'],
+    [[init(), hook(), use('Edit', { file_path: WT + '/SRC/a.ts' })], 'unclaimed-write'], [[init(), hook(), use('Edit', { file_path: 'src/a.ts' })], 'unclaimed-write'],
+    [[init(), hook(), JSON.stringify({ type: 'result', subtype: 'success', permission_denials: [{ tool_name: 'Read' }] })], 'denied'],
+    [['not json'], 'stream'], [[init(), JSON.stringify({ type: 'control_request', request: {} })], 'unexpected'], [[use('Read', {})], 'settings-not-loaded'],
+  ];
+  for (const [lines, want] of cases) {
+    const m = mon();
+    let got: unknown = null;
+    for (const l of lines) { got = m.line(l); if (got) break; }
+    assert.deepEqual(got, { stop: want }, lines.join(' | '));
+  }
+  assert.deepEqual(mon().overflow(), { stop: 'stream' }, 'review M4');
+  const h = mon(); h.line(init());
+  assert.equal(h.line(JSON.stringify({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart:startup' })), null, 'code review F6: hook_name with a matcher suffix');
+  assert.equal(h.line(JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', is_error: true, content: 'EACCES: permission denied' }] } })), null, 'code review F8: only result.permission_denials is the authority');
+  assert.equal(h.hints, 1);
+  const e = mon(); e.line(init()); e.line(hook()); e.line(JSON.stringify({ type: 'result', subtype: 'success', is_error: true }));
+  assert.equal(e.end({ code: 0, signal: null }).terminal, 'error', 'a provider stop under a success subtype (S18 8b)');
+  const c = mon(); c.line(init()); c.line(hook()); c.line(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));
+  assert.equal(c.end({ code: 1, signal: null }).terminal, 'crashed', 'a success record with a bad exit is not a clean end');
+});
+
+function launchKit() {
+  const d = realpathSync(mkdtempSync(path.join(tmpdir(), 'csa-')));
+  const wt = path.join(d, 'wt');
+  mkdirSync(path.join(wt, 'src'), { recursive: true });
+  writeFileSync(path.join(wt, 'src', 'a.ts'), 'x\n');
+  const exe = path.join(d, 'claude'); writeFileSync(exe, 'fake claude binary');
+  const launcher = path.join(d, 'mission-exec'); writeFileSync(launcher, 'fake launcher');
+  const conf = path.join(d, 'mission-exec.conf');
+  const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex');
+  writeFileSync(conf, launcherConfig({ root: MISSION_ROOT, ownerPaths: [], daemons: [], nproc: 256, contracts: [{ id: 'claude-author', sha256: sha(exe), exe, args: authorArgs('0.50'), env: AUTHOR_ENV }] }));
+  const binding = { worktreeId: 'w1', base: 'e'.repeat(40), head: 'e'.repeat(40), principal: 'xaibo-author-1', leaseId: 'L1', attemptId: 'A1', session: S, scopeSha: 'f'.repeat(64) };
+  const base = { configPath: conf, launcherPath: launcher, managedFiles: [path.join(d, 'no-managed')], approvedManaged: 'none', contract: 'claude-author', cwd: wt, paths: ['src/a.ts'], prompt: 'do it', binding };
+  return { d, wt, exe, conf, base };
+}
+
+test('code review F1: bindLaunch recomputes the digest from the config, the executable, the launcher, managed settings and the worktree', () => {
+  const k = launchKit();
+  const b = bindLaunch(k.base);
+  assert.ok(b.ok, JSON.stringify(b));
+  assert.equal(b.fields.settingsRendered, renderSettings(['src/a.ts']));
+  assert.equal(b.fields.promptSha, createHash('sha256').update('do it').digest('hex'));
+  const again = bindLaunch(k.base);
+  assert.ok(again.ok && again.digest === b.digest, 'stable');
+  writeFileSync(k.exe, 'changed binary');
+  assert.deepEqual(bindLaunch(k.base), { ok: false, code: 'exe-changed' });
+  const k2 = launchKit();
+  writeFileSync(path.join(k2.wt, 'CLAUDE.md'), '@~/.ssh/id_rsa\n');
+  assert.deepEqual(bindLaunch(k2.base), { ok: false, code: 'memory-import' });
+  const k3 = launchKit();
+  writeFileSync(path.join(k3.d, 'no-managed'), '{}');
+  assert.deepEqual(bindLaunch(k3.base), { ok: false, code: 'managed-settings' });
+  const k4 = launchKit();
+  writeFileSync(k4.conf, readFileSync(k4.conf, 'utf8').replaceAll(SETTINGS_TEMPLATE, () => SETTINGS_TEMPLATE.replaceAll('Read(./.env)', () => 'Read(./.envx)')));
+  assert.deepEqual(bindLaunch(k4.base), { ok: false, code: 'contract-changed' }, 'code review F3: the config template must be the code template');
+  assert.deepEqual(bindLaunch({ ...launchKit().base, contract: 'other' }), { ok: false, code: 'contract-changed' });
+  assert.deepEqual(bindLaunch({ ...launchKit().base, paths: ['top.ts'] }), { ok: false, code: 'paths' });
+  for (const [args, env] of [[authorArgs('0.50').map((a) => (a === 'Read,Edit,Write,Glob,Grep' ? 'Read,Edit,Write,Glob,Grep,Bash' : a)), AUTHOR_ENV], [authorArgs('0.50'), [...AUTHOR_ENV, 'NODE_OPTIONS=--x']],
+    [authorArgs('0.50').map((a) => (a === 'local' ? 'user' : a)), AUTHOR_ENV]] as [string[], string[]][]) {
+    const k5 = launchKit();
+    const exeSha = createHash('sha256').update(readFileSync(k5.exe)).digest('hex');
+    writeFileSync(k5.conf, launcherConfig({ root: MISSION_ROOT, ownerPaths: [], daemons: [], nproc: 256, contracts: [{ id: 'claude-author', sha256: exeSha, exe: k5.exe, args, env }] }));
+    assert.deepEqual(bindLaunch(k5.base), { ok: false, code: 'contract-changed' }, 're-review R3: the whole line is the qualified contract');
+  }
+});
+
+test('startAuthor: refuses before launch on any binding change; otherwise prompt once, stdin closed; monitor built from the same paths (F1/F9/M6)', () => {
+  const calls: string[] = [];
+  let onLine: (l: string) => void = () => {};
+  let onExit: (c: number | null, s: NodeJS.Signals | null) => void = () => {};
+  const held = { write: (s: string) => { calls.push('write:' + s.length); return true; }, end: () => { calls.push('end'); } };
+  const sup = { launch: (_id: string, c: { paths: string[]; onLine: (l: string) => void; onExit: (c: number | null, s: NodeJS.Signals | null) => void }) => { calls.push('launch:' + c.paths.join(',')); onLine = c.onLine; onExit = c.onExit; return { ok: true as const, value: { held } }; },
+    stop: async (id: string) => { calls.push('stop:' + id); return { ok: true as const, value: { stopped: true, elapsedMs: 1, survivors: [] } }; } };
+  const k = launchKit();
+  const b = bindLaunch(k.base);
+  assert.ok(b.ok);
+  const stops: string[] = [];
+  const ends: unknown[] = [];
+  assert.deepEqual(startAuthor({ ...k.base, supervisor: sup, intentDigest: 'a'.repeat(64), onStop: (w) => stops.push(w), onEnd: (e) => ends.push(e) }), { ok: false, code: 'contract-changed' });
+  assert.equal(calls.length, 0, 'nothing launched');
+  const r = startAuthor({ ...k.base, supervisor: sup, intentDigest: b.digest, onStop: (w) => stops.push(w), onEnd: (e) => ends.push(e) });
+  assert.ok(r.ok);
+  assert.deepEqual(calls, ['launch:src/a.ts', 'write:5', 'end']);
+  onLine(init({ cwd: k.wt }));
+  onLine(hook());
+  onLine(use('Edit', { file_path: k.wt + '/src/a.ts' }));
+  assert.deepEqual(stops, []);
+  onLine(use('Edit', { file_path: k.wt + '/src/b.ts' }));
+  assert.deepEqual(stops, ['unclaimed-write']);
+  assert.ok(calls.includes('stop:L1'));
+  onExit(0, null);
+  assert.equal(ends.length, 1);
+  assert.equal((ends[0] as { hints: number }).hints, 0, 're-review R6: hints reach the audit');
+  const bad = { ...sup, launch: (_id: string, c: { onLine: (l: string) => void }) => { onLine = c.onLine; return { ok: true as const, value: { held: { write: () => false, end: () => {} } } }; } };
+  const s2: string[] = [];
+  startAuthor({ ...k.base, supervisor: bad, intentDigest: b.digest, onStop: (w) => s2.push(w), onEnd: () => {} });
+  assert.deepEqual(s2, ['prompt']);
+});
+
+test('hold reports an overlong line sent in several chunks once, then continues (review M4)', async () => {
+  let over = 0;
+  const lines: string[] = [];
+  await new Promise<void>((resolve) => {
+    hold('/bin/sh', ['-c', 'printf aaaaaaaaaa; sleep 0.1; printf aaaaaaaaaa; sleep 0.1; printf aaaaaaaaaa; echo; echo ok'], { env: { PATH: '/usr/bin:/bin' }, maxLine: 15, onLine: (l) => lines.push(l), onOverflow: () => { over++; }, onExit: () => resolve() });
+  });
+  assert.equal(over, 1);
+  assert.deepEqual(lines, ['ok']);
+});
+
+test('hold reports an overlong line instead of splitting it (review M4)', async () => {
+  let over = 0;
+  const lines: string[] = [];
+  await new Promise<void>((resolve) => {
+    hold('/bin/sh', ['-c', 'head -c 3000 /dev/zero | tr "\\0" a; echo; echo ok'], { env: { PATH: '/usr/bin:/bin' }, maxLine: 1000, onLine: (l) => lines.push(l), onOverflow: () => { over++; }, onExit: () => resolve() });
+  });
+  assert.equal(over, 1);
+  assert.deepEqual(lines, ['ok'], 'the cut line is dropped, never passed on as fragments');
+});
+
+test('readContract: the contract line and env lines as the root config holds them now, with the file digest (review M3)', () => {
+  const d = realpathSync(mkdtempSync(path.join(tmpdir(), 'crc-')));
+  const conf = path.join(d, 'mission-exec.conf');
+  writeFileSync(conf, launcherConfig({ root: MISSION_ROOT, ownerPaths: [], daemons: [], nproc: 256,
+    contracts: [{ id: 'claude-author', sha256: 'a'.repeat(64), exe: '/usr/local/xaibo/claude', args: authorArgs('0.50'), env: AUTHOR_ENV }] }));
+  const r = readContract(conf, 'claude-author');
+  assert.ok(r);
+  assert.equal(r.exe, '/usr/local/xaibo/claude');
+  assert.equal(r.exeSha, 'a'.repeat(64));
+  assert.deepEqual(r.envLines, AUTHOR_ENV);
+  assert.ok(r.line.endsWith('\t--max-budget-usd\t0.50'));
+  assert.match(r.configSha, /^[0-9a-f]{64}$/);
+  assert.equal(readContract(conf, 'other'), null);
+  assert.equal(readContract(path.join(d, 'missing'), 'claude-author'), null);
+});

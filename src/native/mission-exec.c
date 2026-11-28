@@ -52,7 +52,7 @@ static struct {
   struct contract c[MAX_CONTRACTS]; int nc;
   struct probe p[MAX_PROBES]; int np;
   char *daemon[MAX_DAEMONS]; int nd;
-  long nproc, beat_ms; char *test_root, *test_excuse;
+  long nproc, beat_ms; char *test_root, *test_excuse, *test_home;
 } cfg;
 static char conf_buf[MAX_CONF + 1];
 
@@ -157,7 +157,11 @@ static void load_config(void) {
       for (const char *h = f[2]; *h; h++) if (!((*h >= '0' && *h <= '9') || (*h >= 'a' && *h <= 'f'))) refuse("config");
       for (int i = 0; i < cfg.nc - 1; i++) if (!strcmp(cfg.c[i].id, f[1])) refuse("config");
       k->id = f[1]; k->sha = f[2]; k->exe = f[3];
-      for (int i = 4; i < nf; i++) k->args[k->nargs++] = f[i];
+      for (int i = 4; i < nf; i++) {
+        const char *m = strstr(f[i], "{claimed-rules}");
+        if (m && strstr(m + 1, "{claimed-rules}")) refuse("config"); // code review F3: one marker, rendered once
+        k->args[k->nargs++] = f[i];
+      }
     } else if (!strcmp(f[0], "env") && nf == 3) {
       struct contract *k = NULL;
       for (int i = 0; i < cfg.nc; i++) if (!strcmp(cfg.c[i].id, f[1])) k = &cfg.c[i];
@@ -178,6 +182,7 @@ static void load_config(void) {
 #ifdef XAIBO_TEST
     else if (!strcmp(f[0], "test-root") && nf == 2 && f[1][0] == '/') cfg.test_root = f[1];
     else if (!strcmp(f[0], "test-excuse") && nf == 2 && f[1][0] == '/') cfg.test_excuse = f[1]; // stands in for a platform daemon
+    else if (!strcmp(f[0], "test-home") && nf == 2 && f[1][0] == '/') cfg.test_home = f[1]; // the home the memory check looks at
 #endif
     else refuse("config");
   }
@@ -407,6 +412,36 @@ static int probe(void) {
 }
 
 /* ---- run ---- */
+#define MAX_CLAIMS 512
+#define MAX_CLAIM_LEN 512
+/* V1M-T07 (XAIBO-PROD-638, review H1): a claimed path the launcher renders into the inline settings: [A-Za-z0-9._/-], no leading
+   '/' or '-', no trailing '/', no '//', no '.' or '..' segment. Anything else is refused (the scheduler parks such tasks). */
+static int valid_claim(const char *p) {
+  size_t n = strlen(p);
+  if (n == 0 || n > MAX_CLAIM_LEN || p[0] == '/' || p[0] == '-' || p[n - 1] == '/' || strstr(p, "//") || !strchr(p, '/')) return 0; // code review F2: no slash would match at any depth
+  for (size_t i = 0; i < n; i++) { char c = p[i]; if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '/' || c == '-')) return 0; }
+  for (const char *s = p; s; ) {
+    const char *e = strchr(s, '/');
+    size_t len = e ? (size_t)(e - s) : strlen(s);
+    if ((len == 1 && s[0] == '.') || (len == 2 && s[0] == '.' && s[1] == '.')) return 0;
+    s = e ? e + 1 : NULL;
+  }
+  return 1;
+}
+/* ',"Edit(p)","Write(p)"' per path, in place of the {claimed-rules} marker (the same text main renders, claude.ts renderSettings). */
+static char *render_rules(const char *arg, char **paths, int np) {
+  const char *m = strstr(arg, "{claimed-rules}");
+  size_t need = strlen(arg) + 1;
+  for (int i = 0; i < np; i++) need += 2 * strlen(paths[i]) + 20;
+  char *out = malloc(need);
+  if (!out) refuse("memory");
+  size_t at = (size_t)(m - arg);
+  memcpy(out, arg, at);
+  out[at] = 0;
+  for (int i = 0; i < np; i++) { strcat(out, ",\"Edit("); strcat(out, paths[i]); strcat(out, ")\",\"Write("); strcat(out, paths[i]); strcat(out, ")\""); }
+  strcat(out, m + strlen("{claimed-rules}"));
+  return out;
+}
 static int is_uuid(const char *s) {
   if (strlen(s) != 36) return 0;
   for (int i = 0; i < 36; i++) {
@@ -434,16 +469,21 @@ static int hash_ok(const char *exe, const char *want) {
 }
 
 static int run(int argc, char **argv) {
-  if (argc != 5 && argc != 6) refuse("usage");
-  const char *lease = argv[2], *cwd = argv[4], *session = argc == 6 ? argv[5] : NULL;
+  if (argc < 5) refuse("usage");
+  const char *lease = argv[2], *cwd = argv[4], *session = NULL;
   if (!valid_id(lease, 64) || strchr(lease, '.')) refuse("lease");
   struct contract *k = NULL;
   for (int i = 0; i < cfg.nc; i++) if (!strcmp(cfg.c[i].id, argv[3])) k = &cfg.c[i];
   if (!k) refuse("contract");
-  int wants = 0;
-  for (int i = 0; i < k->nargs; i++) if (!strcmp(k->args[i], "{session}")) wants = 1;
-  if (wants && (!session || !is_uuid(session))) refuse("session");
-  if (!wants && session) refuse("usage");
+  int wants = 0, rules = 0;
+  for (int i = 0; i < k->nargs; i++) { if (!strcmp(k->args[i], "{session}")) wants = 1; if (strstr(k->args[i], "{claimed-rules}")) rules = 1; }
+  int next = 5;
+  if (wants) { if (argc < 6 || !is_uuid(argv[5])) refuse("session"); session = argv[5]; next = 6; }
+  char **paths = argv + next;
+  int nclaims = argc - next;
+  if (nclaims > 0 && !rules) refuse("usage");
+  if (nclaims > MAX_CLAIMS) refuse("paths");
+  for (int i = 0; i < nclaims; i++) if (!valid_claim(paths[i])) refuse("paths");
   char real[PATH_MAX], root[PATH_MAX];
   if (cwd[0] != '/' || !realpath(cwd, real) || strcmp(real, cwd) != 0 || !realpath(cfg.root, root)) refuse("cwd");
   size_t rn = strlen(root);
@@ -453,6 +493,24 @@ static int run(int argc, char **argv) {
   int dfd = open(".", O_RDONLY | O_DIRECTORY);
   if (dfd < 0 || fcntl(dfd, F_GETPATH, here) < 0 || strcmp(here, real) != 0) refuse("cwd");
   close(dfd);
+  /* V1M-T07 review M2/H5: just before exec, as the mission user: no local settings (setting-sources local would load them), no
+     .claude link, and no user-level memory file that could import outside content */
+  struct stat ls;
+  if (lstat(".claude", &ls) == 0 && (S_ISLNK(ls.st_mode) || !S_ISDIR(ls.st_mode))) refuse("local-settings");
+  if (lstat(".claude/settings.local.json", &ls) == 0) refuse("local-settings");
+  {
+    struct passwd *who = getpwuid(getuid());
+#ifdef XAIBO_TEST
+    const char *h = cfg.test_home;
+#else
+    const char *h = who ? who->pw_dir : NULL;
+#endif
+    char mem[PATH_MAX];
+    if (!h || snprintf(mem, sizeof mem, "%s/.claude/CLAUDE.md", h) >= (int)sizeof mem) refuse("memory");
+    if (lstat(mem, &ls) == 0) refuse("memory");
+    if (snprintf(mem, sizeof mem, "%s/.claude/rules", h) >= (int)sizeof mem || lstat(mem, &ls) == 0) refuse("memory"); // code review F4
+    (void)who;
+  }
 #ifdef XAIBO_TEST
   if (!secure_chain(k->exe, cfg.test_root, 1)) refuse("exe");
 #else
@@ -472,7 +530,7 @@ static int run(int argc, char **argv) {
   envp[ne] = NULL;
   char *av[MAX_FIELDS + 2]; int na = 0;
   av[na++] = k->exe;
-  for (int i = 0; i < k->nargs; i++) av[na++] = !strcmp(k->args[i], "{session}") ? (char *)session : k->args[i];
+  for (int i = 0; i < k->nargs; i++) av[na++] = !strcmp(k->args[i], "{session}") ? (char *)session : strstr(k->args[i], "{claimed-rules}") ? render_rules(k->args[i], paths, nclaims) : k->args[i];
   av[na] = NULL;
   struct rlimit cur, np = { (rlim_t)cfg.nproc, (rlim_t)cfg.nproc };
   if (getrlimit(RLIMIT_NPROC, &cur) == 0 && cur.rlim_max != RLIM_INFINITY && np.rlim_max > cur.rlim_max) np.rlim_cur = np.rlim_max = cur.rlim_max;

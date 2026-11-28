@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { atomicWrite, fsyncDir, privateDir } from '../../service/fs-private.ts';
 import { NAME, ROLES, parseProbe, persistent, survivors, type Principals, type Role, type Runner } from './admission.ts';
+import { claimable, MAX_CLAIMS } from './claude.ts';
 import type { Held, HoldOptions } from '../../service/spawn.ts';
 
 export type { Held, HoldOptions };
@@ -238,19 +239,21 @@ export function createSupervisor(o: SupervisorOptions) {
 
     /** The launcher builds the argv from the pinned contract (D-M-06 decision 8): main passes only ids, the cwd and a session.
      *  Every launch is tracked until its sudo child exits, so Stop can wait for it (review H2). */
-    launch(id: string, c: { contract: string; cwd: string; session?: string; onLine: (line: string) => void; onExit: HoldOptions['onExit'] }): R<{ held: Held }> {
+    launch(id: string, c: { contract: string; cwd: string; session?: string; paths?: string[]; onLine: (line: string) => void; onOverflow?: () => void; onExit: HoldOptions['onExit'] }): R<{ held: Held }> {
       if (typeof c?.contract !== 'string' || !CONTRACT.test(c.contract) || typeof c.cwd !== 'string' || !path.isAbsolute(c.cwd) || CONTROL.test(c.cwd)
-        || (c.session !== undefined && (typeof c.session !== 'string' || !UUID.test(c.session)))) return { ok: false, code: 'invalid' };
+        || (c.session !== undefined && (typeof c.session !== 'string' || !UUID.test(c.session)))
+        || (c.paths !== undefined && !(Array.isArray(c.paths) && c.paths.length <= MAX_CLAIMS && c.paths.every(claimable)))) return { ok: false, code: 'invalid' };
       const l = leases.find((x) => x.id === id);
       if (!l) return { ok: false, code: 'not-found' };
       const w = watches.get(id);
       if (l.state !== 'active' || stopping.has(id) || !w?.alive) return { ok: false, code: 'not-active' };
+      if (pending(id).length) return { ok: false, code: 'busy' }; // V1M-T07 review M2: one live launch per lease
       let resolve!: () => void;
       const entry: Launch = { alive: true, done: new Promise<void>((r) => { resolve = r; }) };
       const list = launches.get(id) ?? [];
       launches.set(id, [...list.filter((x) => x.alive), entry]);
-      const held = o.hold(SUDO, as(l.user, 'run', id, c.contract, c.cwd, ...(c.session ? [c.session] : [])), {
-        env: {}, onLine: c.onLine,
+      const held = o.hold(SUDO, as(l.user, 'run', id, c.contract, c.cwd, ...(c.session ? [c.session] : []), ...(c.paths ?? [])), {
+        env: {}, onLine: c.onLine, maxLine: 2 << 20, ...(c.onOverflow ? { onOverflow: c.onOverflow } : {}),
         onExit: (code, signal) => { entry.alive = false; resolve(); c.onExit(code, signal); },
       });
       return { ok: true, value: { held } };

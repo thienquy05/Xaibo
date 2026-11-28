@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { SETTINGS_TEMPLATE, renderSettings } from '../../src/main/missions/claude.ts';
 
 const SRC = path.resolve('src/native/mission-exec.c');
 const TREE = path.resolve('test/fixtures/mission-exec/tree.c');
@@ -49,6 +50,7 @@ function writeConf(extra: string[] = [], over: { treeHash?: string } = {}) {
     ['contract', 'env', h, tree, 'env', 'fixed-arg'], ['env', 'env', 'XAIBO_TOOL=1'],
     ['contract', 'sess', h, tree, 'env', '--session-id', '{session}'],
     ['contract', 'sleeper', h, tree, 'sleep', '30'],
+    ['contract', 'claude-fake', h, tree, 'argv-stdin', '--session-id', '{session}', '--settings', SETTINGS_TEMPLATE], ['test-home', path.join(root, 'home')],
     ['probe-cmd', 'crontab', '/usr/bin/true'], ['probe-cmd', 'atq', '/bin/echo', 'job-{uid}'],
     ['daemon', spoof], ['nproc', '2048'], ['beat-timeout-ms', '600'], ['test-root', bin], ['test-excuse', daemonish], ...extra.map((l) => l.split(T)),
   ];
@@ -256,6 +258,44 @@ test('re-review A: an excused daemon survives a sweep running, never left frozen
 test('re-review E: the production build (uid sweep, __kill, mission-user check) compiles and links with scripts/build-mission-exec.sh flags', { skip: skip() }, () => {
   const r = spawnSync('/usr/bin/cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fstack-protector-strong', '-D_FORTIFY_SOURCE=2', '-o', path.join(root, 'mission-exec-prod'), SRC], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
+});
+
+test('V1M-T07: the launcher renders the claimed rules into the inline settings exactly as main does; the prompt arrives on stdin', { skip: skip() }, () => {
+  const paths = ['src/a.ts', 'test/.config.ts'];
+  const r = me(['run', 'L9', 'claude-fake', work, '00000000-0000-4000-8000-0000000000aa', ...paths], 'the prompt');
+  assert.equal(r.status, 0, r.stderr);
+  const args = r.stdout.split('\n').filter((l) => l.startsWith('arg=')).map((l) => l.slice(4));
+  assert.equal(args[args.indexOf('--settings') + 1], renderSettings(paths));
+  assert.ok(!args.includes('src/a.ts'), 'claimed paths never become free arguments');
+  assert.ok(r.stdout.includes('stdin=the prompt\n'));
+  const none = me(['run', 'L9', 'claude-fake', work, '00000000-0000-4000-8000-0000000000aa'], '');
+  assert.equal(none.status, 0, none.stderr);
+  assert.ok(none.stdout.includes('arg=' + renderSettings([]) + '\n'));
+});
+
+test('V1M-T07: unclaimable paths, too many paths, paths for a contract without rules, a hostile .claude or a home CLAUDE.md refuse', { skip: skip() }, () => {
+  const S = '00000000-0000-4000-8000-0000000000aa';
+  for (const bad of [['index.ts'], ['a b.ts'], ['/etc/passwd'], ['a/../b.ts'], ['a(b).ts'], ['-x'], Array.from({ length: 513 }, (_, i) => 'd/f' + i + '.ts')])
+    assert.equal(me(['run', 'L9', 'claude-fake', work, S, ...bad]).stderr.trim(), 'refused paths', bad.slice(0, 2).join(' '));
+  assert.equal(me(['run', 'L9', 'env', work, 'src/a.ts']).stderr.trim(), 'refused usage');
+  mkdirSync(path.join(work, '.claude'));
+  writeFileSync(path.join(work, '.claude', 'settings.local.json'), '{"permissions":{"allow":["Bash"]}}');
+  assert.equal(me(['run', 'L9', 'claude-fake', work, S, 'src/a.ts']).stderr.trim(), 'refused local-settings');
+  rmSync(path.join(work, '.claude'), { recursive: true });
+  symlinkSync(path.join(root, 'nowhere'), path.join(work, '.claude'));
+  assert.equal(me(['run', 'L9', 'claude-fake', work, S, 'src/a.ts']).stderr.trim(), 'refused local-settings');
+  rmSync(path.join(work, '.claude'));
+  mkdirSync(path.join(root, 'home', '.claude'), { recursive: true });
+  writeFileSync(path.join(root, 'home', '.claude', 'CLAUDE.md'), '@/etc/passwd\n');
+  assert.equal(me(['run', 'L9', 'claude-fake', work, S, 'src/a.ts']).stderr.trim(), 'refused memory');
+  rmSync(path.join(root, 'home', '.claude'), { recursive: true });
+  mkdirSync(path.join(root, 'home', '.claude', 'rules'), { recursive: true });
+  assert.equal(me(['run', 'L9', 'claude-fake', work, S, 'src/a.ts']).stderr.trim(), 'refused memory', 'code review F4: user-level rules');
+  rmSync(path.join(root, 'home', '.claude'), { recursive: true });
+  assert.equal(me(['run', 'L9', 'claude-fake', work, S, 'src/a.ts'], 'p').status, 0);
+  writeConf(['contract	two	' + sha(tree) + '	' + tree + '	argv-stdin	{claimed-rules}{claimed-rules}']);
+  assert.equal(me(['probe']).stderr.trim(), 'refused config', 'code review F3: one marker per contract');
+  writeConf();
 });
 
 test('watch: answers heartbeats, ignores TERM, and a stop request sweeps', { skip: skip() }, async () => {

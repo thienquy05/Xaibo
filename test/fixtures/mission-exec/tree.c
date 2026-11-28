@@ -61,6 +61,12 @@ int main(int argc, char **argv) {
     }
     return 0;
   }
+  if (!strcmp(mode, "argv-stdin")) { // V1M-T07: a fake claude that shows the launcher-built argv and the prompt it got on stdin
+    for (int i = 0; i < argc; i++) printf("arg=%s\n", argv[i]);
+    char buf[4096]; size_t n = fread(buf, 1, sizeof buf - 1, stdin); buf[n] = 0;
+    printf("stdin=%s\n", buf);
+    return 0;
+  }
   if (!strcmp(mode, "env")) {
     mode_t m = umask(0); char cwd[1024];
     printf("umask=%04o\n", m);

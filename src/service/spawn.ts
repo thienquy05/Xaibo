@@ -24,7 +24,8 @@ export function runSync(file: string, args: readonly string[], o: { timeoutMs: n
 /** XAIBO-PROD-636 (V1M-T05): a long-lived child with a stdin pipe, for the mission watcher and launches. Fixed argv, no shell,
  *  stderr ignored, stdout split into lines (a line longer than maxLine is cut there). Never throws: a spawn failure reports
  *  onExit(null, null). Writes after exit, or to a closed pipe, return false. */
-export interface HoldOptions { env: NodeJS.ProcessEnv; cwd?: string; maxLine?: number; onLine(line: string): void; onExit(code: number | null, signal: NodeJS.Signals | null): void }
+/** V1M-T07 review M4: with onOverflow, a line longer than maxLine is reported and dropped whole (never passed on as fragments). */
+export interface HoldOptions { env: NodeJS.ProcessEnv; cwd?: string; maxLine?: number; onLine(line: string): void; onOverflow?(): void; onExit(code: number | null, signal: NodeJS.Signals | null): void }
 export interface Held { write(s: string): boolean; end(): void }
 export function hold(file: string, args: readonly string[], o: HoldOptions): Held {
   let done = false;
@@ -38,11 +39,21 @@ export function hold(file: string, args: readonly string[], o: HoldOptions): Hel
   }
   const max = o.maxLine ?? 64 * 1024;
   let buf = '';
+  let dropping = false;
   child.stdout!.setEncoding('utf8');
   child.stdout!.on('data', (d: string) => {
     buf += d;
-    for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) { o.onLine(buf.slice(0, Math.min(i, max))); buf = buf.slice(i + 1); }
-    if (buf.length > max) { o.onLine(buf.slice(0, max)); buf = ''; }
+    for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      if (dropping) { dropping = false; continue; }
+      if (line.length > max && o.onOverflow) { o.onOverflow(); continue; }
+      o.onLine(line.slice(0, max));
+    }
+    if (buf.length > max) {
+      if (o.onOverflow) { if (!dropping) o.onOverflow(); dropping = true; } else o.onLine(buf.slice(0, max));
+      buf = '';
+    }
   });
   child.stdin!.on('error', () => { /* EPIPE: the child is gone; its exit is reported */ });
   child.on('error', () => exit(null, null));

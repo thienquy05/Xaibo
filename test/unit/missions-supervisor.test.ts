@@ -141,11 +141,21 @@ test('launch: the launcher builds the argv from the contract; main passes only l
   const l = h.fakes[1]!;
   assert.deepEqual(l.args, ['-n', '-u', 'xaibo-author-1', L, 'run', a.lease.id, 'claude-author', '/Library/Application Support/Xaibo/missions.noindex/w1', '00000000-0000-4000-8000-0000000000aa']);
   assert.deepEqual(l.o.env, {});
-  for (const bad of [{ contract: 'a b', cwd: '/x' }, { contract: 'c', cwd: 'relative' }, { contract: 'c', cwd: '/x', session: '../x' }, { contract: 'c', cwd: '/x\n' }])
+  assert.deepEqual(h.sup.launch(a.lease.id, { contract: 'claude-author', cwd: '/w', onLine() {}, onExit() {} }), { ok: false, code: 'busy' }, 'V1M-T07 review M2: one live launch per lease');
+  for (const bad of [{ contract: 'a b', cwd: '/x' }, { contract: 'c', cwd: 'relative' }, { contract: 'c', cwd: '/x', session: '../x' }, { contract: 'c', cwd: '/x\n' }, { contract: 'c', cwd: '/x', paths: ['a b'] }])
     assert.deepEqual(h.sup.launch(a.lease.id, { ...bad, onLine() {}, onExit() {} }), { ok: false, code: 'invalid' }, JSON.stringify(bad));
   assert.deepEqual(h.sup.launch('00000000-0000-4000-8000-0000000000ff', { contract: 'c', cwd: '/x', onLine() {}, onExit() {} }), { ok: false, code: 'not-found' });
   assert.equal(ok(await h.sup.stop(a.lease.id, 'done')).value.stopped, true);
   assert.deepEqual(h.sup.launch(a.lease.id, { contract: 'c', cwd: '/x', onLine() {}, onExit() {} }), { ok: false, code: 'not-found' }, 'an ended lease leaves the journal');
+});
+
+test('V1M-T07: claimed paths follow the session as launcher arguments', async () => {
+  const h = harness();
+  ok(await h.sup.reconcile());
+  const a = ok(await h.sup.acquire({ runId: 'r1', slot: 0, role: 'author' }));
+  ok(h.sup.launch(a.lease.id, { contract: 'claude-author', cwd: '/w', session: '00000000-0000-4000-8000-0000000000aa', paths: ['src/a.ts', 'lib/b.ts'], onLine() {}, onExit() {} }));
+  assert.deepEqual(h.fakes[1]!.args.slice(-3), ['00000000-0000-4000-8000-0000000000aa', 'src/a.ts', 'lib/b.ts']);
+  await h.sup.stopAll('test');
 });
 
 test('review H2: a launch that starts after the watcher swept is waited for and killed before Stop reports', async () => {
