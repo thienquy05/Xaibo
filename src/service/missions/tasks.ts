@@ -45,6 +45,14 @@ const CONTROL_TEXT = /[^\P{Cc}\n\t]|\p{Cf}/u; // newline and tab allowed in text
 const GLOB = /[*?[\]{}!]/;
 const BARE = /^[A-Za-z0-9._+-]{1,128}$/;
 export const fold = (s: string) => s.normalize('NFC').toLowerCase();
+/** V1M-T06 (XAIBO-PROD-637): a canonical claim key, NFC + case-folded; an area keeps its trailing "/". */
+export const claimKey = (p: string) => fold(p);
+/** V1M-T06 review M3: two keys overlap when equal or when one is the other plus "/" and more (file "a" vs area "a/" too);
+ *  never a plain prefix ("src" vs "src2/") and never a wildcard. */
+export function claimConflict(a: string, b: string): boolean {
+  const x = a.endsWith('/') ? a.slice(0, -1) : a, y = b.endsWith('/') ? b.slice(0, -1) : b;
+  return x === y || x.startsWith(y + '/') || y.startsWith(x + '/');
+}
 
 /** A repo-relative POSIX path (a trailing "/" marks a directory area when areas are allowed). */
 export function pathProblem(p: string, area = true): 'escape' | 'ambiguous' | null {

@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDiskFull } from '../store/db.ts';
 import type { Writer } from '../store/writer.ts';
+import { claimConflict } from './tasks.ts';
 import { ATTEMPT_STATES, DISPATCH, permitted, RUN_STATES, TASK_STATES, type Actor, type AttemptState, type Kind, type RunState, type TaskState } from './state.ts';
 
 export const MISSION_SCHEMA = 1;
@@ -165,6 +166,8 @@ export function createMissionStore(o: MissionStoreOptions) {
         allow('run', run, run.state, c.to, c.actor);
         if (c.to === 'completed' && (d.prepare("SELECT count(*) AS n FROM mission_tasks WHERE run_id = ? AND state != 'verified'").get(run.id) as { n: number }).n) refuse('evidence');
         setRun(d, run.id, c.to, c.reason ?? null);
+        // V1M-T06 review M8: a run that ended holds no claims
+        if (c.to === 'stopped' || c.to === 'completed' || (c.to === 'failed' && !liveAttempts(d, run.id))) d.prepare('UPDATE mission_claims SET released_at = ? WHERE run_id = ? AND released_at IS NULL').run(now(), run.id);
         return { value: c.to, runId: run.id, kind: 'run', subject: run.id, from: run.state, to: c.to, actor: c.actor, ...(c.reason ? { detail: JSON.stringify({ reason: c.reason }) } : {}) };
       });
     },
@@ -198,7 +201,10 @@ export function createMissionStore(o: MissionStoreOptions) {
         const from = loadTask(d, run.id, c.taskId);
         allow('task', run, from, c.to, c.actor);
         if (c.to === 'verified' && !verifiable(d, run.id, c.taskId, c.evidence)) refuse('evidence');
-        if (from === 'claimed' && c.to === 'ready') { if (liveAttempts(d, run.id, c.taskId)) refuse('busy'); releaseClaims(d, run.id, c.taskId); }
+        // V1M-T06 review H2: every exit from claimed releases its claims in this transaction; parking or failing later work releases
+        // them once no attempt is live
+        if (from === 'claimed' && (c.to === 'ready' || c.to === 'parked' || c.to === 'failed')) { if (liveAttempts(d, run.id, c.taskId)) refuse('busy'); releaseClaims(d, run.id, c.taskId); }
+        else if ((c.to === 'parked' || c.to === 'failed') && !liveAttempts(d, run.id, c.taskId)) releaseClaims(d, run.id, c.taskId);
         setTask(d, run.id, c.taskId, c.to);
         return { value: c.to, runId: run.id, kind: 'task', subject: c.taskId, from, to: c.to, actor: c.actor, ...(c.evidence ? { detail: JSON.stringify({ evidence: c.evidence }) } : {}) };
       });
@@ -212,23 +218,31 @@ export function createMissionStore(o: MissionStoreOptions) {
         const from = loadTask(d, run.id, c.taskId);
         allow('task', run, from, c.to, 'owner');
         if (run.grant_digest === null || run.grant_digest !== grantDigest) refuse('conflict');
+        // V1M-T06 code review M-1: never unpark a task whose attempt still runs; leftover claims go before it can be claimed again
+        if (from === 'parked' && c.to === 'ready') { if (liveAttempts(d, run.id, c.taskId)) refuse('busy'); releaseClaims(d, run.id, c.taskId); }
         setTask(d, run.id, c.taskId, c.to);
         return { value: c.to, runId: run.id, kind: 'task', subject: c.taskId, from, to: c.to, actor: 'owner', approvalId };
       });
     },
 
     /** ready -> claimed with every canonical key, all or nothing; one active owner per (repository, key) across missions. */
-    claim(c: { commandId: string; runId: string; taskId: string; paths: string[] }): Result<number> {
+    /** V1M-T06 (XAIBO-PROD-637, review M3/M9/L2/L5): a key conflicts with any active claim of the repository by ancestry, in this
+     *  transaction; "//target/" keys are reserved for integration; repoKey (when given) must be the run's; workers bounds the
+     *  run's claimed and running tasks. */
+    claim(c: { commandId: string; runId: string; taskId: string; paths: string[]; repoKey?: string; workers?: number }): Result<number> {
       if (!str(c.taskId) || !Array.isArray(c.paths) || c.paths.length === 0 || c.paths.length > MAX_ITEMS
-        || !c.paths.every((p) => text(p)) || new Set(c.paths).size !== c.paths.length) return INVALID;
-      return act(c.commandId, { kind: 'claim', runId: c.runId, taskId: c.taskId, paths: c.paths }, (d) => {
+        || !c.paths.every((p) => text(p) && !p.startsWith('/')) || new Set(c.paths).size !== c.paths.length
+        || (c.repoKey !== undefined && !text(c.repoKey)) || (c.workers !== undefined && !(Number.isSafeInteger(c.workers) && c.workers >= 1))) return INVALID;
+      return act(c.commandId, { kind: 'claim', runId: c.runId, taskId: c.taskId, paths: c.paths, repoKey: c.repoKey ?? null, workers: c.workers ?? null }, (d) => {
         const run = loadRun(d, c.runId);
         const from = loadTask(d, run.id, c.taskId);
         allow('task', run, from, 'claimed', 'service');
         // code review M3: the run's own repository, never a caller-supplied key
         const { repo_key: repoKey } = d.prepare('SELECT m.repo_key FROM missions m JOIN mission_runs r ON r.mission_id = m.id WHERE r.id = ?').get(run.id) as { repo_key: string };
-        const held = d.prepare('SELECT 1 FROM mission_claims WHERE repo_key = ? AND path = ? AND released_at IS NULL');
-        if (c.paths.some((p) => held.get(repoKey, p))) refuse('conflict');
+        if (c.repoKey !== undefined && c.repoKey !== repoKey) refuse('invalid'); // code review L-2: a wiring error, not a conflict
+        const active = d.prepare('SELECT path FROM mission_claims WHERE repo_key = ? AND released_at IS NULL').all(repoKey) as { path: string }[];
+        if (c.paths.some((p) => active.some((a) => claimConflict(p, a.path)))) refuse('conflict');
+        if (c.workers !== undefined && (d.prepare("SELECT count(*) AS n FROM mission_tasks WHERE run_id = ? AND state IN ('claimed', 'running')").get(run.id) as { n: number }).n >= c.workers) refuse('busy');
         const add = d.prepare('INSERT INTO mission_claims (repo_key, path, run_id, task_id, claimed_at) VALUES (?, ?, ?, ?, ?)');
         for (const p of c.paths) add.run(repoKey, p, run.id, c.taskId, now());
         setTask(d, run.id, c.taskId, 'claimed');
@@ -248,19 +262,21 @@ export function createMissionStore(o: MissionStoreOptions) {
     },
 
     /** The launch intent: committed before any execution may start; the attempt id exists only after COMMIT. */
-    recordIntent(c: { commandId: string; runId: string; taskId: string; principal: string; worktree: string; contractDigest: string }): Result<{ attemptId: string; n: number }> {
-      if (!str(c.taskId) || !text(c.principal, 128) || !text(c.worktree) || !HEX64.test(c.contractDigest)) return INVALID;
-      return act(c.commandId, { kind: 'intent', runId: c.runId, taskId: c.taskId, principal: c.principal, worktree: c.worktree, contractDigest: c.contractDigest }, (d) => {
+    /** V1M-T06 review H1/H4: needs the task's active claims; scope (the exact write allowlist) is stored write-once. */
+    recordIntent(c: { commandId: string; runId: string; taskId: string; principal: string; worktree: string; contractDigest: string; scope?: string }): Result<{ attemptId: string; n: number }> {
+      if (!str(c.taskId) || !text(c.principal, 128) || !text(c.worktree) || !HEX64.test(c.contractDigest) || (c.scope !== undefined && !text(c.scope, 65536))) return INVALID;
+      return act(c.commandId, { kind: 'intent', runId: c.runId, taskId: c.taskId, principal: c.principal, worktree: c.worktree, contractDigest: c.contractDigest, scope: c.scope ?? null }, (d) => {
         const run = loadRun(d, c.runId);
         if (loadTask(d, run.id, c.taskId) !== 'claimed') refuse('invalid');
+        if (!d.prepare('SELECT 1 FROM mission_claims WHERE run_id = ? AND task_id = ? AND released_at IS NULL').get(run.id, c.taskId)) refuse('invalid');
         if (latched.has(run.id)) refuse('stopped');
         if (run.state !== 'running') refuse('not-running');
         if (liveAttempts(d, run.id, c.taskId)) refuse('busy');
         const n = (d.prepare('SELECT coalesce(max(n), 0) + 1 AS n FROM mission_attempts WHERE run_id = ? AND task_id = ?').get(run.id, c.taskId) as { n: number }).n;
         const attemptId = newId();
         const t = now();
-        d.prepare(`INSERT INTO mission_attempts (id, run_id, task_id, n, state, principal, worktree, contract_digest, created_at, updated_at)
-          VALUES (?, ?, ?, ?, 'intent', ?, ?, ?, ?, ?)`).run(attemptId, run.id, c.taskId, n, c.principal, c.worktree, c.contractDigest, t, t);
+        d.prepare(`INSERT INTO mission_attempts (id, run_id, task_id, n, state, principal, worktree, contract_digest, scope, created_at, updated_at)
+          VALUES (?, ?, ?, ?, 'intent', ?, ?, ?, ?, ?, ?)`).run(attemptId, run.id, c.taskId, n, c.principal, c.worktree, c.contractDigest, c.scope ?? null, t, t);
         return { value: { attemptId, n }, runId: run.id, kind: 'attempt', subject: attemptId, from: null, to: 'intent', actor: 'service' };
       });
     },
@@ -270,11 +286,18 @@ export function createMissionStore(o: MissionStoreOptions) {
       if (!isSys(c.actor) || !ATTEMPT_STATES.includes(c.to) || !str(c.attemptId) || (c.native !== undefined && !text(c.native, 64))
         || (c.to === 'launched' && !(pos(c.pid) && pos(c.pidStart)))) return INVALID;
       return act(c.commandId, { kind: 'attempt', attemptId: c.attemptId, to: c.to, actor: c.actor, pid: c.pid ?? null, pidStart: c.pidStart ?? null, native: c.native ?? null }, (d) => {
-        const a = d.prepare('SELECT run_id, state FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string; state: AttemptState } | undefined ?? refuse('not-found');
+        const a = d.prepare('SELECT run_id, task_id, state FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string; task_id: string; state: AttemptState } | undefined ?? refuse('not-found');
         const run = loadRun(d, a.run_id);
         allow('attempt', run, a.state, c.to, c.actor);
         if (c.to === 'launched') d.prepare('UPDATE mission_attempts SET state = ?, pid = ?, pid_start = ?, updated_at = ? WHERE id = ?').run(c.to, c.pid!, c.pidStart!, now(), c.attemptId);
         else d.prepare('UPDATE mission_attempts SET state = ?, native = coalesce(?, native), updated_at = ? WHERE id = ?').run(c.to, c.native ?? null, now(), c.attemptId);
+        // V1M-T06 code review M-1: a parked or failed task's claims go with its last live attempt
+        if ((c.to === 'ended' || c.to === 'abandoned') && !liveAttempts(d, a.run_id, a.task_id)) {
+          const ts = loadTask(d, a.run_id, a.task_id);
+          if (ts === 'parked' || ts === 'failed') releaseClaims(d, a.run_id, a.task_id);
+          // re-review M-a: a run that ended with this attempt live releases everything once its last attempt is gone
+          if (['stopped', 'completed', 'failed'].includes(run.state) && !liveAttempts(d, a.run_id)) d.prepare('UPDATE mission_claims SET released_at = ? WHERE run_id = ? AND released_at IS NULL').run(now(), a.run_id);
+        }
         return { value: c.to, runId: run.id, kind: 'attempt', subject: c.attemptId, from: a.state, to: c.to, actor: c.actor };
       });
     },
@@ -379,6 +402,24 @@ export function createMissionStore(o: MissionStoreOptions) {
       });
     },
 
+    /** V1M-T06: the task's active claim keys, every claim row it ever had (a command-id counter, review H1), an attempt's scope,
+     *  and the run's intent/launched attempts for restart reconciliation. */
+    activeClaims(runId: string, taskId: string): string[] {
+      return read(() => (db.prepare('SELECT path FROM mission_claims WHERE run_id = ? AND task_id = ? AND released_at IS NULL ORDER BY id').all(runId, taskId) as { path: string }[]).map((r) => r.path), []);
+    },
+    /** Re-review L-a: changes with every journaled change of the task, so a reused prefix never repeats a command id. */
+    taskSeq(runId: string, taskId: string): number {
+      return read(() => (db.prepare('SELECT count(*) AS n FROM mission_journal WHERE run_id = ? AND subject = ?').get(runId, taskId) as { n: number }).n, -1);
+    },
+    claimCount(runId: string, taskId: string): number {
+      return read(() => (db.prepare('SELECT count(*) AS n FROM mission_claims WHERE run_id = ? AND task_id = ?').get(runId, taskId) as { n: number }).n, -1);
+    },
+    attemptScope(attemptId: string): string | null {
+      return read(() => (db.prepare('SELECT scope FROM mission_attempts WHERE id = ?').get(attemptId) as { scope: string | null } | undefined)?.scope ?? null, null);
+    },
+    openAttempts(runId: string): { id: string; taskId: string; state: AttemptState }[] {
+      return read(() => db.prepare("SELECT id, task_id AS taskId, state FROM mission_attempts WHERE run_id = ? AND state IN ('intent', 'launched') ORDER BY created_at, rowid").all(runId) as { id: string; taskId: string; state: AttemptState }[], []);
+    },
     /** V1M-T04 code review L8: lets a caller refuse before any external call. */
     isLatched(runId: string): boolean { return latched.has(runId); },
     worktrees(runId: string): WorktreeRow[] {

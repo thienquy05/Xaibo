@@ -116,7 +116,7 @@ CREATE TABLE mission_attempts (
   pid INTEGER,
   pid_start INTEGER,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, scope TEXT CHECK (scope IS NULL OR length(scope) <= 65536),
   UNIQUE (run_id, task_id, n),
   FOREIGN KEY (run_id, task_id) REFERENCES mission_tasks(run_id, task_id)
 );
@@ -128,6 +128,9 @@ CREATE TRIGGER mission_attempts_identity_once BEFORE UPDATE OF id, run_id, task_
 CREATE TRIGGER mission_attempts_no_delete BEFORE DELETE ON mission_attempts BEGIN SELECT RAISE(ABORT, 'mission attempts cannot be deleted'); END;
 CREATE TRIGGER mission_attempts_no_replace BEFORE INSERT ON mission_attempts WHEN EXISTS (SELECT 1 FROM mission_attempts WHERE id = NEW.id)
   BEGIN SELECT RAISE(ABORT, 'mission attempts cannot be replaced'); END;
+CREATE TRIGGER mission_attempts_scope_once BEFORE UPDATE OF scope ON mission_attempts
+  WHEN OLD.scope IS NOT NULL OR NEW.scope IS NOT OLD.scope
+  BEGIN SELECT RAISE(ABORT, 'mission attempt scope is write-once'); END;
 CREATE TABLE mission_checkpoints (
   run_id TEXT NOT NULL REFERENCES mission_runs(id),
   seq INTEGER NOT NULL,

@@ -22,7 +22,7 @@ export type Fail = { ok: false; code: string };
 const fail = (code: string): Fail => ({ ok: false, code });
 const HEX = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const PREFIX = /^mission\/[a-z0-9][a-z0-9-]{0,63}$/;
-const TASK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const TASK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,71}$/; // a 64-character task id plus the V1M-T06 attempt prefix "<n>-" (code review L-4)
 const MIN_GIT: [number, number] = [2, 36]; // code review L5: worktree list --porcelain -z
 const LOCK = (id: string) => `xaibo-mission:${id}`;
 const uid = process.getuid?.();
@@ -163,15 +163,19 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
   return {
     async available(): Promise<{ ok: true } | Fail> { return git ? { ok: true } : fail('no-git'); },
 
-    async create(c: { commandId: string; runId: string; taskId: string; template: unknown }): Promise<{ ok: true; id: string; path: string; branch: string; head: string } | Fail> {
+    /** V1M-T06 (XAIBO-PROD-637): label names the attempt ("<n>-<task>", review M2); base (default the template's) must be a commit
+     *  that descends from the grant-bound template base (review M6). */
+    async create(c: { commandId: string; runId: string; taskId: string; template: unknown; label?: string; base?: string }): Promise<{ ok: true; id: string; path: string; branch: string; head: string } | Fail> {
       if (!git) return fail('no-git');
       const t = parseTemplate(c.template, { denied: o.denied });
       if (!t.ok) return t;
       const tp = t.template;
       const repo = resolveRepository(tp.repoTop);
       if (repo.kind !== 'repository' || repo.key !== tp.repoKey || repo.worktree !== tp.repoTop.normalize('NFC')) return fail('identity');
-      const name = worktreeName(c.runId, c.taskId);
-      const branch = branchName(tp.branchPrefix, c.taskId);
+      const name = worktreeName(c.runId, c.label ?? c.taskId);
+      const branch = branchName(tp.branchPrefix, c.label ?? c.taskId);
+      const want = c.base ?? tp.base;
+      if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(want)) return fail('base');
       if (!name || !branch) return fail('invalid');
       const runState = o.store.run(c.runId);
       if (!runState || runState === 'unavailable') return fail('not-found');
@@ -182,6 +186,14 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
       const base = await safe(tp.repoTop, ['cat-file', '-e', `${tp.base}^{commit}`]);
       if ('refused' in base) return fail(base.refused);
       if (!succeeded(base.r)) return fail('base');
+      if (want !== tp.base) {
+        const own = await safe(tp.repoTop, ['cat-file', '-e', `${want}^{commit}`]);
+        if ('refused' in own) return fail(own.refused);
+        if (!succeeded(own.r)) return fail('base');
+        const desc = await safe(tp.repoTop, ['merge-base', '--is-ancestor', tp.base, want]);
+        if ('refused' in desc) return fail(desc.refused);
+        if (!succeeded(desc.r)) return fail('base');
+      }
       const list = await safe(tp.repoTop, ['worktree', 'list', '--porcelain', '-z']);
       if ('refused' in list) return fail(list.refused);
       if (!succeeded(list.r)) return fail('git-failed');
@@ -195,14 +207,14 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
       if (!succeeded(refs.r)) return fail('git-failed');
       if (refs.r.stdout.toString('utf8').split('\n').some((r) => fold(r) === fold(`refs/heads/${branch}`))) return fail('branch-exists');
       const rec = o.store.recordWorktree({ commandId: c.commandId, runId: c.runId, taskId: c.taskId, repoKey: tp.repoKey, root: tp.root, path: wtPath,
-        pathKey: fold(wtPath), branch, branchKey: fold(branch), base: tp.base });
+        pathKey: fold(wtPath), branch, branchKey: fold(branch), base: want });
       if (!rec.ok) return fail(rec.code);
       if (rec.duplicate) return fail('duplicate'); // code review M1: a replayed command id never runs git again
       const id = rec.value;
       o.beforeGit?.();
-      const add = await safe(tp.repoTop, ['worktree', 'add', '--lock', '--reason', LOCK(id), '--no-track', '-b', branch, wtPath, tp.base]);
+      const add = await safe(tp.repoTop, ['worktree', 'add', '--lock', '--reason', LOCK(id), '--no-track', '-b', branch, wtPath, want]);
       o.afterGit?.();
-      const v = await verify(tp.repoKey, { id, path: wtPath, branch, base: tp.base });
+      const v = await verify(tp.repoKey, { id, path: wtPath, branch, base: want });
       const okGit = !('refused' in add) && succeeded(add.r);
       const state = okGit ? v.state : v.state === 'created' ? 'partial' : v.state;
       const moved = o.store.transitionWorktree({ commandId: `${c.commandId}:${state}`, worktreeId: id, to: state, ...(v.head ? { head: v.head } : {}),
@@ -210,6 +222,59 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
       if (!moved.ok) return fail(moved.code);
       if (state === 'created') return { ok: true, id, path: wtPath, branch, head: v.head! };
       return fail('refused' in add ? add.refused : 'git-failed');
+    },
+
+    /** V1M-T06 code review H-1: one folder's entries at the pinned base (dir '' is the top), so callers can match names folded
+     *  the way the disk does; never a pathspec. */
+    async listDir(c: { template: unknown; base: string; dir: string }): Promise<{ ok: true; entries: { mode: string; name: string }[] } | Fail> {
+      if (!git) return fail('no-git');
+      const t = parseTemplate(c.template, { denied: o.denied });
+      if (!t.ok) return t;
+      const tp = t.template;
+      const repo = resolveRepository(tp.repoTop);
+      if (repo.kind !== 'repository' || repo.key !== tp.repoKey || repo.worktree !== tp.repoTop.normalize('NFC')) return fail('identity');
+      if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(c.base) || typeof c.dir !== 'string' || c.dir.startsWith('/') || c.dir.endsWith('/') || /[\0\n]/.test(c.dir)) return fail('invalid');
+      if (!setup()) return fail('setup');
+      const p = await preflight(tp.repoTop);
+      if (p) return fail(p);
+      const r = await g(tp.repoTop, ['ls-tree', '-z', c.dir ? c.base + ':' + c.dir : c.base + '^{tree}']);
+      if (r.overflow) return fail('overflow');
+      if (!succeeded(r)) return fail('git-failed');
+      const entries: { mode: string; name: string }[] = [];
+      for (const rec of r.stdout.toString('utf8').split('\0')) {
+        if (!rec) continue;
+        const m = /^(\d{6}) (blob|tree|commit) [0-9a-f]{40,64}\t(.+)$/s.exec(rec);
+        if (!m || m[3]!.includes('/')) return fail('git-failed');
+        entries.push({ mode: m[1]!, name: m[3]! });
+      }
+      return { ok: true, entries };
+    },
+
+    /** V1M-T06 review H3/M4: tree entries of the pinned base for literal paths (recursive for an area), through the same isolated
+     *  git. Output over the byte cap is refused, never truncated. */
+    async listFiles(c: { template: unknown; base: string; paths: string[]; recursive: boolean }): Promise<{ ok: true; entries: { mode: string; path: string }[] } | Fail> {
+      if (!git) return fail('no-git');
+      const t = parseTemplate(c.template, { denied: o.denied });
+      if (!t.ok) return t;
+      const tp = t.template;
+      const repo = resolveRepository(tp.repoTop);
+      if (repo.kind !== 'repository' || repo.key !== tp.repoKey || repo.worktree !== tp.repoTop.normalize('NFC')) return fail('identity');
+      if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(c.base) || !Array.isArray(c.paths) || !c.paths.length || c.paths.some((p) => typeof p !== 'string' || !p || p.startsWith('-'))) return fail('invalid');
+      if (!setup()) return fail('setup');
+      const p = await preflight(tp.repoTop);
+      if (p) return fail(p);
+      const r = await run(git, [...gitArgsPrefix(tp.repoTop, o.dataDir), 'ls-tree', '-z', '--full-tree', ...(c.recursive ? ['-r'] : []), c.base, '--', ...c.paths],
+        { timeoutMs: 30_000, maxBytes: 1 << 20, env: { ...env, GIT_LITERAL_PATHSPECS: '1' } });
+      if (r.overflow) return fail('overflow');
+      if (!succeeded(r)) return fail('git-failed');
+      const entries: { mode: string; path: string }[] = [];
+      for (const rec of r.stdout.toString('utf8').split('\0')) {
+        if (!rec) continue;
+        const m = /^(\d{6}) (blob|tree|commit) [0-9a-f]{40,64}\t(.+)$/s.exec(rec);
+        if (!m) return fail('git-failed');
+        entries.push({ mode: m[1]!, path: m[3]! });
+      }
+      return { ok: true, entries };
     },
 
     /** At start: pending, partial, created and removing rows against the disk; never removes or prunes. */
