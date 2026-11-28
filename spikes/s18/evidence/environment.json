@@ -1,0 +1,32 @@
+{
+  "task": "S18-T1",
+  "platform": "macOS (Apple silicon)",
+  "pins": {
+    "claude": "2.1.332",
+    "codex": "0.160.0",
+    "agy": "excluded (S18-T10 default)"
+  },
+  "executables": {
+    "claude": "root-owned shared copy, byte-identical to the pinned binary; identity checked before and after every live block",
+    "codex": "Homebrew cask install path, world-readable; identity checked before and after every live block"
+  },
+  "updateControls": {
+    "claude": "DISABLE_AUTOUPDATER, DISABLE_TELEMETRY, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "codex": "check_for_update_on_startup = false"
+  },
+  "credentialBackends": {
+    "claude": "disposable user keychain/config under its own home",
+    "codex": "file store in the disposable user home (cli_auth_credentials_store = \"file\")"
+  },
+  "refused": [
+    "Phase 0 Codex danger-full-access seed",
+    "--dangerously-skip-permissions / bypassPermissions",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--dangerously-bypass-hook-trust"
+  ],
+  "nesting": "Codex workspace-write cannot apply under the Phase 0 outer sandbox-exec profile (sandbox_apply not permitted); without it, it applies",
+  "outerIsolation": "separate disposable macOS user (owner-created): own primary group (no staff), home owned by it, owner home unreadable from it; narrow sudoers rule (owner may run as that user only)",
+  "identityMatch": "pass",
+  "implicitPromptUpdaterInstaller": "none observed",
+  "blockers": []
+}

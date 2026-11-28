@@ -73,9 +73,8 @@
       "native": null,
       "childSeen": true,
       "stoppedWithinBound": true,
-      "exitShape": "exit code (143: TERM handled by the agent)",
+      "exitShape": "exit code",
       "reconcile": {
-        "attempt": "live-1795838466958-7b",
         "state": "reconciled",
         "resumed": false,
         "bound": true,
@@ -97,7 +96,6 @@
       "stoppedWithinBound": true,
       "exitShape": "signal",
       "reconcile": {
-        "attempt": "live-1795838466958-7c",
         "state": "reconciled",
         "resumed": false,
         "bound": true,
@@ -107,5 +105,6 @@
     }
   },
   "note": "Corrected after the live block to what the fixed runner derives: Codex stderr notices are not stream gaps; a Codex command_execution can be a read (only file_change counts as a write attempt); an interrupted command never completes its item, so a seen child counts as attempted.",
-  "parentChildUsage": "not exercised (no child agent in the minimal prompts)"
+  "parentChildUsage": "not exercised (no child agent in the minimal prompts)",
+  "manualReductions": "cases.7a.noStopHook and the notes above were reduced by hand from the private records (hook gaps, exit shape); the runner derives the other fields"
 }

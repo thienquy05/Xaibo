@@ -1,0 +1,40 @@
+{
+  "task": "S18-T3",
+  "identity": "pid + start time (a reused pid is never signalled); under the disposable user: every process of that uid except an exact allowlist of launchd per-user daemons",
+  "cases": [
+    {
+      "case": "ordinary children and background job",
+      "outcome": "within-bound"
+    },
+    {
+      "case": "TERM-ignoring children (KILL inside the budget)",
+      "outcome": "within-bound"
+    },
+    {
+      "case": "new session and process group",
+      "outcome": "within-bound"
+    },
+    {
+      "case": "pid reuse",
+      "outcome": "never signalled"
+    },
+    {
+      "case": "env-cleared, new-session, detached grandchild (same user)",
+      "outcome": "escapes polling; found only by the backstop"
+    },
+    {
+      "case": "same grandchild as the disposable user (whole-user stop)",
+      "outcome": "within-bound"
+    },
+    {
+      "case": "unrelated owner process",
+      "outcome": "survives"
+    },
+    {
+      "case": "real agents interrupted with an active child (T7, both families)",
+      "outcome": "within-bound"
+    }
+  ],
+  "budget": "TERM, KILL and confirmation inside M20 5 s",
+  "failClosed": "a stop not confirmed in the bound is a stop failure; a live user process at restart = ownership unknown, paused"
+}

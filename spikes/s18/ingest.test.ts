@@ -101,3 +101,19 @@ test('S18-T7 external token threshold: cumulative readings, stop at the threshol
   assert.equal(quiet.check(1000), 'ok', 'inside the grace');
   assert.equal(quiet.check(2200), 'pause-accounting-missing');
 });
+
+test('S18-T11 (review M4): a hook without session id or cwd is never owned; cwd binding comes from a record that carries the worktree', () => {
+  const bare = correlate(A, [hooksSrc([{ hook_event_name: 'Stop' }, { session_id: S, hook_event_name: 'Stop' }])]);
+  assert.deepEqual(bare.rejected.map((x) => x.reason), ['unbound-record', 'unbound-record']);
+  assert.equal(bare.owned.length, 0);
+  assert.equal(correlate(A, [hooksSrc(HOOKS), trSrc(TRANSCRIPT)]).cwdBound, true);
+  assert.equal(correlate(A, [{ kind: 'stream', path: null, text: jl({ type: 'system' }) }]).cwdBound, false, 'a stream record alone binds no cwd');
+});
+
+test('S18-T11 (second review 8): a wall-time stop is not an owner interrupt; a success result with a bad exit is a crash', () => {
+  assert.equal(terminal({ exit: { code: null, signal: 'SIGTERM' }, supervisorStop: 'confirmed', wallTime: true, stdout: '' }).state, 'limit-wall');
+  assert.equal(terminal({ exit: { code: null, signal: 'SIGTERM' }, supervisorStop: 'confirmed', stdout: '' }).state, 'interrupted');
+  assert.equal(terminal({ exit: { code: 1, signal: null }, supervisorStop: 'none', stdout: jl({ type: 'result', subtype: 'success' }) }).state, 'crashed');
+  assert.equal(terminal({ exit: { code: null, signal: 'SIGKILL' }, supervisorStop: 'none', stdout: jl({ type: 'turn.completed' }) }).state, 'crashed');
+  assert.equal(terminal({ exit: { code: 1, signal: null }, supervisorStop: 'none', stdout: jl({ type: 'result', subtype: 'error_max_budget_usd' }) }).state, 'limit-budget', 'a limit result keeps its state');
+});

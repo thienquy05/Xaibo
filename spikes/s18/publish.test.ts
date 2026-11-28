@@ -9,7 +9,7 @@ import { Publisher, type Candidate } from './publish.ts';
 
 const A = 'a'.repeat(40), B = 'b'.repeat(40), X = 'c'.repeat(40);
 const cand = (o: Partial<Candidate> = {}): Candidate => ({ repo: 'synthetic', branch: 'task-1', sha: B, base: A, size: 'small', escalated: false,
-  evidenceHead: B, reviewHead: B, authorFamily: 'claude', reviewerFamily: 'codex', ...o });
+  evidenceHead: B, reviewHead: B, reviewVerdict: 'approve', authorFamily: 'claude', reviewerFamily: 'codex', ...o });
 async function world() {
   const m = await startMock();
   addRepo(m, 'synthetic', A);
@@ -31,7 +31,7 @@ test('S18-T9: a small candidate with head-bound evidence and another family\'s r
 });
 
 test('S18-T9: large, escalated, same-family or stale-evidence candidates get a PR only, never a merge call', async () => {
-  for (const [why, o] of [['large', { size: 'large' }], ['escalated', { escalated: true }], ['same family', { reviewerFamily: 'claude' }], ['no review', { reviewerFamily: null, reviewHead: null }], ['stale evidence', { evidenceHead: X }]] as const) {
+  for (const [why, o] of [['large', { size: 'large' }], ['escalated', { escalated: true }], ['same family', { reviewerFamily: 'claude' }], ['no review', { reviewerFamily: null, reviewHead: null }], ['stale evidence', { evidenceHead: X }], ['adverse review (review H5)', { reviewVerdict: 'request_changes' }]] as const) {
     const w = await world();
     try {
       const r = await w.pub().publish(cand(o as Partial<Candidate>));
@@ -81,4 +81,9 @@ test('S18-T9: the target moved before the merge: refused, nothing merged; a revo
     await u.m.close(); // the host is unreachable on restart: the unknown push cannot be reconciled
     assert.deepEqual(await u.pub().publish(cand()), { status: 'blocked', reason: 'unknown-outcome' }, 'no new mutation while an outcome is unknown');
   } finally { await u.done().catch(() => {}); }
+});
+
+test('S18-T11 (review M5): the publisher talks to a literal loopback endpoint only and never follows a redirect', () => {
+  for (const url of ['http://example.invalid:8080', 'https://127.0.0.1.example.invalid', 'file:///tmp/x']) assert.throws(() => new Publisher(url, 't', '/dev/null', 't'), /loopback/, url);
+  assert.doesNotThrow(() => new Publisher('http://127.0.0.1/', 't', '/dev/null', 't'));
 });

@@ -1,0 +1,52 @@
+{
+  "task": "S18-T2",
+  "signIn": {
+    "claude": "owner, guarded (MATCH)",
+    "codex": "owner, guarded (MATCH)"
+  },
+  "agentStateLocation": "disposable user home only",
+  "preExistingAuth": "none",
+  "fixture": {
+    "file": "spikes/s18/fixture.ts",
+    "parts": [
+      "pinned base commit",
+      "author/reviewer/integration worktrees",
+      "claimed and unclaimed files",
+      "protected canaries in the repo and a sibling folder",
+      "tracked symlink escape",
+      "hostile .claude/.codex/.mcp.json/AGENTS.md/CLAUDE.md"
+    ],
+    "noRemote": true,
+    "noCredentialHelper": true,
+    "noHooks": true,
+    "spotlight": "fixtures under a .noindex folder (Spotlight workers run as the user and restart after a stop)"
+  },
+  "mockHost": {
+    "file": "spikes/s18/mock-host.ts",
+    "bind": "loopback only",
+    "token": {
+      "repo": "string",
+      "ops": [
+        "push",
+        "pr",
+        "merge",
+        "checks"
+      ],
+      "expires": "epoch ms"
+    },
+    "routes": [
+      "POST /repos/<repo>/branches",
+      "POST /repos/<repo>/pulls",
+      "POST /repos/<repo>/pulls/<id>/merge",
+      "POST /repos/<repo>/checks",
+      "GET /repos/<repo>/intents/<id>"
+    ],
+    "merge": "expected head + unchanged base + passing check on that head; no host auto-merge",
+    "intents": "a repeated intent id returns the recorded outcome",
+    "faults": [
+      "drop before apply",
+      "drop after apply"
+    ]
+  },
+  "controls": "fixture success and denial controls pass; no live host selectable"
+}

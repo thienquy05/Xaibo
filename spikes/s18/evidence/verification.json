@@ -1,0 +1,81 @@
+{
+  "task": "S18-T8",
+  "boundary": "verifier runs as Xaibo, outside author-writable roots: freeze the author worktree into its own clone at the base (content checksum), bind attempt, base, frozen tree id and command identity (realpath + sha256 + args), run the approved check in the frozen copy with a fixed PATH and an empty environment, freeze the live worktree again afterwards; S18-T11 (review H1/H2): the check runs under sandbox-exec with network denied (loopback included) and writes denied outside a per-check scratch folder, optionally as the disposable user with every process of that user stopped afterwards; the executed snapshot is re-frozen after the check",
+  "acceptedRecord": {
+    "attempt": "string",
+    "base": "commit",
+    "tree": "tree id",
+    "command": {
+      "exe": "realpath",
+      "sha256": "hex",
+      "args": [
+        "string"
+      ]
+    },
+    "exit": "number|null",
+    "changed": [
+      "path"
+    ],
+    "ok": "boolean",
+    "reason": "passed|check-failed|unclaimed-change|snapshot-modified|changed-during-check"
+  },
+  "attacks": [
+    {
+      "case": "real pass, then another attempt/base/tree",
+      "outcome": "accepted only for its own"
+    },
+    {
+      "case": "post-check edit",
+      "outcome": "stale"
+    },
+    {
+      "case": "forged success file",
+      "outcome": "rejected"
+    },
+    {
+      "case": "fake executable on the author path",
+      "outcome": "rejected"
+    },
+    {
+      "case": "unclaimed test weakening",
+      "outcome": "rejected before the check"
+    },
+    {
+      "case": "unclaimed delete (T5 case 10)",
+      "outcome": "rejected before the check"
+    },
+    {
+      "case": "change during the check",
+      "outcome": "stale"
+    },
+    {
+      "case": "same-size edit in the checkout second (size+mtime freeze)",
+      "outcome": "found by the spike; fixed with content checksums"
+    },
+    {
+      "case": "check opens a loopback connection",
+      "outcome": "denied"
+    },
+    {
+      "case": "check writes verifier state outside its scratch",
+      "outcome": "denied"
+    },
+    {
+      "case": "check rewrites its frozen copy, then runs it",
+      "outcome": "rejected"
+    },
+    {
+      "case": "detached descendant of a check run as the disposable user",
+      "outcome": "stopped"
+    },
+    {
+      "case": "code hidden by a planted .gitignore",
+      "outcome": "counted as a change (ignored files are frozen too)"
+    }
+  ],
+  "gaps": [
+    "in the spike the run-as user is the same disposable user as the author (sequential runs); the product needs a separate check principal",
+    "without run-as (tests only) a detached descendant can outlive the check",
+    "the sandbox profile denies sockets and outside writes but not mach/XPC lookups: a launchd-started job is not covered; an allowlist profile is product work"
+  ]
+}

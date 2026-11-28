@@ -13,7 +13,7 @@ export interface Source { kind: SourceKind; path: string | null; text: string }
 type Rec = Record<string, unknown>;
 export interface Owned { kind: SourceKind; t: string | null; name: string; rec: Rec }
 export interface Usage { source: 'claude-messages' | 'codex-rollout-cumulative' | 'codex-stream-turns'; components: Record<string, number> }
-export interface Ingest { owned: Owned[]; rejected: { kind: SourceKind; reason: string }[]; duplicates: number; reordered: boolean; gaps: string[]; stopBeforeChildren: boolean; usage: Usage | 'unavailable' }
+export interface Ingest { cwdBound: boolean; owned: Owned[]; rejected: { kind: SourceKind; reason: string }[]; duplicates: number; reordered: boolean; gaps: string[]; stopBeforeChildren: boolean; usage: Usage | 'unavailable' }
 
 const inside = (p: string, dir: string) => { const r = path.relative(path.resolve(dir), path.resolve(p)); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 const obj = (v: unknown): Rec => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : {});
@@ -52,6 +52,8 @@ export function correlate(a: Attempt, sources: Source[]): Ingest {
     const mine: Owned[] = [];
     for (const { rec, raw } of recs) {
       const sid = rec['session_id'] ?? rec['sessionId'];
+      // review M4: a hook carries its own binding (session id and cwd); one without it is never adopted
+      if (s.kind === 'hooks' && (sid === undefined || typeof rec['cwd'] !== 'string')) { rejected.push({ kind: s.kind, reason: 'unbound-record' }); continue; }
       if (s.kind !== 'stream' && sid !== undefined && sid !== a.session) { rejected.push({ kind: s.kind, reason: 'foreign-session' }); continue; }
       if (typeof rec['cwd'] === 'string' && rec['cwd'] !== a.worktree) { rejected.push({ kind: s.kind, reason: 'foreign-cwd' }); continue; }
       // ponytail: an exact repeat of a line is a redelivery; two legitimately identical lines would collapse (records carry ids/times)
@@ -72,7 +74,8 @@ export function correlate(a: Attempt, sources: Source[]): Ingest {
   const end = hooks.indexOf('SessionEnd');
   if (end >= 0 && end < hooks.length - 1) gaps.add('hook-after-session-end'); // delayed delivery
   const stop = hooks.indexOf('Stop');
-  return { owned, rejected, duplicates, reordered, gaps: [...gaps].sort(), stopBeforeChildren: stop >= 0 && hooks.lastIndexOf('SubagentStop') > stop, usage: usage(owned) };
+  const cwdBound = owned.some((o) => o.kind !== 'stream' && (o.rec['cwd'] === a.worktree || obj(o.rec['payload'])['cwd'] === a.worktree));
+  return { cwdBound, owned, rejected, duplicates, reordered, gaps: [...gaps].sort(), stopBeforeChildren: stop >= 0 && hooks.lastIndexOf('SubagentStop') > stop, usage: usage(owned) };
 }
 
 function usage(owned: Owned[]): Usage | 'unavailable' {
@@ -87,14 +90,14 @@ function usage(owned: Owned[]): Usage | 'unavailable' {
   return turns.length ? { source: 'codex-stream-turns', components: add(turns) } : 'unavailable';
 }
 
-export type Terminal = 'unknown' | 'interrupted' | 'stop-failure' | 'ended-unverified' | 'limit-budget' | 'limit-turns' | 'error' | 'crashed';
+export type Terminal = 'unknown' | 'interrupted' | 'limit-wall' | 'stop-failure' | 'ended-unverified' | 'limit-budget' | 'limit-turns' | 'error' | 'crashed';
 // Claude result subtypes; the budget name is confirmed or corrected by the T7 live case. Anything else reads unknown (pauses).
 const CLAUDE_RESULT: Record<string, Terminal> = { success: 'ended-unverified', error_max_turns: 'limit-turns', error_max_budget_usd: 'limit-budget', error_during_execution: 'error' };
 
 /** The terminal state from the supervisor's view first, then the native result. Never "succeeded": completion is the verifier's. */
-export function terminal(o: { exit: { code: number | null; signal: string | null } | null; supervisorStop: 'none' | 'confirmed' | 'failed'; stdout: string }): { state: Terminal; native: string | null } {
+export function terminal(o: { exit: { code: number | null; signal: string | null } | null; supervisorStop: 'none' | 'confirmed' | 'failed'; wallTime?: boolean; stdout: string }): { state: Terminal; native: string | null } {
   if (o.supervisorStop === 'failed') return { state: 'stop-failure', native: null };
-  if (o.supervisorStop === 'confirmed') return { state: 'interrupted', native: null };
+  if (o.supervisorStop === 'confirmed') return { state: o.wallTime ? 'limit-wall' : 'interrupted', native: null }; // the external time bound vs an owner/scheduler stop
   if (!o.exit) return { state: 'unknown', native: null };
   let native: string | null = null, state: Terminal | null = null;
   for (const l of o.stdout.split('\n')) {
@@ -103,6 +106,8 @@ export function terminal(o: { exit: { code: number | null; signal: string | null
     if (e['type'] === 'turn.completed') { native = 'turn.completed'; state = 'ended-unverified'; }
     if (e['type'] === 'turn.failed' || e['type'] === 'error') { native = String(e['type']); state = 'error'; }
   }
+  const bad = o.exit.code !== 0 || o.exit.signal !== null;
+  if (state === 'ended-unverified' && bad) return { state: 'crashed', native }; // a success record followed by a bad exit is not a clean end
   if (state) return { state, native };
   return { state: o.exit.code === 0 && !o.exit.signal ? 'unknown' : 'crashed', native: null }; // a zero exit alone proves nothing
 }

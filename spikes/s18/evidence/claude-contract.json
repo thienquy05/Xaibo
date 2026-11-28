@@ -164,5 +164,6 @@
         }
       ]
     }
-  ]
+  ],
+  "note": "S18-T11 (review M1): \"denied\" kept only where a denial was observed (an explicit permission or sandbox denial in the private record; a generic tool failure is not a denial); other clean cases with tool use read \"no-side-effect (no denial observed)\""
 }
