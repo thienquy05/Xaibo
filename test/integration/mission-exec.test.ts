@@ -1,0 +1,308 @@
+// XAIBO-PROD-636 (V1M-T05; plan v1-M, owner-approved design .handoff/v1m-t05-design.md, D-M-06): the mission-exec launcher,
+// built with -DXAIBO_TEST so it runs as the current user: the config and executables are owned by the test user instead of
+// root, and the sweep selects processes by executable path under the test root instead of by uid (never kill(-1) as the
+// developer). Everything else is the production code: probe, run (argv from the pinned contract, fixed environment, umask,
+// cwd confinement, hash check), watch (heartbeat, EOF, stop request) and stop (freeze, TERM, KILL, confirm within M20's 5 s).
+// Synthetic process trees only; skipped when no C compiler is available.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, copyFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const SRC = path.resolve('src/native/mission-exec.c');
+const TREE = path.resolve('test/fixtures/mission-exec/tree.c');
+const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'mexec-')));
+const bin = path.join(root, 'bin');
+const exe = path.join(bin, 'mission-exec');
+const tree = path.join(bin, 'tree');
+const spoof = path.join(bin, 'fake-cfprefsd');
+const daemonish = path.join(bin, 'fake-daemon'); // excused through the test-only test-excuse line, like a platform daemon
+const lister = path.join(root, 'lister'); // outside bin/, the swept test root, so no synthetic tree can freeze the count
+const missions = path.join(root, 'missions.noindex');
+const work = path.join(missions, 'w1');
+const conf = path.join(root, 'conf', 'mission-exec.conf');
+const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex');
+function compile(): boolean {
+  mkdirSync(bin, { recursive: true, mode: 0o755 });
+  const cc = (src: string, out: string, flags: string[]) => spawnSync('/usr/bin/cc', ['-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', ...flags, '-o', out, src], { encoding: 'utf8' });
+  const a = cc(SRC, exe, ['-DXAIBO_TEST']);
+  if (a.status !== 0) { if (a.error) return false; throw new Error('mission-exec does not compile:\n' + a.stderr); }
+  const b = cc(TREE, tree, []);
+  if (b.status !== 0) throw new Error('tree helper does not compile:\n' + b.stderr);
+  copyFileSync(tree, spoof);
+  chmodSync(spoof, 0o755);
+  copyFileSync(tree, lister);
+  chmodSync(lister, 0o755);
+  copyFileSync(tree, daemonish);
+  chmodSync(daemonish, 0o755);
+  return true;
+}
+
+const T = '\t';
+function writeConf(extra: string[] = [], over: { treeHash?: string } = {}) {
+  const h = over.treeHash ?? sha(tree);
+  const lines = [
+    ['root', missions], ['owner-path', '1', path.join(root, 'secret')], ['owner-path', '2', path.join(root, 'public')],
+    ['contract', 'env', h, tree, 'env', 'fixed-arg'], ['env', 'env', 'XAIBO_TOOL=1'],
+    ['contract', 'sess', h, tree, 'env', '--session-id', '{session}'],
+    ['contract', 'sleeper', h, tree, 'sleep', '30'],
+    ['probe-cmd', 'crontab', '/usr/bin/true'], ['probe-cmd', 'atq', '/bin/echo', 'job-{uid}'],
+    ['daemon', spoof], ['nproc', '2048'], ['beat-timeout-ms', '600'], ['test-root', bin], ['test-excuse', daemonish], ...extra.map((l) => l.split(T)),
+  ];
+  mkdirSync(path.dirname(conf), { recursive: true, mode: 0o755 });
+  writeFileSync(conf, lines.map((l) => l.join(T)).join('\n') + '\n', { mode: 0o644 });
+  chmodSync(conf, 0o644);
+}
+
+const env = { XAIBO_TEST_CONF: conf, EVIL: 'inherited', HOME: '/nonexistent-home', PATH: '/usr/bin:/bin' };
+const me = (args: string[], input?: string) => spawnSync(exe, args, { encoding: 'utf8', env, cwd: root, input, timeout: 15_000, killSignal: 'SIGKILL' }); // stop/kill ignore TERM
+const ours = () => { // the synthetic trees still running (the tree helper's own libproc listing; ps is unavailable in the sandbox)
+  const r = spawnSync(lister, ['list', bin], { encoding: 'utf8', timeout: 5_000, killSignal: 'SIGKILL' });
+  if (r.status !== 0) throw new Error('list failed');
+  return r.stdout.split('\n').filter((l) => l && !l.endsWith(' ' + exe));
+};
+const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(f: () => boolean, ms = 3_000) { const end = Date.now() + ms; while (!f() && Date.now() < end) await settle(25); return f(); }
+const startTree = (mode: string) => spawn(mode === 'spoof' ? spoof : tree, mode === 'spoof' ? ['detach', '30'] : mode === 'stopper' ? ['stopper', bin] : [mode, '30'], { stdio: 'ignore', detached: true });
+
+const built = compile(); // at load: the skip decision is made when each test is defined
+
+before(() => {
+  if (!built) return;
+  mkdirSync(work, { recursive: true, mode: 0o700 });
+  chmodSync(missions, 0o700);
+  mkdirSync(path.join(root, 'secret'), { mode: 0o755 });
+  chmodSync(path.join(root, 'secret'), 0o000);
+  mkdirSync(path.join(root, 'public'), { mode: 0o755 });
+  writeConf();
+});
+after(() => {
+  spawnSync(exe, ['kill', 'cleanup'], { env, timeout: 15_000, killSignal: 'SIGKILL' }); // never leave a synthetic tree behind
+  try { chmodSync(path.join(root, 'secret'), 0o700); } catch { /* gone */ }
+  rmSync(root, { recursive: true, force: true });
+});
+const skip = () => !built && 'no C compiler';
+
+test('probe: identity, its own umask, owner paths readable or not from inside, configured probe sections', { skip: skip() }, () => {
+  const r = me(['probe']);
+  assert.equal(r.status, 0, r.stderr);
+  const out = r.stdout;
+  assert.match(out, new RegExp('^uid=' + process.getuid!() + '$', 'm'));
+  assert.match(out, /^gid=\d+$/m);
+  assert.match(out, /^groups=\d+(,\d+)*$/m);
+  assert.match(out, /^umask=0077$/m);
+  assert.match(out, /^path\t1\tunreadable$/m);
+  assert.match(out, /^path\t2\treadable$/m);
+  assert.match(out, /^umask=0077$/m, 'the umask run applies');
+  assert.match(out, /^section\tcrontab\t0\t0$/m);
+  assert.match(out, new RegExp('^section\tatq\t0\t' + ('job-' + process.getuid!() + '\n').length + '\njob-' + process.getuid!() + '$', 'm'));
+});
+
+test('run: the argv comes from the pinned contract, the environment is exactly fixed, umask 077, cwd confined', { skip: skip() }, () => {
+  const r = me(['run', 'L1', 'env', work]);
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.trim().split('\n');
+  assert.deepEqual(lines.filter((l) => l.startsWith('arg=')).slice(1), ['arg=env', 'arg=fixed-arg']);
+  assert.equal(lines.find((l) => l.startsWith('arg=')), 'arg=' + tree);
+  assert.ok(lines.includes('umask=0077'));
+  assert.ok(lines.includes('cwd=' + work));
+  const e = lines.filter((l) => l.startsWith('env=')).map((l) => l.slice(4)).sort();
+  assert.deepEqual(e.map((l) => l.split('=')[0]), ['HOME', 'PATH', 'TMPDIR', 'XAIBO_LEASE', 'XAIBO_TOOL']);
+  assert.ok(e.includes('PATH=/usr/bin:/bin') && e.includes('XAIBO_LEASE=L1') && e.includes('XAIBO_TOOL=1'));
+  assert.ok(!e.includes('HOME=/nonexistent-home'), 'HOME comes from the password database, never the inherited environment');
+  const s = me(['run', 'L1', 'sess', work, '00000000-0000-4000-8000-000000000001']);
+  assert.equal(s.status, 0, s.stderr);
+  assert.ok(s.stdout.includes('arg=--session-id\narg=00000000-0000-4000-8000-000000000001\n'));
+});
+
+test('run refuses: bad lease, unknown contract, extra or free arguments, cwd outside the mission root or through a link, bad session', { skip: skip() }, () => {
+  symlinkSync(root, path.join(missions, 'out-link'));
+  const cases: [string[], string][] = [
+    [['run', 'a b', 'env', work], 'lease'], [['run', 'L1', 'nope', work], 'contract'], [['run', 'L1', 'env', work, 'extra'], 'usage'],
+    [['run', 'L1', 'env', root], 'cwd'], [['run', 'L1', 'env', missions], 'cwd'], [['run', 'L1', 'env', path.join(missions, 'out-link')], 'cwd'],
+    [['run', 'L1', 'env', path.join(work, '..', '..')], 'cwd'], [['run', 'L1', 'sess', work], 'session'], [['run', 'L1', 'sess', work, '../x'], 'session'],
+    [['run', 'L1', 'sess', work, '00000000-0000-4000-8000-00000000000Z'], 'session'], [['bogus'], 'usage'], [[], 'usage'],
+  ];
+  for (const [args, why] of cases) {
+    const r = me(args);
+    assert.equal(r.status, 2, args.join(' '));
+    assert.equal(r.stderr.trim(), 'refused ' + why, args.join(' '));
+    assert.equal(r.stdout, '', 'nothing ran: ' + args.join(' '));
+  }
+});
+
+test('probe lists every process of the user with the launcher\'s own excused or foreign verdict (review H5)', { skip: skip() }, async () => {
+  const t = startTree('sleep');
+  try {
+    assert.ok(await until(() => ours().length >= 1));
+    const r = me(['probe']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.split('\n').includes('proc\t' + t.pid + '\tforeign\t' + tree), r.stdout);
+  } finally { me(['kill', 'L0']); }
+});
+
+test('run: a config nproc above the account limit is clamped, not a refusal (review nit)', { skip: skip() }, () => {
+  writeConf(['nproc\t100000']); // the later line wins
+  const r = me(['run', 'L1', 'env', work]);
+  writeConf();
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('run refuses a changed executable and a config or executable others can write', { skip: skip() }, () => {
+  writeConf([], { treeHash: '0'.repeat(64) });
+  assert.equal(me(['run', 'L1', 'env', work]).stderr.trim(), 'refused hash');
+  writeConf();
+  chmodSync(conf, 0o666);
+  assert.equal(me(['run', 'L1', 'env', work]).stderr.trim(), 'refused config');
+  assert.equal(me(['probe']).stderr.trim(), 'refused config');
+  chmodSync(conf, 0o644);
+  chmodSync(tree, 0o775);
+  assert.equal(me(['run', 'L1', 'env', work]).stderr.trim(), 'refused exe');
+  chmodSync(tree, 0o755);
+  assert.equal(me(['run', 'L1', 'env', work]).status, 0);
+  // review L: an extended ACL can grant write without mode bits
+  const acl = spawnSync('/bin/chmod', ['+a', 'everyone allow write', tree]);
+  if (acl.status === 0) {
+    assert.equal(me(['run', 'L1', 'env', work]).stderr.trim(), 'refused exe');
+    spawnSync('/bin/chmod', ['-N', tree]);
+    assert.equal(me(['run', 'L1', 'env', work]).status, 0);
+  }
+});
+
+test('stop: detached new-session env-cleared grandchild, TERM-ignoring child, forker and daemon spoof all end within 5 s; unrelated survive', { skip: skip() }, async () => {
+  const other = spawn('/bin/sleep', ['30'], { stdio: 'ignore' });
+  for (const m of ['sleep', 'detach', 'ignore-term', 'forker', 'spoof']) startTree(m);
+  try {
+    assert.ok(await until(() => ours().length >= 8), 'the synthetic trees run');
+    const t0 = performance.now();
+    const r = me(['stop', 'L1']);
+    const ms = performance.now() - t0;
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /^swept\t0\tstop$/m);
+    assert.ok(ms <= 5_000, 'within 5 s: ' + ms);
+    assert.deepEqual(ours(), [], 'nothing under the test root is left');
+    assert.equal(other.exitCode, null, 'an unrelated process still runs');
+  } finally { other.kill('SIGKILL'); }
+});
+
+test('kill: no grace period, no resume; TERM-ignoring and detached trees end at once (review H1 fallback)', { skip: skip() }, async () => {
+  for (const m of ['detach', 'ignore-term']) startTree(m);
+  assert.ok(await until(() => ours().length >= 3));
+  const t0 = performance.now();
+  const r = me(['kill', 'L5']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^swept\t0\tkill$/m);
+  assert.ok(performance.now() - t0 < 1_000, 'no TERM wait');
+  assert.deepEqual(ours(), []);
+});
+
+test('a sweep frozen by hostile same-uid code never claims success (review H1; the containment that denies such signals is T09)', { skip: skip() }, async () => {
+  startTree('detach');
+  assert.ok(await until(() => ours().length >= 2));
+  const stopper = startTree('stopper');
+  assert.ok(await until(() => ours().length >= 3));
+  try {
+    for (let i = 0; i < 3; i++) {
+      const r = spawnSync(exe, ['kill', 'L6'], { env, encoding: 'utf8', timeout: 1_500, killSignal: 'SIGKILL' });
+      if (/^swept\t0\t/m.test(r.stdout ?? '')) assert.deepEqual(ours(), [], 'a reported clean sweep is real');
+    }
+  } finally {
+    process.kill(stopper.pid!, 'SIGKILL'); // the test process is outside the user: it can end the attacker, as the root fallback would
+    for (let i = 0; i < 10 && ours().length; i++) spawnSync(exe, ['kill', 'L6'], { env, timeout: 3_000, killSignal: 'SIGKILL' });
+  }
+  assert.deepEqual(ours(), []);
+});
+
+test('two sweeps at once (watcher and stop) do not freeze each other (review M3)', { skip: skip() }, async () => {
+  const w = spawn(exe, ['watch', 'L7'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let out = '';
+  w.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+  const done = new Promise<number | null>((r) => w.on('exit', (c) => r(c)));
+  assert.ok(await until(() => out.includes('ready\n')));
+  for (const m of ['detach', 'ignore-term', 'forker']) startTree(m);
+  assert.ok(await until(() => ours().length >= 4));
+  const s = spawn(exe, ['stop', 'L7'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let sout = '';
+  s.stdout.on('data', (d: Buffer) => { sout += d.toString(); });
+  const sdone = new Promise<number | null>((r) => s.on('exit', (c) => r(c)));
+  w.stdin.write('S');
+  const [wc, sc] = await Promise.race([Promise.all([done, sdone]), settle(8_000).then(() => [-1, -1])]);
+  assert.ok(wc !== -1 && sc !== -1, 'both sweeps finished');
+  assert.ok(/^swept\t0\t/m.test(out) || /^swept\t0\t/m.test(sout), out + sout);
+  assert.deepEqual(ours(), []);
+});
+
+test('re-review A: an excused daemon survives a sweep running, never left frozen', { skip: skip() }, async () => {
+  const d = spawn(daemonish, ['ignore-term', '30'], { stdio: ['ignore', 'pipe', 'ignore'], detached: true }); // lives through TERM, like a daemon launchd keeps
+  let said = '';
+  d.stdout!.on('data', (b: Buffer) => { said += b.toString(); });
+  startTree('sleep');
+  try {
+    assert.ok(await until(() => said.includes('ready\n') && ours().length >= 2), 'the stand-in ignores TERM before the sweep');
+    for (const sub of ['stop', 'kill']) {
+      const r = me([sub, 'L8']);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, new RegExp('^excused\\t' + d.pid + '$', 'm'));
+      const left = ours();
+      assert.equal(left.length, 1, left.join('|'));
+      assert.ok(left[0]!.includes(' R ' + daemonish), 'running, not stopped: ' + left[0]);
+    }
+  } finally { d.kill('SIGKILL'); }
+});
+
+test('re-review E: the production build (uid sweep, __kill, mission-user check) compiles and links with scripts/build-mission-exec.sh flags', { skip: skip() }, () => {
+  const r = spawnSync('/usr/bin/cc', ['-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fstack-protector-strong', '-D_FORTIFY_SOURCE=2', '-o', path.join(root, 'mission-exec-prod'), SRC], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('watch: answers heartbeats, ignores TERM, and a stop request sweeps', { skip: skip() }, async () => {
+  const w = spawn(exe, ['watch', 'L2'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let out = '';
+  w.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+  const done = new Promise<number | null>((r) => w.on('exit', (c) => r(c)));
+  assert.ok(await until(() => out.includes('ready\n')), 'ready');
+  startTree('detach');
+  assert.ok(await until(() => ours().length >= 2));
+  w.stdin.write('B');
+  assert.ok(await until(() => out.includes('beat\n')), 'beat answered');
+  w.kill('SIGTERM');
+  await settle(100);
+  w.stdin.write('B');
+  assert.ok(await until(() => out.split('beat\n').length >= 3), 'still answering after TERM');
+  w.stdin.write('S');
+  assert.equal(await done, 0);
+  assert.match(out, /^swept\t0\tstop$/m);
+  assert.deepEqual(ours(), []);
+});
+
+test('watch: main closing the pipe (main died or quit) sweeps the user', { skip: skip() }, async () => {
+  const w = spawn(exe, ['watch', 'L3'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let out = '';
+  w.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+  const done = new Promise<number | null>((r) => w.on('exit', (c) => r(c)));
+  assert.ok(await until(() => out.includes('ready\n')));
+  startTree('detach');
+  startTree('ignore-term');
+  assert.ok(await until(() => ours().length >= 3));
+  w.stdin.end();
+  assert.equal(await done, 0);
+  assert.match(out, /^swept\t0\teof$/m);
+  assert.deepEqual(ours(), []);
+});
+
+test('watch: a missing heartbeat (main hung or the pipe stalled) sweeps the user', { skip: skip() }, async () => {
+  const w = spawn(exe, ['watch', 'L4'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let out = '';
+  w.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+  const done = new Promise<number | null>((r) => w.on('exit', (c) => r(c)));
+  assert.ok(await until(() => out.includes('ready\n')));
+  startTree('sleep');
+  assert.ok(await until(() => ours().length >= 1));
+  assert.equal(await done, 0); // beat-timeout-ms 600 in the test config
+  assert.match(out, /^swept\t0\tsilent$/m);
+  assert.deepEqual(ours(), []);
+  w.stdin.destroy();
+});

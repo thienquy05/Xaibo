@@ -1,0 +1,285 @@
+// XAIBO-PROD-636 (V1M-T05; plan v1-M, owner-approved design .handoff/v1m-t05-design.md §4 and its review fixes, D-M-06; code
+// review fixes H1-H5, M2, M3): the main-owned execution supervisor. Main, not the service, holds every watcher, so Stop survives
+// a service failure; each watcher (mission-exec watch, run as the leased user through the owner's narrow sudo rule) sweeps the
+// whole user when main dies, quits or stops beating. A lease is journaled before its watcher starts and a user is never shared.
+// Stop refuses new launches, asks the watcher to sweep, falls back to the launcher's kill (freeze then KILL) when the watcher
+// does not answer, waits until every launch has ended, and confirms with the launcher's own process verdicts, an outside ps and
+// the persistence probes, all inside M20's 5 s. Anything unconfirmed is a failure that quarantines the user; when containment
+// itself failed the owner is told so (setup.ts emergencyStop). Main never signals a pid itself: every signal is sent by the
+// launcher as that user, so pid reuse cannot misdirect one. Takeover keeps the user out of the pool while the owner works.
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { atomicWrite, fsyncDir, privateDir } from '../../service/fs-private.ts';
+import { NAME, ROLES, parseProbe, persistent, survivors, type Principals, type Role, type Runner } from './admission.ts';
+import type { Held, HoldOptions } from '../../service/spawn.ts';
+
+export type { Held, HoldOptions };
+export type LeaseState = 'active' | 'failed' | 'takeover';
+export interface Lease { id: string; user: string; role: Role; runId: string; slot: number; state: LeaseState; at: number }
+export interface StopResult { stopped: boolean; elapsedMs: number; survivors: string[] }
+type R<T> = { ok: true; value: T } | { ok: false; code: string };
+export const LEASE_SCHEMA = 1;
+const SUDO = '/usr/bin/sudo';
+const ID = /^[A-Za-z0-9-]{1,64}$/;
+const CONTRACT = /^[A-Za-z0-9._-]{1,64}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const CONTROL = /[\x00-\x1f\x7f]/;
+
+export interface SupervisorOptions {
+  dataDir: string; launcher: string; principals: Principals; services: string[];
+  hold: (file: string, args: readonly string[], o: HoldOptions) => Held; run: Runner;
+  beatMs?: number; budgetMs?: number; readyMs?: number; now?: () => number; newId?: () => string;
+  /** contained: false when the user could not be confirmed clean either; the owner then needs the root fallback. */
+  onLost?: (lease: Lease, reason: 'silent' | 'watcher-exit', contained: boolean) => void;
+}
+interface Watch { held: Held; alive: boolean; ready: boolean; lastBeat: number; swept: number | null; timer?: NodeJS.Timeout; waiters: (() => void)[] }
+interface Launch { alive: boolean; done: Promise<void> }
+interface Look { survivors: string[] | null; persistent: boolean }
+
+const validLease = (x: unknown): x is Lease => {
+  const l = x as Lease;
+  return typeof l === 'object' && l !== null && typeof l.id === 'string' && ID.test(l.id) && typeof l.user === 'string' && (ROLES as string[]).includes(l.role)
+    && NAME[l.role].test(l.user) && typeof l.runId === 'string' && ID.test(l.runId) && Number.isSafeInteger(l.slot) && l.slot >= 0
+    && (l.state === 'active' || l.state === 'failed' || l.state === 'takeover') && Number.isFinite(l.at);
+};
+const parseSwept = (line: string): number | null => { const m = /^swept\t(\d+)\t[a-z]+$/.exec(line); return m ? Number(m[1]) : null; };
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, Math.max(0, ms)));
+const within = <T>(p: Promise<T>, ms: number): Promise<T | null> => (ms <= 0 ? Promise.resolve(null) : Promise.race([p, sleep(ms).then(() => null)]));
+const clean = (l: Look) => l.survivors !== null && l.survivors.length === 0 && !l.persistent;
+const clock = () => performance.now(); // review M2: heartbeats and budgets never follow the wall clock
+
+export function createSupervisor(o: SupervisorOptions) {
+  const dir = path.join(o.dataDir, 'missions');
+  const file = path.join(dir, 'leases.json');
+  const now = o.now ?? Date.now;
+  const newId = o.newId ?? randomUUID;
+  const beatMs = o.beatMs ?? 1_000;
+  const readyMs = o.readyMs ?? 2_000;
+  let leases: Lease[] = [];
+  let ready = false;
+  const watches = new Map<string, Watch>();
+  const launches = new Map<string, Launch[]>();
+  const stopping = new Set<string>();
+  const as = (user: string, ...args: string[]) => ['-n', '-u', user, o.launcher, ...args];
+
+  const persist = (next: Lease[]): boolean => {
+    try {
+      privateDir(dir);
+      atomicWrite(file, JSON.stringify({ schema: LEASE_SCHEMA, leases: next }), 0o600);
+      fsyncDir(dir);
+      leases = next;
+      return true;
+    } catch { return false; }
+  };
+  const busy = (user: string) => leases.some((l) => l.user === user);
+  /** The launcher's own view (process verdicts, persistence) and an outside ps; unavailable within the time left is unknown. */
+  const look = async (user: string, ms: number): Promise<Look> => {
+    const t0 = clock();
+    const pr = await within(o.run(SUDO, as(user, 'probe')), ms);
+    const p = pr && pr.code === 0 ? parseProbe(pr.stdout) : null;
+    if (!p) return { survivors: null, persistent: false };
+    const ps = await within(o.run('/bin/ps', ['-U', String(p.uid), '-o', 'pid=,ppid=,comm=']), ms - (clock() - t0));
+    return { survivors: survivors(p, ps), persistent: persistent(p, o.services) };
+  };
+  /** The launcher's kill (freeze the uid, then KILL; no grace) or stop (with TERM grace). Its count, or null. */
+  const sweep = async (user: string, sub: 'kill' | 'stop', tag: string, ms: number): Promise<number | null> => {
+    const r = await within(o.run(SUDO, as(user, sub, tag)), ms);
+    const n = r ? r.stdout.toString('utf8').split('\n').map(parseSwept).filter((x): x is number => x !== null) : [];
+    return n.length === 1 ? n[0]! : null;
+  };
+  const pending = (id: string) => (launches.get(id) ?? []).filter((l) => l.alive);
+  const end = (id: string) => { const w = watches.get(id); if (w) { clearInterval(w.timer); w.held.end(); } };
+
+  /** Kill until every launch of the lease has ended and the user looks clean, or the deadline passes (review H1/H2). */
+  async function finish(l: Lease, deadline: number, swept: number | null): Promise<Look> {
+    if (swept !== 0) await sweep(l.user, 'kill', l.id, deadline - clock());
+    for (;;) {
+      const p = pending(l.id);
+      if (!p.length || clock() >= deadline) break;
+      await within(Promise.all(p.map((x) => x.done)), Math.min(100, deadline - clock()));
+      if (pending(l.id).length) await sweep(l.user, 'kill', l.id, deadline - clock()); // a launch that started after the sweep
+    }
+    const w = watches.get(l.id);
+    const exitBy = Math.min(clock() + 500, deadline); // M3 / re-review F: wait for the watcher's exit itself, not any line
+    while (w?.alive && clock() < exitBy) await within(new Promise<void>((r) => w.waiters.push(r)), exitBy - clock());
+    watches.delete(l.id);
+    let seen = await look(l.user, deadline - clock());
+    if (!clean(seen) && seen.survivors?.length && clock() < deadline) {
+      await sweep(l.user, 'kill', l.id, deadline - clock());
+      seen = await look(l.user, deadline - clock());
+    }
+    if (pending(l.id).length) seen = { ...seen, survivors: null };
+    return seen;
+  }
+
+  /** A lost heartbeat or a dead watcher: kill at once through a fresh launcher run and quarantine the user (review H2). */
+  async function lost(l: Lease, reason: 'silent' | 'watcher-exit') {
+    if (stopping.has(l.id)) return;
+    stopping.add(l.id);
+    end(l.id);
+    const seen = await finish(l, clock() + (api.budgetMs), null);
+    persist(leases.map((x) => (x.id === l.id ? { ...x, state: 'failed' as const } : x)));
+    launches.delete(l.id);
+    stopping.delete(l.id);
+    o.onLost?.(l, reason, clean(seen));
+  }
+
+  function startWatch(l: Lease): Promise<boolean> {
+    const w: Watch = { held: undefined as unknown as Held, alive: true, ready: false, lastBeat: clock(), swept: null, waiters: [] };
+    const wake = () => { const ws = w.waiters.splice(0); for (const f of ws) f(); };
+    watches.set(l.id, w);
+    w.held = o.hold(SUDO, as(l.user, 'watch', l.id), {
+      env: {},
+      onLine: (line) => {
+        if (line === 'ready') { w.ready = true; w.lastBeat = clock(); }
+        else if (line === 'beat') w.lastBeat = clock();
+        else { const n = parseSwept(line); if (n !== null) w.swept = n; }
+        wake();
+      },
+      onExit: () => {
+        w.alive = false;
+        wake();
+        if (w.ready && watches.get(l.id) === w && !stopping.has(l.id)) void lost(l, 'watcher-exit');
+      },
+    });
+    return new Promise<boolean>((resolve) => {
+      const t = setTimeout(() => resolve(false), readyMs);
+      const check = () => { if (w.ready) { clearTimeout(t); resolve(true); } else if (!w.alive) { clearTimeout(t); resolve(false); } else w.waiters.push(check); };
+      check();
+    }).then((ok) => {
+      if (ok) {
+        w.timer = setInterval(() => {
+          if (stopping.has(l.id)) return;
+          if (clock() - w.lastBeat > 3 * beatMs) { void lost(l, 'silent'); return; }
+          w.held.write('B');
+        }, beatMs);
+        w.timer.unref?.();
+      }
+      return ok;
+    });
+  }
+
+  async function stopLease(id: string, after: 'end' | 'takeover'): Promise<R<StopResult>> {
+    const l = leases.find((x) => x.id === id);
+    if (!l) return { ok: false, code: 'not-found' };
+    if (l.state !== 'active' || stopping.has(id)) return { ok: false, code: 'not-active' };
+    const t0 = clock();
+    const budget = api.budgetMs;
+    const deadline = t0 + budget;
+    stopping.add(id); // refuses new launches from here on (review H2)
+    const w = watches.get(id);
+    let swept: number | null = null;
+    if (w?.alive) {
+      clearInterval(w.timer);
+      w.held.write('S');
+      const wait = t0 + Math.min(budget * 0.4, 1_500);
+      while (w.swept === null && w.alive && clock() < wait) await within(new Promise<void>((r) => w.waiters.push(r)), wait - clock());
+      swept = w.swept;
+    }
+    end(id);
+    const seen = await finish(l, deadline, swept);
+    const elapsedMs = clock() - t0;
+    const stopped = clean(seen) && elapsedMs <= budget;
+    const rest = leases.filter((x) => x.id !== id);
+    // one write: an ended lease leaves the journal, a taken-over one stays out of the pool, anything unconfirmed quarantines
+    persist(stopped ? (after === 'takeover' ? [...rest, { ...l, state: 'takeover', at: now() }] : rest) : leases.map((x) => (x.id === id ? { ...x, state: 'failed' as const } : x)));
+    launches.delete(id);
+    stopping.delete(id);
+    return { ok: true, value: { stopped, elapsedMs, survivors: seen.survivors ?? [] } };
+  }
+
+  const api = {
+    budgetMs: o.budgetMs ?? 5_000,
+
+    /** At start, before any lease: every journaled active lease is killed through the launcher and confirmed (design §4);
+     *  stopped: false means containment is unconfirmed and the owner needs setup.ts emergencyStop. */
+    async reconcile(): Promise<R<{ id: string; stopped: boolean }[]>> {
+      let stored: Lease[];
+      try {
+        const raw = JSON.parse(readFileSync(file, 'utf8')) as { schema?: unknown; leases?: unknown };
+        if (raw?.schema !== LEASE_SCHEMA || !Array.isArray(raw.leases) || !raw.leases.every(validLease)) return { ok: false, code: 'unavailable' };
+        stored = raw.leases;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return { ok: false, code: 'unavailable' };
+        stored = [];
+      }
+      leases = stored;
+      const out: { id: string; stopped: boolean }[] = [];
+      for (const l of stored.filter((x) => x.state === 'active')) {
+        // re-review B: the watcher's own sweep may have been frozen; kill (no grace), look, kill again, like a lost watcher
+        const seen = await finish(l, clock() + api.budgetMs, null);
+        const stopped = clean(seen);
+        out.push({ id: l.id, stopped });
+        if (!persist(stopped ? leases.filter((x) => x.id !== l.id) : leases.map((x) => (x.id === l.id ? { ...x, state: 'failed' as const } : x)))) return { ok: false, code: 'unavailable' };
+      }
+      ready = true;
+      return { ok: true, value: out };
+    },
+
+    async acquire(c: { runId: string; slot: number; role: Role }): Promise<{ ok: true; lease: Lease } | { ok: false; code: string }> {
+      if (!ready) return { ok: false, code: 'unavailable' };
+      if (typeof c?.runId !== 'string' || !ID.test(c.runId) || !Number.isSafeInteger(c.slot) || c.slot < 0 || !(ROLES as string[]).includes(c.role)) return { ok: false, code: 'invalid' };
+      const user = (o.principals[c.role] ?? []).find((u) => NAME[c.role].test(u) && !busy(u));
+      if (!user) return { ok: false, code: 'no-principal' };
+      const lease: Lease = { id: newId(), user, role: c.role, runId: c.runId, slot: c.slot, state: 'active', at: now() };
+      if (!ID.test(lease.id) || !persist([...leases, lease])) return { ok: false, code: 'journal' };
+      if (!(await startWatch(lease))) {
+        stopping.add(lease.id);
+        end(lease.id);
+        await finish(lease, clock() + api.budgetMs, null);
+        persist(leases.map((x) => (x.id === lease.id ? { ...x, state: 'failed' as const } : x)));
+        launches.delete(lease.id);
+        stopping.delete(lease.id);
+        return { ok: false, code: 'watcher' };
+      }
+      return { ok: true, lease };
+    },
+
+    /** The launcher builds the argv from the pinned contract (D-M-06 decision 8): main passes only ids, the cwd and a session.
+     *  Every launch is tracked until its sudo child exits, so Stop can wait for it (review H2). */
+    launch(id: string, c: { contract: string; cwd: string; session?: string; onLine: (line: string) => void; onExit: HoldOptions['onExit'] }): R<{ held: Held }> {
+      if (typeof c?.contract !== 'string' || !CONTRACT.test(c.contract) || typeof c.cwd !== 'string' || !path.isAbsolute(c.cwd) || CONTROL.test(c.cwd)
+        || (c.session !== undefined && (typeof c.session !== 'string' || !UUID.test(c.session)))) return { ok: false, code: 'invalid' };
+      const l = leases.find((x) => x.id === id);
+      if (!l) return { ok: false, code: 'not-found' };
+      const w = watches.get(id);
+      if (l.state !== 'active' || stopping.has(id) || !w?.alive) return { ok: false, code: 'not-active' };
+      let resolve!: () => void;
+      const entry: Launch = { alive: true, done: new Promise<void>((r) => { resolve = r; }) };
+      const list = launches.get(id) ?? [];
+      launches.set(id, [...list.filter((x) => x.alive), entry]);
+      const held = o.hold(SUDO, as(l.user, 'run', id, c.contract, c.cwd, ...(c.session ? [c.session] : [])), {
+        env: {}, onLine: c.onLine,
+        onExit: (code, signal) => { entry.alive = false; resolve(); c.onExit(code, signal); },
+      });
+      return { ok: true, value: { held } };
+    },
+
+    stop: (id: string, _reason: string): Promise<R<StopResult>> => stopLease(id, 'end'),
+
+    /** D-M-06 decision 7: the lease's work is stopped and the user stays out of the pool while the owner's process runs as it. */
+    takeover: (id: string): Promise<R<StopResult>> => stopLease(id, 'takeover'),
+
+    /** Owner action: a quarantined or taken-over user returns to the pool only when nothing of it runs (a running takeover is
+     *  never swept), and after a launcher kill and a clean confirmation, so a process hidden from the first look is not trusted. */
+    async restore(user: string): Promise<R<null>> {
+      if (!leases.some((l) => l.user === user && l.state !== 'active')) return { ok: true, value: null };
+      const first = await look(user, api.budgetMs);
+      if (first.survivors === null) return { ok: false, code: 'unavailable' };
+      if (!clean(first)) return { ok: false, code: 'busy' };
+      await sweep(user, 'kill', 'restore', api.budgetMs);
+      if (!clean(await look(user, api.budgetMs))) return { ok: false, code: 'busy' };
+      if (!persist(leases.filter((l) => !(l.user === user && l.state !== 'active')))) return { ok: false, code: 'journal' };
+      return { ok: true, value: null };
+    },
+
+    leases: (): Lease[] => leases.map((l) => ({ ...l })),
+
+    async stopAll(reason: string): Promise<StopResult[]> {
+      const rs = await Promise.all(leases.filter((l) => l.state === 'active').map((l) => api.stop(l.id, reason)));
+      return rs.flatMap((r) => (r.ok ? [r.value] : []));
+    },
+  };
+  return api;
+}

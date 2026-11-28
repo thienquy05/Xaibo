@@ -1,0 +1,563 @@
+// XAIBO-PROD-636 (V1M-T05; plan v1-M, owner-approved design .handoff/v1m-t05-design.md, D-M-06): mission-exec, the only thing
+// the owner's account may run as the hidden mission users (one sudoers drop-in, written by the owner). Installed root-owned at
+// /Library/Application Support/Xaibo/mission-exec with a root-owned config beside it; Xaibo never installs or configures either.
+//   probe                              identity, umask, owner paths readable or not, the configured persistence probes
+//   run <lease> <contract> <cwd> [session]   exec a pinned executable with the contract's fixed argv and a fixed environment
+//   watch <lease>                      heartbeat on stdin; EOF, silence or 'S' sweeps every process of this user
+//   stop <lease>                       the same sweep on demand
+//   kill <lease>                       freeze then KILL with no grace period and no resume (the fallback when a sweep stalls)
+// Because each user is exclusive to one lease, "every process of this uid" is exactly the lease's tree, whatever it detached,
+// renamed or cleared. Review H1: mission code runs as the same uid and could freeze a sweep that walks a pid list, so production
+// signals the whole uid in one kernel pass (__kill(-1, sig, 0): every process of the caller's uid except the caller), and stop
+// and kill freeze the uid before anything else. Never a shell, never a free argument, never root. The XAIBO_TEST build (tests only, never packaged) runs
+// as the current user: config and executables owned by that user, the config path from XAIBO_TEST_CONF, and the sweep selects
+// processes by executable path under the config's test-root instead of by uid.
+#include <CommonCrypto/CommonDigest.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <libproc.h>
+#include <limits.h>
+#include <poll.h>
+#include <pwd.h>
+#include <signal.h>
+#include <sys/acl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+extern int __kill(int pid, int signum, int posix); // libsystem_kernel: posix=0 excludes the caller from pid -1
+#define CS_OPS_STATUS 0
+#define CS_PLATFORM_BINARY 0x04000000
+
+#define MAX_CONF (64 * 1024)
+#define MAX_FIELDS 48
+#define MAX_CONTRACTS 16
+#define MAX_ENV 16
+#define MAX_PATHS 32
+#define MAX_PROBES 8
+#define MAX_DAEMONS 32
+#define MAX_PIDS 16384
+#define PROBE_BYTES (64 * 1024)
+
+struct contract { char *id, *sha, *exe; char *args[MAX_FIELDS]; int nargs; char *env[MAX_ENV]; int nenv; };
+struct probe { char *name; char *argv[MAX_FIELDS]; int n; };
+static struct {
+  char *root; char *opath[MAX_PATHS + 1];
+  struct contract c[MAX_CONTRACTS]; int nc;
+  struct probe p[MAX_PROBES]; int np;
+  char *daemon[MAX_DAEMONS]; int nd;
+  long nproc, beat_ms; char *test_root, *test_excuse;
+} cfg;
+static char conf_buf[MAX_CONF + 1];
+
+static int frozen_uid; // set once stop/kill froze the uid: any refusal after that resumes it first (re-review D)
+static void resume_uid(void);
+static void refuse(const char *why) { if (frozen_uid) resume_uid(); fprintf(stderr, "refused %s\n", why); exit(2); }
+
+#ifdef XAIBO_TEST
+#define OWNER ((uid_t)getuid())
+#else
+#define OWNER ((uid_t)0)
+#define CONFIG "/Library/Application Support/Xaibo/mission-exec.conf"
+#endif
+
+/* An extended ACL with any allow entry could grant write without mode bits (code review L). */
+static int acl_allows(const char *p) {
+  errno = 0;
+  acl_t a = acl_get_link_np(p, ACL_TYPE_EXTENDED);
+  if (!a) return errno != ENOENT; // no ACL at all; any other failure counts as unsafe
+  acl_entry_t e;
+  int found = 0;
+  for (int id = ACL_FIRST_ENTRY; acl_get_entry(a, id, &e) == 0; id = ACL_NEXT_ENTRY) {
+    acl_tag_t t;
+    if (acl_get_tag_type(e, &t) == 0 && t == ACL_EXTENDED_ALLOW) { found = 1; break; }
+  }
+  acl_free(a);
+  return found;
+}
+
+/* The file and every parent up to stop (exclusive; NULL: up to and including "/") are owned by OWNER or root and writable by
+   nobody else, by mode bits or by an ACL. Path based: safe because every component is root-owned in production (no fexecve on macOS, review L11). */
+static int secure_chain(const char *path, const char *stop, int want_file) {
+  char p[PATH_MAX];
+  if (strlen(path) >= sizeof p || path[0] != '/') return 0;
+  strcpy(p, path);
+  for (int first = 1;; first = 0) {
+    struct stat st;
+    if (lstat(p, &st) != 0) return 0;
+    if (S_ISLNK(st.st_mode)) return 0;
+    if (first && want_file && !S_ISREG(st.st_mode)) return 0;
+    if (!first && !S_ISDIR(st.st_mode)) return 0;
+    if (st.st_uid != OWNER && st.st_uid != 0) return 0;
+    if (st.st_mode & 022) return 0;
+    if (acl_allows(p)) return 0;
+    if (strcmp(p, "/") == 0) return 1;
+    char *slash = strrchr(p, '/');
+    if (slash == p) p[1] = 0; else *slash = 0;
+    if (stop && strcmp(p, stop) == 0) return 1;
+  }
+}
+
+static int valid_id(const char *s, size_t max) {
+  size_t n = strlen(s);
+  if (n == 0 || n > max) return 0;
+  for (size_t i = 0; i < n; i++) { char c = s[i]; if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) return 0; }
+  return 1;
+}
+
+static long num(const char *s, long lo, long hi) {
+  char *end; errno = 0;
+  long v = strtol(s, &end, 10);
+  if (errno || *end || end == s || v < lo || v > hi) refuse("config");
+  return v;
+}
+
+static void load_config(void) {
+#ifdef XAIBO_TEST
+  const char *path = getenv("XAIBO_TEST_CONF");
+  if (!path) refuse("config");
+  char dir[PATH_MAX];
+  if (strlen(path) >= sizeof dir) refuse("config");
+  strcpy(dir, path);
+  char *s = strrchr(dir, '/'); if (!s || s == dir) refuse("config"); *s = 0;
+  s = strrchr(dir, '/'); if (!s || s == dir) refuse("config"); *s = 0; // check the file and its folder
+  if (!secure_chain(path, dir, 1)) refuse("config");
+#else
+  const char *path = CONFIG;
+  if (!secure_chain(path, NULL, 1)) refuse("config");
+#endif
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0) refuse("config");
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_uid != OWNER && st.st_uid != 0) || (st.st_mode & 022) || st.st_size > MAX_CONF) refuse("config");
+  ssize_t n = read(fd, conf_buf, MAX_CONF);
+  close(fd);
+  if (n < 0 || n != st.st_size) refuse("config");
+  conf_buf[n] = 0;
+  if (strlen(conf_buf) != (size_t)n) refuse("config");
+  cfg.nproc = 256; cfg.beat_ms = 3000;
+  for (char *line = conf_buf, *next; line && *line; line = next) {
+    next = strchr(line, '\n');
+    if (next) *next++ = 0;
+    if (!*line || *line == '#') continue;
+    char *f[MAX_FIELDS + 4]; int nf = 0;
+    for (char *t = line, *e; t; t = e) { e = strchr(t, '\t'); if (e) *e++ = 0; if (nf >= MAX_FIELDS + 4) refuse("config"); f[nf++] = t; }
+    for (int i = 0; i < nf; i++) for (const char *c = f[i]; *c; c++) if ((unsigned char)*c < 0x20 || *c == 0x7f) refuse("config");
+    if (!strcmp(f[0], "root") && nf == 2 && f[1][0] == '/') cfg.root = f[1];
+    else if (!strcmp(f[0], "owner-path") && nf == 3 && f[2][0] == '/') { long i = num(f[1], 1, MAX_PATHS); if (cfg.opath[i]) refuse("config"); cfg.opath[i] = f[2]; }
+    else if (!strcmp(f[0], "contract") && nf >= 4 && nf - 4 <= MAX_FIELDS - 1 && cfg.nc < MAX_CONTRACTS) {
+      struct contract *k = &cfg.c[cfg.nc++];
+      if (!valid_id(f[1], 64) || strlen(f[2]) != 64 || f[3][0] != '/') refuse("config");
+      for (const char *h = f[2]; *h; h++) if (!((*h >= '0' && *h <= '9') || (*h >= 'a' && *h <= 'f'))) refuse("config");
+      for (int i = 0; i < cfg.nc - 1; i++) if (!strcmp(cfg.c[i].id, f[1])) refuse("config");
+      k->id = f[1]; k->sha = f[2]; k->exe = f[3];
+      for (int i = 4; i < nf; i++) k->args[k->nargs++] = f[i];
+    } else if (!strcmp(f[0], "env") && nf == 3) {
+      struct contract *k = NULL;
+      for (int i = 0; i < cfg.nc; i++) if (!strcmp(cfg.c[i].id, f[1])) k = &cfg.c[i];
+      const char *eq = strchr(f[2], '=');
+      if (!k || !eq || eq == f[2] || k->nenv >= MAX_ENV) refuse("config");
+      for (const char *c = f[2]; c < eq; c++) if (!((*c >= 'A' && *c <= 'Z') || *c == '_' || (c > f[2] && *c >= '0' && *c <= '9'))) refuse("config");
+      static const char *fixed[] = { "HOME=", "PATH=", "TMPDIR=", "XAIBO_LEASE=" };
+      for (int i = 0; i < 4; i++) if (!strncmp(f[2], fixed[i], strlen(fixed[i]))) refuse("config");
+      k->env[k->nenv++] = f[2];
+    } else if (!strcmp(f[0], "probe-cmd") && nf >= 3 && nf - 2 <= MAX_FIELDS - 1 && cfg.np < MAX_PROBES && valid_id(f[1], 32) && f[2][0] == '/') {
+      struct probe *p = &cfg.p[cfg.np++];
+      p->name = f[1];
+      for (int i = 2; i < nf; i++) p->argv[p->n++] = f[i];
+      p->argv[p->n] = NULL;
+    } else if (!strcmp(f[0], "daemon") && nf == 2 && f[1][0] == '/' && cfg.nd < MAX_DAEMONS) cfg.daemon[cfg.nd++] = f[1];
+    else if (!strcmp(f[0], "nproc") && nf == 2) cfg.nproc = num(f[1], 16, 100000);
+    else if (!strcmp(f[0], "beat-timeout-ms") && nf == 2) cfg.beat_ms = num(f[1], 100, 60000);
+#ifdef XAIBO_TEST
+    else if (!strcmp(f[0], "test-root") && nf == 2 && f[1][0] == '/') cfg.test_root = f[1];
+    else if (!strcmp(f[0], "test-excuse") && nf == 2 && f[1][0] == '/') cfg.test_excuse = f[1]; // stands in for a platform daemon
+#endif
+    else refuse("config");
+  }
+  if (!cfg.root) refuse("config");
+#ifdef XAIBO_TEST
+  if (!cfg.test_root) refuse("config");
+#endif
+}
+
+/* ---- the sweep ---- */
+static int selected(pid_t pid) {
+#ifdef XAIBO_TEST
+  char path[PROC_PIDPATHINFO_MAXSIZE];
+  if (proc_pidpath(pid, path, sizeof path) <= 0) return 0;
+  size_t n = strlen(cfg.test_root);
+  return strncmp(path, cfg.test_root, n) == 0 && path[n] == '/';
+#else
+  (void)pid;
+  return 1;
+#endif
+}
+
+static int list(pid_t *out) {
+  static pid_t buf[MAX_PIDS];
+  int n = 0;
+#ifdef XAIBO_TEST
+  int bytes = proc_listpids(PROC_ALL_PIDS, 0, buf, sizeof buf);
+  int k = bytes > 0 ? bytes / (int)sizeof(pid_t) : 0;
+#else
+  int b1 = proc_listpids(PROC_UID_ONLY, getuid(), buf, sizeof buf / 2);
+  int k1 = b1 > 0 ? b1 / (int)sizeof(pid_t) : 0;
+  int b2 = proc_listpids(PROC_RUID_ONLY, getuid(), buf + k1, sizeof buf / 2);
+  int k = k1 + (b2 > 0 ? b2 / (int)sizeof(pid_t) : 0);
+#endif
+  pid_t self = getpid();
+  for (int i = 0; i < k; i++) {
+    pid_t p = buf[i];
+    if (p <= 1 || p == self || !selected(p)) continue;
+    int dup = 0;
+    for (int j = 0; j < n; j++) if (out[j] == p) { dup = 1; break; }
+    if (!dup && n < MAX_PIDS) out[n++] = p;
+  }
+  return n;
+}
+
+/* An allowlisted system daemon: exact executable path from the root-owned config, parent launchd, platform-signed (review M4). */
+static int excused(pid_t pid) {
+  char path[PROC_PIDPATHINFO_MAXSIZE];
+  struct proc_bsdinfo bi;
+  uint32_t flags = 0;
+  if (proc_pidpath(pid, path, sizeof path) <= 0) return 0;
+#ifdef XAIBO_TEST
+  if (cfg.test_excuse && !strcmp(path, cfg.test_excuse)) return 1;
+#endif
+  int listed = 0;
+  for (int i = 0; i < cfg.nd; i++) if (!strcmp(cfg.daemon[i], path)) listed = 1;
+  if (!listed) return 0;
+  if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof bi) != (int)sizeof bi || bi.pbi_ppid != 1) return 0;
+  return csops(pid, CS_OPS_STATUS, &flags, sizeof flags) == 0 && (flags & CS_PLATFORM_BINARY);
+}
+
+static long ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000L + t.tv_nsec / 1000000L; }
+
+static void clean_path(char *s) { for (; *s; s++) if ((unsigned char)*s < 0x20 || *s == 0x7f) *s = '?'; }
+
+#ifdef XAIBO_TEST
+static char self_exe[PROC_PIDPATHINFO_MAXSIZE];
+/* Test build: the selected processes one by one. Other launcher instances get only KILL, so two concurrent sweeps never freeze
+   each other (review M3); production needs no exception because one kernel pass reaches every other process at once. */
+static void sig_all(int sig) {
+  static pid_t pids[MAX_PIDS];
+  if (!self_exe[0]) proc_pidpath(getpid(), self_exe, sizeof self_exe);
+  int n = list(pids);
+  for (int i = 0; i < n; i++) {
+    if (sig != SIGKILL) {
+      char path[PROC_PIDPATHINFO_MAXSIZE];
+      if (proc_pidpath(pids[i], path, sizeof path) > 0 && !strcmp(path, self_exe)) continue;
+    }
+    kill(pids[i], sig);
+  }
+}
+#else
+static void sig_all(int sig) { __kill(-1, sig, 0); }
+#endif
+static void resume_uid(void) {
+#ifndef XAIBO_TEST
+  __kill(-1, SIGCONT, 0);
+#endif
+}
+
+/* Stop every process of the user until a pass finds nothing new (forks during a pass are caught by the next one, review M5). */
+static void freeze(void) {
+  static pid_t pids[MAX_PIDS];
+  long t0 = ms_now();
+  int last = -1;
+  for (int round = 0; ms_now() - t0 < 1000; round++) {
+    sig_all(SIGSTOP);
+    usleep(3000);
+    int n = list(pids);
+    if (round > 0 && n == last) break;
+    last = n;
+  }
+}
+
+static int left_unexcused(void) {
+  static pid_t pids[MAX_PIDS];
+  int n = list(pids), left = 0;
+  for (int i = 0; i < n; i++) if (!excused(pids[i])) left++;
+  return left;
+}
+
+/* graceful: TERM (after a freeze, so nothing forks past it), resume, wait, freeze again; then KILL until none is left. */
+static int sweep(const char *reason, int graceful) {
+  static pid_t pids[MAX_PIDS];
+  freeze();
+  if (graceful) {
+    sig_all(SIGTERM);
+    sig_all(SIGCONT);
+    long t1 = ms_now();
+    while (left_unexcused() && ms_now() - t1 < 1200) usleep(20000);
+    freeze();
+  }
+  long t2 = ms_now();
+  while (left_unexcused() && ms_now() - t2 < 1500) { sig_all(SIGKILL); usleep(20000); }
+  sig_all(SIGCONT); // re-review A: excused daemons must not stay frozen; anything else still here is reported below
+  int n = list(pids), survivors = 0;
+  for (int i = 0; i < n; i++) {
+    if (excused(pids[i])) { printf("excused\t%d\n", (int)pids[i]); continue; }
+    char path[PROC_PIDPATHINFO_MAXSIZE] = "?";
+    proc_pidpath(pids[i], path, sizeof path);
+    clean_path(path);
+    printf("survivor\t%d\t%s\n", (int)pids[i], path);
+    survivors++;
+  }
+  printf("swept\t%d\t%s\n", survivors, reason);
+  fflush(stdout);
+  return survivors;
+}
+
+static void ignore_signals(void) {
+  int ign[] = { SIGTERM, SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2 };
+  for (size_t i = 0; i < sizeof ign / sizeof ign[0]; i++) signal(ign[i], SIG_IGN);
+}
+
+/* ---- probe ---- */
+static void probe_section(struct probe *p) {
+  char uid[16], *argv[MAX_FIELDS + 1], subst[MAX_FIELDS][PATH_MAX];
+  snprintf(uid, sizeof uid, "%u", (unsigned)getuid());
+  for (int i = 0; i < p->n; i++) {
+    const char *at = strstr(p->argv[i], "{uid}");
+    if (at && strlen(p->argv[i]) + strlen(uid) < PATH_MAX) {
+      snprintf(subst[i], PATH_MAX, "%.*s%s%s", (int)(at - p->argv[i]), p->argv[i], uid, at + 5);
+      argv[i] = subst[i];
+    } else argv[i] = p->argv[i];
+  }
+  argv[p->n] = NULL;
+  int fds[2];
+  static char out[PROBE_BYTES];
+  size_t len = 0;
+  int code = -1;
+  if (pipe(fds) == 0) {
+    pid_t c = fork();
+    if (c == 0) {
+      int null = open("/dev/null", O_RDONLY);
+      dup2(null, 0); dup2(fds[1], 1); dup2(fds[1], 2);
+      close(fds[0]); close(fds[1]);
+      char *envp[] = { "PATH=/usr/bin:/bin", NULL };
+      execve(argv[0], argv, envp);
+      _exit(127);
+    }
+    close(fds[1]);
+    long end = ms_now() + 5000;
+    int over = 0;
+    if (c > 0) {
+      for (;;) {
+        struct pollfd pf = { fds[0], POLLIN, 0 };
+        long left = end - ms_now();
+        if (left <= 0) { over = 1; break; }
+        int r = poll(&pf, 1, (int)left);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) { over = 1; break; }
+        ssize_t k = read(fds[0], out + len, sizeof out - len);
+        if (k == 0) break;
+        if (k < 0) { if (errno == EINTR) continue; break; }
+        len += (size_t)k;
+        if (len == sizeof out) { over = 1; break; }
+      }
+      if (over) kill(c, SIGKILL);
+      int st;
+      while (waitpid(c, &st, 0) < 0 && errno == EINTR) {}
+      code = over ? -1 : WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+    }
+    close(fds[0]);
+  }
+  printf("section\t%s\t%d\t%zu\n", p->name, code, len);
+  fwrite(out, 1, len, stdout);
+  printf("\n");
+}
+
+static int probe(void) {
+  struct passwd *pw = getpwuid(getuid());
+  if (!pw) refuse("user");
+  printf("uid=%u\ngid=%u\ngroups=", (unsigned)getuid(), (unsigned)getgid());
+  int groups[64], ng = 64;
+  if (getgrouplist(pw->pw_name, (int)pw->pw_gid, groups, &ng) < 0) ng = 0;
+  for (int i = 0; i < ng; i++) printf(i ? ",%d" : "%d", groups[i]);
+  mode_t m = umask(077); // main set it: this is the umask run applies to every launch
+  printf("\numask=%04o\n", (unsigned)m);
+  for (int i = 1; i <= MAX_PATHS; i++) {
+    if (!cfg.opath[i]) continue;
+    int fd = open(cfg.opath[i], O_RDONLY | O_NONBLOCK);
+    printf("path\t%d\t%s\n", i, fd >= 0 ? "readable" : "unreadable");
+    if (fd >= 0) close(fd);
+  }
+  static pid_t pids[MAX_PIDS]; // review H5: the launcher's own verdict per process, by real path, launchd parent and signature
+  int n = list(pids);
+  for (int i = 0; i < n; i++) {
+    char path[PROC_PIDPATHINFO_MAXSIZE] = "?";
+    proc_pidpath(pids[i], path, sizeof path);
+    clean_path(path);
+    printf("proc\t%d\t%s\t%s\n", (int)pids[i], excused(pids[i]) ? "excused" : "foreign", path);
+  }
+  fflush(stdout);
+  for (int i = 0; i < cfg.np; i++) probe_section(&cfg.p[i]);
+  fflush(stdout);
+  return 0;
+}
+
+/* ---- run ---- */
+static int is_uuid(const char *s) {
+  if (strlen(s) != 36) return 0;
+  for (int i = 0; i < 36; i++) {
+    if (i == 8 || i == 13 || i == 18 || i == 23) { if (s[i] != '-') return 0; }
+    else if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f'))) return 0;
+  }
+  return 1;
+}
+
+static int hash_ok(const char *exe, const char *want) {
+  int fd = open(exe, O_RDONLY | O_NOFOLLOW);
+  if (fd < 0) return 0;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { close(fd); return 0; }
+  CC_SHA256_CTX ctx; CC_SHA256_Init(&ctx);
+  static unsigned char buf[1 << 16];
+  ssize_t k;
+  while ((k = read(fd, buf, sizeof buf)) > 0) CC_SHA256_Update(&ctx, buf, (CC_LONG)k);
+  close(fd);
+  if (k < 0) return 0;
+  unsigned char d[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_Final(d, &ctx);
+  char hex[65];
+  for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", d[i]);
+  return strcmp(hex, want) == 0;
+}
+
+static int run(int argc, char **argv) {
+  if (argc != 5 && argc != 6) refuse("usage");
+  const char *lease = argv[2], *cwd = argv[4], *session = argc == 6 ? argv[5] : NULL;
+  if (!valid_id(lease, 64) || strchr(lease, '.')) refuse("lease");
+  struct contract *k = NULL;
+  for (int i = 0; i < cfg.nc; i++) if (!strcmp(cfg.c[i].id, argv[3])) k = &cfg.c[i];
+  if (!k) refuse("contract");
+  int wants = 0;
+  for (int i = 0; i < k->nargs; i++) if (!strcmp(k->args[i], "{session}")) wants = 1;
+  if (wants && (!session || !is_uuid(session))) refuse("session");
+  if (!wants && session) refuse("usage");
+  char real[PATH_MAX], root[PATH_MAX];
+  if (cwd[0] != '/' || !realpath(cwd, real) || strcmp(real, cwd) != 0 || !realpath(cfg.root, root)) refuse("cwd");
+  size_t rn = strlen(root);
+  if (strncmp(real, root, rn) != 0 || real[rn] != '/' || real[rn + 1] == 0) refuse("cwd");
+  if (chdir(real) != 0) refuse("cwd");
+  char here[PATH_MAX];
+  int dfd = open(".", O_RDONLY | O_DIRECTORY);
+  if (dfd < 0 || fcntl(dfd, F_GETPATH, here) < 0 || strcmp(here, real) != 0) refuse("cwd");
+  close(dfd);
+#ifdef XAIBO_TEST
+  if (!secure_chain(k->exe, cfg.test_root, 1)) refuse("exe");
+#else
+  if (!secure_chain(k->exe, NULL, 1)) refuse("exe");
+#endif
+  if (!hash_ok(k->exe, k->sha)) refuse("hash");
+  struct passwd *pw = getpwuid(getuid());
+  char tmp[PATH_MAX];
+  if (!pw || !confstr(_CS_DARWIN_USER_TEMP_DIR, tmp, sizeof tmp)) refuse("user");
+  static char home[PATH_MAX + 8], tmpdir[PATH_MAX + 8], lv[96];
+  snprintf(home, sizeof home, "HOME=%s", pw->pw_dir);
+  snprintf(tmpdir, sizeof tmpdir, "TMPDIR=%s", tmp);
+  snprintf(lv, sizeof lv, "XAIBO_LEASE=%s", lease);
+  char *envp[MAX_ENV + 5]; int ne = 0;
+  envp[ne++] = home; envp[ne++] = "PATH=/usr/bin:/bin"; envp[ne++] = tmpdir; envp[ne++] = lv;
+  for (int i = 0; i < k->nenv; i++) envp[ne++] = k->env[i];
+  envp[ne] = NULL;
+  char *av[MAX_FIELDS + 2]; int na = 0;
+  av[na++] = k->exe;
+  for (int i = 0; i < k->nargs; i++) av[na++] = !strcmp(k->args[i], "{session}") ? (char *)session : k->args[i];
+  av[na] = NULL;
+  struct rlimit cur, np = { (rlim_t)cfg.nproc, (rlim_t)cfg.nproc };
+  if (getrlimit(RLIMIT_NPROC, &cur) == 0 && cur.rlim_max != RLIM_INFINITY && np.rlim_max > cur.rlim_max) np.rlim_cur = np.rlim_max = cur.rlim_max;
+  if (setrlimit(RLIMIT_NPROC, &np) != 0) refuse("limits");
+  if (setsid() < 0) { // already a group leader: run in a child that can start its own session, and pass on its status
+    pid_t c = fork();
+    if (c < 0) refuse("fork");
+    if (c > 0) { int st; while (waitpid(c, &st, 0) < 0 && errno == EINTR) {} _exit(WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st)); }
+    if (setsid() < 0) _exit(2);
+  }
+  execve(k->exe, av, envp);
+  refuse("exec");
+  return 2;
+}
+
+/* ---- watch ---- */
+static int watch(int argc, char **argv) {
+  if (argc != 3) refuse("usage");
+  if (!valid_id(argv[2], 64) || strchr(argv[2], '.')) refuse("lease");
+  ignore_signals();
+  printf("ready\n");
+  fflush(stdout);
+  const char *why = "eof";
+  for (;;) {
+    struct pollfd pf = { 0, POLLIN, 0 };
+    int r = poll(&pf, 1, (int)cfg.beat_ms);
+    if (r < 0 && errno == EINTR) continue;
+    if (r == 0) { why = "silent"; break; }
+    if (r < 0) break;
+    char b[64];
+    ssize_t k = read(0, b, sizeof b);
+    if (k < 0 && errno == EINTR) continue;
+    if (k <= 0) break;
+    int stop = 0;
+    for (ssize_t i = 0; i < k; i++) {
+      if (b[i] == 'B') { printf("beat\n"); fflush(stdout); }
+      else if (b[i] == 'S') stop = 1;
+    }
+    if (stop) { why = "stop"; break; }
+  }
+  return sweep(why, !strcmp(why, "stop")) ? 3 : 0; // re-review B: without main, no TERM grace that resumes the uid
+}
+
+#ifndef XAIBO_TEST
+/* Review M4: only a mission user may run this; run as the owner, a sweep would end the owner's whole session. */
+static int mission_user(void) {
+  struct passwd *pw = getpwuid(getuid());
+  if (!pw) return 0;
+  const char *pre[] = { "xaibo-author-", "xaibo-reviewer-", "xaibo-check-" };
+  for (int i = 0; i < 3; i++) {
+    size_t n = strlen(pre[i]);
+    if (strncmp(pw->pw_name, pre[i], n)) continue;
+    const char *d = pw->pw_name + n;
+    if (d[0] >= '1' && d[0] <= '9' && (d[1] == 0 || (d[1] >= '0' && d[1] <= '9' && d[2] == 0))) return 1;
+  }
+  return 0;
+}
+#endif
+
+int main(int argc, char **argv) {
+  umask(077);
+  struct rlimit core = { 0, 0 };
+  setrlimit(RLIMIT_CORE, &core);
+  for (int fd = 3, max = getdtablesize(); fd < max; fd++) close(fd);
+  if (getuid() == 0 || geteuid() == 0 || getuid() != geteuid() || getgid() != getegid()) refuse("root");
+#ifndef XAIBO_TEST
+  if (!mission_user()) refuse("user");
+#endif
+  if (argc < 2) refuse("usage");
+  const char *sub = argv[1];
+  int sweeping = !strcmp(sub, "stop") || !strcmp(sub, "kill");
+  if (strcmp(sub, "probe") && strcmp(sub, "run") && strcmp(sub, "watch") && !sweeping) refuse("usage");
+  if (sweeping) {
+    if (argc != 3 || !valid_id(argv[2], 64) || strchr(argv[2], '.')) refuse(argc != 3 ? "usage" : "lease");
+    ignore_signals();
+#ifndef XAIBO_TEST
+    __kill(-1, SIGSTOP, 0); // review H1: freeze the uid before reading anything
+    frozen_uid = 1;
+#endif
+  }
+  load_config();
+  if (!strcmp(sub, "probe")) { if (argc != 2) refuse("usage"); return probe(); }
+  if (!strcmp(sub, "run")) return run(argc, argv);
+  if (!strcmp(sub, "watch")) return watch(argc, argv);
+  if (argc != 3) refuse("usage");
+  if (!valid_id(argv[2], 64) || strchr(argv[2], '.')) refuse("lease");
+  return sweep(sub, !strcmp(sub, "stop")) ? 3 : 0;
+}

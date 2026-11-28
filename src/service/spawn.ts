@@ -21,6 +21,38 @@ export function runSync(file: string, args: readonly string[], o: { timeoutMs: n
   return r.error || r.status !== 0 || r.signal ? null : r.stdout;
 }
 
+/** XAIBO-PROD-636 (V1M-T05): a long-lived child with a stdin pipe, for the mission watcher and launches. Fixed argv, no shell,
+ *  stderr ignored, stdout split into lines (a line longer than maxLine is cut there). Never throws: a spawn failure reports
+ *  onExit(null, null). Writes after exit, or to a closed pipe, return false. */
+export interface HoldOptions { env: NodeJS.ProcessEnv; cwd?: string; maxLine?: number; onLine(line: string): void; onExit(code: number | null, signal: NodeJS.Signals | null): void }
+export interface Held { write(s: string): boolean; end(): void }
+export function hold(file: string, args: readonly string[], o: HoldOptions): Held {
+  let done = false;
+  const exit = (code: number | null, signal: NodeJS.Signals | null) => { if (!done) { done = true; o.onExit(code, signal); } };
+  let child: ChildProcess;
+  try {
+    child = spawn(file, args, { shell: false, stdio: ['pipe', 'pipe', 'ignore'], env: o.env, ...(o.cwd ? { cwd: o.cwd } : {}) });
+  } catch {
+    queueMicrotask(() => exit(null, null));
+    return { write: () => false, end() { /* never started */ } };
+  }
+  const max = o.maxLine ?? 64 * 1024;
+  let buf = '';
+  child.stdout!.setEncoding('utf8');
+  child.stdout!.on('data', (d: string) => {
+    buf += d;
+    for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) { o.onLine(buf.slice(0, Math.min(i, max))); buf = buf.slice(i + 1); }
+    if (buf.length > max) { o.onLine(buf.slice(0, max)); buf = ''; }
+  });
+  child.stdin!.on('error', () => { /* EPIPE: the child is gone; its exit is reported */ });
+  child.on('error', () => exit(null, null));
+  child.on('close', (code, signal) => exit(code, signal));
+  return {
+    write: (s) => { if (done || !child.stdin!.writable) return false; child.stdin!.write(s); return true; },
+    end: () => { if (child.stdin!.writable) child.stdin!.end(); },
+  };
+}
+
 export function run(file: string, args: readonly string[], o: RunOptions): Promise<RunResult> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
