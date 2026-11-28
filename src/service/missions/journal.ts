@@ -201,6 +201,15 @@ export function createMissionStore(o: MissionStoreOptions) {
     if (!liveAttempts(d, run.id, taskId)) releaseClaims(d, run.id, taskId);
     journalRow(d, key, { runId: run.id, kind: 'task', subject: taskId, from: t, to: 'parked', detail: JSON.stringify({ reason }) });
   };
+  /** V1M-T12 code review M-1: integration writes need a running, unlatched run, like every other launch path. */
+  const integrationRun = (d: DatabaseSync, runId: string) => { const run = loadRun(d, runId); if (latched.has(run.id)) refuse('stopped'); if (run.state !== 'running') refuse('not-running'); return run; };
+  /** Review H3 / code review M-7: work started on one of an ended chain's commits parks for the owner. */
+  const parkBuiltOn = (d: DatabaseSync, runId: string, integrationId: string, key: string) => {
+    const run = loadRun(d, runId);
+    const built = d.prepare(`SELECT DISTINCT w.task_id AS t FROM mission_worktrees w JOIN mission_integration_steps s ON s.integration_id = ? AND s.commit_id = w.base
+      WHERE w.run_id = ?`).all(integrationId, runId) as { t: string }[];
+    for (const { t } of built) parkTask(d, run, t, 'base-invalidated', key + ':park:' + t);
+  };
   /** Ended launches whose spend or tokens are not fully known (grace candidates), plus restart intents, minus acknowledged ones. */
   const coverageLaunches = (runId: string): string[] => read(() => {
     const ids = (db.prepare(`SELECT a.id FROM mission_attempts a LEFT JOIN mission_usage u ON u.launch_id = a.id WHERE a.run_id = ? AND a.pid IS NOT NULL AND a.state IN ('ended', 'abandoned')
@@ -935,6 +944,170 @@ export function createMissionStore(o: MissionStoreOptions) {
         const acknowledged = coverageLaunches(run.id).slice(0, 64);
         return { value: acknowledged, runId: run.id, kind: 'resume', subject: run.id, from: 'paused', to: 'running', actor: 'owner', approvalId, detail: JSON.stringify({ acknowledged }) };
       });
+    },
+
+    /** V1M-T12: the latest valid check of a task's latest attempt (the bytes integration may take), or null. */
+    taskCheck(runId: string, taskId: string): { attemptId: string; checkId: string; snapshotDigest: string; principal: string; session: string | null; agent: string | null } | null {
+      return read(() => {
+        const a = db.prepare('SELECT id, principal, session, agent FROM mission_attempts WHERE run_id = ? AND task_id = ? ORDER BY n DESC LIMIT 1').get(runId, taskId) as { id: string; principal: string; session: string | null; agent: string | null } | undefined;
+        if (!a) return null;
+        const e = db.prepare("SELECT id, body FROM mission_evidence WHERE attempt_id = ? AND kind = 'check' AND validity = 'valid' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(a.id) as { id: string; body: string | null } | undefined;
+        const d = bodyOf(e?.body ?? null)?.snapshotDigest;
+        return e && typeof d === 'string' ? { attemptId: a.id, checkId: e.id, snapshotDigest: d, principal: a.principal, session: a.session, agent: a.agent } : null;
+      }, null);
+    },
+
+    /** V1M-T12 code review M-3: what integration takes for a task comes only from the store: the latest attempt's write-once scope
+     *  (base, worktree id, write paths) and that worktree's manifest row (path, base), which must agree with each other. */
+    integrationSource(runId: string, taskId: string): { attemptId: string; path: string; base: string; writePaths: string[] } | null {
+      return read(() => {
+        const a = db.prepare('SELECT id, worktree, scope FROM mission_attempts WHERE run_id = ? AND task_id = ? ORDER BY n DESC LIMIT 1').get(runId, taskId) as { id: string; worktree: string; scope: string | null } | undefined;
+        const s = bodyOf(a?.scope ?? null);
+        if (!a || !s || typeof s.worktreeId !== 'string' || typeof s.base !== 'string' || !Array.isArray(s.writePaths) || !s.writePaths.every((p) => typeof p === 'string')) return null;
+        const w = db.prepare('SELECT path, base FROM mission_worktrees WHERE id = ? AND run_id = ? AND task_id = ?').get(s.worktreeId, runId, taskId) as { path: string; base: string } | undefined;
+        if (!w || w.path !== a.worktree || w.base !== s.base) return null;
+        return { attemptId: a.id, path: w.path, base: w.base, writePaths: s.writePaths as string[] };
+      }, null);
+    },
+
+    /** V1M-T12 (wrong repo, review L7): the run's mission repository is the one integration works in. */
+    integrationRepoMatches: (runId: string, repoKey: string): boolean => read(() => (db.prepare('SELECT m.repo_key AS k FROM mission_runs r JOIN missions m ON m.id = r.mission_id WHERE r.id = ?').get(runId) as { k: string } | undefined)?.k === repoKey, false),
+
+    /** V1M-T12 review M4/M1: one active integration per repository; the run is running and unlatched; the repository is the run's. */
+    beginIntegration(c: { commandId: string; runId: string; repoKey: string; target: string; targetHead: string; ref: string }): Result<string> {
+      if (!text(c.repoKey, 512) || !text(c.target, 200) || !text(c.ref, 256) || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(c.targetHead)) return INVALID;
+      return act(c.commandId, { kind: 'integration-begin', ...c, commandId: undefined }, (d) => {
+        const run = loadRun(d, c.runId);
+        if (latched.has(run.id)) refuse('stopped');
+        if (run.state !== 'running') refuse('not-running');
+        const repo = (d.prepare('SELECT m.repo_key AS k FROM mission_runs r JOIN missions m ON m.id = r.mission_id WHERE r.id = ?').get(run.id) as { k: string } | undefined)?.k;
+        if (repo !== c.repoKey) refuse('conflict');
+        if (d.prepare("SELECT 1 FROM mission_integrations WHERE repo_key = ? AND state IN ('building', 'checked', 'reviewed')").get(c.repoKey)) refuse('busy');
+        const id = newId(), t = now();
+        d.prepare(`INSERT INTO mission_integrations (id, run_id, repo_key, target, target_head, ref, state, chain_head, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, 'building', ?, ?, ?)`).run(id, run.id, c.repoKey, c.target, c.targetHead, c.ref, c.targetHead, t, t);
+        return { value: id, runId: run.id, kind: 'integration', subject: id, from: null, to: 'building', actor: 'service' };
+      });
+    },
+
+    /** V1M-T12 review H1/H4/M5/M6: one task onto the chain, only while building, on the expected parent, verified with the checked bytes,
+     *  every dependency already integrated. */
+    integrateTask(c: { commandId: string; integrationId: string; taskId: string; parent: string; commit: string; snapshotDigest: string; deps: string[] }): Result<string> {
+      const oid = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+      if (!str(c.integrationId) || !str(c.taskId) || !oid.test(c.parent) || !oid.test(c.commit) || !HEX64.test(c.snapshotDigest) || !Array.isArray(c.deps) || !c.deps.every(str)) return INVALID;
+      return act(c.commandId, { kind: 'integration-step', ...c, commandId: undefined }, (d) => {
+        const i = d.prepare('SELECT run_id, state, chain_head FROM mission_integrations WHERE id = ?').get(c.integrationId) as { run_id: string; state: string; chain_head: string } | undefined ?? refuse('not-found');
+        integrationRun(d, i.run_id);
+        if (i.state !== 'building') refuse('invalid');
+        if (i.chain_head !== c.parent) refuse('conflict');
+        if (loadTask(d, i.run_id, c.taskId) !== 'verified') refuse('evidence');
+        // code review M-2: the store itself binds the step to the task's latest valid check snapshot
+        const a = d.prepare('SELECT id FROM mission_attempts WHERE run_id = ? AND task_id = ? ORDER BY n DESC LIMIT 1').get(i.run_id, c.taskId) as { id: string } | undefined;
+        const e = a ? d.prepare("SELECT body FROM mission_evidence WHERE attempt_id = ? AND kind = 'check' AND validity = 'valid' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(a.id) as { body: string | null } | undefined : undefined;
+        if (bodyOf(e?.body ?? null)?.snapshotDigest !== c.snapshotDigest) refuse('evidence');
+        const steps = new Set((d.prepare('SELECT task_id FROM mission_integration_steps WHERE integration_id = ?').all(c.integrationId) as { task_id: string }[]).map((s) => s.task_id));
+        if (steps.has(c.taskId) || !c.deps.every((x) => steps.has(x))) refuse('invalid');
+        const n = steps.size + 1;
+        d.prepare('INSERT INTO mission_integration_steps (integration_id, seq, task_id, commit_id, parent, snapshot_digest) VALUES (?, ?, ?, ?, ?, ?)').run(c.integrationId, n, c.taskId, c.commit, c.parent, c.snapshotDigest);
+        d.prepare('UPDATE mission_integrations SET chain_head = ?, updated_at = ? WHERE id = ?').run(c.commit, now(), c.integrationId);
+        return { value: c.commit, runId: i.run_id, kind: 'integration', subject: c.integrationId, from: 'building', to: 'building', actor: 'service', detail: JSON.stringify({ taskId: c.taskId, seq: n }) };
+      });
+    },
+
+    /** The candidate check, bound to the chain head, the snapshot and the pinned target (review H4); a failure invalidates. */
+    recordCandidateCheck(c: { commandId: string; integrationId: string; candidateHead: string; targetHead: string; snapshotDigest: string; ok: boolean; body: string }): Result<string> {
+      if (!str(c.integrationId) || !HEX64.test(c.snapshotDigest) || typeof c.ok !== 'boolean' || !text(c.body, 4000)) return INVALID;
+      return act(c.commandId, { kind: 'integration-check', ...c, commandId: undefined }, (d) => {
+        const i = d.prepare('SELECT run_id, state, chain_head, target_head FROM mission_integrations WHERE id = ?').get(c.integrationId) as { run_id: string; state: string; chain_head: string; target_head: string } | undefined ?? refuse('not-found');
+        integrationRun(d, i.run_id);
+        if (i.state !== 'building' || i.chain_head !== c.candidateHead || i.target_head !== c.targetHead) refuse('invalid');
+        if (!d.prepare('SELECT 1 FROM mission_integration_steps WHERE integration_id = ?').get(c.integrationId)) refuse('invalid');
+        const checkId = newId();
+        const to = c.ok ? 'checked' : 'invalidated';
+        const checkBody = JSON.stringify({ checkId, ok: c.ok, body: c.body });
+        if (checkBody.length > 4096) refuse('invalid'); // code review L-6: never a truncated, unparsable body
+        d.prepare('UPDATE mission_integrations SET state = ?, snapshot_digest = ?, check_body = ?, reason = ?, updated_at = ? WHERE id = ?')
+          .run(to, c.snapshotDigest, checkBody, c.ok ? null : 'check-failed', now(), c.integrationId);
+        return { value: checkId, runId: i.run_id, kind: 'integration', subject: c.integrationId, from: 'building', to, actor: 'service' };
+      });
+    },
+
+    /** Review H4/M7: bound to the candidate head, snapshot and check; the reviewer is none of the chain's authors (principal or session);
+     *  same family when the reviewer matches ANY author family (unknown = same). Approval -> reviewed; anything else invalidates. */
+    recordCandidateReview(c: { commandId: string; integrationId: string; candidateHead: string; snapshotDigest: string; checkId: string; verdict: 'approve' | 'changes' | 'escalate'; principal: string; session: string; agent?: string; findingsDigest: string }): Result<{ sameFamily: boolean }> {
+      if (!str(c.integrationId) || !['approve', 'changes', 'escalate'].includes(c.verdict) || !text(c.principal, 128) || !text(c.session, 64) || !HEX64.test(c.findingsDigest) || (c.agent !== undefined && !AGENT.test(c.agent))) return INVALID;
+      return act(c.commandId, { kind: 'integration-review', ...c, commandId: undefined }, (d) => {
+        const i = d.prepare('SELECT run_id, state, chain_head, snapshot_digest, check_body FROM mission_integrations WHERE id = ?').get(c.integrationId) as { run_id: string; state: string; chain_head: string; snapshot_digest: string | null; check_body: string | null } | undefined ?? refuse('not-found');
+        integrationRun(d, i.run_id);
+        if (i.state !== 'checked' || i.chain_head !== c.candidateHead || i.snapshot_digest !== c.snapshotDigest || bodyOf(i.check_body)?.checkId !== c.checkId) refuse('evidence');
+        const authors = d.prepare(`SELECT a.principal, a.session, a.agent FROM mission_integration_steps s JOIN mission_attempts a ON a.run_id = ? AND a.task_id = s.task_id
+          WHERE s.integration_id = ?`).all(i.run_id, c.integrationId) as { principal: string; session: string | null; agent: string | null }[];
+        if (authors.some((a) => a.principal === c.principal || a.session === c.session)) refuse('conflict');
+        const same = authors.length === 0 || authors.some((a) => sameFamily(a.agent, c.agent ?? null));
+        const to = c.verdict === 'approve' ? 'reviewed' : 'invalidated';
+        d.prepare('UPDATE mission_integrations SET state = ?, review_body = ?, reason = ?, updated_at = ? WHERE id = ?')
+          .run(to, JSON.stringify({ verdict: c.verdict, sameFamily: same, agent: c.agent ?? null, findingsDigest: c.findingsDigest }), to === 'invalidated' ? 'adverse-review' : null, now(), c.integrationId);
+        return { value: { sameFamily: same }, runId: i.run_id, kind: 'integration', subject: c.integrationId, from: 'checked', to, actor: 'service' };
+      });
+    },
+
+    /** PR prepared locally (review L3/L6): reviewed with approval, the pinned target still current; only integrated tasks become 'prepared'. */
+    prepareIntegration(c: { commandId: string; integrationId: string; prDigest: string; targetHead: string }): Result<string> {
+      if (!str(c.integrationId) || !HEX64.test(c.prDigest)) return INVALID;
+      return act(c.commandId, { kind: 'integration-prepare', ...c, commandId: undefined }, (d) => {
+        const i = d.prepare('SELECT run_id, state, target_head, review_body FROM mission_integrations WHERE id = ?').get(c.integrationId) as { run_id: string; state: string; target_head: string; review_body: string | null } | undefined ?? refuse('not-found');
+        integrationRun(d, i.run_id);
+        if (i.state !== 'reviewed' || bodyOf(i.review_body)?.verdict !== 'approve') refuse('evidence');
+        if (i.target_head !== c.targetHead) refuse('conflict');
+        d.prepare("UPDATE mission_integrations SET state = 'prepared', pr_digest = ?, updated_at = ? WHERE id = ?").run(c.prDigest, now(), c.integrationId);
+        d.prepare("UPDATE mission_tasks SET publication = 'prepared', updated_at = ? WHERE run_id = ? AND task_id IN (SELECT task_id FROM mission_integration_steps WHERE integration_id = ?)").run(now(), i.run_id, c.integrationId);
+        return { value: c.prDigest, runId: i.run_id, kind: 'integration', subject: c.integrationId, from: 'reviewed', to: 'prepared', actor: 'service' };
+      });
+    },
+
+    /** An active integration ends as invalidated (target moved, stale evidence, adverse review) or failed (interrupted, git failure). */
+    endIntegration(c: { commandId: string; integrationId: string; to: 'invalidated' | 'failed'; reason: string }): Result<string> {
+      if (!str(c.integrationId) || (c.to !== 'invalidated' && c.to !== 'failed') || !REASON.test(c.reason)) return INVALID;
+      return act(c.commandId, { kind: 'integration-end', ...c, commandId: undefined }, (d) => {
+        const i = d.prepare('SELECT run_id, state FROM mission_integrations WHERE id = ?').get(c.integrationId) as { run_id: string; state: string } | undefined ?? refuse('not-found');
+        if (!['building', 'checked', 'reviewed'].includes(i.state)) refuse('invalid');
+        d.prepare('UPDATE mission_integrations SET state = ?, reason = ?, updated_at = ? WHERE id = ?').run(c.to, c.reason, now(), c.integrationId);
+        parkBuiltOn(d, i.run_id, c.integrationId, c.commandId); // review H3
+        return { value: c.to, runId: i.run_id, kind: 'integration', subject: c.integrationId, from: i.state, to: c.to, actor: 'service', detail: JSON.stringify({ reason: c.reason }) };
+      });
+    },
+
+    integration(id: string) {
+      return read(() => (db.prepare('SELECT id, run_id AS runId, repo_key AS repoKey, target, target_head AS targetHead, ref, state, chain_head AS chainHead, snapshot_digest AS snapshotDigest, check_body AS checkBody, review_body AS reviewBody, pr_digest AS prDigest, reason FROM mission_integrations WHERE id = ?').get(id) as
+        { id: string; runId: string; repoKey: string; target: string; targetHead: string; ref: string; state: string; chainHead: string; snapshotDigest: string | null; checkBody: string | null; reviewBody: string | null; prDigest: string | null; reason: string | null } | undefined) ?? null, null);
+    },
+    integrationSteps: (id: string): { taskId: string; commit: string; parent: string }[] => read(() => (db.prepare('SELECT task_id AS taskId, commit_id AS "commit", parent FROM mission_integration_steps WHERE integration_id = ? ORDER BY seq').all(id) as { taskId: string; commit: string; parent: string }[]), []),
+    /** Every commit this run's integrations journaled at a ref (review M4: only those may be found at the integration ref). */
+    journaledHeads: (runId: string, ref: string): string[] => read(() => (db.prepare('SELECT s.commit_id AS c FROM mission_integration_steps s JOIN mission_integrations i ON i.id = s.integration_id WHERE i.run_id = ? AND i.ref = ? ORDER BY i.created_at, s.seq').all(runId, ref) as { c: string }[]).map((r) => r.c), []),
+    /** Review H3: only the run's single active integration answers, and only when every dependency is integrated in it. */
+    integratedBase(runId: string, deps: string[]): string | null {
+      return read(() => {
+        const i = db.prepare("SELECT id, chain_head FROM mission_integrations WHERE run_id = ? AND state IN ('building', 'checked', 'reviewed')").get(runId) as { id: string; chain_head: string } | undefined;
+        if (!i) return null;
+        const have = new Set((db.prepare('SELECT task_id FROM mission_integration_steps WHERE integration_id = ?').all(i.id) as { task_id: string }[]).map((r) => r.task_id));
+        return deps.length && deps.every((x) => have.has(x)) ? i.chain_head : null;
+      }, null);
+    },
+    /** Review M4: at restart an active integration of a run that is not running is failed ('interrupted'); its branch and objects stay. */
+    reconcileIntegrations(): number {
+      if (halted) return 0;
+      const rows = db.prepare("SELECT i.id FROM mission_integrations i JOIN mission_runs r ON r.id = i.run_id WHERE i.state IN ('building', 'checked', 'reviewed') AND r.state != 'running'").all() as { id: string }[];
+      let n = 0;
+      for (const { id } of rows) {
+        const r = act('reconcile-integration:' + id, { kind: 'integration-end', integrationId: id, to: 'failed', reason: 'interrupted' }, (d) => {
+          const i = d.prepare('SELECT run_id, state FROM mission_integrations WHERE id = ?').get(id) as { run_id: string; state: string };
+          d.prepare("UPDATE mission_integrations SET state = 'failed', reason = 'interrupted', updated_at = ? WHERE id = ?").run(now(), id);
+          parkBuiltOn(d, i.run_id, id, 'reconcile-integration:' + id); // code review M-7
+          return { value: 'failed', runId: i.run_id, kind: 'integration', subject: id, from: i.state, to: 'failed', actor: 'service', detail: '{"reason":"interrupted"}' };
+        });
+        if (r.ok) n++;
+      }
+      return n;
     },
 
     runSpend: (runId: string) => runSpend(runId),

@@ -133,6 +133,7 @@ export function changes(s: Snapshot, base: { mode: string; oid: string; path: st
   const changed: string[] = [];
   const seen = new Set<string>();
   for (const e of s.entries) {
+    if (fold(path.posix.basename(e.path)) === '.gitattributes') return { problem: 'attributes' }; // V1M-T12 review H2: candidates too
     seen.add(e.path);
     const was = b.get(e.path);
     const mode = e.kind === 'exec' ? '100755' : '100644';

@@ -1,0 +1,293 @@
+// XAIBO-PROD-643 (V1M-T12; design .handoff/v1m-t12-design.md v2 and its security review): serial local integration and PR
+// preparation with real git in temp repositories. One active integration per repository; the candidate chain is built from the
+// checked bytes only, deterministically, on a private index (the owner's index and HEAD never change); a target that moved, a later
+// edit or a conflicting base refuses; the candidate is materialized, proven equal to its tree, checked and reviewed bound to its head
+// and snapshot; PR text is prepared locally. No merge, push, fetch, remote, pull or rebase is ever run. Synthetic repositories only.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { openStore } from '../../src/service/store/db.ts';
+import { Writer } from '../../src/service/store/writer.ts';
+import { createMissionStore } from '../../src/service/missions/journal.ts';
+import { resolveRepository } from '../../src/service/history/repository.ts';
+import { resolveGit } from '../../src/service/worktrees/engine.ts';
+import { freeze } from '../../src/service/missions/snapshot.ts';
+import { createIntegration, INTEGRATION_GIT } from '../../src/service/missions/integration.ts';
+import type { CheckRunner } from '../../src/service/missions/verification.ts';
+import type { TasksDoc } from '../../src/service/missions/tasks.ts';
+import { CONTROLS } from '../../src/service/missions/containment.ts';
+import { run as realRun } from '../../src/service/spawn.ts';
+import { tempDir } from '../helpers/tmp.ts';
+
+const GIT = resolveGit();
+const skip = !GIT && 'no git on this machine';
+let seq = 0;
+const cmd = () => 'ig-' + (++seq);
+const G = 'c'.repeat(64);
+const ok = <T extends { ok: boolean }>(r: T) => { assert.ok(r.ok, JSON.stringify(r)); return r as Extract<T, { ok: true }>; };
+const passing: CheckRunner = async () => ({ exit: 0, signal: null, timedOut: false, output: 'ok', cut: false, cleaned: true, stopped: true });
+const refusing: CheckRunner = async () => ({ exit: 1, signal: null, timedOut: false, output: 'refused', cut: false, cleaned: true, stopped: true });
+const CUR = { profileSha: 'a'.repeat(64), sandboxExecSha: 'b'.repeat(64), launcherSha: 'c'.repeat(64), macosBuild: '25A1' };
+const REC = { ...CUR, at: 1, positive: true, controls: CONTROLS.map((name) => ({ name, denied: true, inverseAllowed: true })) };
+const FORBIDDEN = ['merge', 'push', 'fetch', 'remote', 'pull', 'rebase', 'clone', 'archive', 'checkout', 'switch', 'reset', 'commit', 'gc'];
+
+async function setup(o: { tasks?: { id: string; deps?: string[]; files: Record<string, string> }[] } = {}) {
+  const dir = realpathSync(tempDir('xig-'));
+  const env = { PATH: '/usr/bin:/bin', HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  mkdirSync(env.HOME);
+  const g = (cwd: string, ...args: string[]) => execFileSync(GIT!, ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', ...args], { cwd, env, encoding: 'utf8' }).trim();
+  const repo = join(dir, 'repo');
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  g(repo, '-c', 'init.defaultBranch=main', 'init', '-q');
+  for (const f of ['src/a.ts', 'src/b.ts', 'src/c.ts']) writeFileSync(join(repo, f), f + '\n');
+  g(repo, 'add', '.');
+  g(repo, 'commit', '-qm', 'init');
+  const base = g(repo, 'rev-parse', 'HEAD');
+  const data = join(dir, 'data');
+  mkdirSync(data, { mode: 0o700 });
+  const s = await openStore({ file: join(data, 'xaibo.db'), backupDir: join(data, 'backups') });
+  const m = createMissionStore({ db: s.db, writer: new Writer(s.db), readOnly: s.readOnly });
+  const repoKey = (resolveRepository(repo) as { key: string }).key;
+  const template = { repoKey, repoTop: repo, base, branchPrefix: 'mission/m1', root: join(dir, 'wts'), create: true as const };
+  const tasks = o.tasks ?? [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }, { id: 'T2', deps: ['T1'], files: { 'src/b.ts': 'b2\n' } }];
+  const inputsDigest = ok(m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode('in' + seq) })).value;
+  const { runId } = ok(m.createRun({ commandId: cmd(), repoKey, root: 'docs/m1', taskIds: tasks.map((t) => t.id), inputsDigest })).value;
+  ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } }));
+  ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
+  const calls: string[][] = [];
+  const failOn = { cmd: null as string | null };
+  const spy: typeof realRun = (file, args, ro) => {
+    calls.push([...args]);
+    if (failOn.cmd && args.includes(failOn.cmd)) { failOn.cmd = null; return Promise.resolve({ code: 1, signal: null, stdout: Buffer.alloc(0), timedOut: false, overflow: false, error: false }); }
+    return realRun(file, args, ro);
+  };
+  const doc = { tasks: tasks.map((t) => ({ id: t.id, title: 'Task ' + t.id, role: 'code', tier: 'small', deps: t.deps ?? [], claims: Object.keys(t.files), acceptance: [], agent: null, tags: [], checks: [] })) } as unknown as TasksDoc;
+  const integ = createIntegration({ store: m, git: GIT!, dataDir: data, template, target: 'main', doc, run: spy, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
+  /** A verified task whose worktree holds base content plus its edits; check evidence binds the frozen digest. */
+  const verified = (t: { id: string; files: Record<string, string> }, onBase = base) => {
+    const wt = join(dir, 'wt-' + t.id);
+    mkdirSync(join(wt, 'src'), { recursive: true });
+    writeFileSync(join(wt, '.git'), 'gitdir: /elsewhere\n');
+    for (const f of ['src/a.ts', 'src/b.ts', 'src/c.ts']) writeFileSync(join(wt, f), g(repo, 'show', onBase + ':' + f) + '\n');
+    for (const [f, c] of Object.entries(t.files)) writeFileSync(join(wt, f), c);
+    const snaps = join(dir, 'snaps-' + t.id + '-' + seq);
+    mkdirSync(snaps, { mode: 0o700 });
+    const fz = freeze({ worktree: wt, into: snaps, allowedUids: [process.getuid!()], oidFormat: 'sha1' });
+    assert.ok(fz.ok, JSON.stringify(fz));
+    if (m.task(runId, t.id)?.state !== 'ready') ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'ready', actor: 'service' }));
+    ok(m.claim({ commandId: cmd(), runId, taskId: t.id, paths: Object.keys(t.files) }));
+    // the scheduler's manifest row and write-once scope (T06): integration takes base, worktree and write paths only from these
+    s.db.prepare("INSERT INTO mission_worktrees (id, run_id, task_id, repo_key, root, path, path_key, branch, branch_key, base, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'created', 1, 1)")
+      .run('w-' + t.id + '-' + seq, runId, t.id, repoKey, dir, wt, 'k-' + t.id + seq, 'b-' + t.id, 'bk-' + t.id + seq, onBase);
+    const scope = JSON.stringify({ schema: 1, base: onBase, worktreeId: 'w-' + t.id + '-' + seq, claimKeys: [], writePaths: Object.keys(t.files) });
+    const a = ok(m.recordIntent({ commandId: cmd(), runId, taskId: t.id, principal: 'xaibo-author-1', worktree: wt, contractDigest: G, agent: 'codex', scope })).value.attemptId;
+    ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'running', actor: 'service' }));
+    ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0') }));
+    ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'ended', actor: 'supervisor' }));
+    ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'awaiting-evidence', actor: 'service' }));
+    const check = ok(m.recordEvidence({ commandId: cmd(), attemptId: a, kind: 'check', digest: G, body: JSON.stringify({ snapshotDigest: fz.snapshot.digest }) })).value;
+    const r = ok(m.recordReviewIntent({ commandId: cmd(), runId, taskId: t.id, attemptId: a, principal: 'xaibo-reviewer-1', session: '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0'), contractDigest: G, snapshotDigest: fz.snapshot.digest, promptSha: G, diffSha: G, agent: 'claude-code' })).value;
+    ok(m.transitionReview({ commandId: cmd(), reviewId: r, to: 'launched' }));
+    const ev = ok(m.completeReview({ commandId: cmd(), reviewId: r, verdict: 'approve', findingsDigest: G, body: JSON.stringify({ reviewId: r, verdict: 'approve', snapshotDigest: fz.snapshot.digest, checkEvidenceId: check, sameFamily: false, q39: false }) })).value.evidenceId!;
+    ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'verified', actor: 'service', evidence: [check, ev] }));
+    return { wt, attemptId: a, check, writePaths: Object.keys(t.files), base: onBase };
+  };
+  const ownerState = () => [readFileSync(join(repo, '.git', 'index')).toString('hex'), readFileSync(join(repo, '.git', 'HEAD'), 'utf8')];
+  return { dir, repo, base, data, m, s, integ, runId, repoKey, template, g, calls, tasks, verified, ownerState, doc, spy, failOn };
+}
+type S = Awaited<ReturnType<typeof setup>>;
+const noForbidden = (s: S) => {
+  for (const c of s.calls) {
+    const sub = c.find((a, i) => i > 0 && !a.startsWith('-') && c[i - 1] !== '-c' && c[i - 1] !== '-C' && c[i - 1] !== '--git-dir');
+    assert.ok(sub === undefined || INTEGRATION_GIT.includes(sub), 'only allowlisted plumbing: ' + c.join(' '));
+    assert.ok(!FORBIDDEN.includes(String(sub)), 'never ' + sub);
+    assert.ok(!c.some((a) => a === '--remote' || a.startsWith('--exec') || a === '-o'), c.join(' '));
+  }
+};
+
+test('a deterministic chain from the checked bytes: two dependent tasks, integratedBase follows the chain, the owner index and HEAD never change, only allowlisted plumbing runs', { skip }, async () => {
+  const s = await setup();
+  const before = s.ownerState();
+  const t1 = s.verified(s.tasks[0]!);
+  const b = ok(await s.integ.begin({ runId: s.runId })).value;
+  assert.equal(s.integ.integratedBase(s.runId, ['T1']), null, 'nothing integrated yet');
+  const c1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  const head1 = s.integ.integratedBase(s.runId, ['T1']);
+  assert.equal(head1, c1);
+  assert.equal(s.g(s.repo, 'show', c1 + ':src/a.ts'), 'a2', 'the checked bytes');
+  assert.equal(s.g(s.repo, 'log', '-1', '--format=%an <%ae> %s', c1), 'Xaibo Mission <mission@example.invalid> mission ' + s.runId.slice(0, 8) + ': T1');
+  const t2 = s.verified(s.tasks[1]!, c1);
+  const c2 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T2' })).value;
+  assert.equal(s.g(s.repo, 'rev-parse', c2 + '^'), c1);
+  assert.deepEqual(s.ownerState(), before, 'the owner index and HEAD are untouched');
+  assert.equal(s.g(s.repo, 'rev-parse', 'main'), s.base, 'the target branch is untouched');
+  ok(s.integ.fail({ integrationId: b, reason: 'test-rerun' }));
+  const b2 = ok(await s.integ.begin({ runId: s.runId })).value;
+  const r1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b2, taskId: 'T1' })).value;
+  assert.equal(r1, c1, 'the same inputs give the same commit');
+  noForbidden(s);
+});
+
+test('refusals: a target that moved before begin, a later edit (evidence invalidated), a conflicting base, a second active integration on the repo, a wrong repository before any git call', { skip }, async () => {
+  const s = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }, { id: 'T3', files: { 'src/b.ts': 'b3\n' } }] });
+  // a stale side commit where src/b.ts differs from the target: T3 was built on it
+  s.g(s.repo, 'checkout', '-qb', 'side');
+  writeFileSync(join(s.repo, 'src', 'b.ts'), 'side\n');
+  s.g(s.repo, 'commit', '-qam', 'side');
+  const side = s.g(s.repo, 'rev-parse', 'HEAD');
+  s.g(s.repo, 'checkout', '-q', 'main');
+  const t1 = s.verified(s.tasks[0]!);
+  const t3 = s.verified(s.tasks[1]!, side);
+  writeFileSync(join(s.repo, 'src', 'c.ts'), 'moved\n');
+  s.g(s.repo, 'commit', '-qam', 'move');
+  assert.deepEqual(await s.integ.begin({ runId: s.runId }), { ok: false, code: 'target-moved' });
+  s.g(s.repo, 'reset', '-q', '--hard', s.base);
+  const b = ok(await s.integ.begin({ runId: s.runId })).value;
+  ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }));
+  assert.deepEqual(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T3' }), { ok: false, code: 'conflict' }, 'review H1: never a silent revert');
+  writeFileSync(join(t1.wt, 'src', 'a.ts'), 'edited later\n');
+  const s2 = await setup();
+  const u1 = s2.verified(s2.tasks[0]!);
+  writeFileSync(join(u1.wt, 'src', 'a.ts'), 'edited later\n');
+  const b2 = ok(await s2.integ.begin({ runId: s2.runId })).value;
+  assert.deepEqual(await s2.integ.integrateNext({ runId: s2.runId, integrationId: b2, taskId: 'T1' }), { ok: false, code: 'stale-evidence' });
+  assert.equal(s2.m.evidenceValidity(u1.attemptId, 'check'), 'invalidated');
+  assert.equal((await s.integ.begin({ runId: s.runId })).ok, false, 'one active integration per repository');
+  const wrong = createIntegration({ store: s2.m, git: GIT!, dataDir: s2.data, template: { ...s2.template, repoKey: 'repo:other' }, target: 'main', doc: s2.doc, run: (f, a, r) => { s2.calls.push(['WRONG', ...a]); return realRun(f, a, r); }, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
+  const n = s2.calls.length;
+  assert.deepEqual(await wrong.begin({ runId: s2.runId }), { ok: false, code: 'identity' });
+  assert.equal(s2.calls.length, n, 'refused before any git call');
+  noForbidden(s); noForbidden(s2);
+});
+
+test('candidate: materialized, proven equal to its tree, checked, reviewed bound to head and snapshot, then prepared; an adverse or stale review or a moved target blocks; integratedBase stops after invalidation', { skip }, async () => {
+  const s = await setup();
+  const t1 = s.verified(s.tasks[0]!);
+  const b = ok(await s.integ.begin({ runId: s.runId })).value;
+  const c1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  const t2 = s.verified(s.tasks[1]!, c1);
+  const head = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T2' })).value;
+  const opts = { runId: s.runId, integrationId: b, checks: [{ id: 'unit', timeoutSec: 60 }], canaries: [{ id: 'canary-net', timeoutSec: 10 }], run: passing, canaryRun: refusing,
+    containment: { record: REC, current: CUR } };
+  const chk = ok(await s.integ.checkCandidate(opts)).value;
+  const rev = (o: Record<string, unknown> = {}) => s.m.recordCandidateReview({ commandId: cmd(), integrationId: b, candidateHead: head, snapshotDigest: chk.snapshotDigest, checkId: chk.checkId,
+    verdict: 'approve', principal: 'xaibo-reviewer-2', session: '00000000-0000-4000-8000-00000000ff01', agent: 'claude-code', findingsDigest: G, ...o });
+  assert.equal(rev({ snapshotDigest: 'f'.repeat(64) }).ok, false, 'review H4: bound to the checked snapshot');
+  assert.equal(rev({ principal: 'xaibo-author-1' }).ok, false, 'review M7: never an author of the chain');
+  ok(rev());
+  const pr = ok(await s.integ.prepare({ runId: s.runId, integrationId: b, slug: 'm1', notes: null })).value;
+  assert.match(pr.title, /^Mission m1/);
+  assert.ok(pr.body.includes('merge disabled'), pr.body);
+  assert.equal(s.g(s.repo, 'rev-parse', 'refs/heads/mission/m1/_integration-' + s.runId.slice(0, 8)), head, 'a local branch at the candidate');
+  assert.equal(s.m.task(s.runId, 'T1')?.publication, 'prepared');
+  // adverse review and moved target on fresh fixtures
+  const x = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
+  const xt = x.verified(x.tasks[0]!);
+  const xb = ok(await x.integ.begin({ runId: x.runId })).value;
+  const xh = ok(await x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' })).value;
+  const xc = ok(await x.integ.checkCandidate({ ...opts, runId: x.runId, integrationId: xb })).value;
+  ok(x.m.recordCandidateReview({ commandId: cmd(), integrationId: xb, candidateHead: xh, snapshotDigest: xc.snapshotDigest, checkId: xc.checkId, verdict: 'changes', principal: 'xaibo-reviewer-2', session: '00000000-0000-4000-8000-00000000ff02', agent: 'claude-code', findingsDigest: G }));
+  assert.equal((await x.integ.prepare({ runId: x.runId, integrationId: xb, slug: 'm1', notes: null })).ok, false, 'an adverse review blocks');
+  assert.equal(x.integ.integratedBase(x.runId, ['T1']), null, 'review H3: nothing answers after invalidation');
+  const y = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
+  const yt = y.verified(y.tasks[0]!);
+  const yb = ok(await y.integ.begin({ runId: y.runId })).value;
+  const yh = ok(await y.integ.integrateNext({ runId: y.runId, integrationId: yb, taskId: 'T1' })).value;
+  const yc = ok(await y.integ.checkCandidate({ ...opts, runId: y.runId, integrationId: yb })).value;
+  ok(y.m.recordCandidateReview({ commandId: cmd(), integrationId: yb, candidateHead: yh, snapshotDigest: yc.snapshotDigest, checkId: yc.checkId, verdict: 'approve', principal: 'xaibo-reviewer-2', session: '00000000-0000-4000-8000-00000000ff03', agent: 'codex', findingsDigest: G }));
+  writeFileSync(join(y.repo, 'src', 'c.ts'), 'moved\n');
+  y.g(y.repo, 'commit', '-qam', 'move');
+  assert.deepEqual(await y.integ.prepare({ runId: y.runId, integrationId: yb, slug: 'm1', notes: null }), { ok: false, code: 'target-moved' });
+  noForbidden(s); noForbidden(x); noForbidden(y);
+});
+
+test('restart: an active integration of a run that is not running is failed as interrupted, freeing the repository; a foreign ref at the integration name fails', { skip }, async () => {
+  const s = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
+  const t1 = s.verified(s.tasks[0]!);
+  const b = ok(await s.integ.begin({ runId: s.runId })).value;
+  s.m.reconcileOnStart();
+  assert.equal(s.m.reconcileIntegrations(), 1);
+  assert.equal(s.m.integration(b)?.state, 'failed');
+  ok(s.m.ownerTransitionRun({ commandId: cmd(), runId: s.runId, to: 'running', approval: { approvalId: cmd(), grantDigest: G } }));
+  const b2 = ok(await s.integ.begin({ runId: s.runId })).value; // the repository is free again
+  ok(s.integ.fail({ integrationId: b2, reason: 'test' }));
+  s.g(s.repo, 'branch', 'mission/m1/_integration-' + s.runId.slice(0, 8), s.base);
+  assert.deepEqual(await s.integ.begin({ runId: s.runId }), { ok: false, code: 'ref-foreign' }, 'review M4: never adopt a ref the journal did not write');
+  assert.ok(t1.wt);
+  noForbidden(s);
+});
+
+test('review H3: a dependent whose worktree was built on an invalidated chain commit parks as base-invalidated', { skip }, async () => {
+  const s = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }, { id: 'T2', deps: ['T1'], files: { 'src/b.ts': 'b2\n' } }] });
+  const t1 = s.verified(s.tasks[0]!);
+  const b = ok(await s.integ.begin({ runId: s.runId })).value;
+  const c1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T2', to: 'ready', actor: 'service' }));
+  s.s.db.prepare("INSERT INTO mission_worktrees (id, run_id, task_id, repo_key, root, path, path_key, branch, branch_key, base, state, created_at, updated_at) VALUES ('w-dep', ?, 'T2', ?, '/r', '/r/w', 'kd', 'bd', 'bkd', ?, 'created', 1, 1)").run(s.runId, s.repoKey, c1);
+  ok(s.integ.fail({ integrationId: b, reason: 'target-moved' }));
+  assert.equal(s.m.task(s.runId, 'T2')?.state, 'parked');
+  assert.equal(s.m.taskFacts(s.runId).find((f) => f.taskId === 'T2')?.blocked, 'base-invalidated');
+});
+
+test('code review H-1/M-1/M-2: a refused task never leaks into the next commit; Stop refuses a step; the store checks the step bytes itself', { skip }, async () => {
+  const s = await setup({ tasks: [{ id: 'A9', files: { 'src/c.ts': 'unverified\n' } }, { id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
+  const t1 = s.verified(s.tasks[1]!);
+  // A9 has a valid check but no review: never verified
+  ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'A9', to: 'ready', actor: 'service' }));
+  const b = ok(await s.integ.begin({ runId: s.runId })).value;
+  assert.equal((await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'A9' })).ok, false);
+  assert.deepEqual(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }), { ok: false, code: 'order' }, 'review M6: topological order, earlier tasks first');
+  ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'A9', to: 'parked', actor: 'service' }));
+  const c1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  assert.equal(s.g(s.repo, 'show', c1 + ':src/c.ts'), 'src/c.ts', 'the refused task left nothing behind');
+  assert.equal(s.m.integrateTask({ commandId: cmd(), integrationId: b, taskId: 'T1', parent: c1, commit: c1, snapshotDigest: 'f'.repeat(64), deps: [] }).ok, false, 'the store checks the bytes');
+  s.m.requestStop(s.runId, 'owner');
+  const st = s.m.recordCandidateCheck({ commandId: cmd(), integrationId: b, candidateHead: c1, targetHead: s.base, snapshotDigest: 'e'.repeat(64), ok: true, body: '{}' });
+  assert.deepEqual(st, { ok: false, code: 'stopped' });
+  assert.ok(t1.wt);
+});
+
+test('code review M-4/M-5/M-7: a checked-out integration branch is never moved; a repoTop that is not the template repository is refused; restart parks dependents', { skip }, async () => {
+  const s = await setup();
+  const t1 = s.verified(s.tasks[0]!);
+  const b = ok(await s.integ.begin({ runId: s.runId })).value;
+  const c1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  s.g(s.repo, 'checkout', '-q', 'mission/m1/_integration-' + s.runId.slice(0, 8));
+  const t2 = s.verified(s.tasks[1]!, c1);
+  assert.deepEqual(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T2' }), { ok: false, code: 'ref-checked-out' });
+  assert.equal(s.m.integrationSteps(b).length, 1, 're-review 1: caught before the step is journaled');
+  s.g(s.repo, 'checkout', '-q', 'main');
+  const other = join(s.dir, 'other');
+  mkdirSync(other);
+  s.g(other, 'init', '-q');
+  const imposter = createIntegration({ store: s.m, git: GIT!, dataDir: s.data, template: { ...s.template, repoTop: other }, target: 'main', doc: s.doc, run: s.spy, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
+  assert.deepEqual(await imposter.begin({ runId: s.runId }), { ok: false, code: 'identity' });
+  const x = await setup();
+  const xt = x.verified(x.tasks[0]!);
+  const xb = ok(await x.integ.begin({ runId: x.runId })).value;
+  const xc = ok(await x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' })).value;
+  ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T2', to: 'ready', actor: 'service' }));
+  x.s.db.prepare("INSERT INTO mission_worktrees (id, run_id, task_id, repo_key, root, path, path_key, branch, branch_key, base, state, created_at, updated_at) VALUES ('w-dep', ?, 'T2', ?, '/r', '/r/w', 'kd', 'bd', 'bkd', ?, 'created', 1, 1)").run(x.runId, x.repoKey, xc);
+  x.m.reconcileOnStart();
+  assert.equal(x.m.reconcileIntegrations(), 1);
+  assert.equal(x.m.taskFacts(x.runId).find((f) => f.taskId === 'T2')?.blocked, 'base-invalidated');
+  assert.ok(t1.wt && t2.wt && xt.wt);
+});
+
+test('re-review: a step that failed after writing the private index leaves nothing in the next task commit (the H-1 reset)', { skip }, async () => {
+  const s = await setup({ tasks: [{ id: 'A1', files: { 'src/c.ts': 'from A1\n' } }, { id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
+  const a1 = s.verified(s.tasks[0]!);
+  s.verified(s.tasks[1]!);
+  const b = ok(await s.integ.begin({ runId: s.runId })).value;
+  s.failOn.cmd = 'write-tree';
+  assert.deepEqual(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'A1' }), { ok: false, code: 'git-failed' });
+  // A1's bytes were written to the private index; then A1 drops out (its check is invalidated, the owner parks it)
+  const ev = s.m.taskCheck(s.runId, 'A1')!;
+  ok(s.m.invalidateEvidence({ commandId: cmd(), evidenceId: ev.checkId, reason: 'later-edit' }));
+  ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'A1', to: 'parked', actor: 'service' }));
+  const c1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  assert.equal(s.g(s.repo, 'show', c1 + ':src/c.ts'), 'src/c.ts', 'nothing of A1 reached the T1 commit');
+  assert.ok(a1.wt);
+});

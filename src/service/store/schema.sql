@@ -178,6 +178,45 @@ CREATE TRIGGER mission_evidence_only_invalidate BEFORE UPDATE ON mission_evidenc
     AND NEW.id = OLD.id AND NEW.run_id = OLD.run_id AND NEW.attempt_id = OLD.attempt_id AND NEW.kind = OLD.kind
     AND NEW.digest = OLD.digest AND NEW.body IS OLD.body AND NEW.created_at = OLD.created_at)
   BEGIN SELECT RAISE(ABORT, 'mission evidence only invalidates'); END;
+CREATE TABLE mission_integration_steps (
+  integration_id TEXT NOT NULL REFERENCES mission_integrations(id),
+  seq INTEGER NOT NULL,
+  task_id TEXT NOT NULL,
+  commit_id TEXT NOT NULL CHECK (length(commit_id) IN (40, 64)),
+  parent TEXT NOT NULL CHECK (length(parent) IN (40, 64)),
+  snapshot_digest TEXT NOT NULL,
+  PRIMARY KEY (integration_id, seq),
+  UNIQUE (integration_id, task_id)
+);
+CREATE TRIGGER mission_integration_steps_kept BEFORE DELETE ON mission_integration_steps
+  BEGIN SELECT RAISE(ABORT, 'integration steps are kept'); END;
+CREATE TRIGGER mission_integration_steps_once BEFORE UPDATE ON mission_integration_steps
+  BEGIN SELECT RAISE(ABORT, 'integration steps are write-once'); END;
+CREATE TABLE mission_integrations (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  repo_key TEXT NOT NULL,
+  target TEXT NOT NULL CHECK (length(target) <= 200),
+  target_head TEXT NOT NULL CHECK (length(target_head) IN (40, 64)),
+  ref TEXT NOT NULL CHECK (length(ref) <= 256),
+  state TEXT NOT NULL CHECK (state IN ('building', 'checked', 'reviewed', 'prepared', 'invalidated', 'failed')),
+  chain_head TEXT NOT NULL CHECK (length(chain_head) IN (40, 64)),
+  snapshot_digest TEXT,
+  check_body TEXT CHECK (check_body IS NULL OR length(check_body) <= 4096),
+  review_body TEXT CHECK (review_body IS NULL OR length(review_body) <= 4096),
+  pr_digest TEXT,
+  reason TEXT CHECK (reason IS NULL OR length(reason) <= 64),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX mission_integrations_active ON mission_integrations (repo_key) WHERE state IN ('building', 'checked', 'reviewed');
+CREATE TRIGGER mission_integrations_final BEFORE UPDATE ON mission_integrations
+  WHEN OLD.state IN ('prepared', 'invalidated', 'failed') BEGIN SELECT RAISE(ABORT, 'an ended integration never changes'); END;
+CREATE TRIGGER mission_integrations_identity BEFORE UPDATE ON mission_integrations
+  WHEN NEW.run_id IS NOT OLD.run_id OR NEW.repo_key IS NOT OLD.repo_key OR NEW.target IS NOT OLD.target OR NEW.target_head IS NOT OLD.target_head OR NEW.ref IS NOT OLD.ref
+  BEGIN SELECT RAISE(ABORT, 'an integration identity never changes'); END;
+CREATE TRIGGER mission_integrations_kept BEFORE DELETE ON mission_integrations
+  BEGIN SELECT RAISE(ABORT, 'integrations are kept'); END;
 CREATE TABLE mission_journal (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   command_id TEXT NOT NULL UNIQUE,

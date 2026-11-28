@@ -85,3 +85,9 @@ test('changes against the base compare mode and object id: edits, new files, exe
   assert.deepEqual(changes(s, [...base, { mode: '100644', oid: oid('* text=auto\n'), path: 'sub/.gitattributes' }]), { problem: 'attributes' });
   assert.deepEqual(changes(s, [...base, { mode: '100644', oid: oid('x'), path: 'café.md' }]), { problem: 'name' });
 });
+
+test('V1M-T12 review H2: a .gitattributes among the snapshot entries is refused like one in the base tree', async () => {
+  const { changes } = await import('../../src/service/missions/snapshot.ts');
+  const e = (p: string) => ({ path: p, kind: 'file' as const, size: 1, sha256: '', oid: 'a'.repeat(40) });
+  assert.deepEqual(changes({ dir: '/x', digest: 'd', entries: [e('src/a.ts'), e('sub/.gitattributes')] }, []), { problem: 'attributes' });
+});
