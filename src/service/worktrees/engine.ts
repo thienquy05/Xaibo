@@ -224,6 +224,23 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
       return fail('refused' in add ? add.refused : 'git-failed');
     },
 
+    /** V1M-T08 code review: a base blob's bytes through the isolated git (cat-file blob, never diff drivers or textconv), bounded. */
+    async readBlob(c: { template: unknown; oid: string; maxBytes: number }): Promise<{ ok: true; bytes: Buffer } | Fail> {
+      if (!git) return fail('no-git');
+      if (typeof c.oid !== 'string' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(c.oid) || !Number.isInteger(c.maxBytes) || c.maxBytes < 1) return fail('invalid');
+      const t = parseTemplate(c.template, { denied: o.denied });
+      if (!t.ok) return t;
+      const repo = resolveRepository(t.template.repoTop);
+      if (repo.kind !== 'repository' || repo.key !== t.template.repoKey) return fail('identity');
+      if (!setup()) return fail('setup');
+      const p = await preflight(t.template.repoTop);
+      if (p) return fail(p);
+      const r = await run(git, [...gitArgsPrefix(t.template.repoTop, o.dataDir), 'cat-file', 'blob', c.oid], { timeoutMs: 30_000, maxBytes: c.maxBytes, env });
+      if (r.overflow) return fail('too-large');
+      if (!succeeded(r)) return fail('git-failed');
+      return { ok: true, bytes: r.stdout };
+    },
+
     /** V1M-T06 code review H-1: one folder's entries at the pinned base (dir '' is the top), so callers can match names folded
      *  the way the disk does; never a pathspec. */
     async listDir(c: { template: unknown; base: string; dir: string }): Promise<{ ok: true; entries: { mode: string; name: string }[] } | Fail> {

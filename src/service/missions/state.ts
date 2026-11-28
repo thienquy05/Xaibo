@@ -28,6 +28,7 @@ const TABLE: Record<Kind, Map<string, readonly Actor[]>> = {
   task: edges([
     ['pending>ready', S], ['ready>claimed', S], ['claimed>ready', S], ['claimed>running', S],
     ['running>awaiting-evidence', S], ['awaiting-evidence>verified', S], ['awaiting-evidence>running', S],
+    ['awaiting-evidence>ready', S], // V1M-T08: a revision round returns the task to the scheduler (claims released in decideRound)
     ['verified>awaiting-evidence', S], ['parked>ready', OWNER],
     ...(['pending', 'ready', 'claimed', 'running', 'awaiting-evidence'] as const).map((f): [string, readonly Actor[]] => [`${f}>parked`, S]),
     ...(['claimed', 'running', 'awaiting-evidence'] as const).map((f): [string, readonly Actor[]] => [`${f}>failed`, S]),

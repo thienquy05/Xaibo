@@ -48,7 +48,7 @@ extern int __kill(int pid, int signum, int posix); // libsystem_kernel: posix=0 
 #define MAX_PIDS 16384
 #define PROBE_BYTES (64 * 1024)
 
-struct contract { char *id, *sha, *exe; char *args[MAX_FIELDS]; int nargs; char *env[MAX_ENV]; int nenv; };
+struct contract { char *id, *sha, *exe; char *args[MAX_FIELDS]; int nargs; char *env[MAX_ENV]; int nenv; char *user_prefix; };
 struct probe { char *name; char *argv[MAX_FIELDS]; int n; };
 struct check_exe { char *id, *path, *sha, *execdir; };
 struct check_cmd { char *id, *exe, *cwd; char *args[MAX_FIELDS]; int nargs; };
@@ -185,6 +185,18 @@ static void load_config(void) {
       for (int i = 2; i < nf; i++) p->argv[p->n++] = f[i];
       p->argv[p->n] = NULL;
     } else if (!strcmp(f[0], "daemon") && nf == 2 && f[1][0] == '/' && cfg.nd < MAX_DAEMONS) cfg.daemon[cfg.nd++] = f[1];
+    else if (!strcmp(f[0], "contract-user") && nf == 3 && valid_id(f[2], 32)) { // V1M-T08 code review: a contract runs only as its role's users
+      struct contract *k = NULL;
+      for (int i = 0; i < cfg.nc; i++) if (!strcmp(cfg.c[i].id, f[1])) k = &cfg.c[i];
+      if (!k || k->user_prefix) refuse("config");
+      for (int i = 0; i < cfg.nc; i++) { // re-review B-1: strncmp matches by prefix, so no role's prefix may start another's
+        const char *o2 = cfg.c[i].user_prefix;
+        if (!o2 || !strcmp(o2, f[2])) continue;
+        size_t m = strlen(o2) < strlen(f[2]) ? strlen(o2) : strlen(f[2]);
+        if (!strncmp(o2, f[2], m)) refuse("config");
+      }
+      k->user_prefix = f[2];
+    }
     else if (!strcmp(f[0], "nproc") && nf == 2) cfg.nproc = num(f[1], 16, 100000);
     else if (!strcmp(f[0], "sandbox-exec") && nf == 3 && f[1][0] == '/' && strlen(f[2]) == 64) { cfg.sbx_path = f[1]; cfg.sbx_sha = f[2]; }
     else if (!strcmp(f[0], "check-profile") && nf == 3 && f[1][0] == '/' && strlen(f[2]) == 64) { cfg.prof_path = f[1]; cfg.prof_sha = f[2]; }
@@ -494,6 +506,10 @@ static int run(int argc, char **argv) {
   struct contract *k = NULL;
   for (int i = 0; i < cfg.nc; i++) if (!strcmp(cfg.c[i].id, argv[3])) k = &cfg.c[i];
   if (!k) refuse("contract");
+#ifndef XAIBO_TEST
+  // re-review B-1: sudo -u <principal> runs the (non-setuid) launcher as the principal, so getuid() is the account the agent runs as
+  { struct passwd *who = getpwuid(getuid()); if (!k->user_prefix || !who || strncmp(who->pw_name, k->user_prefix, strlen(k->user_prefix)) != 0) refuse("user"); }
+#endif
   int wants = 0, rules = 0;
   for (int i = 0; i < k->nargs; i++) { if (!strcmp(k->args[i], "{session}")) wants = 1; if (strstr(k->args[i], "{claimed-rules}")) rules = 1; }
   int next = 5;

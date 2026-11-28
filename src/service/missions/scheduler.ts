@@ -150,6 +150,11 @@ export function createScheduler(o: { store: MissionStore; engine: Engine; runId:
       for (const id of order) {
         const t = byId.get(id)!;
         const st = stateOf(id);
+        if (t.role === 'review' && st === 'pending') { // V1M-T08 review L2: v1-M reviews attach to code/test attempts, never a task of their own
+          if (!park(prefix, id)) return { ok: false, code: 'failed' };
+          parked.push({ id, reason: 'review-role' });
+          continue;
+        }
         if (!schedulable(t) || (st !== 'pending' && st !== 'ready')) continue;
         let why: string | null = null;
         if (t.deps.some((d) => byId.get(d) && !dispatchable(byId.get(d)!))) why = 'dep-not-dispatchable';

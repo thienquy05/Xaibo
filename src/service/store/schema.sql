@@ -116,7 +116,7 @@ CREATE TABLE mission_attempts (
   pid INTEGER,
   pid_start INTEGER,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL, scope TEXT CHECK (scope IS NULL OR length(scope) <= 65536),
+  updated_at INTEGER NOT NULL, scope TEXT CHECK (scope IS NULL OR length(scope) <= 65536), session TEXT CHECK (session IS NULL OR length(session) <= 64),
   UNIQUE (run_id, task_id, n),
   FOREIGN KEY (run_id, task_id) REFERENCES mission_tasks(run_id, task_id)
 );
@@ -131,6 +131,9 @@ CREATE TRIGGER mission_attempts_no_replace BEFORE INSERT ON mission_attempts WHE
 CREATE TRIGGER mission_attempts_scope_once BEFORE UPDATE OF scope ON mission_attempts
   WHEN OLD.scope IS NOT NULL OR NEW.scope IS NOT OLD.scope
   BEGIN SELECT RAISE(ABORT, 'mission attempt scope is write-once'); END;
+CREATE TRIGGER mission_attempts_session_once BEFORE UPDATE OF session ON mission_attempts
+  WHEN OLD.session IS NOT NULL AND NEW.session IS NOT OLD.session
+  BEGIN SELECT RAISE(ABORT, 'mission attempt session is write-once'); END;
 CREATE TABLE mission_checkpoints (
   run_id TEXT NOT NULL REFERENCES mission_runs(id),
   seq INTEGER NOT NULL,
@@ -193,6 +196,29 @@ CREATE TRIGGER mission_journal_no_replace BEFORE INSERT ON mission_journal
   BEGIN SELECT RAISE(ABORT, 'mission journal is append-only'); END;
 CREATE TRIGGER mission_journal_no_update BEFORE UPDATE ON mission_journal BEGIN SELECT RAISE(ABORT, 'mission journal is append-only'); END;
 CREATE INDEX mission_journal_run ON mission_journal (run_id, seq);
+CREATE TABLE mission_reviews (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  task_id TEXT NOT NULL,
+  attempt_id TEXT NOT NULL REFERENCES mission_attempts(id),
+  principal TEXT NOT NULL,
+  session TEXT NOT NULL,
+  contract_digest TEXT NOT NULL,
+  snapshot_digest TEXT NOT NULL,
+  prompt_sha TEXT NOT NULL,
+  diff_sha TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('intent', 'launched', 'ended', 'abandoned')),
+  verdict TEXT CHECK (verdict IN ('approve', 'changes', 'escalate')),
+  findings_digest TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TRIGGER mission_reviews_identity_once BEFORE UPDATE OF id, run_id, task_id, attempt_id, principal, session, contract_digest, snapshot_digest, prompt_sha, diff_sha ON mission_reviews
+  BEGIN SELECT RAISE(ABORT, 'mission review identity is write-once'); END;
+CREATE TRIGGER mission_reviews_no_delete BEFORE DELETE ON mission_reviews BEGIN SELECT RAISE(ABORT, 'mission reviews cannot be deleted'); END;
+CREATE UNIQUE INDEX mission_reviews_once ON mission_reviews (attempt_id, snapshot_digest) WHERE state != 'abandoned';
+CREATE UNIQUE INDEX mission_reviews_session ON mission_reviews (session);
+CREATE INDEX mission_reviews_task ON mission_reviews (run_id, task_id);
 CREATE TABLE mission_runs (
   id TEXT PRIMARY KEY,
   mission_id TEXT NOT NULL REFERENCES missions(id),

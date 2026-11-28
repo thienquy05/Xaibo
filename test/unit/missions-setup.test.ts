@@ -69,3 +69,12 @@ test('the root fallback the owner runs when containment fails: freeze then kill 
   assert.deepEqual(emergencyStop('xaibo-author-1'), ['sudo pkill -STOP -U xaibo-author-1', 'sudo pkill -KILL -U xaibo-author-1']);
   assert.throws(() => emergencyStop('owner'));
 });
+
+test('V1M-T08 re-review B-1: each contract names the users it runs as; the launcher config carries a contract-user line', () => {
+  const c = launcherConfig({ root: MISSION_ROOT, ownerPaths: [], daemons: [], nproc: 256, contracts: [
+    { id: 'claude-author', sha256: 'a'.repeat(64), exe: '/usr/local/xaibo/claude', args: [], user: 'xaibo-author-' },
+    { id: 'claude-reviewer', sha256: 'a'.repeat(64), exe: '/usr/local/xaibo/claude', args: [], user: 'xaibo-reviewer-' }] });
+  assert.ok(c.split('\n').includes('contract-user\tclaude-author\txaibo-author-'));
+  assert.ok(c.split('\n').includes('contract-user\tclaude-reviewer\txaibo-reviewer-'));
+  assert.throws(() => launcherConfig({ root: MISSION_ROOT, ownerPaths: [], daemons: [], nproc: 256, contracts: [{ id: 'c', sha256: 'a'.repeat(64), exe: '/x', args: [], user: 'owner' as 'xaibo-author-' }] }), 'only a mission user prefix');
+});

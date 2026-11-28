@@ -64,14 +64,24 @@ function intent(m: MissionStore, runId: string, taskId = 't1') {
 function ended(m: MissionStore, runId: string, taskId = 't1') {
   claimed(m, runId, taskId);
   const attemptId = intent(m, runId, taskId);
-  ok(m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 99 }), 'launched');
+  ok(m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 99, session: '00000000-0000-4000-8000-0000000000a1' }), 'launched');
   ok(m.transitionTask({ commandId: cmd(), runId, taskId, to: 'running', actor: 'service' }), 'running');
   ok(m.transitionAttempt({ commandId: cmd(), attemptId, to: 'ended', actor: 'supervisor' }), 'ended');
   ok(m.transitionTask({ commandId: cmd(), runId, taskId, to: 'awaiting-evidence', actor: 'service' }), 'awaiting');
   return attemptId;
 }
-const evidence = (m: MissionStore, attemptId: string, kind: 'check' | 'review') =>
-  ok(m.recordEvidence({ commandId: cmd(), attemptId, kind, digest: G, body: '{"exit":0}' }), kind);
+const S1 = '1'.repeat(64), S2 = '2'.repeat(64);
+const evidence = (m: MissionStore, attemptId: string, kind: 'check', snap = S1) =>
+  ok(m.recordEvidence({ commandId: cmd(), attemptId, kind, digest: G, body: JSON.stringify({ snapshotDigest: snap, ok: true }) }), kind);
+let reviewSeq = 0;
+/** V1M-T08: review evidence comes only from a completed review (code review H-1). */
+function reviewed(m: MissionStore, runId: string, taskId: string, attemptId: string, checkEvidenceId: string, snap = S1): string {
+  const session = '00000000-0000-4000-8000-0000000001' + String(++reviewSeq).padStart(2, '0');
+  const reviewId = ok(m.recordReviewIntent({ commandId: cmd(), runId, taskId, attemptId, principal: 'xaibo-reviewer-1', session, contractDigest: G, snapshotDigest: snap, promptSha: G, diffSha: G }), 'review intent');
+  ok(m.transitionReview({ commandId: cmd(), reviewId, to: 'launched' }), 'review launched');
+  return ok(m.completeReview({ commandId: cmd(), reviewId, verdict: 'approve', findingsDigest: G,
+    body: JSON.stringify({ reviewId, verdict: 'approve', snapshotDigest: snap, checkEvidenceId, q39: false }) }), 'review').evidenceId!;
+}
 
 test('029 applies through openStore and schema.sql matches', async () => {
   const { db } = await setup();
@@ -86,7 +96,8 @@ test('a run moves draft -> approved -> running -> completed only with evidence; 
   assert.equal(code(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'verified', actor: 'service', evidence: [] })), 'evidence');
   const check = evidence(m, a, 'check');
   assert.equal(code(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'verified', actor: 'service', evidence: [check] })), 'evidence', 'no review');
-  const review = evidence(m, a, 'review');
+  assert.equal(code(m.recordEvidence({ commandId: cmd(), attemptId: a, kind: 'review', digest: G, body: '{}' })), 'invalid', 'V1M-T08 code review H-1: review evidence only from a completed review');
+  const review = reviewed(m, runId, 't1', a, check);
   ok(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'verified', actor: 'service', evidence: [check, review] }), 'verify');
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'completed', actor: 'service' }), 'complete');
   const j = m.journal(runId);
@@ -101,17 +112,19 @@ test('verification needs valid check and review evidence of the latest ended att
   const a1 = ended(m, runId, 't1');
   const b = ended(m, runId, 't2');
   const otherCheck = evidence(m, b, 'check');
-  const otherReview = evidence(m, b, 'review');
+  const otherReview = reviewed(m, runId, 't2', b, otherCheck);
   assert.equal(code(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'verified', actor: 'service', evidence: [otherCheck, otherReview] })), 'evidence', 'another task attempt');
   const check = evidence(m, a1, 'check');
-  const review = evidence(m, a1, 'review');
+  const review = reviewed(m, runId, 't1', a1, check);
   assert.equal(m.evidenceValidity(a1, 'check'), 'valid');
   ok(m.invalidateEvidence({ commandId: cmd(), evidenceId: review, reason: 'later-edit' }));
   assert.equal(m.evidenceValidity(a1, 'review'), 'invalidated');
   assert.equal(code(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'verified', actor: 'service', evidence: [check, review] })), 'evidence', 'invalidated review');
-  const review2 = evidence(m, a1, 'review');
-  ok(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'verified', actor: 'service', evidence: [check, review2] }));
-  ok(m.invalidateEvidence({ commandId: cmd(), evidenceId: check, reason: 'later-edit' }));
+  const check2 = evidence(m, a1, 'check', S2); // a new verification on new content, then a fresh review of it
+  const review2 = reviewed(m, runId, 't1', a1, check2, S2);
+  assert.equal(code(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'verified', actor: 'service', evidence: [check, review2] })), 'evidence', 'check and review on different snapshots');
+  ok(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'verified', actor: 'service', evidence: [check2, review2] }));
+  ok(m.invalidateEvidence({ commandId: cmd(), evidenceId: check2, reason: 'later-edit' }));
   assert.equal(m.task(runId, 't1')?.state, 'awaiting-evidence', 'invalidating evidence of a verified task reopens it in the same transaction');
   assert.equal(m.evidenceValidity('no-such-attempt', 'check'), 'unavailable', 'missing evidence is unavailable');
 });

@@ -80,11 +80,15 @@ const ok = <T extends { ok: boolean }>(r: T) => { assert.ok(r.ok, JSON.stringify
 const state = (s: S, runId: string, t: string) => s.m.task(runId, t)?.state;
 function verify(s: S, runId: string, t: string, attemptId: string) {
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: t, to: 'running', actor: 'service' }));
-  ok(s.m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1 }));
+  ok(s.m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-0000000000a1' }));
   ok(s.m.transitionAttempt({ commandId: cmd(), attemptId, to: 'ended', actor: 'supervisor' }));
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: t, to: 'awaiting-evidence', actor: 'service' }));
-  const evidence = (['check', 'review'] as const).map((kind) => ok(s.m.recordEvidence({ commandId: cmd(), attemptId, kind, digest: H })).value);
-  ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: t, to: 'verified', actor: 'service', evidence }));
+  const snap = '1'.repeat(64);
+  const check = ok(s.m.recordEvidence({ commandId: cmd(), attemptId, kind: 'check', digest: H, body: JSON.stringify({ snapshotDigest: snap }) })).value;
+  const reviewId = ok(s.m.recordReviewIntent({ commandId: cmd(), runId, taskId: t, attemptId, principal: 'xaibo-reviewer-1', session: '00000000-0000-4000-8000-0000000000b' + (++seq % 10), contractDigest: H, snapshotDigest: snap, promptSha: H, diffSha: H })).value;
+  ok(s.m.transitionReview({ commandId: cmd(), reviewId, to: 'launched' }));
+  const review = ok(s.m.completeReview({ commandId: cmd(), reviewId, verdict: 'approve', findingsDigest: H, body: JSON.stringify({ reviewId, verdict: 'approve', snapshotDigest: snap, checkEvidenceId: check, q39: false }) })).value.evidenceId!;
+  ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: t, to: 'verified', actor: 'service', evidence: [check, review] }));
 }
 
 test('prepare: area expanded to exact files at the base, claimed, worktree "1-T1" at that base; commitIntent persists the scope', { skip }, async () => {
@@ -155,14 +159,14 @@ test('dependencies: a failed dep parks its dependants while unrelated work proce
   const sc = sched(s, runId, d);
   const pr = ok(sc.promote(cmd())).value;
   assert.deepEqual(pr.ready, ['T1', 'T3']);
-  assert.deepEqual(pr.parked, [{ id: 'T4', reason: 'dep-not-dispatchable' }]);
+  assert.deepEqual(pr.parked, [{ id: 'T4', reason: 'dep-not-dispatchable' }, { id: 'V1', reason: 'review-role' }]);
   const p1 = ok(await sc.prepare({ prefix: cmd() }));
   assert.equal(p1.taskId, 'T1');
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'failed', actor: 'service' }));
   assert.deepEqual(s.m.activeClaims(runId, 'T1'), [], 'review H2: leaving claimed releases the claims in the same transaction');
   assert.deepEqual(ok(sc.promote(cmd())).value.parked, [{ id: 'T2', reason: 'dependency' }]);
   assert.equal(ok(await sc.prepare({ prefix: cmd() })).taskId, 'T3');
-  assert.equal(state(s, runId, 'V1'), 'pending', 'review tasks wait for T08');
+  assert.equal(state(s, runId, 'V1'), 'parked', 'V1M-T08 review L2: review-role tasks park (v1-M reviews attach to code/test attempts)');
 });
 
 test('a dependency is rechecked at claim time: an owner-unparked dependant of a failed task is never dispatched (review M7)', { skip }, async () => {
@@ -373,4 +377,16 @@ test('re-review L-a: a task blocked before any claim, unparked by the owner, is 
   const r = await sc.prepare({ prefix: 'P' });
   assert.deepEqual([r.ok, (r as { code?: string }).code, (r as { parked?: unknown }).parked], [false, 'none-ready', [{ id: 'T1', reason: 'claim-link' }]]);
   assert.equal(state(s, runId, 'T1'), 'parked');
+});
+
+test('V1M-T08: engine.readBlob returns a base blob through the isolated git, bounded', { skip }, async () => {
+  const s = await setup();
+  const listed = await s.engine.listFiles({ template: s.template, base: s.base, paths: ['src/a.ts'], recursive: false });
+  assert.ok(listed.ok);
+  const oid = listed.entries[0]!.oid;
+  const r = await s.engine.readBlob({ template: s.template, oid, maxBytes: 1024 });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(r.bytes.toString('utf8'), 'src/a.ts\n');
+  assert.deepEqual(await s.engine.readBlob({ template: s.template, oid, maxBytes: 3 }), { ok: false, code: 'too-large' });
+  assert.deepEqual(await s.engine.readBlob({ template: s.template, oid: 'not-an-oid', maxBytes: 1024 }), { ok: false, code: 'invalid' });
 });

@@ -161,6 +161,12 @@ test('monitor: init deviations, foreign hooks, tools and writes stop the task; a
   assert.equal(h.line(JSON.stringify({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart:startup' })), null, 'code review F6: hook_name with a matcher suffix');
   assert.equal(h.line(JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', is_error: true, content: 'EACCES: permission denied' }] } })), null, 'code review F8: only result.permission_denials is the authority');
   assert.equal(h.hints, 1);
+  const two = mon(); two.line(init()); two.line(hook()); two.line(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));
+  assert.deepEqual(two.line(JSON.stringify({ type: 'result', subtype: 'success', is_error: false })), { stop: 'stream' }, 'V1M-T08 review H2: exactly one result');
+  const after = mon(); after.line(init()); after.line(hook()); after.line(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));
+  assert.deepEqual(after.line(use('Read', { file_path: WT + '/x' })), { stop: 'stream' }, 'nothing after the result');
+  assert.deepEqual(after.result()?.subtype, 'success', 'the monitor keeps the result for verdict validation');
+  assert.deepEqual(mon().line(JSON.stringify({ type: 'result', subtype: 'success', is_error: false })), { stop: 'settings-not-loaded' }, 'V1M-T08 code review M-5: no result before the contract was confirmed');
   const e = mon(); e.line(init()); e.line(hook()); e.line(JSON.stringify({ type: 'result', subtype: 'success', is_error: true }));
   assert.equal(e.end({ code: 0, signal: null }).terminal, 'error', 'a provider stop under a success subtype (S18 8b)');
   const c = mon(); c.line(init()); c.line(hook()); c.line(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));
@@ -239,6 +245,7 @@ test('startAuthor: refuses before launch on any binding change; otherwise prompt
   onExit(0, null);
   assert.equal(ends.length, 1);
   assert.equal((ends[0] as { hints: number }).hints, 0, 're-review R6: hints reach the audit');
+  assert.deepEqual([(ends[0] as { stopped: boolean }).stopped, (ends[0] as { stopReason: string }).stopReason], [true, 'unclaimed-write'], 'V1M-T08 review H2: onEnd says whether the monitor stopped the run');
   const bad = { ...sup, launch: (_id: string, c: { onLine: (l: string) => void }) => { onLine = c.onLine; return { ok: true as const, value: { held: { write: () => false, end: () => {} } } }; } };
   const s2: string[] = [];
   startAuthor({ ...k.base, supervisor: bad, intentDigest: b.digest, onStop: (w) => s2.push(w), onEnd: () => {} });
@@ -279,4 +286,34 @@ test('readContract: the contract line and env lines as the root config holds the
   assert.match(r.configSha, /^[0-9a-f]{64}$/);
   assert.equal(readContract(conf, 'other'), null);
   assert.equal(readContract(path.join(d, 'missing'), 'claude-author'), null);
+});
+
+test('V1M-T08: bindLaunch for the reviewer role requires the reviewer contract line and no claimed paths; the author line is refused', async () => {
+  const { reviewerArgs, REVIEW_SETTINGS_TEMPLATE } = await import('../../src/main/missions/review.ts');
+  const d = realpathSync(mkdtempSync(path.join(tmpdir(), 'crv-')));
+  const wt = path.join(d, 'snap'); mkdirSync(path.join(wt, 'src'), { recursive: true }); writeFileSync(path.join(wt, 'src', 'a.ts'), 'x\n');
+  const exe = path.join(d, 'claude'); writeFileSync(exe, 'fake claude binary');
+  const launcher = path.join(d, 'mission-exec'); writeFileSync(launcher, 'fake launcher');
+  const conf = path.join(d, 'mission-exec.conf');
+  const exeSha = createHash('sha256').update(readFileSync(exe)).digest('hex');
+  writeFileSync(conf, launcherConfig({ root: MISSION_ROOT, ownerPaths: [], daemons: [], nproc: 256, contracts: [
+    { id: 'claude-reviewer', sha256: exeSha, exe, args: reviewerArgs('0.50'), env: AUTHOR_ENV }, { id: 'claude-author', sha256: exeSha, exe, args: authorArgs('0.50'), env: AUTHOR_ENV }] }));
+  const binding = { worktreeId: 'w1', base: 'e'.repeat(40), head: 'e'.repeat(40), principal: 'xaibo-reviewer-1', leaseId: 'L2', attemptId: 'A1', session: S, scopeSha: 'f'.repeat(64) };
+  const base = { configPath: conf, launcherPath: launcher, managedFiles: [path.join(d, 'none')], approvedManaged: 'none', contract: 'claude-reviewer', cwd: wt, paths: [] as string[], prompt: 'review', binding, role: 'reviewer' as const };
+  const b = bindLaunch(base);
+  assert.ok(b.ok, JSON.stringify(b));
+  assert.equal(b.fields.settingsRendered, REVIEW_SETTINGS_TEMPLATE);
+  assert.deepEqual(bindLaunch({ ...base, contract: 'claude-author' }), { ok: false, code: 'contract-changed' }, 'the author line is not the reviewer contract');
+  assert.deepEqual(bindLaunch({ ...base, paths: ['src/a.ts'] }), { ok: false, code: 'paths' }, 'a reviewer has no claimed paths');
+  assert.deepEqual(bindLaunch({ ...base, role: 'author' as const, contract: 'claude-reviewer' }), { ok: false, code: 'contract-changed' });
+});
+
+test('V1M-T08 re-review: the reviewer monitor stops on any write tool and on an init with the author tool set', async () => {
+  const { REVIEWER_TOOLS } = await import('../../src/main/missions/claude.ts');
+  const rm = () => createMonitor({ session: S, cwd: WT, writePaths: [], tools: REVIEWER_TOOLS });
+  const ok1 = rm();
+  assert.equal(ok1.line(init({ tools: REVIEWER_TOOLS })), null);
+  assert.equal(ok1.line(hook()), null);
+  assert.deepEqual(ok1.line(use('Edit', { file_path: WT + '/src/a.ts' })), { stop: 'foreign-tool' });
+  assert.deepEqual(rm().line(init()), { stop: 'contract-mismatch' }, 'an init offering Edit/Write is not the reviewer contract');
 });

@@ -19,7 +19,7 @@ const RUN: Edges = {
 };
 const TASK: Edges = {
   'pending>ready': S, 'ready>claimed': S, 'claimed>ready': S, 'claimed>running': S,
-  'running>awaiting-evidence': S, 'awaiting-evidence>verified': S, 'awaiting-evidence>running': S,
+  'running>awaiting-evidence': S, 'awaiting-evidence>verified': S, 'awaiting-evidence>running': S, 'awaiting-evidence>ready': S, // V1M-T08 revision round
   'verified>awaiting-evidence': S, 'parked>ready': OWNER,
   'pending>parked': S, 'ready>parked': S, 'claimed>parked': S, 'running>parked': S, 'awaiting-evidence>parked': S,
   'claimed>failed': S, 'running>failed': S, 'awaiting-evidence>failed': S,

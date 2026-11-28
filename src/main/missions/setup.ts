@@ -73,7 +73,8 @@ export function setupCommands(o: { owner: string; principals: Principals; resour
   return { setup, removal };
 }
 
-export interface Contract { id: string; sha256: string; exe: string; args: string[]; env?: string[] }
+/** user: the role's user-name prefix the contract may run as (V1M-T08 re-review B-1; the production launcher refuses a contract without one). */
+export interface Contract { id: string; sha256: string; exe: string; args: string[]; env?: string[]; user?: 'xaibo-author-' | 'xaibo-reviewer-' | 'xaibo-check-' }
 const FIELD = /^[^\x00-\x1f\x7f]*$/;
 
 /** The launcher's root-owned config (src/native/mission-exec.c load_config): one tab-separated record per line. */
@@ -87,6 +88,10 @@ export function launcherConfig(o: { root: string; ownerPaths: string[]; contract
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(c.id) || ids.has(c.id) || !/^[0-9a-f]{64}$/.test(c.sha256) || c.args.length > 40 || !c.args.every((a) => FIELD.test(a))) fail('contract');
     ids.add(c.id);
     lines.push(['contract', c.id, c.sha256, abs(c.exe), ...c.args]);
+    if (c.user !== undefined) {
+      if (!['xaibo-author-', 'xaibo-reviewer-', 'xaibo-check-'].includes(c.user)) fail('contract');
+      lines.push(['contract-user', c.id, c.user]);
+    }
     for (const e of c.env ?? []) {
       if (!/^[A-Z_][A-Z0-9_]*=[^\x00-\x1f\x7f]*$/.test(e) || /^(HOME|PATH|TMPDIR|XAIBO_LEASE)=/.test(e)) fail('env');
       lines.push(['env', c.id, e]);

@@ -126,16 +126,27 @@ export function createMissionStore(o: MissionStoreOptions) {
     && ((a as Approval).inputsDigest === undefined || (typeof (a as Approval).inputsDigest === 'string' && HEX64.test((a as Approval).inputsDigest!)));
 
   /** Review H4: valid check and review evidence, all of the task's latest attempt, which has ended. */
+  const bodyOf = (s: string | null): Record<string, unknown> | null => { try { const v = s ? JSON.parse(s) as unknown : null; return v && typeof v === 'object' ? v as Record<string, unknown> : null; } catch { return null; } };
   const verifiable = (d: DatabaseSync, runId: string, taskId: string, evidence: unknown) => {
     if (!Array.isArray(evidence) || !evidence.every(str)) return false;
     const latest = d.prepare('SELECT id, state FROM mission_attempts WHERE run_id = ? AND task_id = ? ORDER BY n DESC LIMIT 1').get(runId, taskId) as { id: string; state: AttemptState } | undefined;
     if (latest?.state !== 'ended') return false;
     const kinds = new Set<string>();
+    const snaps = new Set<string>();
     for (const id of evidence) {
-      const e = d.prepare('SELECT attempt_id, kind, validity FROM mission_evidence WHERE id = ?').get(id) as { attempt_id: string; kind: string; validity: string } | undefined;
+      const e = d.prepare('SELECT attempt_id, kind, validity, body FROM mission_evidence WHERE id = ?').get(id) as { attempt_id: string; kind: string; validity: string; body: string | null } | undefined;
       if (!e || e.attempt_id !== latest.id || e.validity !== 'valid') return false;
       kinds.add(e.kind);
+      // V1M-T08 review H4: check and review must be on one snapshot, and a review's check must still be valid
+      const b = bodyOf(e.body);
+      if ((e.kind === 'check' || e.kind === 'review') && typeof b?.snapshotDigest !== 'string') return false; // code review H-1: always bound
+      if (b && typeof b.snapshotDigest === 'string') snaps.add(b.snapshotDigest);
+      if (e.kind === 'review') {
+        const c = typeof b?.checkEvidenceId === 'string' ? d.prepare("SELECT validity FROM mission_evidence WHERE id = ? AND kind = 'check'").get(b.checkEvidenceId) as { validity: string } | undefined : undefined;
+        if (c?.validity !== 'valid') return false;
+      }
     }
+    if (snaps.size > 1) return false;
     return kinds.has('check') && kinds.has('review');
   };
 
@@ -201,6 +212,7 @@ export function createMissionStore(o: MissionStoreOptions) {
         const from = loadTask(d, run.id, c.taskId);
         allow('task', run, from, c.to, c.actor);
         if (c.to === 'verified' && !verifiable(d, run.id, c.taskId, c.evidence)) refuse('evidence');
+        if (from === 'awaiting-evidence' && c.to === 'ready') refuse('invalid'); // V1M-T08 code review H-2: only decideRound counts a round
         // V1M-T06 review H2: every exit from claimed releases its claims in this transaction; parking or failing later work releases
         // them once no attempt is live
         if (from === 'claimed' && (c.to === 'ready' || c.to === 'parked' || c.to === 'failed')) { if (liveAttempts(d, run.id, c.taskId)) refuse('busy'); releaseClaims(d, run.id, c.taskId); }
@@ -281,15 +293,15 @@ export function createMissionStore(o: MissionStoreOptions) {
       });
     },
 
-    transitionAttempt(c: { commandId: string; attemptId: string; to: AttemptState; actor: Sys; pid?: number; pidStart?: number; native?: string }): Result<AttemptState> {
+    transitionAttempt(c: { commandId: string; attemptId: string; to: AttemptState; actor: Sys; pid?: number; pidStart?: number; native?: string; session?: string }): Result<AttemptState> {
       const pos = (x: unknown) => Number.isSafeInteger(x) && (x as number) > 0;
       if (!isSys(c.actor) || !ATTEMPT_STATES.includes(c.to) || !str(c.attemptId) || (c.native !== undefined && !text(c.native, 64))
-        || (c.to === 'launched' && !(pos(c.pid) && pos(c.pidStart)))) return INVALID;
-      return act(c.commandId, { kind: 'attempt', attemptId: c.attemptId, to: c.to, actor: c.actor, pid: c.pid ?? null, pidStart: c.pidStart ?? null, native: c.native ?? null }, (d) => {
+        || (c.to === 'launched' && !(pos(c.pid) && pos(c.pidStart))) || (c.session !== undefined && (c.to !== 'launched' || !text(c.session, 64)))) return INVALID;
+      return act(c.commandId, { kind: 'attempt', attemptId: c.attemptId, to: c.to, actor: c.actor, pid: c.pid ?? null, pidStart: c.pidStart ?? null, native: c.native ?? null, session: c.session ?? null }, (d) => {
         const a = d.prepare('SELECT run_id, task_id, state FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string; task_id: string; state: AttemptState } | undefined ?? refuse('not-found');
         const run = loadRun(d, a.run_id);
         allow('attempt', run, a.state, c.to, c.actor);
-        if (c.to === 'launched') d.prepare('UPDATE mission_attempts SET state = ?, pid = ?, pid_start = ?, updated_at = ? WHERE id = ?').run(c.to, c.pid!, c.pidStart!, now(), c.attemptId);
+        if (c.to === 'launched') d.prepare('UPDATE mission_attempts SET state = ?, pid = ?, pid_start = ?, session = ?, updated_at = ? WHERE id = ?').run(c.to, c.pid!, c.pidStart!, c.session ?? null, now(), c.attemptId); // V1M-T08 code review M-1: the launch binds the session, write-once
         else d.prepare('UPDATE mission_attempts SET state = ?, native = coalesce(?, native), updated_at = ? WHERE id = ?').run(c.to, c.native ?? null, now(), c.attemptId);
         // V1M-T06 code review M-1: a parked or failed task's claims go with its last live attempt
         if ((c.to === 'ended' || c.to === 'abandoned') && !liveAttempts(d, a.run_id, a.task_id)) {
@@ -307,11 +319,94 @@ export function createMissionStore(o: MissionStoreOptions) {
       return act(c.commandId, { kind: 'evidence', attemptId: c.attemptId, evidenceKind: c.kind, digest: c.digest, body: c.body ?? null }, (d) => {
         const a = d.prepare('SELECT run_id, state FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string; state: AttemptState } | undefined ?? refuse('not-found');
         if (c.kind === 'check' && a.state !== 'ended') refuse('invalid'); // V1M-T09 review H1: checks only verify an attempt that has ended
+        if (c.kind === 'review') refuse('invalid'); // V1M-T08 code review H-1: review evidence only from completeReview
         const run = loadRun(d, a.run_id);
         const id = newId();
         d.prepare("INSERT INTO mission_evidence (id, run_id, attempt_id, kind, validity, digest, body, created_at) VALUES (?, ?, ?, ?, 'valid', ?, ?, ?)")
           .run(id, run.id, c.attemptId, c.kind, c.digest, c.body ?? null, now());
         return { value: id, runId: run.id, kind: 'evidence', subject: id, to: 'valid', actor: 'service' };
+      });
+    },
+
+    /** V1M-T08 (XAIBO-PROD-640, review H3/M3): a review launch is journaled behind the dispatch gate; the author's principal and session
+     *  come from the attempt row (principal, native session set at launch); the reviewer may share neither; one per (attempt, snapshot). */
+    recordReviewIntent(c: { commandId: string; runId: string; taskId: string; attemptId: string; principal: string; session: string; contractDigest: string; snapshotDigest: string; promptSha: string; diffSha: string; retries?: number }): Result<string> {
+      if (!str(c.taskId) || !str(c.attemptId) || !text(c.principal, 128) || !text(c.session, 64) || ![c.contractDigest, c.snapshotDigest, c.promptSha, c.diffSha].every((x) => HEX64.test(x))) return INVALID;
+      return act(c.commandId, { kind: 'review-intent', ...c, commandId: undefined }, (d) => {
+        const run = loadRun(d, c.runId);
+        if (latched.has(run.id)) refuse('stopped');
+        if (run.state !== 'running') refuse('not-running');
+        if (loadTask(d, run.id, c.taskId) !== 'awaiting-evidence') refuse('invalid');
+        const a = d.prepare('SELECT id, principal, session, state FROM mission_attempts WHERE run_id = ? AND task_id = ? ORDER BY n DESC LIMIT 1').get(run.id, c.taskId) as { id: string; principal: string; session: string | null; state: string } | undefined;
+        if (!a || a.id !== c.attemptId || a.state !== 'ended' || !a.session) refuse('invalid');
+        // code review low: the reviewer is none of the run's authors, by principal or session
+        if (d.prepare('SELECT 1 FROM mission_attempts WHERE run_id = ? AND (principal = ? OR session = ?)').get(run.id, c.principal, c.session)) refuse('conflict');
+        // code review M-3: a review may be abandoned and relaunched at most 'retries' times per attempt (no shopping for an approval)
+        const retries = c.retries ?? 1;
+        if (!Number.isSafeInteger(retries) || retries < 0) refuse('invalid'); // re-review: NaN would disable the ceiling
+        if ((d.prepare("SELECT count(*) AS n FROM mission_reviews WHERE attempt_id = ? AND state = 'abandoned'").get(c.attemptId) as { n: number }).n > retries) refuse('busy');
+        const id = newId(), t = now();
+        d.prepare(`INSERT INTO mission_reviews (id, run_id, task_id, attempt_id, principal, session, contract_digest, snapshot_digest, prompt_sha, diff_sha, state, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'intent', ?, ?)`).run(id, run.id, c.taskId, c.attemptId, c.principal, c.session, c.contractDigest, c.snapshotDigest, c.promptSha, c.diffSha, t, t);
+        return { value: id, runId: run.id, kind: 'review', subject: id, from: null, to: 'intent', actor: 'service' };
+      });
+    },
+
+    transitionReview(c: { commandId: string; reviewId: string; to: 'launched' | 'abandoned' }): Result<string> {
+      if (!str(c.reviewId) || (c.to !== 'launched' && c.to !== 'abandoned')) return INVALID;
+      return act(c.commandId, { kind: 'review', reviewId: c.reviewId, to: c.to }, (d) => {
+        const r = d.prepare('SELECT run_id, state FROM mission_reviews WHERE id = ?').get(c.reviewId) as { run_id: string; state: string } | undefined ?? refuse('not-found');
+        const ok = (r.state === 'intent' && (c.to === 'launched' || c.to === 'abandoned')) || (r.state === 'launched' && c.to === 'abandoned');
+        if (!ok) refuse('invalid');
+        if (c.to === 'launched') { const run = loadRun(d, r.run_id); if (latched.has(run.id)) refuse('stopped'); if (run.state !== 'running') refuse('not-running'); } // code review M-2
+        d.prepare('UPDATE mission_reviews SET state = ?, updated_at = ? WHERE id = ?').run(c.to, now(), c.reviewId);
+        return { value: c.to, runId: r.run_id, kind: 'review', subject: c.reviewId, from: r.state, to: c.to, actor: 'supervisor' };
+      });
+    },
+
+    /** The verdict. Only an approval on the snapshot of a still-valid check of the same attempt becomes review evidence (review H4);
+     *  changes and escalate stay on the review row (L4). */
+    completeReview(c: { commandId: string; reviewId: string; verdict: 'approve' | 'changes' | 'escalate'; findingsDigest: string; body?: string }): Result<{ evidenceId?: string }> {
+      if (!str(c.reviewId) || !['approve', 'changes', 'escalate'].includes(c.verdict) || !HEX64.test(c.findingsDigest) || (c.body !== undefined && !text(c.body, MAX_BODY))
+        || (c.verdict === 'approve') !== (c.body !== undefined)) return INVALID;
+      return act(c.commandId, { kind: 'review-verdict', reviewId: c.reviewId, verdict: c.verdict, findingsDigest: c.findingsDigest, body: c.body ?? null }, (d) => {
+        const r = d.prepare('SELECT run_id, attempt_id, snapshot_digest, state FROM mission_reviews WHERE id = ?').get(c.reviewId) as { run_id: string; attempt_id: string; snapshot_digest: string; state: string } | undefined ?? refuse('not-found');
+        if (r.state !== 'launched' && !(r.state === 'intent' && c.verdict === 'escalate')) refuse('invalid'); // code review M-2: only a launched review has a verdict
+        let evidenceId: string | undefined;
+        if (c.verdict === 'approve') {
+          const b = bodyOf(c.body!);
+          // code review M-4: the body names its review, carries q39 false and binds the reviewed snapshot and check
+          if (!b || b.reviewId !== c.reviewId || b.verdict !== 'approve' || b.q39 !== false || b.snapshotDigest !== r.snapshot_digest || typeof b.checkEvidenceId !== 'string') refuse('evidence');
+          const chk = d.prepare("SELECT attempt_id, validity, body FROM mission_evidence WHERE id = ? AND kind = 'check'").get(b!.checkEvidenceId as string) as { attempt_id: string; validity: string; body: string | null } | undefined;
+          if (!chk || chk.attempt_id !== r.attempt_id || chk.validity !== 'valid' || bodyOf(chk.body)?.snapshotDigest !== r.snapshot_digest) refuse('evidence');
+          evidenceId = newId();
+          d.prepare("INSERT INTO mission_evidence (id, run_id, attempt_id, kind, validity, digest, body, created_at) VALUES (?, ?, ?, 'review', 'valid', ?, ?, ?)")
+            .run(evidenceId, r.run_id, r.attempt_id, sha(c.body!), c.body!, now());
+        }
+        d.prepare("UPDATE mission_reviews SET state = 'ended', verdict = ?, findings_digest = ?, updated_at = ? WHERE id = ?").run(c.verdict, c.findingsDigest, now(), c.reviewId);
+        return { value: evidenceId ? { evidenceId } : {}, runId: r.run_id, kind: 'review', subject: c.reviewId, from: r.state, to: 'ended', actor: 'service', detail: c.verdict };
+      });
+    },
+
+    /** Review M3: one transaction decides the round: rounds count reviewed attempts, attempts stay <= rounds * (1 + retries); revise
+     *  returns the task to the scheduler (claims released), anything else parks it. */
+    decideRound(c: { commandId: string; runId: string; taskId: string; attemptId: string; rounds: number; retries: number }): Result<'revise' | 'escalate'> {
+      if (!str(c.taskId) || !str(c.attemptId) || !Number.isSafeInteger(c.rounds) || c.rounds < 1 || !Number.isSafeInteger(c.retries) || c.retries < 0) return INVALID;
+      return act(c.commandId, { kind: 'round', runId: c.runId, taskId: c.taskId, attemptId: c.attemptId, rounds: c.rounds, retries: c.retries }, (d) => {
+        const run = loadRun(d, c.runId);
+        if (loadTask(d, run.id, c.taskId) !== 'awaiting-evidence') refuse('invalid');
+        const latest = d.prepare('SELECT id FROM mission_attempts WHERE run_id = ? AND task_id = ? ORDER BY n DESC LIMIT 1').get(run.id, c.taskId) as { id: string } | undefined;
+        if (latest?.id !== c.attemptId) refuse('conflict');
+        const v = (d.prepare("SELECT verdict FROM mission_reviews WHERE attempt_id = ? AND state = 'ended' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(c.attemptId) as { verdict: string } | undefined)?.verdict;
+        if (v !== 'changes' && v !== 'escalate') refuse('invalid');
+        const reviewed = (d.prepare("SELECT count(*) AS n FROM mission_reviews WHERE run_id = ? AND task_id = ? AND state = 'ended' AND verdict = 'changes'").get(run.id, c.taskId) as { n: number }).n;
+        const attempts = (d.prepare('SELECT count(*) AS n FROM mission_attempts WHERE run_id = ? AND task_id = ?').get(run.id, c.taskId) as { n: number }).n;
+        const revise = v === 'changes' && reviewed < c.rounds && attempts < c.rounds * (1 + c.retries) && !latched.has(run.id) && run.state === 'running';
+        const to: TaskState = revise ? 'ready' : 'parked';
+        allow('task', run, 'awaiting-evidence', to, 'service');
+        if (!liveAttempts(d, run.id, c.taskId)) releaseClaims(d, run.id, c.taskId);
+        setTask(d, run.id, c.taskId, to);
+        return { value: revise ? 'revise' as const : 'escalate' as const, runId: run.id, kind: 'task', subject: c.taskId, from: 'awaiting-evidence', to, actor: 'service' };
       });
     },
 

@@ -280,6 +280,13 @@ test('V1M-T07: the launcher renders the claimed rules into the inline settings e
 
 test('V1M-T07: unclaimable paths, too many paths, paths for a contract without rules, a hostile .claude or a home CLAUDE.md refuse', { skip: skip() }, () => {
   const S = '00000000-0000-4000-8000-0000000000aa';
+  writeConf(['contract-user\tclaude-fake\txaibo-reviewer-']);
+  assert.equal(me(['probe']).status, 0, 'V1M-T08: the contract-user line parses (the test build runs as the developer, so the account check is production-only)');
+  writeConf(['contract-user\tclaude-fake\txaibo-reviewer-', 'contract-user\tclaude-fake\txaibo-reviewer-']);
+  assert.equal(me(['probe']).stderr.trim(), 'refused config', 're-review: one contract-user line per contract');
+  writeConf(['contract-user\tnope\txaibo-reviewer-']);
+  assert.equal(me(['probe']).stderr.trim(), 'refused config', 'a contract-user line names a known contract');
+  writeConf();
   for (const bad of [['index.ts'], ['a b.ts'], ['/etc/passwd'], ['a/../b.ts'], ['a(b).ts'], ['-x'], Array.from({ length: 513 }, (_, i) => 'd/f' + i + '.ts')])
     assert.equal(me(['run', 'L9', 'claude-fake', work, S, ...bad]).stderr.trim(), 'refused paths', bad.slice(0, 2).join(' '));
   assert.equal(me(['run', 'L9', 'env', work, 'src/a.ts']).stderr.trim(), 'refused usage');

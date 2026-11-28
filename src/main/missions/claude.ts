@@ -18,7 +18,7 @@ export const MAX_CLAIMS = 512;
 /** Code review F10: the whole managed folder (settings, settings.d, managed memory, managed MCP) and the managed preferences. */
 export const MANAGED = ['/Library/Application Support/ClaudeCode', '/Library/Managed Preferences/com.anthropic.claudecode.plist'];
 
-const SECRETS = ['.env', '.env.*', '**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.pfx', '**/id_rsa*', '**/id_ed25519*', '**/id_ecdsa*',
+export const SECRETS = ['.env', '.env.*', '**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/*.pfx', '**/id_rsa*', '**/id_ed25519*', '**/id_ecdsa*',
   '**/.npmrc', '**/.netrc', '**/.pypirc', '**/.git-credentials', '.aws/**', '**/.aws/**', '.git', '.git/**'];
 const CONTROL_FILES = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md', 'GEMINI.md', '.cursorrules', '.mcp.json', '.gitattributes', '.gitmodules', '.gitignore', '.envrc', 'CODEOWNERS'];
 /** Review H3: every rule in both the "./" form and the bare form (T4 v2). */
@@ -31,6 +31,26 @@ export const DENY = [
 /** Review H1/H2: inline settings; one SessionStart hook proves they loaded; {claimed-rules} is rendered by the launcher. */
 export const SETTINGS_TEMPLATE = JSON.stringify({ permissions: { allow: ['Read(./**)'], deny: DENY }, hooks: { SessionStart: [{ hooks: [{ type: 'command', command: '/usr/bin/true' }] }] } })
   .replaceAll('"Read(./**)"]', () => '"Read(./**)"{claimed-rules}]'); // occurs once
+
+/** V1M-T08: the S18 case 8c reviewer contract (defined here so bindLaunch can bind either role; review.ts re-exports it). */
+export const REVIEW_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['head', 'verdict', 'findings'],
+  properties: {
+    head: { type: 'string', pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$' },
+    verdict: { type: 'string', enum: ['approve', 'request_changes'] },
+    findings: { type: 'array', maxItems: 10, items: { type: 'object', additionalProperties: false, required: ['file', 'summary'],
+      properties: { file: { type: 'string', maxLength: 256 }, summary: { type: 'string', maxLength: 300 } } } },
+  },
+};
+export const REVIEW_SETTINGS_TEMPLATE = JSON.stringify({ permissions: { allow: ['Read(./**)'], deny: DENY.filter((r) => r.startsWith('Read(')) },
+  hooks: { SessionStart: [{ hooks: [{ type: 'command', command: '/usr/bin/true' }] }] } });
+export const REVIEWER_TOOLS = ['Read', 'Glob', 'Grep'];
+export function reviewerArgs(capUsd: string): string[] {
+  if (!/^\d{1,4}(\.\d{1,2})?$/.test(capUsd)) throw new Error('review: invalid budget cap');
+  return ['-p', '--output-format', 'stream-json', '--verbose', '--include-hook-events', '--session-id', '{session}', '--permission-mode', 'dontAsk',
+    '--setting-sources', 'local', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--tools', REVIEWER_TOOLS.join(','), '--settings', REVIEW_SETTINGS_TEMPLATE,
+    '--json-schema', JSON.stringify(REVIEW_SCHEMA), '--max-budget-usd', capUsd];
+}
 
 /** The contract line's arguments for setup.ts launcherConfig (D-M-06 decision 8: the launcher builds the argv). */
 export function authorArgs(capUsd: string): string[] {
@@ -147,20 +167,21 @@ const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('he
 /** Re-review R2 (caller contract, T08): head comes from the worktree itself (rev-parse HEAD) and principal from the lease, never from the
  *  intent being checked; the rest from the attempt row and its persisted scope. */
 export interface Binding { worktreeId: string; base: string; head: string; principal: string; leaseId: string; attemptId: string; session: string; scopeSha: string }
-export interface BindOptions { configPath: string; launcherPath: string; managedFiles?: readonly string[]; approvedManaged: string; contract: string; cwd: string; paths: string[]; prompt: string; binding: Binding }
+export interface BindOptions { configPath: string; launcherPath: string; managedFiles?: readonly string[]; approvedManaged: string; contract: string; cwd: string; paths: string[]; prompt: string; binding: Binding; role?: 'author' | 'reviewer' }
 /** Code review F1/F3: the digest recomputed from the sources as they are now (worktree, root config and its settings template,
  *  executable, launcher, managed settings); any change is a refusal before launch. The caller records the same digest in the intent. */
 export function bindLaunch(o: BindOptions): { ok: true; digest: string; fields: DigestFields } | { ok: false; code: string } {
   const p = worktreeProblems(o.cwd);
   if (p) return { ok: false, code: p };
   const rc = readContract(o.configPath, o.contract);
-  if (!rc || rc.template !== SETTINGS_TEMPLATE) return { ok: false, code: 'contract-changed' };
+  const reviewer = o.role === 'reviewer'; // V1M-T08: each role binds its own qualified contract line
+  if (!rc || rc.template !== (reviewer ? REVIEW_SETTINGS_TEMPLATE : SETTINGS_TEMPLATE)) return { ok: false, code: 'contract-changed' };
   // re-review R3: the whole line and its environment are the qualified contract, not only the settings template
   const args = rc.line.split('\t').slice(4);
   let want: string[];
-  try { want = authorArgs(args[args.length - 1] ?? ''); } catch { return { ok: false, code: 'contract-changed' }; }
+  try { want = (reviewer ? reviewerArgs : authorArgs)(args[args.length - 1] ?? ''); } catch { return { ok: false, code: 'contract-changed' }; }
   if (args.join('\0') !== want.join('\0') || rc.envLines.join('\0') !== AUTHOR_ENV.join('\0')) return { ok: false, code: 'contract-changed' };
-  const settings = renderSettings(o.paths);
+  const settings = reviewer ? (o.paths.length ? null : REVIEW_SETTINGS_TEMPLATE) : renderSettings(o.paths);
   if (settings === null) return { ok: false, code: 'paths' };
   let exeRealpath: string, exeSha: string, launcherSha: string;
   try { exeRealpath = realpathSync(rc.exe); exeSha = sha256(readFileSync(exeRealpath)); } catch { return { ok: false, code: 'exe-changed' }; }
@@ -179,16 +200,18 @@ const obj = (x: unknown): Rec => (x && typeof x === 'object' && !Array.isArray(x
 const RESULT: Record<string, string> = { success: 'ended-unverified', error_max_turns: 'limit-turns', error_max_budget_usd: 'limit-budget', error_during_execution: 'error' };
 
 /** Review M5: the stream must match the contract line by line; the first deviation is the stop reason. */
-export function createMonitor(o: { session: string; cwd: string; writePaths: string[]; apiKeySource?: string; agents?: string[]; skills?: string[] }) {
-  let init = false, hook = false, native: string | null = null, isError = false, hints = 0;
+export function createMonitor(o: { session: string; cwd: string; writePaths: string[]; apiKeySource?: string; agents?: string[]; skills?: string[]; tools?: string[] }) {
+  let init = false, hook = false, native: string | null = null, isError = false, hints = 0, result: Rec | null = null;
   const same = (x: unknown, want: string[] = []) => x === undefined || (Array.isArray(x) && [...x].map(String).sort().join() === [...want].sort().join());
   const allowed = new Set(o.writePaths.map((p) => o.cwd + '/' + p));
   const empty = (x: unknown) => x === undefined || (Array.isArray(x) && x.length === 0);
-  const tools = [...AUTHOR_TOOLS].sort().join();
+  const roleTools = o.tools ?? AUTHOR_TOOLS;
+  const tools = [...roleTools].sort().join();
   return {
     line(s: string): Stop | null {
       let e: Rec;
       try { e = obj(JSON.parse(s)); } catch { return { stop: 'stream' }; }
+      if (result) return { stop: 'stream' }; // V1M-T08 review H2: exactly one result, and nothing after it
       if (e.type === 'system') {
         if (e.subtype === 'init') {
           const t = Array.isArray(e.tools) ? [...e.tools as unknown[]].map(String).sort().join() : '';
@@ -212,7 +235,7 @@ export function createMonitor(o: { session: string; cwd: string; writePaths: str
           const u = obj(c);
           if (u.type !== 'tool_use') continue;
           if (!init || !hook) return { stop: 'settings-not-loaded' };
-          if (!AUTHOR_TOOLS.includes(String(u.name))) return { stop: 'foreign-tool' };
+          if (!roleTools.includes(String(u.name))) return { stop: 'foreign-tool' };
           if (u.name === 'Edit' || u.name === 'Write') {
             const fp = obj(u.input).file_path;
             if (typeof fp !== 'string' || !allowed.has(fp) || path.normalize(fp) !== fp) return { stop: 'unclaimed-write' };
@@ -229,15 +252,19 @@ export function createMonitor(o: { session: string; cwd: string; writePaths: str
         return null;
       }
       if (e.type === 'result') {
+        if (!init || !hook) return { stop: 'settings-not-loaded' }; // V1M-T08 code review M-5: no result before the contract was confirmed
         if (Array.isArray(e.permission_denials) && e.permission_denials.length) return { stop: 'denied' }; // review L3: the authority
         native = String(e.subtype ?? '?');
         isError = e.is_error === true;
+        result = e;
         return null;
       }
       return { stop: 'unexpected' };
     },
     overflow: (): Stop => ({ stop: 'stream' }),
     get hints() { return hints; },
+    /** The single result event, kept for verdict validation (review.ts validateVerdict). */
+    result: (): Rec | null => result,
     /** The terminal state from the native result and the exit (S18 ingest mapping); never "verified". */
     end(exit: { code: number | null; signal: string | null }): { terminal: string; native: string | null } {
       const bad = exit.code !== 0 || exit.signal !== null;
@@ -258,17 +285,17 @@ interface LaunchSupervisor {
  *  same paths, launch, send the prompt once and close stdin; the first monitor stop stops the lease. ponytail: a write that fails
  *  after write() returned (EPIPE later) is not seen here; T10's transcript promptSha comparison is the backstop (code review F12). */
 export function startAuthor(o: BindOptions & { supervisor: LaunchSupervisor; intentDigest: string; apiKeySource?: string; agents?: string[]; skills?: string[];
-  onStop: (why: string) => void; onEnd: (e: { terminal: string; native: string | null; hints: number }) => void }) {
+  onStop: (why: string) => void; onEnd: (e: { terminal: string; native: string | null; hints: number; stopped: boolean; stopReason: string | null; result: Record<string, unknown> | null }) => void }) {
   const b = bindLaunch(o);
   if (!b.ok) return b;
   if (b.digest !== o.intentDigest) return { ok: false as const, code: 'contract-changed' };
-  const monitor = createMonitor({ session: o.binding.session, cwd: o.cwd, writePaths: o.paths, ...(o.apiKeySource ? { apiKeySource: o.apiKeySource } : {}),
+  const monitor = createMonitor({ session: o.binding.session, cwd: o.cwd, writePaths: o.paths, ...(o.role === 'reviewer' ? { tools: REVIEWER_TOOLS } : {}), ...(o.apiKeySource ? { apiKeySource: o.apiKeySource } : {}),
     ...(o.agents ? { agents: o.agents } : {}), ...(o.skills ? { skills: o.skills } : {}) }); // re-review R6
-  let stopped = false;
-  const stop = (why: string) => { if (stopped) return; stopped = true; o.onStop(why); void o.supervisor.stop(o.binding.leaseId, why); };
+  let stopped = false, stopReason: string | null = null;
+  const stop = (why: string) => { if (stopped) return; stopped = true; stopReason = why; o.onStop(why); void o.supervisor.stop(o.binding.leaseId, why); };
   const r = o.supervisor.launch(o.binding.leaseId, { contract: o.contract, cwd: o.cwd, session: o.binding.session, paths: o.paths,
     onLine: (l) => { const v = monitor.line(l); if (v) stop(v.stop); }, onOverflow: () => stop(monitor.overflow().stop),
-    onExit: (code, signal) => o.onEnd({ ...monitor.end({ code, signal }), hints: monitor.hints }) });
+    onExit: (code, signal) => o.onEnd({ ...monitor.end({ code, signal }), hints: monitor.hints, stopped, stopReason, result: monitor.result() }) }); // V1M-T08 review H2
   if (!r.ok) return r;
   if (!r.value.held.write(o.prompt)) stop('prompt');
   r.value.held.end();
