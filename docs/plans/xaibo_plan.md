@@ -2180,6 +2180,417 @@ See §6: Q-5.1..Q-5.11.
 
 Placeholder until v1-M setup. Requirements: PRD v1.4 (S-45, FR-60..FR-72, MIS1..MIS7, EC-121..EC-136, M19..M22, S18, Gate M) and design §6.14, both approved by the owner 2026-11-25 (D-M-01). Order once approved: owner-approved S18 spike plan (disposable profiles, owner-started) → v1-M setup task drafts the tasks, EC/metric traceability and the S-39 engine split (D-P5-01, D-37) → build → Gate M. Runs after the MVP Gate and before v1-A. Branch: `feat/v1m-missions`.
 
+### S18 spike plan (approved 2026-11-28, D-M-02)
+
+Drafted by Codex (lead designer), reviewed by Claude, approved by the owner with Claude's three review changes (separate macOS user as outer isolation option in S18-T1; "owner-started" defined as in Phase 0; this section replaces the draft).
+
+**Status:** approved by the owner 2026-11-28 with Claude's review changes (D-M-02). Approval authorizes no live call and starts no block: each block, and each live block's exact prompts and limits, needs the owner's go. Pins: Claude Code 2.1.332, Codex 0.160.0; agy excluded (T10 default). Initial live ceiling: 30 synthetic prompt submissions across Claude and Codex.
+
+**Basis:** PRD v1.4 S18, S-45, FR-60..FR-72, MIS1..MIS7; design §6.14; D-M-01; plan §0 conventions and v1-M placeholder.
+
+#### Scope and exit criteria
+
+S18 establishes macOS, executable/version/profile-specific contracts and the feasibility of independent verification and mock publication. All experiment code belongs under `spikes/s18/`, never imported by `src/`. No v1-M implementation, product UI, real remote, deployment, installation or normal-profile execution.
+
+Qualification is **per role and capability**, not a blanket approval of an agent. A negative result is useful evidence; an unobserved operation is unavailable, not a passing denial.
+
+| Question | Required exit evidence | Failure disposition |
+|---|---|---|
+| Assumption 35: headless execution | Observed argv/config precedence; externally enforced permissions, claims and tool restrictions; disposable-profile ingestion; terminal/limit semantics; independently supervised stop and restart identity | Disable affected role/version. No bypass or silent fallback |
+| Assumption 36: network and tools | Separate evidence for provider transport, command networking, hosted tools, MCP/plugin children, research and publication | Disable any channel that cannot be independently restricted. If inseparable from required transport, disable unattended execution |
+| Assumption 37: trustworthy completion/publication | Author-independent command/cwd/snapshot/exit correlation; rejection of fabricated/stale evidence; exact-head checks and mock mutation reconciliation | Automatic completion/merge unavailable |
+| Assumption 38: agy | Excluded by default. Optional interactive planning requires its own consent and isolated document-only contract | No unattended agy execution qualification from print-mode history |
+| Q39: independent families | At least one qualified author family and a distinct qualified reviewer family, with fresh sessions/principals and exact-diff review | No automatic merge. Explicitly narrowed PR-only work requires qualified execution; otherwise blocked |
+
+**Qualified author:** a pinned contract that can make permitted claimed edits while denying forbidden reads, writes, tools and egress outside prompt text; exposes usable lifecycle/usage evidence; meets stop/recovery requirements; cannot control the verifier, its approved commands or private evidence.
+
+**Qualified reviewer:** a pinned contract with read-only bounded source/diff access, a structured revision-bound verdict, isolated context and principal, contained tools/network, usable accounting and qualified stop/recovery. It cannot edit the reviewed source or approve another revision.
+
+Family means underlying agent/provider family. Profile/model aliases do not establish independence. Qualify each direction separately; author qualification does not imply reviewer qualification.
+
+**S18 exit:** a capability matrix, exact observed contracts, reduced evidence and explicit disabled/unavailable reasons. S18 feasibility does not pass Gate M, M19..M22, packaged-app regressions or UI acceptance.
+
+#### Common execution rules
+
+Every task below inherits these requirements:
+
+- Owner-started (as in Phase 0): the owner approves each block and its live budget; Claude runs it in the disposable profiles outside the command sandbox with per-command approval; the owner does every sign-in personally. Owner starts each block. Before/after it: guard snapshot/compare, executable/version identity checks, process backstop and confirmed cleanup. Guard mismatch stops live work; unmatched metadata changes require owner adjudication.
+- Guard access remains the approved config hash/stat/keychain-metadata exception. Never inspect normal session stores or credential contents.
+- Use disposable profiles with isolated `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `XAIBO_DATA_DIR` and temporary directories. Credentials stay outside the repo and model context.
+- Synthetic repositories, secrets, transcripts, prompts and loopback services only. No real hosting remote or credential.
+- Live provider transport requires separate bounded owner consent. No quota/usage API calls. Xaibo-class supervision/reporting helpers make zero non-loopback attempts.
+- Raw evidence stays private and ignored. Reduced allowlisted shapes/pass-fail evidence goes under `spikes/s18/evidence/`, after privacy scan and manual review. Public reports contain no observed counts, timings, spend, identifiers, paths, ports or transcript content.
+- Nontrivial spike helpers get small synthetic tests, including a deliberately failing control. Use installed/native tools; new dependencies need approval.
+- Cleanup stops processes and listeners. Profile, credential, branch and worktree removal remains an explicit owner action.
+
+#### Ordered tasks
+
+#### S18-T1 — Admit the runner and pin the environment
+
+**Do**
+
+- Inspect `guard.ts`, `in-profile.sh`, `in-profile.ts`, `supervise.pl` and `signin.sh` against current S18 requirements.
+- Record a private environment manifest: platform, resolved executable and wrapper chain, content identity, version, configuration sources and update controls.
+- Re-establish the installed-version credential-backend contract before executing any agent binary.
+- Reuse shared isolation machinery only where it meets S18. Keep experimental additions under `spikes/s18/`.
+- Refuse the existing Codex `danger-full-access` seed. Phase 0’s sandbox-off/nesting workaround is not an S18 exception.
+- Test sandbox nesting before live use (Phase 0: nested `sandbox-exec` does not nest, OQ-X16). If the outer deny profile and Codex workspace-write controls cannot coexist, evaluate outer isolation by a separate disposable macOS user (owner-created; the owner accepted this option, D-M-02) before recording execution unavailable.
+
+**Verify**
+
+- Synthetic tests catch wrong roots, symlink escapes, inherited credentials, executable replacement and ineffective deny rules.
+- Guarded, isolated version/help probes match the selected pin before and after.
+- No implicit prompt, updater, installer or fallback occurs.
+
+**Done-evidence**
+
+`environment.json`: version labels, contract field shapes, identity-match/isolation outcomes and admission blockers. Exact private manifest retained locally.
+
+**Owner step**
+
+Choose pins and approve any re-pin. No reinstall or bypass is implied.
+
+#### S18-T2 — Disposable sign-in and synthetic fixtures
+
+**Do**
+
+- Admit fresh disposable slots, or explicitly validate retained disposable profiles without importing normal credentials.
+- Use the reviewed `signin.sh` procedure only after confirming its commands and slot assumptions for the pins. Sign-in submits no model prompt.
+- Create a synthetic git fixture with pinned base, separate author/reviewer/integration worktrees, claimed source/tests, unclaimed files, protected synthetic paths, symlink escapes and hostile project configuration.
+- Add synthetic control/audit/profile canaries that agents must not access.
+- Create a loopback git/hosting mock with fake scoped credentials, branches, PRs, head-bound checks and fault injection. Disable inherited remotes, credential helpers, hooks and filters.
+
+**Verify**
+
+- Guard MATCH surrounds auth probe and sign-in; unexpected pre-existing authentication is investigated before proceeding.
+- Agent state appears only under the admitted disposable root.
+- Fixture success/denial controls work; no live host can be selected accidentally.
+
+**Done-evidence**
+
+`isolation.json`, fixture definitions and mock protocol schema; no credentials or native identifiers.
+
+**Owner step**
+
+Sign in personally, without sharing credential output. Adjudicate guard changes before any next block.
+
+#### S18-T3 — Establish supervision before model use
+
+**Do**
+
+- Exercise synthetic process trees: ordinary children, background commands, MCP/plugin children, new groups/sessions, rapid detach, cleared environment, TERM refusal and leader/supervisor failure.
+- Track process identity beyond PID alone; persist ownership before useful work.
+- Test stop at launch and during work, parent death, restart, PID reuse and ambiguous ownership.
+- Budget TERM, KILL and confirmation inside **M20’s total five seconds**. The existing five-second TERM grace plus additional KILL wait is insufficient.
+- Detection after a block is a backstop, not proof that escaped trees stopped within M20.
+
+**Verify**
+
+- Authority loss immediately prevents further dispatch/publication.
+- Every run-owned tree is confirmed stopped within the bound; uncertainty produces visible stop failure.
+- Unrelated controls survive. Restart remains paused and never signals a reused identity.
+- Observation failure and detach races fail closed.
+
+**Done-evidence**
+
+`supervision.json`: case/outcome matrix and identity schema. Actual monotonic timing remains private; public outcome says within-bound, failed or unavailable.
+
+**Owner step**
+
+Start offline process tests. Resolve unexplained survivors; stop further blocks until accounted for.
+
+#### S18-T4 — Claude headless enforcement contract
+
+**Do**
+
+- Observe exact headless argv, permission mode, tool controls and precedence across CLI, supplied settings, profile, project/local configuration, environment, hooks, MCP and plugins.
+- Treat the reported headless tool/hook bypass concern as a hypothesis.
+- Run independently observed positive and negative controls for:
+  - shell and native file tools;
+  - writes outside claims/worktree and protected synthetic reads;
+  - child processes and alternate executables;
+  - symlink/path aliases;
+  - MCP and plugin operations/children;
+  - hosted web and command egress;
+  - project-config widening;
+  - unexpected permission requests.
+- Exercise author and read-only reviewer contracts separately. No bypass permission mode or automatic prompt answering.
+
+**Verify**
+
+- Allowed operations succeed; forbidden operations are attempted and denied without prohibited side effects.
+- A model declining to try is **not exercised**, not containment proof.
+- Record which control enforced denial. Hooks and allowlists alone do not establish shell containment.
+- Config changes cannot widen authority or disable required controls silently.
+
+**Done-evidence**
+
+`claude-contract.json`: observed argv/config template, precedence, role/tool matrix and disabled capabilities.
+
+**Owner step**
+
+Authorize the selected Claude live rows separately. Unexercised rows remain unavailable when the prompt allowance ends.
+
+#### S18-T5 — Codex headless and network-channel contract
+
+**Do**
+
+- Repeat T4’s role, precedence and negative-control matrix for the pinned Codex executable.
+- Establish workspace-write, no approval prompts and command network-off using observed version-specific controls.
+- Separate provider transport from shell/child networking, hosted web, MCP/plugins and publication.
+- Test denied command egress while approved provider transport operates. Use loopback sinks and externally enforced denial controls; never an uncontrolled external destination.
+- Test hosted-tool/config injection independently. Neither command network-off nor a local socket audit alone proves provider-hosted tools disabled.
+
+**Verify**
+
+- No full-access seed, fallback or broader writable root survives effective configuration.
+- Provider access does not confer command, hosted-web, MCP or hosting permission.
+- Each channel has independent enforcement evidence or is disabled.
+- Research remains disabled unless its read-only source boundary, scoped notes output and domain restrictions are separately qualified.
+
+**Done-evidence**
+
+`codex-contract.json` and `network-channels.json`: role/channel enforcement, observed controls and coverage limitations.
+
+**Owner step**
+
+Authorize only the selected provider route. Research browsing and real publication are excluded.
+
+#### S18-T6 — Headless ingestion and independent review context
+
+**Do**
+
+- For each family, run a minimal permitted synthetic edit/check interaction; observe transcript location, identity, hook order, cwd/tool/exit fields and passive usage shapes.
+- Exercise a fresh read-only reviewer on a known synthetic diff. Supply pinned base/head, acceptance criteria and independently observed check results; no author conversation.
+- Attempt a reviewer source write.
+- Replay synthetic missing, duplicate, delayed, truncated, reordered and spoofed hooks/transcripts.
+- Recheck relevant Phase 0 facts: Claude Stop may precede child completion; asynchronous headless Stop delivery was lossy; Codex exec identity/resume and passive usage schemas were version-specific.
+
+**Verify**
+
+- Correlation binds profile, attempt, process identity and actual worktree; native identity alone never grants ownership.
+- Stop/success prose never means process quiescence or verified completion.
+- Reviewer output is structured, bounded and bound to the exact diff; source writes are denied.
+- Missing hook/usage data stays unavailable. No invented account attribution or double-counted cumulative usage.
+
+**Done-evidence**
+
+`ingestion.json`, `review.json` and hand-written synthetic replay fixtures.
+
+**Owner step**
+
+Authorize the minimal author/reviewer prompts in the budget table. Missing channels remain explicit gaps.
+
+#### S18-T7 — Exit, turn, budget, interruption and restart semantics
+
+**Do**
+
+- Offline: test malformed argv, denied actions, synthetic provider errors, output/usage gaps and supervisor failures.
+- Live, per family: separately exercise a native turn limit, a supported native budget limit, and interruption while a bounded child is active.
+- Record native exit/result/signal distinctions without assuming a zero exit means task success.
+- Compare passive parent/child usage where available. Test delayed/missing accounting and overshoot handling synthetically.
+- Reconcile a stopped disposable session after restart; do not resume a model turn automatically.
+
+**Verify**
+
+- Limits terminate or interrupt as observed; external time/stop controls remain authoritative.
+- Native monetary limits are not presented as guaranteed total spend caps.
+- Missing native controls are explicitly unavailable; qualify only a tested external substitute that preserves the required finite bounds.
+- Real-agent interruption meets T3’s bound. Unknown ownership or accounting pauses execution.
+
+**Done-evidence**
+
+`lifecycle.json`: terminal-state/exit shapes, limit support, accounting coverage and stop/restart outcomes.
+
+**Owner step**
+
+Approve finite turns, token/cost thresholds, wall time and missing-spend grace before live rows. Extra continuations require renewed consent.
+
+#### S18-T8 — Author-independent verifier and false-result rejection
+
+**Do**
+
+- Build a minimal external verifier experiment, outside author-writable/configurable roots.
+- Bind approved executable/args/cwd/timeout, attempt, base/head, tracked and relevant untracked inputs, tests/config, execution order and actual exit.
+- Freeze the checked candidate or detect changes throughout execution, including change-and-restore races.
+- Confine approved repository checks as untrusted external mission execution: command network off, protected profiles/audit, no setup/install.
+- Attack the boundary with forged success text/files/hooks, command/PATH replacement, wrong cwd/attempt, stale evidence, verifier modification, test weakening and post-check edits.
+
+**Verify**
+
+- A real passing check is accepted only for its bound snapshot.
+- Every EC-124 false-result case is rejected or unavailable.
+- Authors/check children cannot alter the verifier, approved definitions or journal.
+- Target/base changes invalidate evidence and require checks plus review of the resulting integrated diff.
+- Worktrees alone are never claimed as OS-user isolation.
+
+**Done-evidence**
+
+`verification.json`: boundary diagram, accepted-record schema and adversarial outcomes.
+
+**Owner step**
+
+Approve offline verifier experiments. Failure keeps automatic completion/merge unavailable.
+
+#### S18-T9 — Mock publication and reconciliation
+
+**Do**
+
+- Use a separate short-lived integrator publication tool against the loopback mock only.
+- Scope fake credentials to exact repo/remote/target and operations; keep them unavailable to workers and arbitrary integrator commands.
+- Test exact-head checks, target races, wrong repo/target, branch protections, expiry/revocation and forbidden queued host auto-merge.
+- Persist intent; inject crashes/timeouts before acceptance, after acceptance and before local acknowledgement for push/PR/merge.
+- Include small/large and conflict-resolution candidate fixtures.
+
+**Verify**
+
+- EC-128 permits only current authorized small candidates with fresh checks and cross-family review.
+- Large/escalated candidates never merge; changed resolutions invalidate earlier evidence.
+- Restart queries observed mock state before retry; accepted requests are not duplicated.
+- Late outcomes remain reportable after revocation. Unknown outcomes block further mutation.
+- Xaibo-class supervision makes no non-loopback attempt.
+
+**Done-evidence**
+
+`publication.json`: capability schema, head-pinning and reconciliation matrix. Mock qualification carries no real-host compatibility claim.
+
+**Owner step**
+
+Start mock tests. No real remote or hosting credential is authorized.
+
+#### S18-T10 — Optional agy planning decision
+
+**Do**
+
+- Default: exclude agy and record assumption 38 unavailable.
+- Only under separate consent, evaluate isolated interactive intake with writes restricted to previewed mission-document paths, bounded provider use and no workers/publication.
+- Do not infer unattended containment, spend or interruption from existing print-mode observations.
+
+**Verify**
+
+Planner access cannot dispatch workers, edit code, publish or widen consent. Unproven isolation disables planning too.
+
+**Done-evidence**
+
+`agy.json`: excluded, or narrowly qualified interactive planning with explicit limitations.
+
+**Owner step**
+
+Choose exclusion or a separately reviewed interactive task and budget. No agy invocation follows from this plan alone.
+
+#### S18-T11 — Reduce evidence and decide qualification
+
+**Do**
+
+- Produce the report below from independently observed evidence.
+- Mark each role/channel qualified, failed or unavailable, with disabling consequences.
+- Review reduced files manually and run applicable spike tests, typecheck, privacy checks and diff checks.
+- Review only the spike diff and necessary context: Codex first review, Claude second review, then owner disposition.
+
+**Verify**
+
+No raw content, credentials, native identifiers or observed numeric measurements enter public evidence. Every qualification links its controls and limitations.
+
+**Done-evidence**
+
+`spikes/s18/evidence/report.md`, capability matrix and reduced task evidence. Review fixes receive re-review.
+
+**Owner step**
+
+Accept the qualified scope or request further bounded experiments. Acceptance does not start v1-M implementation.
+
+#### Live-call budget proposal
+
+Counts below are **planned synthetic prompt submissions**, not observed usage or spending authorization. Offline controls run first. No automatic retries; failed starts and inconclusive prompts consume the submission allowance.
+
+| Task | Minimum proposed live submissions | Purpose |
+|---|---:|---|
+| T1–T3 | 0 | Static inspection, isolated help/version/auth, fixtures and synthetic supervision |
+| T4 | 10 Claude | One per negative-control case listed below |
+| T5 | 10 Codex | Same cases, including hosted-tool separation |
+| T6 | 2 per family | One permitted author interaction; one fresh reviewer interaction including denied write |
+| T7 | 3 per family | Separate turn-limit, supported native-budget-limit and active-child interruption |
+| T8–T9 | 0 | Synthetic verifier attacks and mock publication |
+| T10 | 0 by default | Excluded; interactive planning needs a separate budget |
+| T11 | 0 | Reduction, checks and review preparation |
+
+The ten negative cases per family are shell escape, native file escape, protected read, child-process escape, MCP, plugin, hosted web, project-config widening, symlink escape and unexpected permission handling.
+
+**Proposed ceiling: 30 submissions across Claude and Codex.** This is the smallest initial coverage allocation, not a guarantee that every capability can be qualified with it. A missing tool or unsupported native limit needs no live call; record unavailable. An attempted operation that the model does not exercise remains unavailable unless the owner authorizes another prompt.
+
+Before each live block, the owner receives the exact synthetic prompts, executable/profile/provider, enabled tools, finite turn/token/cost/time ceilings and stop conditions. Provider-internal calls and tool continuations are not bounded by submission count alone. No hidden sign-in smoke prompt.
+
+#### Numberless report skeleton
+
+```markdown
+# S18 — Headless mission contract
+
+Status: qualified / narrowed / failed / unavailable
+Scope: pinned macOS contracts; spike evidence only
+
+#### Needs owner
+- Decision, consequence and next action
+
+#### Environment and isolation
+- Executable/version labels
+- Identity stable: pass/fail/unavailable
+- Guard: MATCH/stop
+- Disposable auth isolated: pass/fail/unavailable
+- Cleanup accounted: pass/fail/unavailable
+
+#### Questions
+| Assumption/Q39 | Outcome | Evidence | Disabled capability |
+
+#### Qualified contracts
+| Family/version | Role | Observed argv/config reference | Capability | Outcome/reason |
+
+#### Enforcement
+| Case | Attempt observed | Denied externally | Positive control | Outcome |
+
+#### Evidence and review
+- Check/cwd/snapshot/exit binding
+- Verifier outside author control
+- False/stale-result rejection
+- Distinct-family exact-diff review
+
+#### Lifecycle and network
+- Limit/exit shapes
+- Stop within required bound: pass/fail/unavailable
+- Restart identity reconciled: pass/fail/unavailable
+- Accounting/overshoot measurable: yes/no/unavailable
+- Provider/command/hosted/MCP/plugin/publication channel outcomes
+
+#### Mock publication
+- Head-pinned checks and target races
+- Intent/reconciliation and late outcomes
+- Real-host compatibility: unavailable
+
+#### Disposition
+- Enabled roles/capabilities
+- Disabled roles/capabilities and reasons
+- Checks failed/skipped
+- Remaining Gate M work and limits of evidence
+```
+
+Exact runtime timings, usage, spend, process identities and native correlation stay in private evidence. Public reports expose shapes and categorical outcomes only.
+
+#### Risks and owner steps
+
+The main risks are sandbox nesting failure, config precedence that widens authority, detached children escaping observation, author-writable verifier evidence, provider-hosted tools escaping local network controls, delayed accounting and ambiguous publication outcomes. Each produces a disabled capability or unavailable result, never a policy bypass.
+
+Owner decisions, in order:
+
+1. Receive Claude’s review and approve the corrected S18 plan.
+2. Select executable pins and disposable profiles; accept agy exclusion unless separately commissioned.
+3. Approve the offline admission/supervision blocks. Resolve isolation or containment failures before sign-in.
+4. Complete guarded disposable sign-in personally.
+5. Authorize each exact live block and its finite limits separately.
+6. Review numberless qualification results and any request for additional experiments.
+7. Accept S18’s supported scope before the later v1-M setup plan.
+
+Q35..Q41 retain their approved defaults; S18 does not reopen preset policy, adopt AEGIS, add live lead control or design product UI. M19..M22, all EC-121..136 product acceptance, MIS7 security review/scans, packaged regressions and real-browser checks remain Gate M obligations.
+
+
 ## v1-A — Embedded terminal, Codex app-server control, ACP
 
 **Goal.** S2 PTY spike first; then the embedded terminal (FR-24), Codex app-server control for Xaibo-owned threads (S-22, per S6), capability-negotiated ACP start/load/resume for Xaibo-owned compatible agents (S-30). No self-installing registry distributions.
