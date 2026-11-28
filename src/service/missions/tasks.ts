@@ -44,7 +44,7 @@ const CONTROL = /[\p{Cc}\p{Cf}]/u;
 const CONTROL_TEXT = /[^\P{Cc}\n\t]|\p{Cf}/u; // newline and tab allowed in text and defaults only
 const GLOB = /[*?[\]{}!]/;
 const BARE = /^[A-Za-z0-9._+-]{1,128}$/;
-const fold = (s: string) => s.normalize('NFC').toLowerCase();
+export const fold = (s: string) => s.normalize('NFC').toLowerCase();
 
 /** A repo-relative POSIX path (a trailing "/" marks a directory area when areas are allowed). */
 export function pathProblem(p: string, area = true): 'escape' | 'ambiguous' | null {
@@ -56,7 +56,8 @@ export function pathProblem(p: string, area = true): 'escape' | 'ambiguous' | nu
   return null;
 }
 const clean = (p: string) => fold(p.endsWith('/') ? p.slice(0, -1) : p);
-const inside = (p: string, root: string) => { const a = clean(p), r = clean(root); return a === r || a.startsWith(`${r}/`); };
+/** p is root or below it, NFC + case-folded (a trailing "/" on either is ignored). */
+export const inside = (p: string, root: string) => { const a = clean(p), r = clean(root); return a === r || a.startsWith(`${r}/`); };
 
 /** Duplicate object keys (JSON.parse silently keeps the last one, so a diff and the parsed document could disagree). Runs on
  *  text JSON.parse already accepted. */
@@ -84,6 +85,17 @@ function duplicateKey(s: string): boolean {
 }
 
 export const dispatchable = (t: Task) => t.role !== 'research';
+
+/** A structured check's cwd, executable and characters; shared with policy required checks (V1M-T03 security review L12). */
+export function checkProblems(k: Check, missionRoot?: string): ('check-cwd' | 'check-executable' | 'control-char')[] {
+  const out: ('check-cwd' | 'check-executable' | 'control-char')[] = [];
+  if (k.cwd !== '.' && (pathProblem(k.cwd, false) || (missionRoot && inside(k.cwd, missionRoot)))) out.push('check-cwd');
+  const e = k.executable;
+  const okExe = e.includes('/') ? !pathProblem(e, false) && !e.endsWith('/') : BARE.test(e) && /[^.]/.test(e);
+  if (!okExe) out.push('check-executable');
+  if ([e, k.cwd, ...k.args].some((s) => CONTROL.test(s))) out.push('control-char');
+  return out;
+}
 
 export function validateTasks(bytes: Uint8Array, o: { missionRoot?: string } = {}): { doc?: TasksDoc; problems: Problem[] } {
   const hard = (code: string) => ({ problems: [{ code }] });
@@ -131,12 +143,7 @@ export function validateTasks(bytes: Uint8Array, o: { missionRoot?: string } = {
     if ((t.role === 'code' || t.role === 'test') && t.claims.length === 0) add('claim-missing', t.id);
     if ((t.role === 'review' || t.role === 'research') && t.claims.length) add('claim-forbidden', t.id);
     if (dispatchable(t) && t.checks.length === 0) add('check-missing', t.id);
-    for (const k of t.checks) {
-      if (k.cwd !== '.' && (pathProblem(k.cwd, false) || (o.missionRoot && inside(k.cwd, o.missionRoot)))) add('check-cwd', t.id);
-      const e = k.executable;
-      const okExe = e.includes('/') ? !pathProblem(e, false) && !e.endsWith('/') : BARE.test(e) && /[^.]/.test(e);
-      if (!okExe) add('check-executable', t.id);
-    }
+    for (const k of t.checks) for (const c of checkProblems(k, o.missionRoot)) add(c, t.id);
   }
   for (const a of doc.acceptance) if (!covered.has(a.id)) add('uncovered-acceptance', a.id);
 
