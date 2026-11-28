@@ -346,6 +346,26 @@ export function approvedInputs(o: { store: MissionStore; runId: string }): (Snap
   } catch { return 'unavailable'; }
 }
 
+/** V1M-T14 code review M-2: the one hardened rewrite of a mission-owned file (report): locate (resolved root, denied stores, no
+ *  symlinked components), readSafe (no links, FIFOs or hard links), textProblem on the whole text, the file must hash to an accepted
+ *  digest, beforeWrite records intent, and the target is re-hashed just before the rename (an owner edit in between is never overwritten). */
+export function rewriteAt(o: { worktree: string; root: string; denied: string[] | null; name: Name; data: string; accept: Set<string>; beforeWrite: () => boolean }):
+  'written' | 'edited' | 'removed' | 'path' | 'text' | 'write-failed' | 'unavailable' {
+  const l = locate(o.worktree, o.root, o.denied);
+  if ('ok' in l) return 'path';
+  if (textProblem(o.data)) return 'text';
+  const target = path.join(l.abs, o.name);
+  let cur: string;
+  try { cur = sha(readSafe(target)); } catch (e) { return errno(e) === 'ENOENT' ? 'removed' : 'write-failed'; }
+  if (!o.accept.has(cur)) return 'edited';
+  if (!o.beforeWrite()) return 'unavailable';
+  try {
+    atomicWrite(target, o.data, 0o644, () => { if (!o.accept.has(sha(readSafe(target)))) throw Object.assign(new Error('edited'), { code: 'EDITED' }); });
+    fsyncDir(l.abs);
+  } catch (e) { return (e as { code?: string }).code === 'EDITED' ? 'edited' : 'write-failed'; }
+  return 'written';
+}
+
 /** Approved inputs still on disk as approved? A changed, missing or unreadable input (or snapshot) pauses an approved or running
  *  run (reason inputs-changed) with a fresh command id each time; a draft run has no pause edge and only reports. T11 calls this
  *  before every dispatch and before resume. Always the snapshot's own worktree and root. */

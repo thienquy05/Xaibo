@@ -14,9 +14,9 @@ export interface PrFacts {
 
 // C0, DEL, C1, bidi embeddings and isolates, zero-width characters, BOM, line and paragraph separators
 const INVISIBLE = /[\u{0}-\u{1F}\u{7F}-\u{9F}\u{AD}\u{61C}\u{180E}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2064}\u{2066}-\u{2069}\u{FEFF}\u{2028}\u{2029}\u{E0000}-\u{E007F}]/gu;
-const clean = (s: string) => s.normalize('NFC').replace(INVISIBLE, ' ').replace(/ {2,}/g, ' ').trim();
+export const clean = (s: string) => s.normalize('NFC').replace(INVISIBLE, ' ').replace(/ {2,}/g, ' ').trim();
 /** Inline code whose fence is longer than any backtick run inside (CommonMark), padded so a leading or trailing backtick stays text. */
-const code = (s: string) => { const t = clean(s); const run = Math.max(0, ...(t.match(/\x60+/g) ?? []).map((m) => m.length)); const f = '\x60'.repeat(run + 1); return f + ' ' + t + ' ' + f; };
+export const code = (s: string) => { const t = clean(s); const run = Math.max(0, ...(t.match(/\x60+/g) ?? []).map((m) => m.length)); const f = '\x60'.repeat(run + 1); return f + ' ' + t + ' ' + f; };
 const HEX = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
 /** The longest prefix of s within n UTF-8 bytes, never splitting a code point. */

@@ -69,7 +69,8 @@ export function acceptDefault(o: { store: MissionStore; runId: string; taskId: s
   const raw = run && run !== 'unavailable' && run.inputsDigest ? o.store.getSnapshot(run.inputsDigest) : 'unavailable';
   let decisions: unknown = [];
   try { decisions = raw === 'unavailable' ? [] : (JSON.parse(new TextDecoder().decode(raw)) as { decisions?: unknown }).decisions; } catch { decisions = []; }
-  const approved = Array.isArray(decisions) ? decisions as { id?: unknown; kind?: unknown; choice?: unknown }[] : [];
-  if (!approved.some((d) => d.id === o.questionId && d.kind === 'default' && d.choice === o.choice)) return { ok: false as const, code: 'not-approved' };
+  // the approved Decision shape (artifacts.ts): { id, kind: 'answer' | 'default', qDigest, text } - the text is the owner's
+  const approved = Array.isArray(decisions) ? decisions as { id?: unknown; kind?: unknown; text?: unknown }[] : [];
+  if (!approved.some((d) => d.id === o.questionId && d.kind === 'default' && d.text === o.choice)) return { ok: false as const, code: 'not-approved' };
   return o.store.recordDefault({ commandId: 'default:' + o.runId + ':' + o.taskId + ':' + o.questionId, runId: o.runId, taskId: o.taskId, questionId: o.questionId, choice: o.choice });
 }

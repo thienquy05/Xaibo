@@ -1,0 +1,207 @@
+// XAIBO-PROD-645 (V1M-T14; design .handoff/v1m-t14-design.md v2 and its security review): the morning report. Facts come only from
+// store rows (journal, evidence, escalations, defaults, spend, integrations, authority-lost facts); owner commentary is a fenced note that
+// can never relabel a fact. Rendering codes every enum, neutralizes every free-text field and checks it against the shared secret/privacy
+// patterns on its own ([withheld] instead of losing the report), and never prints principals, sessions, worktree paths, lease ids or
+// refs. Checkpoints record intent before the repo write (ownership survives a restart), write a private 0600 copy first, never overwrite
+// an owner edit or recreate an owner removal, and record every failure; a retry rewrites the latest digest only. Retention expires a run
+// 45 days after its terminal transition, under clock guards, and never touches repo docs, worktrees, refs or native data.
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import { atomicWrite, fsyncDir, privateDir } from '../fs-private.ts';
+import { PATTERNS } from '../../shared/secret-patterns.ts';
+import { rewriteAt } from './artifacts.ts';
+import { storedGrant } from './grant.ts';
+import type { MissionStore } from './journal.ts';
+import { clean, code } from './pr.ts';
+
+export const MAX_REPORT = 64 * 1024;
+export const RETENTION_MS = 45 * 86_400_000;
+const PLACEHOLDER = '# Report\n\nNot started. Xaibo writes this report during the run.\n';
+const ID = /^[\x21-\x7e]{1,128}$/;
+const PAUSE = new Set(['restart', 'quit', 'threshold', 'coverage', 'expired', 'wall-time', 'policy-changed', 'inputs-changed', 'inputs-unavailable', 'unknown-ownership', 'unavailable', 'clock', 'grant-mismatch']);
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+
+export interface Facts {
+  slug?: string; runState: string; pauseReason: string | null; recovered: boolean; expired: boolean; keptUntil: number | null;
+  tasks: { id: string; state: string; blocked: string | null; checked: boolean; reviewed: boolean }[];
+  escalations: { kind: string; category: string | null; taskId: string | null }[];
+  defaults: { questionId: string; text: string | null; approved: boolean }[];
+  spend: { usd: number | null; coverage: string; tokens: number; unpriced: number; limitUsd: number | null; limitTokens: number | null; overshoot: string };
+  integrations: { state: string; reason: string | null; prepared: boolean }[];
+  latency: { detectedToDecidedMs: number | null; stops: number; survivors: number }[];
+  complete: boolean; mergeEligible: boolean; audit: string[];
+}
+
+/** Review M2: a halted store or a missing run is unavailable, never a report of nothing. */
+export function reportFacts(store: MissionStore, runId: string, inputs: { decisions: { id: string; kind: string; text?: string }[] }): Facts | { unavailable: true } {
+  if (store.halted || !ID.test(runId)) return { unavailable: true };
+  const run = store.run(runId);
+  if (!run || run === 'unavailable') return { unavailable: true };
+  const expiredAt = store.expiredAt(runId);
+  const expired = expiredAt !== null;
+  const ended = store.runEndedAt(runId);
+  const journal = store.journal(runId);
+  const tasks = store.taskFacts(runId).map((t) => (expired ? { id: t.taskId, state: 'expired', blocked: t.blocked, checked: false, reviewed: false } : { id: t.taskId, state: t.state, blocked: t.blocked, checked: t.checked, reviewed: t.reviewed }));
+  const sp = store.runSpend(runId);
+  const g = storedGrant(store, runId);
+  const limitUsd = g?.grant.limits.costUsd ?? null, limitTokens = g?.grant.limits.tokens ?? null;
+  // review M3: overshoot only from complete coverage; otherwise a lower bound or unavailable
+  let overshoot = 'unavailable';
+  if (sp.amountUsd !== null && limitUsd !== null) {
+    if (sp.coverage === 'full' && sp.unpriced === 0) overshoot = sp.amountUsd > limitUsd ? '~$' + (sp.amountUsd - limitUsd).toFixed(2) : 'none';
+    else if (sp.amountUsd > limitUsd) overshoot = 'at least ~$' + (sp.amountUsd - limitUsd).toFixed(2);
+  }
+  const lost = journal.filter((e) => e.kind === 'authority-lost').map((e) => {
+    let d: { decidedAt?: unknown; detectedAt?: unknown; results?: unknown } = {};
+    try { d = JSON.parse(e.detail ?? '{}') as typeof d; } catch { /* unreadable: counts as unavailable */ }
+    const rs = Array.isArray(d.results) ? d.results as { survivors?: unknown }[] : [];
+    return { detectedToDecidedMs: typeof d.decidedAt === 'number' && typeof d.detectedAt === 'number' ? d.decidedAt - d.detectedAt : null, stops: rs.length, survivors: rs.reduce((n, r) => n + (typeof r.survivors === 'number' ? r.survivors : 0), 0) };
+  });
+  const approved = new Map(inputs.decisions.filter((d) => d.kind === 'default').map((d) => [d.id, d.text ?? null]));
+  const c = store.runCompletion(runId);
+  return {
+    runState: run.state, pauseReason: run.pauseReason === null ? null : PAUSE.has(run.pauseReason) ? run.pauseReason : 'other',
+    // code review L-3: recovered = paused for a restart and later running again
+    recovered: journal.some((e, i) => e.kind === 'run' && e.to_state === 'paused' && /"reason":"restart"/.test(e.detail ?? '') && journal.slice(i + 1).some((n) => n.kind === 'run' && n.to_state === 'running')), expired, keptUntil: ended === null ? null : ended + RETENTION_MS,
+    tasks, escalations: store.escalations(runId).map((e) => ({ kind: e.kind, category: e.category, taskId: e.taskId })),
+    // review H3: the default text shown is the owner's approved text, never the stored row's
+    defaults: store.defaults(runId).map((d) => ({ questionId: d.questionId, text: approved.get(d.questionId) ?? null, approved: approved.has(d.questionId) && approved.get(d.questionId) === d.choice })),
+    spend: { usd: sp.amountUsd, coverage: sp.coverage, tokens: sp.tokensKnown, unpriced: sp.unpriced, limitUsd, limitTokens, overshoot },
+    integrations: store.integrationsOf(runId).map((i) => ({ state: expired ? 'expired' : i.state, reason: i.reason, prepared: !expired && i.state === 'prepared' })),
+    latency: lost, complete: !expired && c.complete, mergeEligible: !expired && c.mergeEligible,
+    audit: journal.filter((e) => e.kind === 'evidence' || e.kind === 'integration').slice(-20).map((e) => sha(runId + ':' + e.subject).slice(0, 16)), // review L2: opaque
+  };
+}
+
+/** Review M1: a free-text field is neutralized and checked alone; a match withholds that field, not the report. */
+const field = (s: string | null | undefined) => { if (s === null || s === undefined) return 'unavailable'; const t = clean(String(s)); return t && !PATTERNS.some(([, re]) => re.test(t)) ? code(t) : '[withheld]'; };
+const enumOf = (s: string | null | undefined) => (s && /^[a-z0-9-]{1,40}$/.test(s) ? s : 'other');
+
+export function renderReport(f: Facts, o: { slug: string; commentary?: string; now: number }): string {
+  const parked = f.tasks.filter((t) => t.state === 'parked');
+  const needs = [
+    ...parked.map((t) => '- ' + field(t.id) + ' parked: ' + enumOf(t.blocked)),
+    ...f.escalations.filter((e) => ['conflict', 'question', 'large-resolution', 'containment'].includes(e.kind)).map((e) => '- escalation ' + enumOf(e.kind) + (e.category ? ' (' + enumOf(e.category) + ')' : '') + (e.taskId ? ' on ' + field(e.taskId) : '')),
+    ...f.latency.filter((l) => l.survivors > 0).map(() => '- a stop could not be confirmed: check the run'),
+    ...f.defaults.filter((d) => !d.approved).map((d) => '- default ' + field(d.questionId) + ' is not in the approved inputs'),
+  ];
+  const lines = [
+    '# Report: ' + field(o.slug), '',
+    '## Needs you', ...(needs.length ? needs : ['- nothing']), '',
+    '## Outcome', '- Run: ' + enumOf(f.runState) + (f.recovered ? ' (recovered after a restart)' : '') + (f.pauseReason ? ', paused: ' + enumOf(f.pauseReason) : ''),
+    '- Complete: ' + (f.expired ? 'expired (private evidence purged; nothing here is current verification)' : f.complete ? 'yes' : 'no') + '; merge eligible: ' + (f.mergeEligible ? 'yes' : 'no'),
+    ...f.integrations.map((i) => '- Integration: ' + enumOf(i.state) + (i.reason ? ' (' + enumOf(i.reason) + ')' : '') + (i.prepared ? ', PR text prepared locally' : '')), '',
+    '## Tasks', ...f.tasks.map((t) => '- ' + field(t.id) + ': ' + enumOf(t.state) + (t.checked ? ', checked' : '') + (t.reviewed ? ', reviewed' : '') + (t.blocked ? ', ' + enumOf(t.blocked) : '')), '',
+    '## Spend (estimated)', '- Estimated cost: ' + (f.spend.usd === null ? 'unavailable' : '~$' + f.spend.usd.toFixed(2)) + ' of ' + (f.spend.limitUsd === null ? 'unavailable' : '~$' + f.spend.limitUsd.toFixed(2)) + ' (coverage ' + enumOf(f.spend.coverage) + ', ' + f.spend.unpriced + ' launch(es) without a known amount)',
+    '- Tokens: ' + (f.spend.coverage === 'full' ? '' : 'at least ') + f.spend.tokens + ' of ' + (f.spend.limitTokens ?? 'unavailable'), '- Overshoot: ' + f.spend.overshoot, // code review L-5
+    ...f.latency.map((l) => '- Interruption: ' + (l.detectedToDecidedMs === null ? 'unavailable' : l.detectedToDecidedMs + ' ms to decide') + ', ' + l.stops + ' stop(s), ' + l.survivors + ' survivor(s)'), '',
+    '## Defaults taken', ...(f.defaults.length ? f.defaults.map((d) => '- ' + field(d.questionId) + ': ' + (d.approved ? field(d.text) : 'not in approved inputs')) : ['- none']), '',
+    '## Escalations', ...(f.escalations.length ? f.escalations.map((e) => '- ' + enumOf(e.kind) + (e.category ? ' (' + enumOf(e.category) + ')' : '') + (e.taskId ? ': ' + field(e.taskId) : '')) : ['- none']), '',
+    '## Audit (local references)', ...(f.audit.length ? f.audit.map((a) => '- ' + a) : ['- none']), '',
+  ];
+  if (o.commentary) { // review M7: a fence longer than any backtick run inside, after clean; bounded
+    const full = clean(o.commentary.replace(/\r/g, ''));
+    const t = PATTERNS.some(([, re]) => re.test(full)) ? '[withheld]' : Array.from(full).slice(0, 2048).join(''); // code review L-2: checked before the cut
+    const run = Math.max(2, ...(t.match(/\x60+/g) ?? []).map((m) => m.length));
+    const fence = '\x60'.repeat(run + 1);
+    lines.push('## Owner note (not a fact)', fence, t, fence, '');
+  }
+  lines.push('Checkpoint as of ' + new Date(o.now).toISOString() + (f.keptUntil ? '; private evidence kept until ' + new Date(f.keptUntil).toISOString().slice(0, 10) : '') + '.');
+  let out = '';
+  for (const l of lines) { if (Buffer.byteLength(out + l + '\n') > MAX_REPORT - 64) { out += '- more in the app\n'; break; } out += l + '\n'; } // review L3
+  return out;
+}
+
+type Code = 'written' | 'edited' | 'removed' | 'path' | 'text' | 'write-failed' | 'unavailable' | 'expired' | 'stale';
+/** Code review M-1: worktree, root and decisions come only from the run's approved inputs snapshot. */
+function inputsOf(store: MissionStore, runId: string): { worktree: string; root: string; decisions: { id: string; kind: string; text?: string }[] } | null {
+  const run = store.run(runId);
+  if (!run || run === 'unavailable' || !run.inputsDigest) return null;
+  const raw = store.getSnapshot(run.inputsDigest);
+  if (raw === 'unavailable') return null;
+  try {
+    const s = JSON.parse(new TextDecoder().decode(raw)) as { worktree?: unknown; root?: unknown; decisions?: unknown };
+    if (typeof s.worktree !== 'string' || typeof s.root !== 'string') return null;
+    return { worktree: s.worktree, root: s.root, decisions: Array.isArray(s.decisions) ? s.decisions as { id: string; kind: string; text?: string }[] : [] };
+  } catch { return null; }
+}
+
+export function createReporter(o: { store: MissionStore; dataDir: string; denied: string[]; now: () => number }) {
+  const privateDirOf = (runId: string) => { // review L5
+    if (!ID.test(runId) || runId.includes('/') || runId.startsWith('.')) return null;
+    const dir = path.join(o.dataDir, 'missions', 'reports');
+    privateDir(path.join(o.dataDir, 'missions'));
+    privateDir(dir);
+    privateDir(path.join(dir, runId));
+    return path.join(dir, runId);
+  };
+  /** Review H1 / code review L-6: ours = the latest written or intended digest, or the placeholder before the first write. */
+  const accepted = (runId: string) => {
+    const w = o.store.artifactWrites(runId, 'report.md');
+    const lastWritten = w.map((x) => x.outcome).lastIndexOf('written');
+    // the latest written digest (or the placeholder before any write) plus every intent recorded after it (a write that may have landed)
+    return new Set([lastWritten < 0 ? sha(PLACEHOLDER) : w[lastWritten]!.digest, ...w.slice(lastWritten + 1).filter((x) => x.outcome === 'intent').map((x) => x.digest)]);
+  };
+  const writeRepo = (runId: string, inputs: { worktree: string; root: string }, data: string, digest: string): Code =>
+    rewriteAt({ worktree: inputs.worktree, root: inputs.root, denied: o.denied, name: 'report.md', data, accept: accepted(runId),
+      beforeWrite: () => o.store.recordArtifactWrite({ commandId: 'report-intent:' + runId + ':' + digest.slice(0, 16) + ':' + o.now(), runId, artifact: 'report.md', digest, outcome: 'intent' }).ok });
+  const finish = (runId: string, digest: string, c: Code, priv: string | null) => {
+    const outcome = c === 'written' ? 'written' : c === 'edited' ? 'edited' : c === 'removed' ? 'removed' : 'failed';
+    if (c !== 'unavailable') o.store.recordArtifactWrite({ commandId: 'report-' + outcome + ':' + runId + ':' + digest.slice(0, 16) + ':' + o.now(), runId, artifact: 'report.md', digest, outcome });
+    o.store.recordCheckpoint({ commandId: 'ckpt:' + runId + ':' + digest.slice(0, 16) + ':' + outcome + ':' + o.now(), runId, digest, outcome: c === 'written' ? 'written' : 'failed' });
+    return { ok: c === 'written', code: c, digest, private: priv };
+  };
+  const failures = new Map<string, { digest: string; code: Code }>(); // review M5: also held in memory for the UI
+  const note = <R extends { ok: boolean; code: Code; digest: string | null }>(runId: string, r: R): R => { if (r.ok) failures.delete(runId); else if (r.digest) failures.set(runId, { digest: r.digest, code: r.code }); return r; };
+  return {
+    async checkpoint(c: { runId: string; slug: string; commentary?: string }) {
+      let dir: string | null = null;
+      try { dir = privateDirOf(c.runId); } catch { dir = null; }
+      const inputs = inputsOf(o.store, c.runId);
+      const facts = inputs ? reportFacts(o.store, c.runId, { decisions: inputs.decisions }) : { unavailable: true as const };
+      if ('unavailable' in facts) {
+        // code review M-4: a separate stub, never over the last good private copy
+        const text = '# Report unavailable\n\nThe mission store could not be read; nothing here is a fact.\n';
+        try { if (dir) atomicWrite(path.join(dir, 'report.unavailable.md'), text, 0o600); } catch { /* the in-memory failure still shows */ }
+        return note(c.runId, { ok: false, code: 'unavailable' as Code, digest: sha(text), private: dir ? path.join(dir, 'report.md') : null });
+      }
+      const data = renderReport(facts, { slug: c.slug, ...(c.commentary ? { commentary: c.commentary } : {}), now: o.now() });
+      const digest = sha(data);
+      if (!dir) return note(c.runId, finish(c.runId, digest, 'write-failed', null));
+      const priv = path.join(dir, 'report.md');
+      try { atomicWrite(priv, data, 0o600); fsyncDir(dir); } catch { return note(c.runId, finish(c.runId, digest, 'write-failed', null)); } // code review M-3
+      return note(c.runId, finish(c.runId, digest, writeRepo(c.runId, inputs!, data, digest), priv));
+    },
+    /** Review M4: only the latest checkpoint, only the private copy that still hashes to its digest, never after expiry. */
+    async retry(c: { runId: string }) {
+      if (o.store.expiredAt(c.runId) !== null) return { ok: false, code: 'expired' as Code, digest: null, private: null };
+      const w = o.store.artifactWrites(c.runId, 'report.md').at(-1);
+      let dir: string | null = null;
+      try { dir = privateDirOf(c.runId); } catch { dir = null; }
+      const priv = dir ? path.join(dir, 'report.md') : null;
+      const inputs = inputsOf(o.store, c.runId);
+      if (!w || !priv || !inputs || !existsSync(priv)) return { ok: false, code: 'stale' as Code, digest: null, private: priv };
+      const data = readFileSync(priv, 'utf8');
+      if (sha(data) !== w.digest) return { ok: false, code: 'stale' as Code, digest: w.digest, private: priv };
+      return note(c.runId, finish(c.runId, w.digest, writeRepo(c.runId, inputs, data, w.digest), priv));
+    },
+    failure: (runId: string) => failures.get(runId) ?? null,
+  };
+}
+
+/** Q41 / review M6: runs that ended more than 45 days ago expire (evidence bodies purged in the store, private copies removed).
+ *  Clock guards: a clock behind the run's last journal time, or more than a day ahead of it at expiry time, never expires anything. */
+export function retainMissions(o: { store: MissionStore; dataDir: string; now: number }): { expired: string[] } {
+  const out: string[] = [];
+  for (const runId of o.store.runIds(['completed', 'failed', 'stopped'])) {
+    if (o.store.expiredAt(runId) !== null) { try { if (ID.test(runId) && !runId.includes('/')) rmSync(path.join(o.dataDir, 'missions', 'reports', runId), { recursive: true, force: true }); } catch { /* next pass */ } continue; }
+    const ended = o.store.runEndedAt(runId), last = o.store.lastJournalAt(runId);
+    if (ended === null || last === null || o.now < last || o.now - ended < RETENTION_MS) continue;
+    const r = o.store.expireRun({ commandId: 'expire:' + runId, runId });
+    if (!r.ok) continue;
+    try { if (ID.test(runId) && !runId.includes('/')) rmSync(path.join(o.dataDir, 'missions', 'reports', runId), { recursive: true, force: true }); } catch { /* retried below */ } // code review L-7
+    out.push(runId);
+  }
+  return { expired: out };
+}

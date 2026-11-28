@@ -29,7 +29,7 @@ const ok = <T extends { ok: boolean }>(r: T) => { assert.ok(r.ok, JSON.stringify
 const POLICY = { ...PRESETS.balanced, tokens: 1000, costUsd: 10 } as Policy;
 
 type T = { id: string; deps?: string[]; files: Record<string, string>; tier?: 'small' | 'large' };
-async function setup(tasks: T[], o: { decisions?: { id: string; kind: string; choice: string }[] } = {}) {
+async function setup(tasks: T[], o: { decisions?: { id: string; kind: string; qDigest: string; text: string }[] } = {}) {
   const dir = realpathSync(tempDir('xes-'));
   const env = { PATH: '/usr/bin:/bin', HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
   mkdirSync(env.HOME);
@@ -190,7 +190,7 @@ test('questions from agent output always park and name the launched work to stop
   assert.equal(x.m.transitionAttempt({ commandId: cmd(), attemptId: pending, to: 'launched', actor: 'supervisor', pid: 4243, pidStart: 1, session: '00000000-0000-4000-8000-0000000000e2' }).ok, false, 'a parked task never launches');
   assert.equal(x.m.task(x.runId, 'T1')?.state, 'parked', 'a runtime question parks whatever its label');
   assert.equal(acceptDefault({ store: x.m, runId: x.runId, taskId: 'T2', questionId: 'q1', choice: 'tabs' }).ok, false, 'code review M6: only the approved inputs decide (none here)');
-  const z = await setup([{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }], { decisions: [{ id: 'q1', kind: 'default', choice: 'tabs' }] });
+  const z = await setup([{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }], { decisions: [{ id: 'q1', kind: 'default', qDigest: 'd'.repeat(64), text: 'tabs' }] });
   assert.equal(acceptDefault({ store: z.m, runId: z.runId, taskId: 'T1', questionId: 'q1', choice: 'spaces' }).ok, false, 'another choice than approved');
   ok(acceptDefault({ store: z.m, runId: z.runId, taskId: 'T1', questionId: 'q1', choice: 'tabs' }));
   assert.equal(z.m.defaults(z.runId).length, 1);

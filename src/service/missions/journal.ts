@@ -10,6 +10,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDiskFull } from '../store/db.ts';
 import type { Writer } from '../store/writer.ts';
 import { claimConflict } from './tasks.ts';
+import { PATTERNS } from '../../shared/secret-patterns.ts';
 import { familyOf } from './review.ts';
 import { MAX_MESSAGES, type LaunchUsage, type Tokens } from './ingestion.ts';
 import { ATTEMPT_STATES, DISPATCH, permitted, RUN_STATES, TASK_STATES, type Actor, type AttemptState, type Kind, type RunState, type TaskState } from './state.ts';
@@ -790,6 +791,8 @@ export function createMissionStore(o: MissionStoreOptions) {
     },
     /** Missing evidence is unavailable, never a pass. */
     evidenceValidity(attemptId: string, kind: EvidenceKind): 'valid' | 'invalidated' | 'unavailable' {
+      // V1M-T14 review H2: an expired run's evidence reads unavailable, whatever its row says
+      if (read(() => !!db.prepare('SELECT 1 FROM mission_runs r JOIN mission_attempts a ON a.run_id = r.id WHERE a.id = ? AND r.expired_at IS NOT NULL').get(attemptId), true)) return 'unavailable';
       const rows = read(() => db.prepare('SELECT validity FROM mission_evidence WHERE attempt_id = ? AND kind = ?').all(attemptId, kind) as { validity: string }[], []);
       return rows.some((r) => r.validity === 'valid') ? 'valid' : rows.length ? 'invalidated' : 'unavailable';
     },
@@ -1127,6 +1130,7 @@ export function createMissionStore(o: MissionStoreOptions) {
       return read(() => (db.prepare('SELECT id, run_id AS runId, repo_key AS repoKey, target, target_head AS targetHead, ref, state, chain_head AS chainHead, snapshot_digest AS snapshotDigest, check_body AS checkBody, review_body AS reviewBody, pr_digest AS prDigest, reason FROM mission_integrations WHERE id = ?').get(id) as
         { id: string; runId: string; repoKey: string; target: string; targetHead: string; ref: string; state: string; chainHead: string; snapshotDigest: string | null; checkBody: string | null; reviewBody: string | null; prDigest: string | null; reason: string | null } | undefined) ?? null, null);
     },
+    integrationsOf: (runId: string): { id: string; state: string; reason: string | null; prDigest: string | null }[] => read(() => (db.prepare('SELECT id, state, reason, pr_digest AS prDigest FROM mission_integrations WHERE run_id = ? ORDER BY created_at, rowid').all(runId) as { id: string; state: string; reason: string | null; prDigest: string | null }[]), []),
     integrationSteps: (id: string): { taskId: string; commit: string; parent: string }[] => read(() => (db.prepare('SELECT task_id AS taskId, commit_id AS "commit", parent FROM mission_integration_steps WHERE integration_id = ? ORDER BY seq').all(id) as { taskId: string; commit: string; parent: string }[]), []),
     /** Every commit this run's integrations journaled at a ref (review M4: only those may be found at the integration ref). */
     journaledHeads: (runId: string, ref: string): string[] => read(() => (db.prepare('SELECT s.commit_id AS c FROM mission_integration_steps s JOIN mission_integrations i ON i.id = s.integration_id WHERE i.run_id = ? AND i.ref = ? ORDER BY i.created_at, s.seq').all(runId, ref) as { c: string }[]).map((r) => r.c), []),
@@ -1216,7 +1220,7 @@ export function createMissionStore(o: MissionStoreOptions) {
     },
     /** A safe in-scope default the owner approved in the inputs (the service checks the approved decision; review H4). */
     recordDefault(c: { commandId: string; runId: string; taskId: string; questionId: string; choice: string }): Result<string> {
-      if (!str(c.taskId) || !str(c.questionId) || !text(c.choice, 1024)) return INVALID;
+      if (!str(c.taskId) || !str(c.questionId) || !text(c.choice, 1024) || PATTERNS.some(([, re]) => re.test(c.choice))) return INVALID; // V1M-T14 review H3
       return act(c.commandId, { kind: 'default', ...c, commandId: undefined }, (d) => {
         const run = loadRun(d, c.runId);
         loadTask(d, run.id, c.taskId);
@@ -1267,6 +1271,34 @@ export function createMissionStore(o: MissionStoreOptions) {
           stop.push(...(d.prepare("SELECT id FROM mission_attempts WHERE run_id = ? AND task_id = ? AND state IN ('intent', 'launched')").all(run.id, t) as { id: string }[]).map((x) => x.id));
         }
         return { value: { id: r.id, stop }, runId: run.id, kind: 'escalation', subject: c.taskId, actor: 'service', detail: JSON.stringify({ kind: 'conflict' }) };
+      });
+    },
+
+    /** V1M-T14 review H1: persisted ownership of report.md / decisions.md (intent before the write, then its outcome). */
+    recordArtifactWrite(c: { commandId: string; runId: string; artifact: 'report.md' | 'decisions.md'; digest: string; outcome: 'intent' | 'written' | 'failed' | 'edited' | 'removed' }): Result<number> {
+      if ((c.artifact !== 'report.md' && c.artifact !== 'decisions.md') || !HEX64.test(c.digest) || !['intent', 'written', 'failed', 'edited', 'removed'].includes(c.outcome)) return INVALID;
+      return act(c.commandId, { kind: 'artifact-write', ...c, commandId: undefined }, (d) => {
+        const run = loadRun(d, c.runId);
+        const seq = (d.prepare('SELECT coalesce(max(seq), 0) + 1 AS n FROM mission_artifact_writes WHERE run_id = ? AND artifact = ?').get(run.id, c.artifact) as { n: number }).n;
+        d.prepare('INSERT INTO mission_artifact_writes (run_id, artifact, seq, digest, outcome, at) VALUES (?, ?, ?, ?, ?, ?)').run(run.id, c.artifact, seq, c.digest, c.outcome, now());
+        return { value: seq, runId: run.id, kind: 'artifact', subject: c.artifact, to: c.outcome, actor: 'service' };
+      });
+    },
+    /** The digests this run wrote or intended for an artifact (newest last) and the latest record. */
+    artifactWrites: (runId: string, artifact: string): { seq: number; digest: string; outcome: string }[] => read(() => (db.prepare('SELECT seq, digest, outcome FROM mission_artifact_writes WHERE run_id = ? AND artifact = ? ORDER BY seq').all(runId, artifact) as { seq: number; digest: string; outcome: string }[]), []),
+    /** Q41: the journal time of the run's terminal transition (completed, failed, stopped). */
+    runEndedAt: (runId: string): number | null => read(() => (db.prepare("SELECT max(at) AS t FROM mission_journal WHERE run_id = ? AND kind = 'run' AND to_state IN ('completed', 'failed', 'stopped')").get(runId) as { t: number | null }).t, null),
+    expiredAt: (runId: string): number | null => read(() => (db.prepare('SELECT expired_at AS t FROM mission_runs WHERE id = ?').get(runId) as { t: number | null } | undefined)?.t ?? null, null),
+    /** Review H2/M6: the run expires once; its evidence bodies and integration check/review bodies are purged in the same transaction. */
+    expireRun(c: { commandId: string; runId: string }): Result<{ purged: number }> {
+      return act(c.commandId, { kind: 'expire', runId: c.runId }, (d) => {
+        const run = loadRun(d, c.runId);
+        if (!['completed', 'failed', 'stopped'].includes(run.state)) refuse('invalid');
+        const t = now();
+        d.prepare('UPDATE mission_runs SET expired_at = ? WHERE id = ? AND expired_at IS NULL').run(t, run.id);
+        const purged = d.prepare("UPDATE mission_evidence SET body = NULL, validity = 'invalidated', invalidated_at = coalesce(invalidated_at, ?) WHERE run_id = ? AND (body IS NOT NULL OR validity = 'valid')").run(t, run.id).changes;
+        d.prepare('UPDATE mission_integrations SET check_body = NULL, review_body = NULL WHERE run_id = ? AND (check_body IS NOT NULL OR review_body IS NOT NULL)').run(run.id);
+        return { value: { purged: Number(purged) }, runId: run.id, kind: 'retention', subject: run.id, actor: 'service', detail: JSON.stringify({ expired: true }) };
       });
     },
 

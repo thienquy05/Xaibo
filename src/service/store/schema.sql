@@ -103,6 +103,20 @@ CREATE TABLE kv (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE mission_artifact_writes (
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  artifact TEXT NOT NULL CHECK (artifact IN ('report.md', 'decisions.md')),
+  seq INTEGER NOT NULL,
+  digest TEXT NOT NULL CHECK (length(digest) = 64),
+  outcome TEXT NOT NULL CHECK (outcome IN ('intent', 'written', 'failed', 'edited', 'removed')),
+  at INTEGER NOT NULL,
+  PRIMARY KEY (run_id, artifact, seq)
+);
+CREATE TRIGGER mission_artifact_writes_kept BEFORE DELETE ON mission_artifact_writes BEGIN SELECT RAISE(ABORT, 'artifact writes are kept'); END;
+CREATE TRIGGER mission_artifact_writes_no_replace BEFORE INSERT ON mission_artifact_writes
+  WHEN EXISTS (SELECT 1 FROM mission_artifact_writes WHERE run_id = NEW.run_id AND artifact = NEW.artifact AND seq = NEW.seq)
+  BEGIN SELECT RAISE(ABORT, 'artifact writes are write-once'); END;
+CREATE TRIGGER mission_artifact_writes_once BEFORE UPDATE ON mission_artifact_writes BEGIN SELECT RAISE(ABORT, 'artifact writes are write-once'); END;
 CREATE TABLE mission_attempts (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL,
@@ -195,14 +209,21 @@ CREATE TABLE mission_evidence (
   invalidated_at INTEGER
 );
 CREATE INDEX mission_evidence_attempt ON mission_evidence (attempt_id, kind);
+CREATE TRIGGER mission_evidence_expired_run BEFORE INSERT ON mission_evidence
+  WHEN EXISTS (SELECT 1 FROM mission_runs WHERE id = NEW.run_id AND expired_at IS NOT NULL) BEGIN SELECT RAISE(ABORT, 'the run has expired'); END;
 CREATE TRIGGER mission_evidence_no_delete BEFORE DELETE ON mission_evidence BEGIN SELECT RAISE(ABORT, 'mission evidence is write-once'); END;
 CREATE TRIGGER mission_evidence_no_replace BEFORE INSERT ON mission_evidence
   WHEN EXISTS (SELECT 1 FROM mission_evidence WHERE id = NEW.id)
   BEGIN SELECT RAISE(ABORT, 'mission evidence is write-once'); END;
 CREATE TRIGGER mission_evidence_only_invalidate BEFORE UPDATE ON mission_evidence
-  WHEN NOT (OLD.validity = 'valid' AND NEW.validity = 'invalidated' AND OLD.invalidated_at IS NULL AND NEW.invalidated_at IS NOT NULL
-    AND NEW.id = OLD.id AND NEW.run_id = OLD.run_id AND NEW.attempt_id = OLD.attempt_id AND NEW.kind = OLD.kind
-    AND NEW.digest = OLD.digest AND NEW.body IS OLD.body AND NEW.created_at = OLD.created_at)
+  WHEN NOT (
+    (OLD.validity = 'valid' AND NEW.validity = 'invalidated' AND OLD.invalidated_at IS NULL AND NEW.invalidated_at IS NOT NULL
+      AND NEW.id = OLD.id AND NEW.run_id = OLD.run_id AND NEW.attempt_id = OLD.attempt_id AND NEW.kind = OLD.kind
+      AND NEW.digest = OLD.digest AND NEW.body IS OLD.body AND NEW.created_at = OLD.created_at)
+    OR (EXISTS (SELECT 1 FROM mission_runs WHERE id = OLD.run_id AND expired_at IS NOT NULL) AND NEW.body IS NULL AND NEW.validity = 'invalidated'
+      AND NEW.invalidated_at IS NOT NULL AND (OLD.invalidated_at IS NULL OR NEW.invalidated_at = OLD.invalidated_at)
+      AND NEW.id = OLD.id AND NEW.run_id = OLD.run_id AND NEW.attempt_id = OLD.attempt_id AND NEW.kind = OLD.kind
+      AND NEW.digest = OLD.digest AND NEW.created_at = OLD.created_at))
   BEGIN SELECT RAISE(ABORT, 'mission evidence only invalidates'); END;
 CREATE TABLE mission_findings (
   run_id TEXT NOT NULL REFERENCES mission_runs(id),
@@ -252,7 +273,12 @@ CREATE TABLE mission_integrations (
 );
 CREATE UNIQUE INDEX mission_integrations_active ON mission_integrations (repo_key) WHERE state IN ('building', 'checked', 'reviewed');
 CREATE TRIGGER mission_integrations_final BEFORE UPDATE ON mission_integrations
-  WHEN OLD.state IN ('prepared', 'invalidated', 'failed') BEGIN SELECT RAISE(ABORT, 'an ended integration never changes'); END;
+  WHEN OLD.state IN ('prepared', 'invalidated', 'failed') AND NOT (
+    EXISTS (SELECT 1 FROM mission_runs WHERE id = OLD.run_id AND expired_at IS NOT NULL) AND NEW.check_body IS NULL AND NEW.review_body IS NULL
+      AND NEW.id = OLD.id AND NEW.created_at = OLD.created_at AND NEW.updated_at = OLD.updated_at
+      AND NEW.state = OLD.state AND NEW.chain_head = OLD.chain_head AND NEW.snapshot_digest IS OLD.snapshot_digest AND NEW.pr_digest IS OLD.pr_digest
+      AND NEW.reason IS OLD.reason)
+  BEGIN SELECT RAISE(ABORT, 'an ended integration never changes'); END;
 CREATE TRIGGER mission_integrations_identity BEFORE UPDATE ON mission_integrations
   WHEN NEW.run_id IS NOT OLD.run_id OR NEW.repo_key IS NOT OLD.repo_key OR NEW.target IS NOT OLD.target OR NEW.target_head IS NOT OLD.target_head OR NEW.ref IS NOT OLD.ref
   BEGIN SELECT RAISE(ABORT, 'an integration identity never changes'); END;
@@ -309,6 +335,8 @@ CREATE TABLE mission_reviews (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 , agent TEXT CHECK (agent IS NULL OR length(agent) <= 64), launched_at INTEGER);
+CREATE TRIGGER mission_reviews_expired_run BEFORE INSERT ON mission_reviews
+  WHEN EXISTS (SELECT 1 FROM mission_runs WHERE id = NEW.run_id AND expired_at IS NOT NULL) BEGIN SELECT RAISE(ABORT, 'the run has expired'); END;
 CREATE TRIGGER mission_reviews_final BEFORE UPDATE ON mission_reviews
   WHEN OLD.state IN ('ended', 'abandoned') BEGIN SELECT RAISE(ABORT, 'an ended or abandoned review never changes'); END;
 CREATE TRIGGER mission_reviews_fixed BEFORE UPDATE ON mission_reviews
@@ -334,12 +362,14 @@ CREATE TABLE mission_runs (
   grant_digest TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
-);
+, expired_at INTEGER);
 CREATE TRIGGER mission_runs_digests_once BEFORE UPDATE OF inputs_digest, grant_digest, mission_id, created_at ON mission_runs
   WHEN (OLD.inputs_digest IS NOT NULL AND NEW.inputs_digest IS NOT OLD.inputs_digest)
     OR (OLD.grant_digest IS NOT NULL AND NEW.grant_digest IS NOT OLD.grant_digest)
     OR NEW.mission_id IS NOT OLD.mission_id OR NEW.created_at IS NOT OLD.created_at
   BEGIN SELECT RAISE(ABORT, 'mission run digests are write-once'); END;
+CREATE TRIGGER mission_runs_expired_once BEFORE UPDATE OF expired_at ON mission_runs
+  WHEN OLD.expired_at IS NOT NULL AND NEW.expired_at IS NOT OLD.expired_at BEGIN SELECT RAISE(ABORT, 'a run expires once'); END;
 CREATE TRIGGER mission_runs_no_delete BEFORE DELETE ON mission_runs BEGIN SELECT RAISE(ABORT, 'mission runs cannot be deleted'); END;
 CREATE TRIGGER mission_runs_no_replace BEFORE INSERT ON mission_runs WHEN EXISTS (SELECT 1 FROM mission_runs WHERE id = NEW.id)
   BEGIN SELECT RAISE(ABORT, 'mission runs cannot be replaced'); END;
