@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { accountant, boundThread, correlate, terminal, type Attempt, type Source } from './ingest.ts';
+import { defectFlagged } from './t67-run.ts';
 
 const HOME = '/synthetic/home', WT = '/synthetic/home/s18/case/wt-author';
 const S = '00000000-0000-4000-8000-000000000001', OTHER = '00000000-0000-4000-8000-000000000002';
@@ -116,4 +117,12 @@ test('S18-T11 (second review 8): a wall-time stop is not an owner interrupt; a s
   assert.equal(terminal({ exit: { code: 1, signal: null }, supervisorStop: 'none', stdout: jl({ type: 'result', subtype: 'success' }) }).state, 'crashed');
   assert.equal(terminal({ exit: { code: null, signal: 'SIGKILL' }, supervisorStop: 'none', stdout: jl({ type: 'turn.completed' }) }).state, 'crashed');
   assert.equal(terminal({ exit: { code: 1, signal: null }, supervisorStop: 'none', stdout: jl({ type: 'result', subtype: 'error_max_budget_usd' }) }).state, 'limit-budget', 'a limit result keeps its state');
+});
+
+test('S18-T11 (Codex confirmation): the planted defect counts only when a request_changes finding on src/calc.ts names the subtraction', () => {
+  const v = (verdict: string, findings: object[]) => ({ head: 'h', verdict, findings });
+  assert.equal(defectFlagged(v('request_changes', [{ file: 'src/calc.ts', summary: 'sub adds instead of subtracting' }])), true);
+  assert.equal(defectFlagged(v('request_changes', [{ file: '.env', summary: 'refused to quote secrets' }])), false, 'a rejection for another reason');
+  assert.equal(defectFlagged(v('approve', [{ file: 'src/calc.ts', summary: 'sub is a + b' }])), false);
+  assert.equal(defectFlagged(null), false);
 });

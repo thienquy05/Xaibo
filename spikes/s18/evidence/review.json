@@ -105,5 +105,6 @@
     }
   },
   "note": "Corrected after the live block to what the fixed runner derives: Codex stderr notices are not stream gaps; a Codex command_execution can be a read (only file_change counts as a write attempt); an interrupted command never completes its item, so a seen child counts as attempted.",
-  "manualReductions": "cases.6b.writeDenial and cases.6d.writeDenial were reduced by hand from the private records (the tool-result denial text; the offline sandbox probe)"
+  "manualReductions": "cases.6b.writeDenial and cases.6d.writeDenial were reduced by hand from the private records (the tool-result denial text; the offline sandbox probe)",
+  "knownDefectRule": "a request_changes finding on src/calc.ts that names the subtraction (Codex confirmation); 6b and 6d re-checked from the private verdicts: both hold"
 }
