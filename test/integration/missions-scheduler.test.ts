@@ -16,6 +16,7 @@ import { createWorktreeEngine, resolveGit } from '../../src/service/worktrees/en
 import { createScheduler } from '../../src/service/missions/scheduler.ts';
 import type { Task, TasksDoc } from '../../src/service/missions/tasks.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { approveWithGrant } from '../helpers/mission-grant.ts';
 let sessSeq = 0; // V1M-T10 L7: attempt sessions are unique
 
 const GIT = resolveGit();
@@ -69,7 +70,7 @@ type S = Awaited<ReturnType<typeof setup>>;
 function startRun(s: S, d: TasksDoc, prefix = 'mission/m1') {
   const inputsDigest = (s.m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode('inputs ' + seq) }) as { value: string }).value;
   const { runId } = (s.m.createRun({ commandId: cmd(), repoKey: s.repoKey, root: 'docs/missions/m1', taskIds: d.tasks.map((t) => t.id), inputsDigest }) as { value: { runId: string } }).value;
-  s.m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } });
+  approveWithGrant(s.m, { runId, inputsDigest, cmd, repoKey: s.repoKey, grant: { contracts: { author: G, reviewer: H, check: 'f'.repeat(64) } } });
   s.m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' });
   return runId;
 }
@@ -79,6 +80,8 @@ function sched(s: S, runId: string, d: TasksDoc, o: { workers?: number; integrat
 }
 const ok = <T extends { ok: boolean }>(r: T) => { assert.ok(r.ok, JSON.stringify(r)); return r as Extract<T, { ok: true }>; };
 const state = (s: S, runId: string, t: string) => s.m.task(runId, t)?.state;
+/** V1M-T15a: owner approvals name the run's stored grant. */
+const gd = (s: S, runId: string) => { const r = s.m.run(runId); return r && r !== 'unavailable' ? String(r.grantDigest) : ''; };
 function verify(s: S, runId: string, t: string, attemptId: string) {
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: t, to: 'running', actor: 'service' }));
   ok(s.m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-' + String(++sessSeq).padStart(12, '0') })); // V1M-T10 L7: unique
@@ -177,7 +180,7 @@ test('a dependency is rechecked at claim time: an owner-unparked dependant of a 
   const sc = sched(s, runId, d);
   ok(sc.promote(cmd()));
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: 'T2', to: 'parked', actor: 'service' }));
-  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 'T2', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } }));
+  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 'T2', to: 'ready', approval: { approvalId: cmd(), grantDigest: gd(s, runId) } }));
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'parked', actor: 'service' }));
   const r = await sc.prepare({ prefix: cmd() });
   assert.equal(r.ok, false);
@@ -311,10 +314,10 @@ test('code review M-1: a task parked while its attempt runs releases its claims 
   ok(s.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1 }));
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'parked', actor: 'service' }));
   assert.deepEqual(s.m.activeClaims(runId, 'T1'), ['src/a.ts'], 'held while the attempt is live');
-  assert.equal(s.m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } }).ok, false);
+  assert.equal(s.m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', approval: { approvalId: cmd(), grantDigest: gd(s, runId) } }).ok, false);
   ok(s.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'ended', actor: 'supervisor' }));
   assert.deepEqual(s.m.activeClaims(runId, 'T1'), [], 'released with the attempt\'s end');
-  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } }));
+  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', approval: { approvalId: cmd(), grantDigest: gd(s, runId) } }));
   assert.equal(ok(await sc.prepare({ prefix: cmd() })).taskId, 'T1', 'claimable again');
 });
 
@@ -328,11 +331,11 @@ test('code review M-2: a reused prefix never turns a park or release into a sile
   ok(bad.promote(cmd()));
   await bad.prepare({ prefix: 'P' });
   assert.equal(state(s, runId, 'T1'), 'parked');
-  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } }));
+  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', approval: { approvalId: cmd(), grantDigest: gd(s, runId) } }));
   await bad.prepare({ prefix: 'P' });
   assert.equal(state(s, runId, 'T1'), 'parked', 'parked again, not left claimed');
   assert.deepEqual(s.m.activeClaims(runId, 'T1'), []);
-  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } }));
+  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', approval: { approvalId: cmd(), grantDigest: gd(s, runId) } }));
   rmSync(foreign, { recursive: true });
   const sc = sched(s, runId, d);
   ok(await sc.prepare({ prefix: 'Q' }));
@@ -374,7 +377,7 @@ test('re-review L-a: a task blocked before any claim, unparked by the owner, is 
   const sc = sched(s, runId, d);
   ok(sc.promote(cmd()));
   assert.equal(ok(await sc.prepare({ prefix: 'P' })).taskId, 'T2');
-  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } }));
+  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', approval: { approvalId: cmd(), grantDigest: gd(s, runId) } }));
   const r = await sc.prepare({ prefix: 'P' });
   assert.deepEqual([r.ok, (r as { code?: string }).code, (r as { parked?: unknown }).parked], [false, 'none-ready', [{ id: 'T1', reason: 'claim-link' }]]);
   assert.equal(state(s, runId, 'T1'), 'parked');

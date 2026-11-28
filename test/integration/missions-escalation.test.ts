@@ -19,6 +19,7 @@ import { acceptDefault, hasMarkers, resolutionTier, unresolvedPackage } from '..
 import { PRESETS, type Policy } from '../../src/service/missions/policy.ts';
 import type { TasksDoc } from '../../src/service/missions/tasks.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { approveWithGrant } from '../helpers/mission-grant.ts';
 
 const GIT = resolveGit();
 const skip = !GIT && 'no git on this machine';
@@ -49,7 +50,7 @@ async function setup(tasks: T[], o: { decisions?: { id: string; kind: string; qD
   const template = { repoKey, repoTop: repo, base, branchPrefix: 'mission/m1', root: join(dir, 'wts'), create: true as const };
   const inputsDigest = ok(m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode(JSON.stringify({ schema: 1, seq: ++seq, decisions: o.decisions ?? [] })) })).value;
   const { runId } = ok(m.createRun({ commandId: cmd(), repoKey, root: 'docs/m1', taskIds: tasks.map((t) => t.id), inputsDigest })).value;
-  ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } }));
+  const { grantDigest } = approveWithGrant(m, { runId, inputsDigest, cmd, repoKey });
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
   const doc = { tasks: tasks.map((t) => ({ id: t.id, title: 'Task ' + t.id, role: 'code', tier: t.tier ?? 'small', deps: t.deps ?? [], claims: Object.keys(t.files), acceptance: [], agent: null, tags: [], checks: [] })) } as unknown as TasksDoc;
   const integ = createIntegration({ store: m, git: GIT!, dataDir: data, template, target: 'main', doc, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
@@ -89,7 +90,7 @@ async function setup(tasks: T[], o: { decisions?: { id: string; kind: string; qD
     return { wt, attemptId: a, session };
   };
   const side = (file: string, content: string) => { g(repo, 'checkout', '-qb', 'side' + (++seq)); writeFileSync(join(repo, file), content); g(repo, 'commit', '-qam', 'side'); const h = g(repo, 'rev-parse', 'HEAD'); g(repo, 'checkout', '-q', 'main'); return h; };
-  return { dir, repo, base, data, m, s, integ, runId, repoKey, doc, g, verified, side, worktree };
+  return { dir, repo, base, data, m, s, integ, runId, repoKey, doc, g, verified, side, worktree, grantDigest };
 }
 
 test('a conflict parks even a verified task and its dependents (never an integrator); the chain goes on with independent work; the run is not complete and the owner cannot unpark a blocked dependent (review H1, L6)', { skip }, async () => {
@@ -109,11 +110,54 @@ test('a conflict parks even a verified task and its dependents (never an integra
   ok(await x.integ.integrateNext({ runId: x.runId, integrationId: b, taskId: 'T4' }));
   const c = x.m.runCompletion(x.runId);
   assert.deepEqual([c.complete, c.escalated], [false, true]);
-  assert.deepEqual(x.m.ownerTransitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T5', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } }), { ok: false, code: 'blocked' }, 'blocked while its dependency is parked for a conflict');
+  assert.deepEqual(x.m.ownerTransitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T5', to: 'ready', approval: { approvalId: cmd(), grantDigest: x.grantDigest } }), { ok: false, code: 'blocked' }, 'blocked while its dependency is parked for a conflict');
   assert.equal(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T4', to: 'parked', actor: 'service', reason: 'stopped' }).ok, false, 'code review M1: verified work parks only through an escalation');
-  ok(x.m.ownerTransitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T3', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } }));
-  ok(x.m.ownerTransitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T5', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } })); // its dependency is no longer parked
+  ok(x.m.ownerTransitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T3', to: 'ready', approval: { approvalId: cmd(), grantDigest: x.grantDigest } }));
+  ok(x.m.ownerTransitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T5', to: 'ready', approval: { approvalId: cmd(), grantDigest: x.grantDigest } })); // its dependency is no longer parked
   assert.equal(x.m.runCompletion(x.runId).escalated, true, 'unparking never clears the escalation');
+});
+
+
+test('V1M-T15a measured resolution (D-M-09 blocker, review H3/M4): the tier comes from diff-tree of the task worktree against the chain head the conflict recorded; outside the claims is large; the measured snapshot is stored and a later different check latches large', { skip }, async () => {
+  const tasks: T[] = [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }, { id: 'T3', files: { 'src/b.ts': 'b3\n' } }];
+  const conflicted = async () => {
+    const x = await setup(tasks);
+    x.verified(tasks[0]!);
+    const t3 = x.verified(tasks[1]!, x.side('src/b.ts', 'side\n'));
+    const b = ok(await x.integ.begin({ runId: x.runId })).value;
+    const c1 = ok(await x.integ.integrateNext({ runId: x.runId, integrationId: b, taskId: 'T1' })).value;
+    assert.deepEqual(await x.integ.integrateNext({ runId: x.runId, integrationId: b, taskId: 'T3' }), { ok: false, code: 'conflict' });
+    const conflict = x.m.escalations(x.runId).find((e) => e.kind === 'conflict' && e.taskId === 'T3')!;
+    // code review 3: policy and mission root come from the store (stored grant, run row); the caller can only raise the tier
+    const measure = (o: { securityFailed?: boolean } = {}) => x.integ.measureResolution({ runId: x.runId, taskId: 'T3', conflictId: conflict.id, ...o });
+    return { x, t3, c1, conflict, measure };
+  };
+  const a = await conflicted();
+  assert.equal((a.conflict.detail as { chainHead?: string }).chainHead, a.c1, 'the store records the chain head the conflict was against');
+  // the worktree still holds the side base: a.ts would revert T1's change, an edit outside T3's claims
+  const big = ok(await a.measure()).value;
+  assert.equal(big.tier, 'large');
+  assert.ok(big.reasons.includes('outside-intersection'), JSON.stringify(big));
+  assert.equal(a.x.m.tierLatched(a.x.runId, 'T3'), true, 'large is latched by the store');
+  const b = await conflicted();
+  writeFileSync(join(b.t3.wt, 'src', 'a.ts'), 'a2\n'); // the owner resolved onto the chain: only T3's own change remains
+  const small = ok(await b.measure()).value;
+  assert.deepEqual([small.tier, small.reasons], ['small', []]);
+  assert.match(small.measured, /^[0-9a-f]{64}$/);
+  assert.equal(b.x.m.tierLatched(b.x.runId, 'T3'), false);
+  ok(b.x.m.recordEvidence({ commandId: cmd(), attemptId: b.t3.attemptId, kind: 'check', digest: G, body: JSON.stringify({ snapshotDigest: small.measured }) }));
+  assert.equal(b.x.m.tierLatched(b.x.runId, 'T3'), false, 'a check of the measured bytes keeps small');
+  ok(b.x.m.recordEvidence({ commandId: cmd(), attemptId: b.t3.attemptId, kind: 'check', digest: G, body: JSON.stringify({ snapshotDigest: 'd'.repeat(64) }) }));
+  assert.equal(b.x.m.tierLatched(b.x.runId, 'T3'), true, 'other bytes than the measured ones latch large');
+  const c = await conflicted();
+  writeFileSync(join(c.t3.wt, 'src', 'a.ts'), 'a2\n');
+  writeFileSync(join(c.t3.wt, 'src', 'b.ts'), Buffer.from([0, 1, 2, 0]));
+  assert.equal(ok(await c.measure()).value.tier, 'large', 'binary content is large');
+  assert.equal((await c.x.integ.measureResolution({ runId: c.x.runId, taskId: 'T1', conflictId: c.conflict.id })).ok, false, 'the conflict row names its task');
+  const d = await conflicted();
+  writeFileSync(join(d.t3.wt, 'src', 'a.ts'), 'a2\n');
+  assert.equal(ok(await d.measure({ securityFailed: true })).value.tier, 'large', 'a failed security check only raises');
+  assert.throws(() => d.x.s.db.prepare('INSERT OR REPLACE INTO mission_resolutions (id, run_id, task_id, conflict_id, snapshot_digest, tier, created_at) SELECT id, run_id, task_id, conflict_id, snapshot_digest, \'small\', created_at FROM mission_resolutions LIMIT 1').run(), 'code review 8: resolutions are never replaced');
 });
 
 test('markers: refused on the candidate path and in an unresolved package; a package comes only from the checked, marker-free bytes (review M2, M3, L3)', { skip }, async () => {
@@ -152,10 +196,10 @@ test('the store latches large permanently, invalidates the resolved attempt, and
   const x = await setup([{ id: 'T3', files: { 'src/b.ts': 'b3\n' } }]);
   const t3 = x.verified({ id: 'T3', files: { 'src/b.ts': 'b3\n' } });
   const conflict = ok(x.m.recordConflict({ commandId: cmd(), runId: x.runId, taskId: 'T3', integrationId: 'i-0', paths: ['src/b.ts'], against: [], dependents: [] })).value.id;
-  const r1 = ok(x.m.recordResolution({ commandId: cmd(), runId: x.runId, taskId: 'T3', conflictId: conflict, tier: 'large', reasons: ['outside-intersection'] })).value;
+  const r1 = ok(x.m.recordResolution({ commandId: cmd(), runId: x.runId, taskId: 'T3', conflictId: conflict, tier: 'large', reasons: ['outside-intersection'], measured: G })).value;
   assert.equal(r1.tier, 'large');
   assert.equal(x.m.evidenceValidity(t3.attemptId, 'check'), 'invalidated', 'a resolution is new content: old checks no longer count');
-  assert.equal(ok(x.m.recordResolution({ commandId: cmd(), runId: x.runId, taskId: 'T3', conflictId: conflict, tier: 'small', reasons: [] })).value.tier, 'large', 'never lowered');
+  assert.equal(ok(x.m.recordResolution({ commandId: cmd(), runId: x.runId, taskId: 'T3', conflictId: conflict, tier: 'small', reasons: [], measured: G })).value.tier, 'large', 'never lowered');
   assert.equal(x.m.tierLatched(x.runId, 'T3'), true);
   const y = await setup([{ id: 'T3', files: { 'src/b.ts': 'b3\n' } }]);
   y.verified({ id: 'T3', files: { 'src/b.ts': 'b3\n' } });

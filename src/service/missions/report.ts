@@ -10,7 +10,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { atomicWrite, fsyncDir, privateDir } from '../fs-private.ts';
 import { PATTERNS } from '../../shared/secret-patterns.ts';
-import { rewriteAt } from './artifacts.ts';
+import { renderDecisions, rewriteAt } from './artifacts.ts';
 import { storedGrant } from './grant.ts';
 import type { MissionStore } from './journal.ts';
 import { clean, code } from './pr.ts';
@@ -31,6 +31,8 @@ export interface Facts {
   integrations: { state: string; reason: string | null; prepared: boolean }[];
   latency: { detectedToDecidedMs: number | null; stops: number; survivors: number }[];
   complete: boolean; mergeEligible: boolean; audit: string[];
+  /** V1M-T15a (D-M-10): unresolved local packages, by task, with short digest prefixes. */
+  packages: { taskId: string; snapshot: string; pr: string }[];
 }
 
 /** Review M2: a halted store or a missing run is unavailable, never a report of nothing. */
@@ -70,6 +72,7 @@ export function reportFacts(store: MissionStore, runId: string, inputs: { decisi
     spend: { usd: sp.amountUsd, coverage: sp.coverage, tokens: sp.tokensKnown, unpriced: sp.unpriced, limitUsd, limitTokens, overshoot },
     integrations: store.integrationsOf(runId).map((i) => ({ state: expired ? 'expired' : i.state, reason: i.reason, prepared: !expired && i.state === 'prepared' })),
     latency: lost, complete: !expired && c.complete, mergeEligible: !expired && c.mergeEligible,
+    packages: expired ? [] : store.packages(runId).map((p) => ({ taskId: p.taskId, snapshot: p.snapshotDigest.slice(0, 12), pr: p.prDigest.slice(0, 12) })),
     audit: journal.filter((e) => e.kind === 'evidence' || e.kind === 'integration').slice(-20).map((e) => sha(runId + ':' + e.subject).slice(0, 16)), // review L2: opaque
   };
 }
@@ -85,6 +88,7 @@ export function renderReport(f: Facts, o: { slug: string; commentary?: string; n
     ...f.escalations.filter((e) => ['conflict', 'question', 'large-resolution', 'containment'].includes(e.kind)).map((e) => '- escalation ' + enumOf(e.kind) + (e.category ? ' (' + enumOf(e.category) + ')' : '') + (e.taskId ? ' on ' + field(e.taskId) : '')),
     ...f.latency.filter((l) => l.survivors > 0).map(() => '- a stop could not be confirmed: check the run'),
     ...f.defaults.filter((d) => !d.approved).map((d) => '- default ' + field(d.questionId) + ' is not in the approved inputs'),
+    ...(f.packages ?? []).map((p) => '- unresolved package for ' + field(p.taskId) + ' (checked snapshot ' + (/^[0-9a-f]{12}$/.test(p.snapshot) ? p.snapshot : 'unavailable') + ')'),
   ];
   const lines = [
     '# Report: ' + field(o.slug), '',
@@ -115,15 +119,15 @@ export function renderReport(f: Facts, o: { slug: string; commentary?: string; n
 
 type Code = 'written' | 'edited' | 'removed' | 'path' | 'text' | 'write-failed' | 'unavailable' | 'expired' | 'stale';
 /** Code review M-1: worktree, root and decisions come only from the run's approved inputs snapshot. */
-function inputsOf(store: MissionStore, runId: string): { worktree: string; root: string; decisions: { id: string; kind: string; text?: string }[] } | null {
+function inputsOf(store: MissionStore, runId: string): { worktree: string; root: string; slug: string | null; decisions: { id: string; kind: string; text?: string }[] } | null {
   const run = store.run(runId);
   if (!run || run === 'unavailable' || !run.inputsDigest) return null;
   const raw = store.getSnapshot(run.inputsDigest);
   if (raw === 'unavailable') return null;
   try {
-    const s = JSON.parse(new TextDecoder().decode(raw)) as { worktree?: unknown; root?: unknown; decisions?: unknown };
+    const s = JSON.parse(new TextDecoder().decode(raw)) as { worktree?: unknown; root?: unknown; slug?: unknown; decisions?: unknown };
     if (typeof s.worktree !== 'string' || typeof s.root !== 'string') return null;
-    return { worktree: s.worktree, root: s.root, decisions: Array.isArray(s.decisions) ? s.decisions as { id: string; kind: string; text?: string }[] : [] };
+    return { worktree: s.worktree, root: s.root, slug: typeof s.slug === 'string' ? s.slug : null, decisions: Array.isArray(s.decisions) ? s.decisions as { id: string; kind: string; text?: string }[] : [] };
   } catch { return null; }
 }
 
@@ -137,11 +141,11 @@ export function createReporter(o: { store: MissionStore; dataDir: string; denied
     return path.join(dir, runId);
   };
   /** Review H1 / code review L-6: ours = the latest written or intended digest, or the placeholder before the first write. */
-  const accepted = (runId: string) => {
-    const w = o.store.artifactWrites(runId, 'report.md');
+  const accepted = (runId: string, artifact: 'report.md' | 'decisions.md' = 'report.md', baseline = sha(PLACEHOLDER)) => {
+    const w = o.store.artifactWrites(runId, artifact);
     const lastWritten = w.map((x) => x.outcome).lastIndexOf('written');
-    // the latest written digest (or the placeholder before any write) plus every intent recorded after it (a write that may have landed)
-    return new Set([lastWritten < 0 ? sha(PLACEHOLDER) : w[lastWritten]!.digest, ...w.slice(lastWritten + 1).filter((x) => x.outcome === 'intent').map((x) => x.digest)]);
+    // the latest written digest (or the approval baseline before any write) plus every intent recorded after it (a write that may have landed)
+    return new Set([lastWritten < 0 ? baseline : w[lastWritten]!.digest, ...w.slice(lastWritten + 1).filter((x) => x.outcome === 'intent').map((x) => x.digest)]);
   };
   const writeRepo = (runId: string, inputs: { worktree: string; root: string }, data: string, digest: string): Code =>
     rewriteAt({ worktree: inputs.worktree, root: inputs.root, denied: o.denied, name: 'report.md', data, accept: accepted(runId),
@@ -187,6 +191,34 @@ export function createReporter(o: { store: MissionStore; dataDir: string; denied
       return note(c.runId, finish(c.runId, w.digest, writeRepo(c.runId, inputs, data, w.digest), priv));
     },
     failure: (runId: string) => failures.get(runId) ?? null,
+
+    /** V1M-T15a (D-M-10 carry, review L10): decisions.md from the owner's approved text, the defaults taken and the parked question
+     *  categories (question text is never stored); ownership starts at what approval wrote (renderDecisions of the approved decisions)
+     *  and is never widened; a private 0600 copy first; an owner edit or removal is never overwritten or recreated. */
+    async checkpointDecisions(c: { runId: string; slug: string }) {
+      const inputs = inputsOf(o.store, c.runId);
+      if (!inputs) return { ok: false, code: 'unavailable' as Code, digest: null, private: null };
+      if (o.store.expiredAt(c.runId) !== null) return { ok: false, code: 'expired' as Code, digest: null, private: null };
+      const facts = reportFacts(o.store, c.runId, { decisions: inputs.decisions });
+      if ('unavailable' in facts) return { ok: false, code: 'unavailable' as Code, digest: null, private: null };
+      const slug = inputs.slug ?? c.slug;
+      const approved = inputs.decisions as Parameters<typeof renderDecisions>[1];
+      const questions = facts.escalations.filter((e) => e.kind === 'question');
+      const data = renderDecisions(slug, approved) + '\n## During the run\n\n### Defaults taken\n\n'
+        + (facts.defaults.length ? facts.defaults.map((d) => '- ' + field(d.questionId) + ': ' + (d.approved ? field(d.text) : 'not in approved inputs')).join('\n') : '- none') + '\n\n### Questions parked\n\n'
+        + (questions.length ? questions.map((q) => '- ' + enumOf(q.category) + (q.taskId ? ' on ' + field(q.taskId) : '')).join('\n') : '- none') + '\n';
+      const digest = sha(data);
+      let dir: string | null = null;
+      try { dir = privateDirOf(c.runId); } catch { dir = null; }
+      const record = (outcome: 'intent' | 'written' | 'failed' | 'edited' | 'removed') => o.store.recordArtifactWrite({ commandId: 'decisions-' + outcome + ':' + c.runId + ':' + digest.slice(0, 16) + ':' + o.now(), runId: c.runId, artifact: 'decisions.md', digest, outcome });
+      if (!dir) { record('failed'); return { ok: false, code: 'write-failed' as Code, digest, private: null }; }
+      const priv = path.join(dir, 'decisions.md');
+      try { atomicWrite(priv, data, 0o600); fsyncDir(dir); } catch { record('failed'); return { ok: false, code: 'write-failed' as Code, digest, private: null }; }
+      const code: Code = rewriteAt({ worktree: inputs.worktree, root: inputs.root, denied: o.denied, name: 'decisions.md', data, accept: accepted(c.runId, 'decisions.md', sha(renderDecisions(slug, approved))),
+        beforeWrite: () => record('intent').ok });
+      record(code === 'written' ? 'written' : code === 'edited' ? 'edited' : code === 'removed' ? 'removed' : 'failed');
+      return { ok: code === 'written', code, digest, private: priv };
+    },
   };
 }
 

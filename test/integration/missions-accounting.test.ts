@@ -11,6 +11,7 @@ import { Writer } from '../../src/service/store/writer.ts';
 import { createMissionStore } from '../../src/service/missions/journal.ts';
 import type { LaunchUsage } from '../../src/service/missions/ingestion.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { approveWithGrant } from '../helpers/mission-grant.ts';
 
 let seq = 0;
 const cmd = () => 'ac-' + (++seq);
@@ -29,7 +30,7 @@ async function setup(tasks = ['T1']) {
   const m = createMissionStore({ db: s.db, writer: new Writer(s.db), readOnly: s.readOnly });
   const inputsDigest = ok(m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode('in') })).value;
   const { runId } = ok(m.createRun({ commandId: cmd(), repoKey: 'repo:synthetic', root: 'docs/m1', taskIds: tasks, inputsDigest })).value;
-  ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } }));
+  approveWithGrant(m, { runId, inputsDigest, cmd });
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
   /** An ended author attempt with a check on snapshot X. */
   const attempt = (taskId = 'T1', agent = 'claude-code') => {
@@ -128,10 +129,10 @@ test('merge eligibility needs a cross-family approval recomputed by the store; s
   assert.deepEqual([c.complete, c.mergeEligible], [true, false]);
   const u = await setup();
   const ua = u.attempt('T1', 'unknown-agent');
-  assert.equal(u.approve(u.review('T1', ua.a, 'codex'), ua.check, false).ok, false, 'an unknown family counts as the same family');
+  assert.equal(u.approve(u.review('T1', ua.a), ua.check, false).ok, false, 'an unknown family counts as the same family');
   const x = await setup();
   const xa = x.attempt('T1', 'codex');
-  x.verify('T1', xa.check, ok(x.approve(x.review('T1', xa.a, 'claude-code'), xa.check, false)).value.evidenceId!);
+  x.verify('T1', xa.check, ok(x.approve(x.review('T1', xa.a), xa.check, false)).value.evidenceId!);
   c = x.m.runCompletion(x.runId);
   assert.deepEqual([c.complete, c.mergeEligible, c.blocking], [true, true, []]);
 });
@@ -144,7 +145,7 @@ test('an escalation blocks merge for the rest of the run, even after the owner u
   assert.equal(ok(s.m.decideRound({ commandId: cmd(), runId: s.runId, taskId: 'T1', attemptId: one.a, rounds: 2, retries: 1 })).value, 'escalate');
   assert.equal(s.m.taskFacts(s.runId)[0]!.blocked, 'escalate');
   assert.deepEqual(s.m.runCompletion(s.runId).blocking, [{ taskId: 'T1', reason: 'escalate' }]);
-  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T1', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } }));
+  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T1', to: 'ready', approval: { approvalId: cmd(), grantDigest: String((s.m.run(s.runId) as { grantDigest: string }).grantDigest) } }));
   const two = s.attempt('T1', 'codex');
   s.verify('T1', two.check, ok(s.approve(s.review('T1', two.a, 'claude-code'), two.check, false)).value.evidenceId!);
   const c = s.m.runCompletion(s.runId);
@@ -218,7 +219,7 @@ test('code review: running out of rounds parks with reason rounds and blocks mer
   assert.equal(s.m.runCompletion(s.runId).escalated, true);
   const x = await setup();
   const xa = x.attempt('T1', 'codex');
-  x.verify('T1', xa.check, ok(x.approve(x.review('T1', xa.a, 'claude-code'), xa.check, false)).value.evidenceId!);
+  x.verify('T1', xa.check, ok(x.approve(x.review('T1', xa.a), xa.check, false)).value.evidenceId!);
   ok(x.m.recordEvidence({ commandId: cmd(), attemptId: xa.a, kind: 'check', digest: G, body: JSON.stringify({ snapshotDigest: '3'.repeat(64) }) }));
   assert.equal(x.m.runCompletion(x.runId).complete, true, 'completion uses the check the approval is bound to');
 });
@@ -229,7 +230,7 @@ test('code review L-2: a reviewer session is never an attempt session of another
   const authorSession = (s.db.prepare('SELECT session FROM mission_attempts WHERE id = ?').get(a) as { session: string }).session;
   const inputsDigest = ok(s.m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode('in2') })).value;
   const { runId: r2 } = ok(s.m.createRun({ commandId: cmd(), repoKey: 'repo:synthetic2', root: 'docs/m2', taskIds: ['U1'], inputsDigest })).value;
-  ok(s.m.ownerTransitionRun({ commandId: cmd(), runId: r2, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } }));
+  approveWithGrant(s.m, { runId: r2, inputsDigest, cmd, repoKey: 'repo:synthetic2' });
   ok(s.m.transitionRun({ commandId: cmd(), runId: r2, to: 'running', actor: 'service' }));
   if (s.m.task(r2, 'U1')?.state !== 'ready') ok(s.m.transitionTask({ commandId: cmd(), runId: r2, taskId: 'U1', to: 'ready', actor: 'service' }));
   ok(s.m.claim({ commandId: cmd(), runId: r2, taskId: 'U1', paths: ['src/U1.ts'] }));

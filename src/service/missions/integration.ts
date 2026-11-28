@@ -16,14 +16,16 @@ import { gitArgsPrefix, gitEnv, preflightProblem } from '../worktrees/engine.ts'
 import { containmentValid, type ContainmentRecord } from './containment.ts';
 import type { MissionStore } from './journal.ts';
 import { preparePr } from './pr.ts';
-import { hasMarkers } from './escalation.ts';
+import { hasMarkers, resolutionTier } from './escalation.ts';
+import type { ChangeFile } from './policy.ts';
+import { storedGrant } from './grant.ts';
 import { claimConflict, claimKey } from './tasks.ts';
 import { changes, freeze, rehash, SNAP_LIMITS, type OidFormat } from './snapshot.ts';
 import { fold, type TasksDoc } from './tasks.ts';
 import type { CheckRunner, CheckSpec } from './verification.ts';
 
 /** Review L5: the only git subcommands integration ever runs. */
-export const INTEGRATION_GIT = ['config', 'rev-parse', 'read-tree', 'ls-files', 'ls-tree', 'cat-file', 'hash-object', 'update-index', 'write-tree', 'commit-tree', 'update-ref', 'for-each-ref'];
+export const INTEGRATION_GIT = ['config', 'rev-parse', 'read-tree', 'ls-files', 'ls-tree', 'cat-file', 'hash-object', 'update-index', 'write-tree', 'commit-tree', 'update-ref', 'for-each-ref', 'diff-tree'];
 const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const ZERO = (o: string) => '0'.repeat(o.length);
 type Fail = { ok: false; code: string; stop?: string[] };
@@ -50,6 +52,27 @@ export function integrationOrder(doc: TasksDoc): string[] {
 }
 const MAX_BLOB = 64 * 1024 * 1024; // freeze refuses larger files anyway (code review L-7)
 const safePath = (p: string) => p.length > 0 && p.length < 4096 && p === p.normalize('NFC') && !/[\u{0}-\u{1F}\u{7F}]/u.test(p) && p.split('/').every((s) => s !== '' && s !== '.' && s !== '..' && fold(s) !== '.git');
+
+/** diff-tree -z --raw --numstat: raw records (":old new oidA oidB S" then the path), then "added\tdeleted\tpath"; '-' counts are binary. */
+function parseRawNumstat(out: string): ChangeFile[] | null {
+  const tok = out.split('\0');
+  if (tok.at(-1) === '') tok.pop();
+  const files = new Map<string, ChangeFile>();
+  let i = 0;
+  for (; i < tok.length && tok[i]!.startsWith(':'); i += 2) {
+    const m = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([AMDT])$/.exec(tok[i]!);
+    const p = tok[i + 1];
+    if (!m || p === undefined) return null;
+    files.set(p, { path: p, added: null, deleted: null, oldMode: m[1] === '000000' ? null : m[1]!, mode: m[2] === '000000' ? null : m[2]!, removed: m[3] === 'D' });
+  }
+  for (; i < tok.length; i++) {
+    const m = /^(-|\d+)\t(-|\d+)\t(.*)$/s.exec(tok[i]!);
+    const f = m ? files.get(m[3]!) : undefined;
+    if (!m || !f) return null;
+    if (m[1] === '-' || m[2] === '-') { f.binary = true; f.added = 0; f.deleted = 0; } else { f.added = Number(m[1]); f.deleted = Number(m[2]); }
+  }
+  return [...files.values()].every((f) => f.added !== null) ? [...files.values()] : null;
+}
 
 export function createIntegration(o: {
   store: MissionStore; git: string; dataDir: string; target: string; allowedUids: number[]; oidFormat: OidFormat;
@@ -79,7 +102,7 @@ export function createIntegration(o: {
     if (out.split('\0').some((x, i, a) => i % 2 === 1 && a[i - 1] !== 'command' && /^(gpg|tar)\./i.test(x))) return 'config';
     return preflightProblem(out);
   };
-  const plumb = async (id: string, args: string[], extra: { env?: Record<string, string>; maxBytes?: number } = {}): Promise<RunResult | Fail> => {
+  const plumb = async (id: string, args: string[], extra: { env?: Record<string, string>; maxBytes?: number; index?: string } = {}): Promise<RunResult | Fail> => {
     const cwd = dirOf(id);
     const ctx = { cwd, gitDir: common!, index: path.join(cwd, 'index'), ...extra };
     const p = await preflight({ cwd, gitDir: common! }); // its own output bound, never the call's
@@ -283,6 +306,78 @@ export function createIntegration(o: {
     },
 
     integratedBase: (runId: string, deps: string[]) => o.store.integratedBase(runId, deps),
+
+    /** V1M-T15a (D-M-09 blocker, review H3/M4): the tier of an owner's resolution is measured here, never taken from a caller. The task
+     *  worktree is frozen and written onto a private index over the chain head the conflict recorded (read from the store); one diff-tree
+     *  (raw modes plus numstat) gives the FULL resolution diff; the contributing tasks and their claims come from the conflict row and the
+     *  approved doc; the store records the measured snapshot, raises the tier only and latches large. */
+    async measureResolution(c: { runId: string; taskId: string; conflictId: string; securityFailed?: boolean }):
+      Promise<Ok<{ tier: 'small' | 'large'; reasons: string[]; measured: string }> | Fail> {
+      if (!o.authorize().ok) return { ok: false, code: 'authority' };
+      const conflict = o.store.escalations(c.runId).find((e) => e.id === c.conflictId && e.kind === 'conflict');
+      if (!conflict || conflict.taskId !== c.taskId) return { ok: false, code: 'not-conflicted' };
+      const det = conflict.detail as { chainHead?: unknown; against?: unknown; integrationId?: unknown } | null;
+      const head = typeof det?.chainHead === 'string' && OID.test(det.chainHead) ? det.chainHead : null;
+      const id = typeof det?.integrationId === 'string' && o.store.integration(det.integrationId)?.runId === c.runId ? det.integrationId : null;
+      if (!head || !id || !common) return { ok: false, code: 'unmeasurable' };
+      // code review 3: the policy is the run's approved one and the root is the mission's; a caller can only raise the tier
+      const policy = storedGrant(o.store, c.runId)?.policy, missionRoot = o.store.runRoot(c.runId);
+      if (!policy || missionRoot === null) return { ok: false, code: 'authority' };
+      const src = o.store.integrationSource(c.runId, c.taskId);
+      if (!src) return { ok: false, code: 'evidence' };
+      ensure(id);
+      const temp: string[] = [];
+      try {
+        const snaps = path.join(dirOf(id), 'measure-' + Date.now());
+        privateDir(snaps);
+        temp.push(snaps);
+        const f = freeze({ worktree: src.path, into: snaps, allowedUids: o.allowedUids, oidFormat: o.oidFormat });
+        if (!f.ok) return { ok: false, code: f.code };
+        const index = path.join(dirOf(id), 'measure-index-' + Date.now());
+        temp.push(index);
+        const rt = await plumb(id, ['read-tree', head], { index });
+        if (isFail(rt) || !succeeded(rt)) return { ok: false, code: 'git-failed' };
+        const headTree = await lsTree(id, head);
+        if ('ok' in headTree) return headTree;
+        const ch = changes(f.snapshot, headTree);
+        if ('problem' in ch) return { ok: false, code: ch.problem };
+        const entries = ch.changed.map((p) => f.snapshot.entries.find((e) => e.path === p)!);
+        if (entries.length) {
+          const blobs = path.join(dirOf(id), 'measure-blobs-' + Date.now());
+          privateDir(blobs);
+          temp.push(blobs);
+          const files = entries.map((e, n) => { const fp = path.join(blobs, String(n)); writeFileSync(fp, readFileSync(path.join(f.snapshot.dir, e.path)), { mode: 0o600 }); return fp; });
+          const ho = await plumb(id, ['hash-object', '-w', '--no-filters', '--', ...files], { index });
+          if (isFail(ho)) return ho;
+          const oids = succeeded(ho) ? text(ho).split('\n') : [];
+          if (oids.length !== entries.length || entries.some((e, n) => oids[n] !== e.oid)) return { ok: false, code: 'bytes-changed' };
+        }
+        const upd = [...entries.flatMap((e) => ['--cacheinfo', (e.kind === 'exec' ? '100755' : '100644') + ',' + e.oid + ',' + e.path]), ...(ch.deleted.length ? ['--force-remove', '--', ...ch.deleted] : [])];
+        if (upd.length) {
+          const ui = await plumb(id, ['update-index', '--add', ...upd], { index });
+          if (isFail(ui) || !succeeded(ui)) return { ok: false, code: 'git-failed' };
+        }
+        const wt = await plumb(id, ['write-tree'], { index });
+        if (isFail(wt) || !succeeded(wt) || !OID.test(text(wt))) return { ok: false, code: 'git-failed' };
+        const tree = text(wt);
+        if (!OID.test(head) || !OID.test(tree)) return { ok: false, code: 'git-failed' }; // review M4: both object ids checked before diff-tree
+        const dt = await plumb(id, ['diff-tree', '-r', '-z', '--raw', '--numstat', '--no-renames', '--no-ext-diff', '--no-textconv', head, tree], { index, maxBytes: 16 << 20 });
+        if (isFail(dt) || !succeeded(dt)) return { ok: false, code: 'git-failed' };
+        const files = parseRawNumstat(dt.stdout.toString('utf8'));
+        if (!files) return { ok: false, code: 'git-failed' };
+        const against = Array.isArray(det?.against) ? det.against.filter((x): x is string => typeof x === 'string') : [];
+        const contributing = [c.taskId, ...against].map((t) => {
+          const d = o.doc.tasks.find((x) => x.id === t);
+          return { id: t, tier: (d?.tier === 'small' && !o.store.tierLatched(c.runId, t) ? 'small' : 'large') as 'small' | 'large', claims: d?.claims ?? [] };
+        });
+        const r = resolutionTier({ files, contributing, policy, missionRoot, securityCheck: c.securityFailed === true ? 'fail' : 'not-required' });
+        const rec = o.store.recordResolution({ commandId: 'resolution:' + c.conflictId + ':' + f.snapshot.digest, runId: c.runId, taskId: c.taskId, conflictId: c.conflictId, tier: r.tier, reasons: r.reasons.slice(0, 16).map((x) => x.slice(0, 64)), measured: f.snapshot.digest });
+        if (!rec.ok) return { ok: false, code: rec.code };
+        return { ok: true, value: { tier: rec.value.tier, reasons: r.reasons, measured: f.snapshot.digest } };
+      } finally {
+        for (const t of temp) rmSync(t, { recursive: true, force: true });
+      }
+    },
 
     /** Review H2: the candidate materialized from its own tree, frozen, proven equal to that tree, then checked under containment. */
     async checkCandidate(c: { runId: string; integrationId: string; checks: CheckSpec[]; canaries: CheckSpec[]; run: CheckRunner; canaryRun?: CheckRunner;

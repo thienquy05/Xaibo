@@ -13,7 +13,7 @@ import { createMissionStore } from '../../src/service/missions/journal.ts';
 import { createInProcessPort } from '../../src/service/missions/port.ts';
 import { grantBytes, type Authorized, type Grant } from '../../src/service/missions/grant.ts';
 import { PRESETS, effectiveNow, policyBytes, type Policy } from '../../src/service/missions/policy.ts';
-import { createStopMarks, createWatchdog, createPendingEnds, loseAuthority, onServiceExit, quitMissions, reconcileMissions, resumeMissionRun } from '../../src/main/missions/authority.ts';
+import { createLiveSpend, createStopMarks, createWatchdog, createPendingEnds, loseAuthority, onServiceExit, quitMissions, reconcileMissions, resumeMissionRun } from '../../src/main/missions/authority.ts';
 import { launchAttempt } from '../../src/main/missions/launch.ts';
 import type { LaunchUsage } from '../../src/service/missions/ingestion.ts';
 import { tempDir } from '../helpers/tmp.ts';
@@ -25,6 +25,8 @@ const ADMISSION = { authorSlots: 2, reviewerPrincipal: true, checkPrincipal: tru
 const GLOBAL: Policy = { ...PRESETS.balanced, tokens: 1_000_000, costUsd: 10 } as Policy;
 const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ok = <T extends { ok: boolean }>(r: T) => { assert.ok(r.ok, JSON.stringify(r)); return r as Extract<T, { ok: true }>; };
+/** V1M-T15a R5: the binding a launch is bound with (lease L1 held by xaibo-author-1). */
+const bindOf = (attemptId: string, session: string) => ({ intentDigest: G, binding: { leaseId: 'L1', attemptId, session, principal: 'xaibo-author-1' } }) as never;
 const USAGE: LaunchUsage = { tokens: { uncachedInput: 10, cacheRead: 0, cacheWrite: 0, output: 5 }, tokenCoverage: 'full', amountUsd: 0.01, basis: 'agent_reported', coverage: 'full', gaps: [], messages: 1 };
 
 async function world() {
@@ -171,8 +173,11 @@ test('launchAttempt: only a fresh intent with current authority launches; the la
   type Cb = { onStop: (w: string) => void; onEnd: (e: { exit: { code: number | null; signal: string | null }; usage: LaunchUsage }) => void };
   let cb = null as Cb | null;
   const start = (o: { onStop: (w: string) => void; onEnd: (e: { exit: { code: number | null; signal: string | null }; usage: LaunchUsage }) => void }) => { cb = o; return { ok: true as const, value: { held: { pid: 4321, write: () => true, end: () => {} } } }; };
-  const base = { port: w.port, supervisor: sup, runId: w.runId, leaseId: 'L1', session: '00000000-0000-4000-8000-0000000009b1', pending, now: () => w.clock.t, start, startOptions: {} as never };
-  ok(await launchAttempt({ ...base, attemptId: a }));
+  sup.held[0]!.runId = w.runId; // V1M-T15a R5: an author lease of this run, held by the attempt principal
+  const S = '00000000-0000-4000-8000-0000000009b1';
+  const bind = (attemptId: string) => ({ intentDigest: G, binding: { leaseId: 'L1', attemptId, session: S, principal: 'xaibo-author-1' } });
+  const base = { port: w.port, supervisor: sup, runId: w.runId, leaseId: 'L1', session: S, pending, now: () => w.clock.t, start, startOptions: {} as never, live: createLiveSpend() };
+  ok(await launchAttempt({ ...base, attemptId: a, startOptions: bind(a) as never }));
   assert.equal(w.m.attempt(a)?.state, 'launched');
   assert.deepEqual((await launchAttempt({ ...base, attemptId: a })).ok, false, 'never twice for one intent');
   const c1 = cb as unknown as Cb;
@@ -184,13 +189,14 @@ test('launchAttempt: only a fresh intent with current authority launches; the la
   assert.deepEqual(pending.all(), []);
   const b = w.intent('T2');
   const failing = () => ({ ok: false as const, code: 'not-active' });
-  assert.equal((await launchAttempt({ ...base, attemptId: b, start: failing })).ok, false);
+  assert.equal((await launchAttempt({ ...base, attemptId: b, start: failing, startOptions: bind(b) as never })).ok, false);
   assert.equal(w.m.attempt(b)?.state, 'abandoned', 'a spawn that never started is abandoned, never launched');
   const x = await world();
   const xa = x.intent('T1');
   x.clock.t = x.grant.expiresAt;
   const sup2 = fakeSupervisor();
-  assert.deepEqual(await launchAttempt({ ...base, port: x.port, supervisor: sup2, runId: x.runId, attemptId: xa, pending: createPendingEnds(join(x.data, 'missions')), now: () => x.clock.t }), { ok: false, code: 'expired', pause: 'expired' });
+  sup2.held[0]!.runId = x.runId;
+  assert.deepEqual(await launchAttempt({ ...base, port: x.port, supervisor: sup2, runId: x.runId, attemptId: xa, startOptions: bind(xa) as never, pending: createPendingEnds(join(x.data, 'missions')), now: () => x.clock.t }), { ok: false, code: 'expired', pause: 'expired' });
   assert.ok(sup2.calls.includes('block:' + x.runId), 'a pausing refusal loses authority');
 });
 
@@ -241,8 +247,9 @@ test('code review H2/L1: a launch the store refuses to record stops its lease an
   let cb = null as CbX | null;
   const start = (o: CbX) => { cb = o; return { ok: true as const, value: { held: held(77) } }; };
   const port = { ...w.port, launched: async () => ({ ok: false as const, code: 'stopped' as const }) };
-  const base = { port, supervisor: sup, runId: w.runId, leaseId: 'L1', session: '00000000-0000-4000-8000-0000000009c1', pending, now: () => w.clock.t, startOptions: {} as never };
-  assert.equal((await launchAttempt({ ...base, attemptId: a, start })).ok, false);
+  sup.held[0]!.runId = w.runId;
+  const base = { port, supervisor: sup, runId: w.runId, leaseId: 'L1', session: '00000000-0000-4000-8000-0000000009c1', pending, now: () => w.clock.t, startOptions: {} as never, live: createLiveSpend() };
+  assert.equal((await launchAttempt({ ...base, attemptId: a, start, startOptions: bindOf(a, base.session) })).ok, false);
   assert.ok(sup.calls.includes('stop:unrecorded'), JSON.stringify(sup.calls));
   (cb as unknown as CbX).onEnd({ exit: { code: null, signal: 'SIGKILL' }, usage: USAGE });
   await settle(20);
@@ -250,7 +257,7 @@ test('code review H2/L1: a launch the store refuses to record stops its lease an
   const b = w.intent('T2');
   let cb2 = null as CbX | null;
   const nopid = (o: CbX) => { cb2 = o; return { ok: true as const, value: { held: held() } }; };
-  assert.equal((await launchAttempt({ ...base, port: w.port, attemptId: b, start: nopid })).ok, false);
+  assert.equal((await launchAttempt({ ...base, port: w.port, attemptId: b, start: nopid, startOptions: bindOf(b, base.session) })).ok, false);
   (cb2 as unknown as CbX).onEnd({ exit: { code: null, signal: null }, usage: USAGE });
   await settle(20);
   assert.deepEqual([pending.all(), w.m.attempt(b)?.state], [[], 'abandoned']);
@@ -276,7 +283,7 @@ test('code review M1: resume runs the real authority check in one transaction an
   await quitMissions({ port: w.port, supervisor: sup, now: () => 5 });
   sup.clearAll(); // a restart
   assert.equal(sup.blocked(w.runId), true, 'the run gate stays closed until resume');
-  ok(await resumeMissionRun({ port: w.port, supervisor: sup, runId: w.runId, approval: { approvalId: cmd(), grantDigest: w.grantDigest } }));
+  ok(await resumeMissionRun({ port: w.port, supervisor: sup, runId: w.runId, approval: { approvalId: cmd(), grantDigest: w.grantDigest }, watches: { watch: () => {} } }));
   assert.equal(sup.blocked(w.runId), false);
   const run = w.m.run(w.runId);
   assert.equal(run !== 'unavailable' && run?.state, 'running');
@@ -289,7 +296,7 @@ test('code review M3: every launch gets the grant limit guard; an ambiguous coun
   const a = w.intent('T1');
   let got = null as CbX | null;
   const start = (o: CbX) => { got = o; return { ok: true as const, value: { held: held(5) } }; };
-  ok(await launchAttempt({ port: w.port, supervisor: sup, runId: w.runId, leaseId: 'L1', attemptId: a, session: '00000000-0000-4000-8000-0000000009d1', pending: createPendingEnds(join(w.data, 'missions')), now: () => w.clock.t, start, startOptions: {} as never }));
+  ok(await launchAttempt({ port: w.port, supervisor: sup, runId: w.runId, leaseId: 'L1', attemptId: a, session: '00000000-0000-4000-8000-0000000009d1', pending: createPendingEnds(join(w.data, 'missions')), now: () => w.clock.t, start, startOptions: bindOf(a, '00000000-0000-4000-8000-0000000009d1'), live: createLiveSpend() }));
   const g = got as unknown as CbX;
   assert.equal(typeof g.guard?.line, 'function');
   g.onStop('ambiguous');
@@ -313,14 +320,15 @@ test('code review R1: a spawn whose launch the store refused becomes unknown spe
   const pending = createPendingEnds(join(w.data, 'missions'));
   const refused = { ...w.port, launched: async () => ({ ok: false as const, code: 'stopped' as const }) };
   const start = () => ({ ok: true as const, value: { held: held(88) } });
-  const base = { supervisor: sup, runId: w.runId, leaseId: 'L1', session: '00000000-0000-4000-8000-0000000009e1', pending, now: () => w.clock.t, start, startOptions: {} as never };
+  sup.held[0]!.runId = w.runId;
+  const base = { supervisor: sup, runId: w.runId, leaseId: 'L1', session: '00000000-0000-4000-8000-0000000009e1', pending, now: () => w.clock.t, start, startOptions: {} as never, live: createLiveSpend() };
   const a = w.intent('T1');
-  assert.equal((await launchAttempt({ ...base, port: refused, attemptId: a })).ok, false);
+  assert.equal((await launchAttempt({ ...base, port: refused, attemptId: a, startOptions: bindOf(a, base.session) })).ok, false);
   assert.equal(w.m.attempt(a)?.state, 'abandoned');
   assert.ok(w.m.runSpend(w.runId).gaps.includes('restart-intent'), 'the store recorded the possible spend at once');
   const b = w.intent('T2');
   const down = { ...refused, unrecordedSpawn: async () => { throw new Error('service down'); } };
-  assert.equal((await launchAttempt({ ...base, port: down, attemptId: b, session: '00000000-0000-4000-8000-0000000009e2' })).ok, false);
+  assert.equal((await launchAttempt({ ...base, port: down, attemptId: b, session: '00000000-0000-4000-8000-0000000009e2', startOptions: bindOf(b, '00000000-0000-4000-8000-0000000009e2') })).ok, false);
   assert.deepEqual(pending.all().map((e) => e.id), [b], 'kept for the restart');
   const before = w.m.runSpend(w.runId).unpriced;
   w.m.reconcileOnStart();

@@ -11,6 +11,7 @@ import { openStore } from '../../src/service/store/db.ts';
 import { Writer } from '../../src/service/store/writer.ts';
 import { createMissionStore } from '../../src/service/missions/journal.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { approveWithGrant } from '../helpers/mission-grant.ts';
 
 let seq = 0;
 const cmd = () => 'rv-' + (++seq);
@@ -25,7 +26,7 @@ async function setup() {
   const m = createMissionStore({ db: s.db, writer: new Writer(s.db), readOnly: s.readOnly });
   const inputsDigest = ok(m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode('in') })).value;
   const { runId } = ok(m.createRun({ commandId: cmd(), repoKey: 'repo:synthetic', root: 'docs/m1', taskIds: ['T1'], inputsDigest })).value;
-  ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } }));
+  approveWithGrant(m, { runId, inputsDigest, cmd });
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
   let attempts = 0;
   const attempt = () => {

@@ -13,6 +13,7 @@ import { resolveRepository } from '../../src/service/history/repository.ts';
 import { resolveGit } from '../../src/service/worktrees/engine.ts';
 import { createReporter, renderReport, reportFacts, retainMissions } from '../../src/service/missions/report.ts';
 import { acceptDefault } from '../../src/service/missions/escalation.ts';
+import { renderDecisions } from '../../src/service/missions/artifacts.ts';
 import { tempDir } from '../helpers/tmp.ts';
 
 const GIT = resolveGit();
@@ -122,6 +123,36 @@ test('checkpoint: atomic write with persisted ownership survives a restart; an o
   const h = await z.reporter().checkpoint({ runId: z.runId, slug: 'm1' });
   assert.equal(h.code, 'unavailable', 'review M2: a halted store never writes the repo');
   assert.equal(readFileSync(join(z.repo, 'docs', 'm1', 'report.md'), 'utf8'), PLACEHOLDER);
+});
+
+
+test('V1M-T15a decisions.md checkpoint and unresolved packages (D-M-10 carry, review L10): owner-approved text and parked question categories only, never question text; ownership from the approval baseline; an owner edit is never overwritten; packages are listed under Needs you', { skip }, async () => {
+  const decisions = [{ id: 'q1', kind: 'default' as const, qDigest: G, text: 'use the existing helper' }];
+  const x = await setup({ decisions });
+  const file = join(x.repo, 'docs', 'm1', 'decisions.md');
+  writeFileSync(file, renderDecisions('m1', decisions)); // what approval wrote
+  x.attempt('T1');
+  ok(x.m.recordQuestion({ commandId: cmd(), runId: x.runId, taskId: 'T1', category: 'secrets', text: 'may I read the token file?' }));
+  ok(acceptDefault({ store: x.m, runId: x.runId, taskId: 'T2', questionId: 'q1', choice: 'use the existing helper' }));
+  const r = await x.reporter().checkpointDecisions({ runId: x.runId, slug: 'm1' });
+  assert.equal(r.code, 'written', JSON.stringify(r));
+  const text = readFileSync(file, 'utf8');
+  assert.ok(text.includes('use the existing helper'));
+  assert.match(text, /secrets/);
+  assert.ok(!text.includes('token file'), 'question text never leaves the store (it is not even kept)');
+  assert.equal((await x.reporter(x.mk()).checkpointDecisions({ runId: x.runId, slug: 'm1' })).code, 'written', 'ownership survives a new store instance');
+  writeFileSync(file, 'owner edit\n');
+  assert.equal((await x.reporter().checkpointDecisions({ runId: x.runId, slug: 'm1' })).code, 'edited');
+  assert.equal(readFileSync(file, 'utf8'), 'owner edit\n');
+  const y = await setup({ decisions });
+  writeFileSync(join(y.repo, 'docs', 'm1', 'decisions.md'), 'owner wrote this before the first checkpoint\n');
+  assert.equal((await y.reporter().checkpointDecisions({ runId: y.runId, slug: 'm1' })).code, 'edited', 'never widened beyond the approval baseline');
+  ok(x.m.recordPackage({ commandId: cmd(), runId: x.runId, taskId: 'T1', snapshotDigest: 'd'.repeat(64), prDigest: 'e'.repeat(64) }));
+  const facts = reportFacts(x.m, x.runId, { decisions });
+  assert.ok(!('unavailable' in facts));
+  const md = renderReport(facts as Exclude<typeof facts, { unavailable: true }>, { slug: 'm1', now: x.clock.t });
+  const needs = md.slice(md.indexOf('## Needs you'), md.indexOf('## Outcome'));
+  assert.match(needs, /unresolved package for \x60 T1 \x60 \(checked snapshot dddddddddddd\)/);
 });
 
 test('retention: 45 days after the run ended, private evidence is purged, reads unavailable and never verifies again; repo docs stay; clock guards hold; triggers allow the purge only for an expired run (review H2, M6)', { skip }, async () => {

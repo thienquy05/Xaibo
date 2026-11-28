@@ -106,6 +106,7 @@ test('review L3: every table in the schema maps to its intended category (a new 
     mission_evidence: 'other', mission_checkpoints: 'other', mission_snapshots: 'other', mission_journal: 'other', // authority records
     mission_worktrees: 'other', // V1M-T04: the private worktree manifest
     mission_reviews: 'other', mission_usage: 'other', mission_integrations: 'other', mission_integration_steps: 'other', mission_escalations: 'other', mission_tier_latch: 'other', mission_defaults: 'other', mission_findings: 'other', mission_packages: 'other', mission_artifact_writes: 'other', // V1M-T08: review launches and verdicts
+    mission_candidate_reviews: 'other', mission_resolutions: 'other', // V1M-T15a: candidate review launches, measured resolutions
   };
   const tables = (d.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
   for (const t of tables) {

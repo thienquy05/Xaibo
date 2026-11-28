@@ -13,6 +13,7 @@ import { loadMigrations, openStore, schemaSnapshot } from '../../src/service/sto
 import { Writer } from '../../src/service/store/writer.ts';
 import { createMissionStore, type MissionStore } from '../../src/service/missions/journal.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { approveWithGrant } from '../helpers/mission-grant.ts';
 
 const G = 'a'.repeat(64);
 const G2 = 'b'.repeat(64);
@@ -47,6 +48,14 @@ function approvedRun(m: MissionStore, taskIds = ['t1'], grant = G) {
   const inputsDigest = inputs(m);
   const { runId } = ok(m.createRun({ commandId: cmd(), repoKey: REPO, root: 'docs/missions/m1', taskIds, inputsDigest }), 'create');
   ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: grant, inputsDigest } }), 'approve');
+  return runId;
+}
+/** V1M-T15a: a running run approved with a real stored grant (review intents read it). */
+function grantedRun(m: MissionStore, taskIds = ['t1']) {
+  const inputsDigest = inputs(m);
+  const { runId } = ok(m.createRun({ commandId: cmd(), repoKey: REPO, root: 'docs/missions/m1', taskIds, inputsDigest }), 'create');
+  approveWithGrant(m, { runId, inputsDigest, cmd, repoKey: REPO, grant: { contracts: { author: G, reviewer: G, check: 'f'.repeat(64) } } });
+  ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }), 'start');
   return runId;
 }
 function runningRun(m: MissionStore, taskIds = ['t1']) {
@@ -90,7 +99,7 @@ test('029 applies through openStore and schema.sql matches', async () => {
 
 test('a run moves draft -> approved -> running -> completed only with evidence; the journal records each step in order', async () => {
   const { m } = await setup();
-  const runId = runningRun(m);
+  const runId = grantedRun(m);
   assert.equal(code(m.transitionRun({ commandId: cmd(), runId, to: 'completed', actor: 'service' })), 'evidence', 'a task is not verified');
   const a = ended(m, runId);
   assert.equal(code(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'verified', actor: 'service', evidence: [] })), 'evidence');
@@ -108,7 +117,7 @@ test('a run moves draft -> approved -> running -> completed only with evidence; 
 
 test('verification needs valid check and review evidence of the latest ended attempt; invalidation reopens the task', async () => {
   const { m } = await setup();
-  const runId = runningRun(m, ['t1', 't2']);
+  const runId = grantedRun(m, ['t1', 't2']);
   const a1 = ended(m, runId, 't1');
   const b = ended(m, runId, 't2');
   const otherCheck = evidence(m, b, 'check');

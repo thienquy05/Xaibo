@@ -5,24 +5,37 @@
 // launch parks its task; a refusal that pauses loses authority.
 import type { LaunchUsage } from '../../service/missions/ingestion.ts';
 import { createLimitGuard } from '../../service/missions/limits.ts';
+import { parseQuestions } from '../../service/missions/escalation.ts';
 import type { MissionPort } from '../../service/missions/port.ts';
-import { loseAuthority, type AuthoritySupervisor, type PendingEnds } from './authority.ts';
+import { loseAuthority, type AuthoritySupervisor, type LiveSpend, type PendingEnds } from './authority.ts';
 
 type Exit = { code: number | null; signal: string | null };
 const RESTART_USAGE: LaunchUsage = { tokens: { uncachedInput: null, cacheRead: null, cacheWrite: null, output: null }, tokenCoverage: 'unavailable', amountUsd: null,
   basis: 'token_table', coverage: 'unavailable', gaps: ['restart'], messages: 0 };
-type StartResult = { ok: true; value: { held: { pid?: number } } } | { ok: false; code: string };
-type StartFn = (o: Record<string, unknown> & { supervisor: unknown; onStop: (why: string) => void; onEnd: (e: { exit: Exit; usage: LaunchUsage }) => void }) => StartResult;
-type LaunchSupervisor = Pick<AuthoritySupervisor, 'blockRun' | 'inflight' | 'stopRun' | 'blocked'> & {
+type StartResult = { ok: true; value: { held: { pid?: number }; live?: () => { usd: number; tokens: number } | null } } | { ok: false; code: string };
+type StartFn = (o: Record<string, unknown> & { supervisor: unknown; onStop: (why: string) => void; onEnd: (e: { exit: Exit; usage: LaunchUsage; result?: Record<string, unknown> | null }) => void }) => StartResult;
+type LaunchSupervisor = Pick<AuthoritySupervisor, 'blockRun' | 'inflight' | 'stopRun' | 'blocked' | 'leases'> & {
   launch?: (id: string, c: Record<string, unknown>) => unknown; stop?: (id: string, reason: string) => Promise<unknown>;
 };
 
 export async function launchAttempt(o: {
   port: MissionPort; supervisor: LaunchSupervisor; runId: string; leaseId: string; attemptId: string; session: string; pending: PendingEnds; now: () => number;
   start: StartFn; startOptions: Record<string, unknown>;
+  /** V1M-T15a (D-M-07): the run's live spend registry; the watchdog reads it. */
+  live: LiveSpend;
 }): Promise<{ ok: true } | { ok: false; code: string; pause?: string }> {
   const a = await o.port.attempt(o.attemptId);
   if (!a || a.state !== 'intent' || a.runId !== o.runId) return { ok: false, code: 'not-intent' }; // review M5(d): never twice
+  // V1M-T15a R5 (D-M-07): an active author lease of this run held by the attempt's principal, and a binding that names this lease, attempt,
+  // session and principal; anything else abandons the intent before any spawn
+  const lease = o.supervisor.leases().find((l) => l.id === o.leaseId);
+  const b = (o.startOptions as { binding?: { leaseId?: unknown; attemptId?: unknown; session?: unknown; principal?: unknown } }).binding;
+  if (!lease || lease.state !== 'active' || lease.role !== 'author' || lease.runId !== o.runId || lease.user !== a.principal
+    || !b || b.leaseId !== o.leaseId || b.attemptId !== o.attemptId || b.session !== o.session || b.principal !== a.principal
+    || (o.startOptions as { intentDigest?: unknown }).intentDigest !== a.contractDigest) { // code review 1: the spawned contract is the journaled one
+    await o.port.abandonAttempt(o.attemptId);
+    return { ok: false, code: 'binding' };
+  }
   const auth = await o.port.authorize({ runId: o.runId, action: 'dispatch', attemptId: o.attemptId });
   if (!auth.ok) {
     if (auth.pause) await loseAuthority({ port: o.port, supervisor: o.supervisor, runId: o.runId, reason: auth.pause, detectedAt: o.now(), now: o.now });
@@ -35,12 +48,15 @@ export async function launchAttempt(o: {
   let stopReason: string | undefined;
   let recorded: Promise<boolean> = Promise.resolve(false);
   const lose = (reason: string) => loseAuthority({ port: o.port, supervisor: o.supervisor, runId: o.runId, reason, detectedAt: o.now(), now: o.now });
-  const finish = async (e: { exit: Exit; usage: LaunchUsage }) => {
+  const finish = async (e: { exit: Exit; usage: LaunchUsage; result?: Record<string, unknown> | null }) => {
     if (!(await recorded)) return; // code review L1/H2: an end only for a launch the store recorded
     const key = 'end:attempt:' + o.attemptId;
-    o.pending.add({ key, kind: 'attempt', id: o.attemptId, exit: e.exit, usage: e.usage, ...(stopReason ? { stopReason } : {}) });
-    const res = await o.port.endAttempt({ commandId: key, attemptId: o.attemptId, exit: e.exit, usage: e.usage, ...(stopReason ? { stopReason } : {}) }).catch(() => null);
-    if (res?.ok) o.pending.remove(key);
+    // V1M-T15a review M6: questions in the author's result travel with the end (categories and lengths only) and park in its transaction
+    const questions = parseQuestions(e.result ?? null);
+    const extra = { ...(stopReason ? { stopReason } : {}), ...(questions.length ? { questions } : {}) };
+    o.pending.add({ key, kind: 'attempt', id: o.attemptId, exit: e.exit, usage: e.usage, ...extra });
+    const res = await o.port.endAttempt({ commandId: key, attemptId: o.attemptId, exit: e.exit, usage: e.usage, ...extra }).catch(() => null);
+    if (res?.ok) { o.pending.remove(key); o.live.remove(o.runId, o.attemptId); } // review L9: only once the end is recorded
     if (stopReason === 'ambiguous') { await lose('coverage'); return; } // review L4: an ambiguous count pauses the run
     const after = await o.port.authorize({ runId: o.runId, action: 'check' }).catch(() => null);
     if (after && !after.ok && after.pause) await lose(after.pause);
@@ -53,12 +69,14 @@ export async function launchAttempt(o: {
     await o.port.abandonAttempt(o.attemptId);
     return r.ok ? { ok: false, code: 'spawn' } : r;
   }
+  o.live.add(o.runId, o.attemptId, (r.ok && r.value.live) || (() => null), auth.limits.launchCapUsd);
   const launched = o.port.launched({ attemptId: o.attemptId, pid, pidStart: o.now(), session: o.session }).then((l) => l, () => null);
   recorded = launched.then((l) => l?.ok === true);
   const l = await launched;
   if (l?.ok) return { ok: true };
   // code review H2: a process that runs without a recorded launch is stopped at once (its spend becomes a restart fact if needed)
   await o.supervisor.stop?.(o.leaseId, 'unrecorded');
+  o.live.remove(o.runId, o.attemptId); // code review 7: no stale entry (its spend is the unknown-spend fact below)
   // code review R1: its possible spend is recorded as unknown at once, or kept for the restart when the service cannot answer
   const fact = await o.port.unrecordedSpawn(o.attemptId).catch(() => null);
   if (!fact?.ok) o.pending.add({ key: 'end:attempt:' + o.attemptId, kind: 'attempt', id: o.attemptId, exit: { code: null, signal: null }, usage: RESTART_USAGE });

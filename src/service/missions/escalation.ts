@@ -18,6 +18,27 @@ export function hasMarkers(b: Buffer): boolean {
   return t.split('\n').some((l) => MARKER.test(l));
 }
 
+const STRICT = /^XAIBO-QUESTION(?: ([a-z-]{1,32}))?: (.{1,1024})$/;
+/** V1M-T15a (design E, review H2): questions in the author's single result text. A strict line keeps its label; any other line that
+ *  mentions XAIBO-QUESTION (indented, bulleted, quoted, another label shape, too long) is one unlabelled question; beyond four, one
+ *  overflow entry. Only categories and lengths leave here; every entry parks the task. ponytail: a line protocol in the result text;
+ *  T17 checks the agent follows it. */
+export function parseQuestions(result: unknown): { category: string; length: number }[] {
+  const text = result && typeof result === 'object' ? (result as { result?: unknown }).result : undefined;
+  if (typeof text !== 'string') return [];
+  const out: { category: string; length: number }[] = [];
+  let extra = 0;
+  for (const raw of text.split('\n')) {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    if (!/XAIBO-QUESTION/i.test(line)) continue;
+    const m = STRICT.exec(line);
+    const q = m ? { category: m[1] ?? 'unlabelled', length: m[2]!.length } : { category: 'unlabelled', length: Math.min(line.length, 1024) };
+    if (out.length < 4) out.push(q); else extra++;
+  }
+  if (extra) out.push({ category: 'overflow', length: Math.min(extra, 1024) });
+  return out;
+}
+
 const inside = (p: string, claim: string) => p === claim || (claim.endsWith('/') && p.startsWith(claim));
 export function resolutionTier(o: { files: ChangeFile[]; contributing: { id: string; tier: 'small' | 'large'; claims: string[] }[]; policy: Policy; missionRoot: string; securityCheck: 'pass' | 'fail' | 'not-required' }): { tier: 'small' | 'large'; reasons: string[] } {
   const reasons: string[] = [];

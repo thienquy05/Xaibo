@@ -9,8 +9,12 @@ import type { Admission, Policy } from './policy.ts';
 type Exit = { code: number | null; signal: string | null };
 type LeaseStop = { leaseId: string; runId: string; stopped: boolean; survivors: string[]; elapsedMs?: number; code?: string };
 
-export function createInProcessPort(o: { store: MissionStore; admission: Admission; global: () => Policy | null; denied?: string[] | null; verify?: () => { ok: true } | { ok: false; code: string }; now: () => number; reconcileWorktrees?: () => Promise<number> }) {
-  const base = (runId: string) => ({ store: o.store, runId, now: o.now(), admission: o.admission, global: o.global(), ...(o.denied !== undefined ? { denied: o.denied } : {}), ...(o.verify ? { verify: o.verify } : {}) });
+type Q = { category: string; length: number };
+type S = MissionStore;
+/** V1M-T15a (D-M-07): verify (the inputs re-hash gate) is required; review and round calls pass through to the store, which takes
+ *  identity, grant limits and family from its own rows. */
+export function createInProcessPort(o: { store: MissionStore; admission: Admission; global: () => Policy | null; denied?: string[] | null; verify: () => { ok: true } | { ok: false; code: string }; now: () => number; reconcileWorktrees?: () => Promise<number> }) {
+  const base = (runId: string) => ({ store: o.store, runId, now: o.now(), admission: o.admission, global: o.global(), ...(o.denied !== undefined ? { denied: o.denied } : {}), verify: o.verify });
   return {
     authorize: async (c: { runId: string; action: Action; attemptId?: string; live?: { usd: number; tokens: number } }): Promise<Authorized> =>
       authorize({ ...base(c.runId), action: c.action, ...(c.attemptId !== undefined ? { attemptId: c.attemptId } : {}), ...(c.live ? { live: c.live } : {}) }),
@@ -19,8 +23,18 @@ export function createInProcessPort(o: { store: MissionStore; admission: Admissi
     launched: async (c: { attemptId: string; pid: number; pidStart: number; session: string }) =>
       o.store.transitionAttempt({ commandId: 'launched:attempt:' + c.attemptId, attemptId: c.attemptId, to: 'launched', actor: 'supervisor', pid: c.pid, pidStart: c.pidStart, session: c.session }),
     unrecordedSpawn: async (id: string) => o.store.unrecordedSpawn({ commandId: 'unrecorded:attempt:' + id, attemptId: id }),
+    unrecordedReviewSpawn: async (id: string) => o.store.unrecordedReviewSpawn({ commandId: 'unrecorded:review:' + id, reviewId: id }),
     abandonAttempt: async (id: string) => o.store.transitionAttempt({ commandId: 'abandon:attempt:' + id, attemptId: id, to: 'abandoned', actor: 'service' }),
-    endAttempt: async (c: { commandId: string; attemptId: string; exit: Exit; usage: LaunchUsage; stopReason?: string }) => o.store.endAttempt(c),
+    endAttempt: async (c: { commandId: string; attemptId: string; exit: Exit; usage: LaunchUsage; stopReason?: string; questions?: Q[] }) => o.store.endAttempt(c),
+    recordReviewIntent: async (c: Parameters<S['recordReviewIntent']>[0]) => o.store.recordReviewIntent(c),
+    transitionReview: async (c: Parameters<S['transitionReview']>[0]) => o.store.transitionReview(c),
+    completeReview: async (c: Parameters<S['completeReview']>[0]) => o.store.completeReview(c),
+    decideRound: async (c: Parameters<S['decideRound']>[0]) => o.store.decideRound(c),
+    reviewFamily: async (id: string) => o.store.reviewFamily(id),
+    recordCandidateReviewIntent: async (c: Parameters<S['recordCandidateReviewIntent']>[0]) => o.store.recordCandidateReviewIntent(c),
+    transitionCandidateReview: async (c: Parameters<S['transitionCandidateReview']>[0]) => o.store.transitionCandidateReview(c),
+    recordCandidateReview: async (c: Parameters<S['recordCandidateReview']>[0]) => o.store.recordCandidateReview(c),
+    runState: async (runId: string) => { const r = o.store.run(runId); return r && r !== 'unavailable' ? r.state : null; },
     endReview: async (c: { commandId: string; reviewId: string; exit: Exit; usage: LaunchUsage }) => o.store.endReview(c),
     loseAuthority: async (c: { commandId: string; runId: string; reason: string; inflight: string[] }) => o.store.loseAuthorityJournal(c),
     recordAuthorityLost: async (c: { commandId: string; runId: string; reason: string; decidedAt: number; detectedAt: number; results: LeaseStop[] }) => o.store.recordAuthorityLost(c),

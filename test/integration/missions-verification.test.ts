@@ -72,7 +72,7 @@ const refusing: CheckRunner = async () => ({ exit: 1, signal: null, timedOut: fa
 type S = Awaited<ReturnType<typeof setup>>;
 const opts = (s: S, o: Record<string, unknown> = {}) => ({ store: s.m, attemptId: s.attemptId, authorStop: { stopped: true, survivors: [] as string[] }, worktree: s.wt, head: s.base, base: s.base,
   oidFormat: 'sha1' as const, baseTree: s.baseTree, scope: { writePaths: ['src/a.ts'] }, checks: [{ id: 'unit', timeoutSec: 60 }], snapshotRoot: s.snaps,
-  allowedUids: [process.getuid!()], identity: ID, containment: { record: REC, current: CUR }, run: passing, canaries: [{ id: 'canary-net', timeoutSec: 10 }], canaryRun: refusing, ...o });
+  allowedUids: [process.getuid!()], identity: ID, containment: { record: REC, current: CUR }, run: passing, canaries: [{ id: 'canary-net', timeoutSec: 10 }], canaryRun: refusing, gate: () => true, ...o });
 
 test('clean verification records one evidence row binding attempt, base, head, snapshot and identities', { skip }, async () => {
   const s = await setup(); s.end();
@@ -163,6 +163,14 @@ test('journal: check evidence is refused for an attempt that has not ended (revi
   assert.equal(s.m.recordEvidence({ commandId: cmd(), attemptId: s.attemptId, kind: 'check', digest: 'a'.repeat(64) }).ok, false);
   s.end();
   assert.equal(s.m.recordEvidence({ commandId: cmd(), attemptId: s.attemptId, kind: 'check', digest: 'a'.repeat(64) }).ok, true);
+});
+
+test('V1M-T15a (D-M-07): the authority gate is required; a call without one fails closed before any check runs', { skip }, async () => {
+  const s = await setup(); s.end();
+  let ran = 0;
+  const r = await verify({ ...opts(s, { run: async () => { ran++; return { exit: 0, signal: null, timedOut: false, output: 'ok', cut: false, cleaned: true, stopped: true }; } }), gate: undefined } as unknown as Parameters<typeof verify>[0]);
+  assert.deepEqual([r.ok, r.reason, ran], [false, 'no-gate', 0]);
+  assert.equal(s.m.evidenceValidity(s.attemptId, 'check'), 'unavailable');
 });
 
 test('V1M-T11 review N2: a gate refusal before the canaries or between checks is interrupted, never a check failure or evidence', { skip }, async () => {

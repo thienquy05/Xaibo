@@ -26,10 +26,11 @@ export async function verify(o: {
   oidFormat: OidFormat; baseTree: { mode: string; oid: string; path: string }[]; scope: { writePaths: string[] }; checks: CheckSpec[]; snapshotRoot: string;
   allowedUids: number[]; identity: Identity; run: CheckRunner; canaries: CheckSpec[]; canaryRun?: CheckRunner;
   /** V1M-T11 review N2: authority before the canaries and before EACH check; a refusal is 'interrupted', never a check failure. */
-  gate?: () => boolean;
+  gate: () => boolean; // V1M-T15a (D-M-07): required; a call without it fails closed
   containment: { record: ContainmentRecord | null; current: { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string } };
 }): Promise<{ ok: boolean; reason: string; body: Record<string, unknown>; evidenceId?: string }> {
   const fail = (reason: string, extra: Record<string, unknown> = {}) => ({ ok: false, reason, body: { schema: 1, attemptId: o.attemptId, ok: false, reason, ...extra } });
+  if (typeof o.gate !== 'function') return fail('no-gate');
   // review H1: nobody can still write the candidate
   if (o.store.attempt(o.attemptId)?.state !== 'ended') return fail('attempt-live');
   if (o.authorStop?.stopped !== true || !Array.isArray(o.authorStop.survivors) || o.authorStop.survivors.length) return fail('author-live');
@@ -47,7 +48,7 @@ export async function verify(o: {
   if ('problem' in ch) return fail(ch.problem);
   if (ch.deleted.length) return fail('deletion');
   if (ch.changed.some((p) => !o.scope.writePaths.includes(p))) return fail('unclaimed-change');
-  if (o.gate && !o.gate()) return fail('interrupted');
+  if (!o.gate()) return fail('interrupted');
   for (const c of o.canaries ?? []) { // review H3: each canary must be refused under the real profile, or containment is broken
     const r = await (o.canaryRun ?? o.run)({ id: c.id, snapshotDir: snap.dir, timeoutMs: c.timeoutSec * 1000 });
     if ((r.exit === 0 && !r.timedOut && !r.signal) || r.timedOut || !r.cleaned || !r.stopped) return fail('canary'); // ambiguous is not refused

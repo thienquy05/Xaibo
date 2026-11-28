@@ -20,6 +20,7 @@ import type { TasksDoc } from '../../src/service/missions/tasks.ts';
 import { CONTROLS } from '../../src/service/missions/containment.ts';
 import { run as realRun } from '../../src/service/spawn.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { approveWithGrant } from '../helpers/mission-grant.ts';
 
 const GIT = resolveGit();
 const skip = !GIT && 'no git on this machine';
@@ -54,7 +55,7 @@ async function setup(o: { tasks?: { id: string; deps?: string[]; files: Record<s
   const tasks = o.tasks ?? [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }, { id: 'T2', deps: ['T1'], files: { 'src/b.ts': 'b2\n' } }];
   const inputsDigest = ok(m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode('in' + seq) })).value;
   const { runId } = ok(m.createRun({ commandId: cmd(), repoKey, root: 'docs/m1', taskIds: tasks.map((t) => t.id), inputsDigest })).value;
-  ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } }));
+  const { grantDigest } = approveWithGrant(m, { runId, inputsDigest, cmd, repoKey });
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
   const calls: string[][] = [];
   const failOn = { cmd: null as string | null };
@@ -94,8 +95,17 @@ async function setup(o: { tasks?: { id: string; deps?: string[]; files: Record<s
     ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'verified', actor: 'service', evidence: [check, ev] }));
     return { wt, attemptId: a, check, writePaths: Object.keys(t.files), base: onBase };
   };
+  /** V1M-T15a: a candidate review is a journaled launch (intent, launched, verdict from the row). */
+  const candReview = (integrationId: string, head: string, chk: { checkId: string; snapshotDigest: string }, o: { principal?: string; session?: string; verdict?: 'approve' | 'changes' | 'escalate'; diffSha?: string } = {}) => {
+    const r = m.recordCandidateReviewIntent({ commandId: cmd(), runId, integrationId, candidateHead: head, snapshotDigest: chk.snapshotDigest, checkId: chk.checkId, principal: o.principal ?? 'xaibo-reviewer-2',
+      session: o.session ?? '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0'), contractDigest: G, promptSha: G, diffSha: G });
+    if (!r.ok) return r;
+    const l = m.transitionCandidateReview({ commandId: cmd(), reviewId: r.value, to: 'launched' });
+    if (!l.ok) return l;
+    return m.recordCandidateReview({ commandId: cmd(), reviewId: r.value, integrationId, candidateHead: head, snapshotDigest: chk.snapshotDigest, checkId: chk.checkId, diffSha: o.diffSha ?? G, verdict: o.verdict ?? 'approve', findingsDigest: G });
+  };
   const ownerState = () => [readFileSync(join(repo, '.git', 'index')).toString('hex'), readFileSync(join(repo, '.git', 'HEAD'), 'utf8')];
-  return { dir, repo, base, data, m, s, integ, runId, repoKey, template, g, calls, tasks, verified, ownerState, doc, spy, failOn };
+  return { dir, repo, base, grantDigest, candReview, data, m, s, integ, runId, repoKey, template, g, calls, tasks, verified, ownerState, doc, spy, failOn };
 }
 type S = Awaited<ReturnType<typeof setup>>;
 const noForbidden = (s: S) => {
@@ -172,11 +182,9 @@ test('candidate: materialized, proven equal to its tree, checked, reviewed bound
   const opts = { runId: s.runId, integrationId: b, checks: [{ id: 'unit', timeoutSec: 60 }], canaries: [{ id: 'canary-net', timeoutSec: 10 }], run: passing, canaryRun: refusing,
     containment: { record: REC, current: CUR } };
   const chk = ok(await s.integ.checkCandidate(opts)).value;
-  const rev = (o: Record<string, unknown> = {}) => s.m.recordCandidateReview({ commandId: cmd(), integrationId: b, candidateHead: head, snapshotDigest: chk.snapshotDigest, checkId: chk.checkId,
-    verdict: 'approve', principal: 'xaibo-reviewer-2', session: '00000000-0000-4000-8000-00000000ff01', agent: 'claude-code', findingsDigest: G, ...o });
-  assert.equal(rev({ snapshotDigest: 'f'.repeat(64) }).ok, false, 'review H4: bound to the checked snapshot');
-  assert.equal(rev({ principal: 'xaibo-author-1' }).ok, false, 'review M7: never an author of the chain');
-  ok(rev());
+  assert.equal(s.candReview(b, head, { ...chk, snapshotDigest: 'f'.repeat(64) }).ok, false, 'review H4: bound to the checked snapshot');
+  assert.equal(s.candReview(b, head, chk, { principal: 'xaibo-author-1' }).ok, false, 'review M7: never an author of the chain');
+  ok(s.candReview(b, head, chk));
   const pr = ok(await s.integ.prepare({ runId: s.runId, integrationId: b, slug: 'm1', notes: null })).value;
   assert.match(pr.title, /^Mission m1/);
   assert.ok(pr.body.includes('merge disabled'), pr.body);
@@ -188,7 +196,7 @@ test('candidate: materialized, proven equal to its tree, checked, reviewed bound
   const xb = ok(await x.integ.begin({ runId: x.runId })).value;
   const xh = ok(await x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' })).value;
   const xc = ok(await x.integ.checkCandidate({ ...opts, runId: x.runId, integrationId: xb })).value;
-  ok(x.m.recordCandidateReview({ commandId: cmd(), integrationId: xb, candidateHead: xh, snapshotDigest: xc.snapshotDigest, checkId: xc.checkId, verdict: 'changes', principal: 'xaibo-reviewer-2', session: '00000000-0000-4000-8000-00000000ff02', agent: 'claude-code', findingsDigest: G }));
+  ok(x.candReview(xb, xh, xc, { verdict: 'changes' }));
   assert.equal((await x.integ.prepare({ runId: x.runId, integrationId: xb, slug: 'm1', notes: null })).ok, false, 'an adverse review blocks');
   assert.equal(x.integ.integratedBase(x.runId, ['T1']), null, 'review H3: nothing answers after invalidation');
   const y = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
@@ -196,11 +204,73 @@ test('candidate: materialized, proven equal to its tree, checked, reviewed bound
   const yb = ok(await y.integ.begin({ runId: y.runId })).value;
   const yh = ok(await y.integ.integrateNext({ runId: y.runId, integrationId: yb, taskId: 'T1' })).value;
   const yc = ok(await y.integ.checkCandidate({ ...opts, runId: y.runId, integrationId: yb })).value;
-  ok(y.m.recordCandidateReview({ commandId: cmd(), integrationId: yb, candidateHead: yh, snapshotDigest: yc.snapshotDigest, checkId: yc.checkId, verdict: 'approve', principal: 'xaibo-reviewer-2', session: '00000000-0000-4000-8000-00000000ff03', agent: 'codex', findingsDigest: G }));
+  ok(y.candReview(yb, yh, yc));
   writeFileSync(join(y.repo, 'src', 'c.ts'), 'moved\n');
   y.g(y.repo, 'commit', '-qam', 'move');
   assert.deepEqual(await y.integ.prepare({ runId: y.runId, integrationId: yb, slug: 'm1', notes: null }), { ok: false, code: 'target-moved' });
   noForbidden(s); noForbidden(x); noForbidden(y);
+});
+
+
+const USAGE = { tokens: { uncachedInput: 10, cacheRead: 0, cacheWrite: 0, output: 5 }, tokenCoverage: 'full' as const, amountUsd: 0.01, basis: 'agent_reported' as const, coverage: 'full' as const, gaps: [], messages: 1 };
+
+test('V1M-T15a candidate reviews are journaled launches: identity only from a launched row bound to integration, head, snapshot, check and diffSha; grant principal and contract; no author session; spend, loss, resume and restart see them (D-M-08, review H1, M5, L11)', { skip }, async () => {
+  const s = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }, { id: 'T9', files: { 'src/c.ts': 'c9\n' } }] });
+  s.verified(s.tasks[0]!);
+  const b = ok(await s.integ.begin({ runId: s.runId })).value;
+  const head = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  const opts = { runId: s.runId, integrationId: b, checks: [{ id: 'unit', timeoutSec: 60 }], canaries: [{ id: 'canary-net', timeoutSec: 10 }], run: passing, canaryRun: refusing, containment: { record: REC, current: CUR } };
+  const chk = ok(await s.integ.checkCandidate(opts)).value;
+  const intent = (o: Record<string, unknown> = {}) => s.m.recordCandidateReviewIntent({ commandId: cmd(), runId: s.runId, integrationId: b, candidateHead: head, snapshotDigest: chk.snapshotDigest, checkId: chk.checkId,
+    principal: 'xaibo-reviewer-2', session: '00000000-0000-4000-8000-00000000fa01', contractDigest: G, promptSha: G, diffSha: G, ...o });
+  assert.equal(intent({ principal: 'xaibo-reviewer-9' }).ok, false, 'a principal the grant does not name');
+  assert.equal(intent({ contractDigest: 'd'.repeat(64) }).ok, false, 'a contract the grant does not name');
+  assert.equal(intent({ checkId: 'other' }).ok, false, 'bound to the recorded check');
+  assert.equal(intent({ runId: 'another-run' }).ok, false, 'code review 4: charged only to the integration\'s own run');
+  assert.equal(intent({ snapshotDigest: 'f'.repeat(64) }).ok, false, 'bound to the checked snapshot');
+  const authorSession = (s.s.db.prepare('SELECT session FROM mission_attempts WHERE session IS NOT NULL LIMIT 1').get() as { session: string }).session;
+  assert.equal(intent({ session: authorSession }).ok, false, 'never an author session');
+  const r = ok(intent()).value;
+  assert.throws(() => s.s.db.prepare("UPDATE mission_candidate_reviews SET state = 'ended', verdict = 'approve' WHERE id = ?").run(r), 'code review 8: the state machine holds in SQL too');
+  // code review 6: an author never reuses a candidate reviewer's session
+  ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T9', to: 'ready', actor: 'service' }));
+  ok(s.m.claim({ commandId: cmd(), runId: s.runId, taskId: 'T9', paths: ['src/c.ts'] }));
+  const t9 = ok(s.m.recordIntent({ commandId: cmd(), runId: s.runId, taskId: 'T9', principal: 'xaibo-author-2', worktree: 'w-t9', contractDigest: G })).value.attemptId;
+  ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T9', to: 'running', actor: 'service' }));
+  assert.equal(s.m.transitionAttempt({ commandId: cmd(), attemptId: t9, to: 'launched', actor: 'supervisor', pid: 4243, pidStart: 1, session: '00000000-0000-4000-8000-00000000fa01' }).ok, false);
+  const verdict = (o: Record<string, unknown> = {}) => s.m.recordCandidateReview({ commandId: cmd(), reviewId: r, integrationId: b, candidateHead: head, snapshotDigest: chk.snapshotDigest, checkId: chk.checkId, diffSha: G, verdict: 'approve', findingsDigest: G, ...o });
+  assert.equal(verdict().ok, false, 'a review that never launched has no verdict');
+  ok(s.m.transitionCandidateReview({ commandId: cmd(), reviewId: r, to: 'launched' }));
+  assert.equal(s.m.runSpend(s.runId).running, 1, 'review H1: a running candidate review counts in spend');
+  assert.equal(verdict({ diffSha: 'd'.repeat(64) }).ok, false, 'bound to the reviewed diff');
+  assert.equal(verdict({ integrationId: 'other' }).ok, false);
+  assert.equal(ok(verdict()).value.sameFamily, false, 'the agent comes from the reviewer contract (claude-code), never the caller; the author is codex');
+  assert.equal(verdict().ok, false, 'an ended review never takes a second verdict');
+  assert.equal(s.m.integration(b)?.state, 'reviewed');
+  ok(s.m.endReview({ commandId: cmd(), reviewId: r, exit: { code: 0, signal: null }, usage: USAGE }));
+  assert.equal(s.m.runSpend(s.runId).running, 0);
+  // a queued candidate review is dropped on authority loss
+  const z = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
+  z.verified(z.tasks[0]!);
+  const zb = ok(await z.integ.begin({ runId: z.runId })).value;
+  const zh = ok(await z.integ.integrateNext({ runId: z.runId, integrationId: zb, taskId: 'T1' })).value;
+  const zc = ok(await z.integ.checkCandidate({ ...opts, runId: z.runId, integrationId: zb })).value;
+  const queued = ok(z.m.recordCandidateReviewIntent({ commandId: cmd(), runId: z.runId, integrationId: zb, candidateHead: zh, snapshotDigest: zc.snapshotDigest, checkId: zc.checkId, principal: 'xaibo-reviewer-2', session: '00000000-0000-4000-8000-00000000fb01', contractDigest: G, promptSha: G, diffSha: G })).value;
+  assert.ok(ok(z.m.loseAuthorityJournal({ commandId: cmd(), runId: z.runId, reason: 'threshold', inflight: [] })).value.dropped.includes(queued));
+  // a launched one blocks resume and is abandoned at restart with an unknown-spend usage row
+  const y = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
+  y.verified(y.tasks[0]!);
+  const yb = ok(await y.integ.begin({ runId: y.runId })).value;
+  const yh = ok(await y.integ.integrateNext({ runId: y.runId, integrationId: yb, taskId: 'T1' })).value;
+  const yc = ok(await y.integ.checkCandidate({ ...opts, runId: y.runId, integrationId: yb })).value;
+  const flying = ok(y.m.recordCandidateReviewIntent({ commandId: cmd(), runId: y.runId, integrationId: yb, candidateHead: yh, snapshotDigest: yc.snapshotDigest, checkId: yc.checkId, principal: 'xaibo-reviewer-2', session: '00000000-0000-4000-8000-00000000fc01', contractDigest: G, promptSha: G, diffSha: G })).value;
+  ok(y.m.transitionCandidateReview({ commandId: cmd(), reviewId: flying, to: 'launched' }));
+  ok(y.m.loseAuthorityJournal({ commandId: cmd(), runId: y.runId, reason: 'threshold', inflight: [flying] }));
+  assert.deepEqual(y.m.resumeRun({ commandId: cmd(), runId: y.runId, approval: { approvalId: cmd(), grantDigest: y.grantDigest }, check: () => ({ ok: true }) }), { ok: false, code: 'busy' }, 'a launched candidate review blocks resume');
+  ok(y.m.reconcileLaunches({ commandId: cmd(), confirmedRuns: [y.runId], leasesUnavailable: false, activePrincipals: [] }));
+  assert.ok(y.s.db.prepare("SELECT 1 FROM mission_candidate_reviews WHERE id = ? AND state = 'abandoned'").get(flying), 'abandoned at restart');
+  assert.ok(y.s.db.prepare("SELECT 1 FROM mission_usage WHERE launch_id = ? AND coverage = 'unavailable'").get(flying), 'its spend is unknown, never zero');
+  noForbidden(s); noForbidden(y); noForbidden(z);
 });
 
 test('restart: an active integration of a run that is not running is failed as interrupted, freeing the repository; a foreign ref at the integration name fails', { skip }, async () => {
@@ -210,7 +280,7 @@ test('restart: an active integration of a run that is not running is failed as i
   s.m.reconcileOnStart();
   assert.equal(s.m.reconcileIntegrations(), 1);
   assert.equal(s.m.integration(b)?.state, 'failed');
-  ok(s.m.ownerTransitionRun({ commandId: cmd(), runId: s.runId, to: 'running', approval: { approvalId: cmd(), grantDigest: G } }));
+  ok(s.m.ownerTransitionRun({ commandId: cmd(), runId: s.runId, to: 'running', approval: { approvalId: cmd(), grantDigest: s.grantDigest } }));
   const b2 = ok(await s.integ.begin({ runId: s.runId })).value; // the repository is free again
   ok(s.integ.fail({ integrationId: b2, reason: 'test' }));
   s.g(s.repo, 'branch', 'mission/m1/_integration-' + s.runId.slice(0, 8), s.base);

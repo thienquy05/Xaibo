@@ -91,7 +91,8 @@ export function spendCheck(o: { store: MissionStore; runId: string; limits: Gran
     const start = o.store.graceStart(o.runId, id, o.write);
     if (start !== null && o.now - start >= o.limits.graceSec * 1000) return { ok: false, code: 'coverage', pause: 'coverage' };
   }
-  if ((o.action === 'dispatch' || o.action === 'retry') && known + (sp.unpriced + 1) * cap + liveUsd >= o.limits.costUsd) return { ok: false, code: 'reserve' }; // code review M6: same boundary as the threshold
+  // code review M6: same boundary as the threshold; V1M-T15a review M5: a review launch reserves its cap like an author launch
+  if ((o.action === 'dispatch' || o.action === 'retry' || o.action === 'review') && known + (sp.unpriced + 1) * cap + liveUsd >= o.limits.costUsd) return { ok: false, code: 'reserve' };
   return { ok: true };
 }
 

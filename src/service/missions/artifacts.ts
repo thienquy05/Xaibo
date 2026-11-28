@@ -193,7 +193,8 @@ function readInputs(worktree: string, root: string, denied: string[] | null): { 
 const qDigest = (q: Question) => sha(JSON.stringify({ id: q.id, text: q.text, blocking: q.blocking, default: q.default ?? null }));
 type Decision = { id: string; kind: 'answer' | 'default'; qDigest: string; text: string };
 
-function renderDecisions(slug: string, ds: Decision[]): string {
+/** Exported for the reporter's ownership baseline (V1M-T15a review L10): what approval wrote. */
+export function renderDecisions(slug: string, ds: Decision[]): string {
   const body = ds.map((d) => `## ${d.id}\n\n${d.kind === 'answer' ? 'Answered' : 'Default accepted'}: ${d.text}\n`).join('\n');
   return `# Decisions\n\nMission: ${slug}\n\n${ds.length ? body : 'No decisions yet.\n'}`;
 }

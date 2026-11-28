@@ -63,11 +63,72 @@ export async function quitMissions(o: { port: Pick<MissionPort, 'runningRuns' | 
   return o.supervisor.stopAll('quit');
 }
 
-/** Code review M1: resume is the store's one transaction behind the real authority check; only then main opens the run gate. */
-export async function resumeMissionRun(o: { port: Pick<MissionPort, 'resume'>; supervisor: Pick<AuthoritySupervisor, 'unblockRun'>; runId: string; approval: { approvalId: string; grantDigest: string } }) {
+/** Code review M1: resume is the store's one transaction behind the real authority check; only then main opens the run gate.
+ *  V1M-T15a R6 / review L8: the run's watch is created before the gate opens, so no launch ever runs unwatched. */
+export async function resumeMissionRun(o: { port: Pick<MissionPort, 'resume'>; supervisor: Pick<AuthoritySupervisor, 'unblockRun'>; runId: string; approval: { approvalId: string; grantDigest: string }; watches: Pick<RunWatches, 'watch'> }) {
   const r = await o.port.resume({ runId: o.runId, approval: o.approval });
-  if (r.ok) o.supervisor.unblockRun(o.runId);
+  if (r.ok) { o.watches.watch(o.runId); o.supervisor.unblockRun(o.runId); }
   return r;
+}
+
+/** V1M-T15a (D-M-07 stop-marks caller, review M7): an owner Stop closes the gate and starts every stop before the journal; a journal that
+ *  is hung, halted or down leaves a stop mark that the next reconcile applies first. */
+export async function stopMissionRun(o: { port: Pick<MissionPort, 'requestStop'>; supervisor: Pick<AuthoritySupervisor, 'blockRun' | 'stopRun'>; stops: StopMarks; runId: string; timeoutMs?: number }) {
+  o.supervisor.blockRun(o.runId);
+  const stops = o.supervisor.stopRun(o.runId, 'owner');
+  const r = await within(o.port.requestStop(o.runId), o.timeoutMs ?? 2_000);
+  const journaled = r?.journaled === true;
+  if (!journaled) o.stops.add(o.runId);
+  return { journaled, results: await stops };
+}
+
+/** V1M-T15a (D-M-07 live spend registry, review L9): the live spend of running launches per run. Each counts at least its launch cap
+ *  (a failing or empty peek counts the cap), so spendCheck's "beyond the cap" reads the excess per launch; entries leave only when the
+ *  launch's end is recorded. */
+export interface LiveSpend { add(runId: string, launchId: string, peek: () => { usd: number; tokens: number } | null, capUsd: number): void; remove(runId: string, launchId: string): void; sum(runId: string): { usd: number; tokens: number } }
+export function createLiveSpend(): LiveSpend {
+  const runs = new Map<string, Map<string, { peek: () => { usd: number; tokens: number } | null; cap: number }>>();
+  return {
+    add(runId, launchId, peek, capUsd) { let m = runs.get(runId); if (!m) { m = new Map(); runs.set(runId, m); } m.set(launchId, { peek, cap: capUsd }); },
+    remove(runId, launchId) { const m = runs.get(runId); m?.delete(launchId); if (m && !m.size) runs.delete(runId); },
+    sum(runId) {
+      let usd = 0, tokens = 0;
+      for (const { peek, cap } of runs.get(runId)?.values() ?? []) {
+        let v: { usd: number; tokens: number } | null = null;
+        try { v = peek(); } catch { v = null; }
+        usd += Math.max(cap, v && Number.isFinite(v.usd) && v.usd >= 0 ? v.usd : 0);
+        if (v && Number.isFinite(v.tokens) && v.tokens >= 0) tokens += v.tokens;
+      }
+      return { usd, tokens };
+    },
+  };
+}
+
+/** V1M-T15a R6 (D-M-07, review L8): one watchdog per running run, fed by the live spend registry. A refusal on a terminal run ends the
+ *  watch quietly only when no lease or flight of the run remains (otherwise the run is stopped); any other refusal loses authority. */
+export interface RunWatches { watch(runId: string): void; unwatch(runId: string): void; watching(): string[] }
+const TERMINAL = new Set(['stopped', 'completed', 'failed']);
+export function createRunWatches(o: { port: Pick<MissionPort, 'cheapCheck' | 'runState'>; supervisor: Pick<AuthoritySupervisor, 'blocked' | 'leases' | 'inflight' | 'stopRun'>; live: LiveSpend; tickMs?: number; onLose: (runId: string, reason: string) => void }): RunWatches {
+  const dogs = new Map<string, { stop(): void }>();
+  const unwatch = (runId: string) => { dogs.get(runId)?.stop(); dogs.delete(runId); };
+  return {
+    watch(runId) {
+      if (dogs.has(runId)) return;
+      dogs.set(runId, createWatchdog({ port: o.port, supervisor: o.supervisor, runId, ...(o.tickMs !== undefined ? { tickMs: o.tickMs } : {}), live: () => o.live.sum(runId), onLose: (why) => {
+        dogs.delete(runId);
+        void (async () => {
+          const state = await o.port.runState(runId).catch(() => null);
+          if (state !== null && TERMINAL.has(state)) {
+            if (o.supervisor.leases().some((l) => l.runId === runId) || o.supervisor.inflight(runId).length) await o.supervisor.stopRun(runId, 'terminal');
+            return;
+          }
+          o.onLose(runId, why);
+        })();
+      } }));
+    },
+    unwatch,
+    watching: () => [...dogs.keys()],
+  };
 }
 
 /** Review H1: the service exited while main lives: nothing launches anywhere, and every lease is stopped before the service restarts. */
@@ -85,32 +146,38 @@ export async function reconcileMissions(o: { port: Pick<MissionPort, 'endAttempt
   for (const runId of o.stops?.all() ?? []) { const s = await settle(o.port.requestStop(runId)); if (s?.journaled) o.stops!.remove(runId); }
   const unavailable = !r.ok || o.pending.corrupt() || (o.stops?.corrupt() ?? false); // code review L3
   const spawned: string[] = [];
-  const refused: string[] = [];
+  const refused: PendingEnd[] = [];
   for (const e of o.pending.all()) {
     const res = await settle(e.kind === 'attempt'
-      ? o.port.endAttempt({ commandId: e.key, attemptId: e.id, exit: e.exit, usage: e.usage, ...(e.stopReason ? { stopReason: e.stopReason } : {}) })
+      ? o.port.endAttempt({ commandId: e.key, attemptId: e.id, exit: e.exit, usage: e.usage, ...(e.stopReason ? { stopReason: e.stopReason } : {}), ...(e.questions?.length ? { questions: e.questions } : {}) })
       : o.port.endReview({ commandId: e.key, reviewId: e.id, exit: e.exit, usage: e.usage }));
     if (res?.ok) { o.pending.remove(e.key); continue; } // a duplicate is done too
     // code review H2: the store never recorded that launch; its spawn may have spent, so its intent becomes unknown spend
-    if (res && !res.ok && res.code === 'invalid' && e.kind === 'attempt') spawned.push(e.id);
-    if (res && !res.ok && ['invalid', 'not-found', 'conflict'].includes(res.code)) refused.push(e.key);
+    if (res && !res.ok && res.code === 'invalid') spawned.push(e.id); // V1M-T15a code review 2: reviews too
+    if (res && !res.ok && ['invalid', 'not-found', 'conflict'].includes(res.code)) refused.push(e);
   }
   await settle(o.port.reconcileWorktrees());
   const left = o.supervisor.leases();
   const confirmedRuns = ((await settle(o.port.openRuns())) ?? []).filter((id) => !left.some((l) => l.runId === id));
   const activePrincipals = r.ok ? r.value.flatMap((x) => (x.user ? [x.user] : [])) : [];
   const done = await settle(o.port.reconcileLaunches({ commandId: 'reconcile:' + o.now() + '-' + (++seq), confirmedRuns, leasesUnavailable: unavailable, activePrincipals, spawned }));
-  if (done?.ok) { for (const k of refused) o.pending.remove(k); o.supervisor.clearAll(); } // code review R4: only once reconciled
+  if (done?.ok) { // code review R4: only once reconciled
+    // V1M-T15a (D-M-07 triple fault): a refused spawned end stays until the store reports its restart fact (its run may be unconfirmed)
+    const facts = new Set(done.value.facts);
+    for (const e of refused) if (!spawned.includes(e.id) || facts.has(e.id)) o.pending.remove(e.key);
+    o.supervisor.clearAll();
+  }
   return done;
 }
 
-export interface PendingEnd { key: string; kind: 'attempt' | 'review'; id: string; exit: Exit; usage: LaunchUsage; stopReason?: string }
+export interface PendingEnd { key: string; kind: 'attempt' | 'review'; id: string; exit: Exit; usage: LaunchUsage; stopReason?: string; questions?: { category: string; length: number }[] }
 export interface PendingEnds { add(e: PendingEnd): void; remove(key: string): void; all(): PendingEnd[]; corrupt(): boolean }
 const KEY = /^end:(attempt|review):[\x21-\x7e]{1,128}$/;
 const validEnd = (e: unknown): e is PendingEnd => {
   const x = e as PendingEnd;
   return !!x && typeof x === 'object' && typeof x.key === 'string' && KEY.test(x.key) && (x.kind === 'attempt' || x.kind === 'review') && typeof x.id === 'string'
-    && x.key === 'end:' + x.kind + ':' + x.id && !!x.exit && typeof x.exit === 'object' && !!x.usage && typeof x.usage === 'object' && (x.stopReason === undefined || typeof x.stopReason === 'string');
+    && x.key === 'end:' + x.kind + ':' + x.id && !!x.exit && typeof x.exit === 'object' && !!x.usage && typeof x.usage === 'object' && (x.stopReason === undefined || typeof x.stopReason === 'string')
+    && (x.questions === undefined || (Array.isArray(x.questions) && x.questions.length <= 5)); // the store validates each entry
 };
 /** Review N5: ends main could not deliver are kept here and replayed (deterministic command ids make the replay idempotent). */
 export function createPendingEnds(dir: string): PendingEnds {
