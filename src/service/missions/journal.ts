@@ -28,9 +28,10 @@ export type Refusal = 'halted' | 'invalid' | 'not-found' | 'conflict' | 'unavail
 export type Result<T> = { ok: true; value: T; duplicate?: true } | { ok: false; code: Refusal };
 export type HaltReason = 'read-only' | 'journal-failed' | 'stopped';
 export type EvidenceKind = typeof EVIDENCE_KINDS[number];
-export interface Approval { approvalId: string; grantDigest: string }
+/** V1M-T02 (XAIBO-PROD-633, security review H1): draft -> approved also names the run's immutable inputs digest. */
+export interface Approval { approvalId: string; grantDigest: string; inputsDigest?: string }
 type Sys = 'service' | 'supervisor';
-interface RunRow { id: string; state: RunState; schema_version: number; pause_reason: string | null; grant_digest: string | null }
+interface RunRow { id: string; state: RunState; schema_version: number; pause_reason: string | null; grant_digest: string | null; inputs_digest: string | null }
 interface Entry<T> { value: T; runId: string | null; kind: string; subject: string; from?: string | null; to?: string | null; actor: Actor; approvalId?: string; detail?: string }
 
 export interface MissionStoreOptions {
@@ -97,7 +98,7 @@ export function createMissionStore(o: MissionStoreOptions) {
   }
 
   const loadRun = (d: DatabaseSync, runId: string): RunRow => {
-    const r = d.prepare('SELECT id, state, schema_version, pause_reason, grant_digest FROM mission_runs WHERE id = ?').get(runId) as RunRow | undefined;
+    const r = d.prepare('SELECT id, state, schema_version, pause_reason, grant_digest, inputs_digest FROM mission_runs WHERE id = ?').get(runId) as RunRow | undefined;
     if (!r) return refuse('not-found');
     if (r.schema_version > MISSION_SCHEMA) return refuse('unavailable');
     return r;
@@ -120,7 +121,8 @@ export function createMissionStore(o: MissionStoreOptions) {
     d.prepare('UPDATE mission_tasks SET state = ?, updated_at = ? WHERE run_id = ? AND task_id = ?').run(to, now(), runId, taskId);
   const releaseClaims = (d: DatabaseSync, runId: string, taskId: string) =>
     Number(d.prepare('UPDATE mission_claims SET released_at = ? WHERE run_id = ? AND task_id = ? AND released_at IS NULL').run(now(), runId, taskId).changes);
-  const approvalOk = (a: unknown): a is Approval => !!a && typeof a === 'object' && str((a as Approval).approvalId) && typeof (a as Approval).grantDigest === 'string' && HEX64.test((a as Approval).grantDigest);
+  const approvalOk = (a: unknown): a is Approval => !!a && typeof a === 'object' && str((a as Approval).approvalId) && typeof (a as Approval).grantDigest === 'string' && HEX64.test((a as Approval).grantDigest)
+    && ((a as Approval).inputsDigest === undefined || (typeof (a as Approval).inputsDigest === 'string' && HEX64.test((a as Approval).inputsDigest!)));
 
   /** Review H4: valid check and review evidence, all of the task's latest attempt, which has ended. */
   const verifiable = (d: DatabaseSync, runId: string, taskId: string, evidence: unknown) => {
@@ -140,14 +142,16 @@ export function createMissionStore(o: MissionStoreOptions) {
     get halted() { return halted; },
     halt,
 
-    createRun(c: { commandId: string; repoKey: string; root: string; taskIds: string[] }): Result<{ missionId: string; runId: string }> {
-      if (!text(c.repoKey) || !text(c.root) || !ids(c.taskIds)) return INVALID;
-      return act(c.commandId, { kind: 'createRun', repoKey: c.repoKey, root: c.root, taskIds: c.taskIds }, (d) => {
+    /** V1M-T02: inputsDigest names an existing artifact snapshot and is written in the same transaction. */
+    createRun(c: { commandId: string; repoKey: string; root: string; taskIds: string[]; inputsDigest?: string }): Result<{ missionId: string; runId: string }> {
+      if (!text(c.repoKey) || !text(c.root) || !ids(c.taskIds) || (c.inputsDigest !== undefined && !(typeof c.inputsDigest === 'string' && HEX64.test(c.inputsDigest)))) return INVALID;
+      return act(c.commandId, { kind: 'createRun', repoKey: c.repoKey, root: c.root, taskIds: c.taskIds, inputsDigest: c.inputsDigest ?? null }, (d) => {
+        if (c.inputsDigest !== undefined && !d.prepare("SELECT 1 FROM mission_snapshots WHERE digest = ? AND kind = 'artifact'").get(c.inputsDigest)) refuse('invalid');
         const missionId = newId();
         const runId = newId();
         const t = now();
         d.prepare('INSERT INTO missions (id, schema_version, repo_key, root, created_at) VALUES (?, ?, ?, ?, ?)').run(missionId, MISSION_SCHEMA, c.repoKey, c.root, t);
-        d.prepare("INSERT INTO mission_runs (id, mission_id, schema_version, state, created_at, updated_at) VALUES (?, ?, ?, 'draft', ?, ?)").run(runId, missionId, MISSION_SCHEMA, t, t);
+        d.prepare("INSERT INTO mission_runs (id, mission_id, schema_version, state, inputs_digest, created_at, updated_at) VALUES (?, ?, ?, 'draft', ?, ?, ?)").run(runId, missionId, MISSION_SCHEMA, c.inputsDigest ?? null, t, t);
         const task = d.prepare("INSERT INTO mission_tasks (run_id, task_id, state, updated_at) VALUES (?, ?, 'pending', ?)");
         for (const id of c.taskIds) task.run(runId, id, t);
         return { value: { missionId, runId }, runId, kind: 'run', subject: runId, from: null, to: 'draft', actor: 'service' };
@@ -169,11 +173,14 @@ export function createMissionStore(o: MissionStoreOptions) {
      *  present it; resume is refused while any attempt of the run is unreconciled (review M6). */
     ownerTransitionRun(c: { commandId: string; runId: string; to: RunState; approval: Approval }): Result<RunState> {
       if (!RUN_STATES.includes(c.to) || !approvalOk(c.approval)) return INVALID;
-      const { approvalId, grantDigest } = c.approval;
-      return act(c.commandId, { kind: 'ownerRun', runId: c.runId, to: c.to, approvalId, grantDigest }, (d) => {
+      const { approvalId, grantDigest, inputsDigest } = c.approval;
+      return act(c.commandId, { kind: 'ownerRun', runId: c.runId, to: c.to, approvalId, grantDigest, inputsDigest: inputsDigest ?? null }, (d) => {
         const run = loadRun(d, c.runId);
         allow('run', run, run.state, c.to, 'owner');
         if (latched.has(run.id)) refuse('stopped');
+        // V1M-T02 (security review H1): no grant without immutable inputs, and only for the inputs the owner reviewed
+        if (run.state === 'draft' && (run.inputs_digest === null || inputsDigest === undefined)) refuse('invalid');
+        if (run.state === 'draft' && run.inputs_digest !== inputsDigest) refuse('conflict');
         if (run.state === 'draft') d.prepare('UPDATE mission_runs SET grant_digest = ? WHERE id = ?').run(grantDigest, run.id);
         else if (run.grant_digest !== grantDigest) refuse('conflict');
         if (c.to === 'running' && liveAttempts(d, run.id)) refuse('busy');
@@ -365,12 +372,12 @@ export function createMissionStore(o: MissionStoreOptions) {
     },
 
     /** A halted store never reads a run as running (review L11). */
-    run(runId: string): { state: RunState; pauseReason: string | null; grantDigest: string | null } | 'unavailable' | null {
-      const r = read(() => db.prepare('SELECT state, schema_version, pause_reason, grant_digest FROM mission_runs WHERE id = ?').get(runId) as RunRow | undefined | 'unavailable', 'unavailable');
+    run(runId: string): { state: RunState; pauseReason: string | null; grantDigest: string | null; inputsDigest: string | null } | 'unavailable' | null {
+      const r = read(() => db.prepare('SELECT state, schema_version, pause_reason, grant_digest, inputs_digest FROM mission_runs WHERE id = ?').get(runId) as RunRow | undefined | 'unavailable', 'unavailable');
       if (r === 'unavailable' || !r) return r ?? null;
       if (r.schema_version > MISSION_SCHEMA) return 'unavailable';
-      if (halted && r.state === 'running') return { state: 'paused', pauseReason: 'unavailable', grantDigest: r.grant_digest };
-      return { state: r.state, pauseReason: r.pause_reason, grantDigest: r.grant_digest };
+      if (halted && r.state === 'running') return { state: 'paused', pauseReason: 'unavailable', grantDigest: r.grant_digest, inputsDigest: r.inputs_digest };
+      return { state: r.state, pauseReason: r.pause_reason, grantDigest: r.grant_digest, inputsDigest: r.inputs_digest };
     },
     task(runId: string, taskId: string) {
       return read(() => (db.prepare('SELECT state, publication FROM mission_tasks WHERE run_id = ? AND task_id = ?').get(runId, taskId) as { state: TaskState; publication: string } | undefined) ?? null, null);

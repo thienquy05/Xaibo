@@ -39,9 +39,14 @@ async function setup(o: { file?: string; proxy?: (db: DatabaseSync) => DatabaseS
   return { dir, file, db: store.db, writer, m, ctl, readOnly: store.readOnly };
 }
 
+/** V1M-T02 (XAIBO-PROD-633): draft -> approved needs immutable inputs bound to the run and named in the approval. */
+function inputs(m: MissionStore, text = 'synthetic inputs') {
+  return ok(m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode(text) }), 'inputs');
+}
 function approvedRun(m: MissionStore, taskIds = ['t1'], grant = G) {
-  const { runId } = ok(m.createRun({ commandId: cmd(), repoKey: REPO, root: 'docs/missions/m1', taskIds }), 'create');
-  ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: grant } }), 'approve');
+  const inputsDigest = inputs(m);
+  const { runId } = ok(m.createRun({ commandId: cmd(), repoKey: REPO, root: 'docs/missions/m1', taskIds, inputsDigest }), 'create');
+  ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: grant, inputsDigest } }), 'approve');
   return runId;
 }
 function runningRun(m: MissionStore, taskIds = ['t1']) {
@@ -148,14 +153,15 @@ test('restart pauses running and approved runs; stopping and draft keep their st
 
 test('owner approvals are single-use and bound to the run grant; service and supervisor cannot widen', async () => {
   const { m } = await setup();
-  const { runId } = ok(m.createRun({ commandId: cmd(), repoKey: REPO, root: 'docs/missions/m1', taskIds: ['t1'] }));
+  const inputsDigest = inputs(m);
+  const { runId } = ok(m.createRun({ commandId: cmd(), repoKey: REPO, root: 'docs/missions/m1', taskIds: ['t1'], inputsDigest }));
   assert.equal(code(m.transitionRun({ commandId: cmd(), runId, to: 'approved', actor: 'service' })), 'invalid');
   assert.equal(code(m.transitionRun({ commandId: cmd(), runId, to: 'approved', actor: 'owner' as never })), 'invalid', 'no owner actor string');
   assert.equal(code(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: 'not-a-digest' } })), 'invalid');
   const approvalId = cmd();
-  ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId, grantDigest: G } }));
-  const { runId: other } = ok(m.createRun({ commandId: cmd(), repoKey: REPO, root: 'docs/missions/m2', taskIds: ['t1'] }));
-  assert.equal(code(m.ownerTransitionRun({ commandId: cmd(), runId: other, to: 'approved', approval: { approvalId, grantDigest: G } })), 'conflict', 'approval reused');
+  ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId, grantDigest: G, inputsDigest } }));
+  const { runId: other } = ok(m.createRun({ commandId: cmd(), repoKey: REPO, root: 'docs/missions/m2', taskIds: ['t1'], inputsDigest }));
+  assert.equal(code(m.ownerTransitionRun({ commandId: cmd(), runId: other, to: 'approved', approval: { approvalId, grantDigest: G, inputsDigest } })), 'conflict', 'approval reused');
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'paused', actor: 'supervisor' }));
   assert.equal(code(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'running', approval: { approvalId: cmd(), grantDigest: G2 } })), 'conflict', 'stale grant');
@@ -292,8 +298,9 @@ test('one durable owner per canonical claim key across missions of a repository;
   ok(m.transitionTask({ commandId: cmd(), runId: b, taskId: 't1', to: 'ready', actor: 'service' }));
   assert.equal(code(m.claim({ commandId: cmd(), runId: b, taskId: 't1', paths: ['src/b.ts', 'src/shared.ts'] })), 'conflict');
   assert.equal(m.task(b, 't1')?.state, 'ready', 'all or nothing');
-  const { runId: c2 } = ok(m.createRun({ commandId: cmd(), repoKey: 'repo:/tmp/xaibo-fixture/r2', root: 'docs/missions/m2', taskIds: ['t1'] }));
-  ok(m.ownerTransitionRun({ commandId: cmd(), runId: c2, to: 'approved', approval: { approvalId: cmd(), grantDigest: G } }));
+  const inputsDigest = inputs(m, 'other inputs');
+  const { runId: c2 } = ok(m.createRun({ commandId: cmd(), repoKey: 'repo:/tmp/xaibo-fixture/r2', root: 'docs/missions/m2', taskIds: ['t1'], inputsDigest }));
+  ok(m.ownerTransitionRun({ commandId: cmd(), runId: c2, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } }));
   ok(m.transitionRun({ commandId: cmd(), runId: c2, to: 'running', actor: 'service' }));
   claimed(m, c2, 't1', ['src/shared.ts']); // the same key in another repository (the mission's repository, never a caller's)
   assert.equal(code(m.claim({ commandId: cmd(), runId: a, taskId: 't1', paths: [] })), 'invalid');
