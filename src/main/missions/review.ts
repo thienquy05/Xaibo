@@ -3,11 +3,11 @@
 // dual-form secret denies and settings-loaded hook proof, a json-schema verdict. The prompt is data inside a per-launch fence, never the
 // author conversation. A verdict counts only from a clean, single, session-bound structured result bound to the head (review H2).
 import { isObj } from '../../shared/ipc.ts';
+import { MAX_DIFF } from '../../service/missions/review.ts';
 
 export { REVIEW_SCHEMA, REVIEW_SETTINGS_TEMPLATE, reviewerArgs } from './claude.ts';
 
 const MAX_PROMPT_DATA = 96 * 1024;
-const MAX_DIFF = 64 * 1024;
 /** Review M1: fixed instructions around one fenced, untrusted data block; refused when the data contains the fence or misses context. */
 export function buildReviewPrompt(o: { base: string; head: string; diff: string; diffSha: string; snapshotDigest: string; acceptance: { id: string; text: string }[];
   checks: { id: string; exit: number | null }[]; checkInputsTouched: string[]; fence: string }): string | null {

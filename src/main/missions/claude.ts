@@ -8,6 +8,8 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { PROTECTED_DIRS } from '../../service/missions/scheduler.ts';
+import { createAccountant, type LaunchUsage } from '../../service/missions/ingestion.ts';
+import type { ModelList } from '../../service/usage/models.ts';
 import type { Held, HoldOptions } from '../../service/spawn.ts';
 
 export const CLAUDE_VERSION = '2.1.332';
@@ -278,24 +280,28 @@ export function createMonitor(o: { session: string; cwd: string; writePaths: str
 }
 
 interface LaunchSupervisor {
-  launch(id: string, c: { contract: string; cwd: string; session?: string; paths: string[]; onLine: (l: string) => void; onOverflow?: () => void; onExit: HoldOptions['onExit'] }): { ok: true; value: { held: Held } } | { ok: false; code: string };
+  launch(id: string, c: { contract: string; cwd: string; session?: string; paths: string[]; onLine: (l: string) => void; onOverflow?: () => void; onPartial?: () => void; onExit: HoldOptions['onExit'] }): { ok: true; value: { held: Held } } | { ok: false; code: string };
   stop(id: string, reason: string): Promise<unknown>;
 }
 /** Code review F1/F9 and review M6: bind first (nothing launches when the digest differs from the intent's), build the monitor from the
  *  same paths, launch, send the prompt once and close stdin; the first monitor stop stops the lease. ponytail: a write that fails
  *  after write() returned (EPIPE later) is not seen here; T10's transcript promptSha comparison is the backstop (code review F12). */
-export function startAuthor(o: BindOptions & { supervisor: LaunchSupervisor; intentDigest: string; apiKeySource?: string; agents?: string[]; skills?: string[];
-  onStop: (why: string) => void; onEnd: (e: { terminal: string; native: string | null; hints: number; stopped: boolean; stopReason: string | null; result: Record<string, unknown> | null }) => void }) {
+export function startAuthor(o: BindOptions & { supervisor: LaunchSupervisor; intentDigest: string; apiKeySource?: string; agents?: string[]; skills?: string[]; table: ModelList;
+  onStop: (why: string) => void;
+  onEnd: (e: { terminal: string; native: string | null; hints: number; stopped: boolean; stopReason: string | null; result: Record<string, unknown> | null; exit: { code: number | null; signal: string | null }; usage: LaunchUsage }) => void }) {
   const b = bindLaunch(o);
   if (!b.ok) return b;
   if (b.digest !== o.intentDigest) return { ok: false as const, code: 'contract-changed' };
   const monitor = createMonitor({ session: o.binding.session, cwd: o.cwd, writePaths: o.paths, ...(o.role === 'reviewer' ? { tools: REVIEWER_TOOLS } : {}), ...(o.apiKeySource ? { apiKeySource: o.apiKeySource } : {}),
     ...(o.agents ? { agents: o.agents } : {}), ...(o.skills ? { skills: o.skills } : {}) }); // re-review R6
+  // V1M-T10 review M8: the accountant sees every line of the bound stream, including lines after a monitor stop and overflow events
+  const accountant = createAccountant({ session: o.binding.session, cwd: o.cwd, table: o.table });
   let stopped = false, stopReason: string | null = null;
   const stop = (why: string) => { if (stopped) return; stopped = true; stopReason = why; o.onStop(why); void o.supervisor.stop(o.binding.leaseId, why); };
   const r = o.supervisor.launch(o.binding.leaseId, { contract: o.contract, cwd: o.cwd, session: o.binding.session, paths: o.paths,
-    onLine: (l) => { const v = monitor.line(l); if (v) stop(v.stop); }, onOverflow: () => stop(monitor.overflow().stop),
-    onExit: (code, signal) => o.onEnd({ ...monitor.end({ code, signal }), hints: monitor.hints, stopped, stopReason, result: monitor.result() }) }); // V1M-T08 review H2
+    onLine: (l) => { accountant.line(l); const v = monitor.line(l); if (v) stop(v.stop); }, onOverflow: () => { accountant.overflow(); stop(monitor.overflow().stop); },
+    onPartial: () => accountant.partial(),
+    onExit: (code, signal) => o.onEnd({ ...monitor.end({ code, signal }), hints: monitor.hints, stopped, stopReason, result: monitor.result(), exit: { code, signal }, usage: accountant.finish() }) }); // V1M-T08 review H2
   if (!r.ok) return r;
   if (!r.value.held.write(o.prompt)) stop('prompt');
   r.value.held.end();

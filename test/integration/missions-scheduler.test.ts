@@ -16,6 +16,7 @@ import { createWorktreeEngine, resolveGit } from '../../src/service/worktrees/en
 import { createScheduler } from '../../src/service/missions/scheduler.ts';
 import type { Task, TasksDoc } from '../../src/service/missions/tasks.ts';
 import { tempDir } from '../helpers/tmp.ts';
+let sessSeq = 0; // V1M-T10 L7: attempt sessions are unique
 
 const GIT = resolveGit();
 const skip = GIT === null ? 'no usable git on this machine' : false;
@@ -80,14 +81,14 @@ const ok = <T extends { ok: boolean }>(r: T) => { assert.ok(r.ok, JSON.stringify
 const state = (s: S, runId: string, t: string) => s.m.task(runId, t)?.state;
 function verify(s: S, runId: string, t: string, attemptId: string) {
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: t, to: 'running', actor: 'service' }));
-  ok(s.m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-0000000000a1' }));
+  ok(s.m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-' + String(++sessSeq).padStart(12, '0') })); // V1M-T10 L7: unique
   ok(s.m.transitionAttempt({ commandId: cmd(), attemptId, to: 'ended', actor: 'supervisor' }));
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: t, to: 'awaiting-evidence', actor: 'service' }));
   const snap = '1'.repeat(64);
   const check = ok(s.m.recordEvidence({ commandId: cmd(), attemptId, kind: 'check', digest: H, body: JSON.stringify({ snapshotDigest: snap }) })).value;
   const reviewId = ok(s.m.recordReviewIntent({ commandId: cmd(), runId, taskId: t, attemptId, principal: 'xaibo-reviewer-1', session: '00000000-0000-4000-8000-0000000000b' + (++seq % 10), contractDigest: H, snapshotDigest: snap, promptSha: H, diffSha: H })).value;
   ok(s.m.transitionReview({ commandId: cmd(), reviewId, to: 'launched' }));
-  const review = ok(s.m.completeReview({ commandId: cmd(), reviewId, verdict: 'approve', findingsDigest: H, body: JSON.stringify({ reviewId, verdict: 'approve', snapshotDigest: snap, checkEvidenceId: check, q39: false }) })).value.evidenceId!;
+  const review = ok(s.m.completeReview({ commandId: cmd(), reviewId, verdict: 'approve', findingsDigest: H, body: JSON.stringify({ reviewId, verdict: 'approve', snapshotDigest: snap, checkEvidenceId: check, sameFamily: true, q39: false }) })).value.evidenceId!;
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: t, to: 'verified', actor: 'service', evidence: [check, review] }));
 }
 

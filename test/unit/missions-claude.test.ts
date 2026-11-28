@@ -13,6 +13,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { AUTHOR_ENV, AUTHOR_TOOLS, CLAUDE_VERSION, DENY, SETTINGS_TEMPLATE, authorArgs, bindLaunch, claimable, contractDigest, createMonitor, managedState, readContract, renderSettings, startAuthor, worktreeProblems, type DigestFields } from '../../src/main/missions/claude.ts';
 import { launcherConfig, MISSION_ROOT } from '../../src/main/missions/setup.ts';
+import type { ModelList } from '../../src/service/usage/models.ts';
+const TABLE: ModelList = { schemaVersion: 1, revision: 'fixture', currency: 'USD', prices_as_of: '2026-11-01', sources: [], models: [] };
 import { hold } from '../../src/service/spawn.ts';
 
 const WT = '/opt/mission/wt';
@@ -230,9 +232,9 @@ test('startAuthor: refuses before launch on any binding change; otherwise prompt
   assert.ok(b.ok);
   const stops: string[] = [];
   const ends: unknown[] = [];
-  assert.deepEqual(startAuthor({ ...k.base, supervisor: sup, intentDigest: 'a'.repeat(64), onStop: (w) => stops.push(w), onEnd: (e) => ends.push(e) }), { ok: false, code: 'contract-changed' });
+  assert.deepEqual(startAuthor({ ...k.base, supervisor: sup, intentDigest: 'a'.repeat(64), table: TABLE, onStop: (w) => stops.push(w), onEnd: (e) => ends.push(e) }), { ok: false, code: 'contract-changed' });
   assert.equal(calls.length, 0, 'nothing launched');
-  const r = startAuthor({ ...k.base, supervisor: sup, intentDigest: b.digest, onStop: (w) => stops.push(w), onEnd: (e) => ends.push(e) });
+  const r = startAuthor({ ...k.base, supervisor: sup, intentDigest: b.digest, table: TABLE, onStop: (w) => stops.push(w), onEnd: (e) => ends.push(e) });
   assert.ok(r.ok);
   assert.deepEqual(calls, ['launch:src/a.ts', 'write:5', 'end']);
   onLine(init({ cwd: k.wt }));
@@ -246,10 +248,24 @@ test('startAuthor: refuses before launch on any binding change; otherwise prompt
   assert.equal(ends.length, 1);
   assert.equal((ends[0] as { hints: number }).hints, 0, 're-review R6: hints reach the audit');
   assert.deepEqual([(ends[0] as { stopped: boolean }).stopped, (ends[0] as { stopReason: string }).stopReason], [true, 'unclaimed-write'], 'V1M-T08 review H2: onEnd says whether the monitor stopped the run');
+  const end0 = ends[0] as { exit: unknown; usage: { gaps: string[]; amountUsd: number | null } };
+  assert.deepEqual(end0.exit, { code: 0, signal: null }, 'V1M-T10 review M1: the observed exit reaches the usage record');
+  // V1M-T10 review M8/L4: the accountant saw the whole stream; these fixture hook and tool events carry no session_id, so the strict rule
+  // makes the launch's spend unavailable (never zero)
+  assert.deepEqual([end0.usage.gaps, end0.usage.amountUsd], [['spoofed'], null]);
   const bad = { ...sup, launch: (_id: string, c: { onLine: (l: string) => void }) => { onLine = c.onLine; return { ok: true as const, value: { held: { write: () => false, end: () => {} } } }; } };
   const s2: string[] = [];
-  startAuthor({ ...k.base, supervisor: bad, intentDigest: b.digest, onStop: (w) => s2.push(w), onEnd: () => {} });
+  startAuthor({ ...k.base, supervisor: bad, intentDigest: b.digest, table: TABLE, onStop: (w) => s2.push(w), onEnd: () => {} });
   assert.deepEqual(s2, ['prompt']);
+});
+
+test('V1M-T10 review L3: hold reports a trailing line without a newline at close', async () => {
+  let partial = 0;
+  const lines: string[] = [];
+  await new Promise<void>((resolve) => {
+    hold('/bin/sh', ['-c', 'echo ok; printf tail'], { env: { PATH: '/usr/bin:/bin' }, onLine: (l) => lines.push(l), onPartial: () => { partial++; }, onExit: () => resolve() });
+  });
+  assert.deepEqual([lines, partial], [['ok'], 1]);
 });
 
 test('hold reports an overlong line sent in several chunks once, then continues (review M4)', async () => {
@@ -316,4 +332,27 @@ test('V1M-T08 re-review: the reviewer monitor stops on any write tool and on an 
   assert.equal(ok1.line(hook()), null);
   assert.deepEqual(ok1.line(use('Edit', { file_path: WT + '/src/a.ts' })), { stop: 'foreign-tool' });
   assert.deepEqual(rm().line(init()), { stop: 'contract-mismatch' }, 'an init offering Edit/Write is not the reviewer contract');
+});
+
+test('V1M-T10 code review: a clean stream reaches onEnd with its reported cost; overflow and a trailing partial line reach the accountant', () => {
+  const k = launchKit();
+  const b = bindLaunch(k.base);
+  assert.ok(b.ok);
+  type Cb = { onLine: (l: string) => void; onOverflow?: () => void; onPartial?: () => void; onExit: (c: number | null, s: NodeJS.Signals | null) => void };
+  let cb: Cb | null = null;
+  const sup = { launch: (_id: string, c: Cb) => { cb = c; return { ok: true as const, value: { held: { write: () => true, end: () => {} } } }; },
+    stop: async () => ({ ok: true as const, value: { stopped: true, elapsedMs: 1, survivors: [] } }) };
+  const ends: { usage: { amountUsd: number | null; basis: string; gaps: string[] } }[] = [];
+  const ev = (o: Record<string, unknown>) => JSON.stringify({ session_id: S, ...o });
+  const msgLine = ev({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm1', model: 'fixture', usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
+  startAuthor({ ...k.base, supervisor: sup, intentDigest: b.digest, table: TABLE, onStop: () => {}, onEnd: (e) => ends.push(e) });
+  const c1 = cb as unknown as Cb;
+  c1.onLine(init({ cwd: k.wt })); c1.onLine(msgLine); c1.onLine(ev({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01 }));
+  c1.onExit(0, null);
+  assert.deepEqual([ends[0]!.usage.amountUsd, ends[0]!.usage.basis, ends[0]!.usage.gaps], [0.01, 'agent_reported', []]);
+  startAuthor({ ...k.base, supervisor: sup, intentDigest: b.digest, table: TABLE, onStop: () => {}, onEnd: (e) => ends.push(e) });
+  const c2 = cb as unknown as Cb;
+  c2.onLine(init({ cwd: k.wt })); c2.onLine(msgLine); c2.onOverflow!(); c2.onPartial!(); c2.onLine(ev({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01 }));
+  c2.onExit(0, null);
+  assert.ok(ends[1]!.usage.gaps.includes('overflow') && ends[1]!.usage.gaps.includes('partial-line'), JSON.stringify(ends[1]!.usage.gaps));
 });

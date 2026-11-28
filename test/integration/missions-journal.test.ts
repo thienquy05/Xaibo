@@ -64,7 +64,7 @@ function intent(m: MissionStore, runId: string, taskId = 't1') {
 function ended(m: MissionStore, runId: string, taskId = 't1') {
   claimed(m, runId, taskId);
   const attemptId = intent(m, runId, taskId);
-  ok(m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 99, session: '00000000-0000-4000-8000-0000000000a1' }), 'launched');
+  ok(m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 99, session: '00000000-0000-4000-8000-0000000003' + String(++reviewSeq).padStart(2, '0') }), 'launched'); // V1M-T10 L7: unique
   ok(m.transitionTask({ commandId: cmd(), runId, taskId, to: 'running', actor: 'service' }), 'running');
   ok(m.transitionAttempt({ commandId: cmd(), attemptId, to: 'ended', actor: 'supervisor' }), 'ended');
   ok(m.transitionTask({ commandId: cmd(), runId, taskId, to: 'awaiting-evidence', actor: 'service' }), 'awaiting');
@@ -80,7 +80,7 @@ function reviewed(m: MissionStore, runId: string, taskId: string, attemptId: str
   const reviewId = ok(m.recordReviewIntent({ commandId: cmd(), runId, taskId, attemptId, principal: 'xaibo-reviewer-1', session, contractDigest: G, snapshotDigest: snap, promptSha: G, diffSha: G }), 'review intent');
   ok(m.transitionReview({ commandId: cmd(), reviewId, to: 'launched' }), 'review launched');
   return ok(m.completeReview({ commandId: cmd(), reviewId, verdict: 'approve', findingsDigest: G,
-    body: JSON.stringify({ reviewId, verdict: 'approve', snapshotDigest: snap, checkEvidenceId, q39: false }) }), 'review').evidenceId!;
+    body: JSON.stringify({ reviewId, verdict: 'approve', snapshotDigest: snap, checkEvidenceId, sameFamily: true, q39: false }) }), 'review').evidenceId!;
 }
 
 test('029 applies through openStore and schema.sql matches', async () => {

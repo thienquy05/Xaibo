@@ -116,10 +116,12 @@ CREATE TABLE mission_attempts (
   pid INTEGER,
   pid_start INTEGER,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL, scope TEXT CHECK (scope IS NULL OR length(scope) <= 65536), session TEXT CHECK (session IS NULL OR length(session) <= 64),
+  updated_at INTEGER NOT NULL, scope TEXT CHECK (scope IS NULL OR length(scope) <= 65536), session TEXT CHECK (session IS NULL OR length(session) <= 64), agent TEXT CHECK (agent IS NULL OR length(agent) <= 64),
   UNIQUE (run_id, task_id, n),
   FOREIGN KEY (run_id, task_id) REFERENCES mission_tasks(run_id, task_id)
 );
+CREATE TRIGGER mission_attempts_agent_once BEFORE UPDATE OF agent ON mission_attempts
+  WHEN NEW.agent IS NOT OLD.agent BEGIN SELECT RAISE(ABORT, 'mission attempt agent is write-once'); END;
 CREATE TRIGGER mission_attempts_identity_once BEFORE UPDATE OF id, run_id, task_id, n, principal, worktree, contract_digest, pid, pid_start ON mission_attempts
   WHEN NEW.id IS NOT OLD.id OR NEW.run_id IS NOT OLD.run_id OR NEW.task_id IS NOT OLD.task_id OR NEW.n IS NOT OLD.n
     OR NEW.principal IS NOT OLD.principal OR NEW.worktree IS NOT OLD.worktree OR NEW.contract_digest IS NOT OLD.contract_digest
@@ -131,6 +133,7 @@ CREATE TRIGGER mission_attempts_no_replace BEFORE INSERT ON mission_attempts WHE
 CREATE TRIGGER mission_attempts_scope_once BEFORE UPDATE OF scope ON mission_attempts
   WHEN OLD.scope IS NOT NULL OR NEW.scope IS NOT OLD.scope
   BEGIN SELECT RAISE(ABORT, 'mission attempt scope is write-once'); END;
+CREATE UNIQUE INDEX mission_attempts_session ON mission_attempts (session) WHERE session IS NOT NULL;
 CREATE TRIGGER mission_attempts_session_once BEFORE UPDATE OF session ON mission_attempts
   WHEN OLD.session IS NOT NULL AND NEW.session IS NOT OLD.session
   BEGIN SELECT RAISE(ABORT, 'mission attempt session is write-once'); END;
@@ -212,13 +215,22 @@ CREATE TABLE mission_reviews (
   findings_digest TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
-);
+, agent TEXT CHECK (agent IS NULL OR length(agent) <= 64), launched_at INTEGER);
+CREATE TRIGGER mission_reviews_final BEFORE UPDATE ON mission_reviews
+  WHEN OLD.state IN ('ended', 'abandoned') BEGIN SELECT RAISE(ABORT, 'an ended or abandoned review never changes'); END;
+CREATE TRIGGER mission_reviews_fixed BEFORE UPDATE ON mission_reviews
+  WHEN NEW.agent IS NOT OLD.agent OR (OLD.launched_at IS NOT NULL AND NEW.launched_at IS NOT OLD.launched_at)
+  BEGIN SELECT RAISE(ABORT, 'review agent and launch time are write-once'); END;
 CREATE TRIGGER mission_reviews_identity_once BEFORE UPDATE OF id, run_id, task_id, attempt_id, principal, session, contract_digest, snapshot_digest, prompt_sha, diff_sha ON mission_reviews
   BEGIN SELECT RAISE(ABORT, 'mission review identity is write-once'); END;
 CREATE TRIGGER mission_reviews_no_delete BEFORE DELETE ON mission_reviews BEGIN SELECT RAISE(ABORT, 'mission reviews cannot be deleted'); END;
 CREATE UNIQUE INDEX mission_reviews_once ON mission_reviews (attempt_id, snapshot_digest) WHERE state != 'abandoned';
 CREATE UNIQUE INDEX mission_reviews_session ON mission_reviews (session);
 CREATE INDEX mission_reviews_task ON mission_reviews (run_id, task_id);
+CREATE TRIGGER mission_reviews_verdict_insert BEFORE INSERT ON mission_reviews
+  WHEN (NEW.state = 'ended') <> (NEW.verdict IS NOT NULL) BEGIN SELECT RAISE(ABORT, 'a review has a verdict exactly when ended'); END;
+CREATE TRIGGER mission_reviews_verdict_update BEFORE UPDATE ON mission_reviews
+  WHEN (NEW.state = 'ended') <> (NEW.verdict IS NOT NULL) BEGIN SELECT RAISE(ABORT, 'a review has a verdict exactly when ended'); END;
 CREATE TABLE mission_runs (
   id TEXT PRIMARY KEY,
   mission_id TEXT NOT NULL REFERENCES missions(id),
@@ -257,6 +269,28 @@ CREATE TABLE mission_tasks (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (run_id, task_id)
 );
+CREATE TABLE mission_usage (
+  launch_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  launch_kind TEXT NOT NULL CHECK (launch_kind IN ('attempt', 'review')),
+  tokens TEXT NOT NULL CHECK (length(tokens) <= 512),
+  token_coverage TEXT NOT NULL CHECK (token_coverage IN ('full', 'partial', 'unavailable')),
+  amount_usd REAL CHECK (amount_usd IS NULL OR amount_usd >= 0),
+  basis TEXT NOT NULL CHECK (basis IN ('agent_reported', 'token_table')),
+  coverage TEXT NOT NULL CHECK (coverage IN ('full', 'partial', 'unavailable')),
+  gaps TEXT NOT NULL CHECK (length(gaps) <= 1024),
+  messages INTEGER NOT NULL CHECK (messages >= 0),
+  price_revision_id INTEGER,
+  exit_code INTEGER,
+  exit_signal TEXT CHECK (exit_signal IS NULL OR length(exit_signal) <= 32),
+  recorded_at INTEGER NOT NULL,
+  CHECK ((coverage = 'unavailable') = (amount_usd IS NULL))
+);
+CREATE TRIGGER mission_usage_kept BEFORE DELETE ON mission_usage
+  BEGIN SELECT RAISE(ABORT, 'mission usage cannot be deleted'); END;
+CREATE TRIGGER mission_usage_once BEFORE UPDATE ON mission_usage
+  BEGIN SELECT RAISE(ABORT, 'mission usage is write-once'); END;
+CREATE INDEX mission_usage_run ON mission_usage (run_id);
 CREATE TABLE mission_worktrees (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL,

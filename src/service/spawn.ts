@@ -25,7 +25,7 @@ export function runSync(file: string, args: readonly string[], o: { timeoutMs: n
  *  stderr ignored, stdout split into lines (a line longer than maxLine is cut there). Never throws: a spawn failure reports
  *  onExit(null, null). Writes after exit, or to a closed pipe, return false. */
 /** V1M-T07 review M4: with onOverflow, a line longer than maxLine is reported and dropped whole (never passed on as fragments). */
-export interface HoldOptions { env: NodeJS.ProcessEnv; cwd?: string; maxLine?: number; onLine(line: string): void; onOverflow?(): void; onExit(code: number | null, signal: NodeJS.Signals | null): void }
+export interface HoldOptions { env: NodeJS.ProcessEnv; cwd?: string; maxLine?: number; onLine(line: string): void; onOverflow?(): void; onExit(code: number | null, signal: NodeJS.Signals | null): void; /** V1M-T10 review L3: a trailing line without a newline at close (it is not delivered). */ onPartial?: () => void; }
 export interface Held { write(s: string): boolean; end(): void }
 export function hold(file: string, args: readonly string[], o: HoldOptions): Held {
   let done = false;
@@ -57,7 +57,7 @@ export function hold(file: string, args: readonly string[], o: HoldOptions): Hel
   });
   child.stdin!.on('error', () => { /* EPIPE: the child is gone; its exit is reported */ });
   child.on('error', () => exit(null, null));
-  child.on('close', (code, signal) => exit(code, signal));
+  child.on('close', (code, signal) => { if (buf && !dropping) o.onPartial?.(); exit(code, signal); });
   return {
     write: (s) => { if (done || !child.stdin!.writable) return false; child.stdin!.write(s); return true; },
     end: () => { if (child.stdin!.writable) child.stdin!.end(); },

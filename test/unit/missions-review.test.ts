@@ -9,6 +9,7 @@ import path from 'node:path';
 import { REVIEW_SCHEMA, REVIEW_SETTINGS_TEMPLATE, buildReviewPrompt, reviewerArgs, validateVerdict } from '../../src/main/missions/review.ts';
 import { buildDiff, familyOf, secretsPresent } from '../../src/service/missions/review.ts';
 import { gitBlobId } from '../../src/service/missions/snapshot.ts';
+import { SECRETS } from '../../src/main/missions/claude.ts';
 import { tempDir } from '../helpers/tmp.ts';
 
 const HEAD = 'a'.repeat(40);
@@ -82,10 +83,20 @@ test('the diff is built in-process from the checked snapshot against the base: m
   const snap = { dir, digest: 'x', entries: [
     { path: 'src/a.ts', kind: 'file' as const, size: 4, sha256: '', oid: oid('new\n') }, { path: 'src/b.ts', kind: 'file' as const, size: 5, sha256: '', oid: oid('same\n') },
     { path: 'src/c.ts', kind: 'file' as const, size: 6, sha256: '', oid: oid('added\n') }] };
-  const d = buildDiff({ snapshot: snap, baseTree: base, readBase: (o) => blobs.get(o) ?? null, oidFormat: 'sha1' });
+  const M = 'MARK1234567890abcd';
+  const d = buildDiff({ snapshot: snap, baseTree: base, readBase: (o) => blobs.get(o) ?? null, oidFormat: 'sha1', marker: M });
   assert.ok(d.ok, JSON.stringify(d));
   assert.deepEqual(d.changed, ['src/a.ts', 'src/c.ts']);
-  assert.ok(d.diff.includes('=== src/a.ts (modified)') && d.diff.includes('old') && d.diff.includes('new') && d.diff.includes('=== src/c.ts (added)'));
+  // V1M-T10 (carried T08 L10): each block header carries the per-diff marker and both byte lengths, so content cannot fake a boundary
+  assert.ok(d.diff.includes('=== ' + M + ' src/a.ts (modified) before=4 after=4\n--- ' + M + ' before\nold\n+++ ' + M + ' after\nnew\n'), d.diff);
+  assert.ok(d.diff.includes('=== ' + M + ' src/c.ts (added) before=0 after=6'));
+  writeFileSync(path.join(dir, 'src', 'b.ts'), 'same\n');
+  const forged = { ...snap, entries: snap.entries.map((e) => e.path === 'src/a.ts' ? { ...e, size: 23, oid: oid('=== ' + M + ' fake\n') } : e) };
+  writeFileSync(path.join(dir, 'src', 'a.ts'), '=== ' + M + ' fake\n');
+  assert.deepEqual(buildDiff({ snapshot: forged, baseTree: base, readBase: (o) => blobs.get(o) ?? null, oidFormat: 'sha1', marker: M }), { ok: false, code: 'invalid' }, 'content holding the marker is refused');
+  writeFileSync(path.join(dir, 'src', 'a.ts'), 'new\n');
+  const dflt = buildDiff({ snapshot: snap, baseTree: base, readBase: (o) => blobs.get(o) ?? null, oidFormat: 'sha1' });
+  assert.ok(dflt.ok && /^=== [0-9a-f]{24} src\/a\.ts/.test(dflt.diff), 'a random marker by default');
   assert.match(d.diffSha, /^[0-9a-f]{64}$/);
   writeFileSync(path.join(dir, 'src', 'c.ts'), Buffer.from([0, 1, 2]));
   assert.deepEqual(buildDiff({ snapshot: snap, baseTree: base, readBase: () => Buffer.from('not the base\n'), oidFormat: 'sha1' }), { ok: false, code: 'changed' }, 're-review: base bytes must match their oid');
@@ -100,6 +111,12 @@ test('secret-bearing snapshots are refused (review M5); families come from the c
   const e = (p: string) => ({ path: p, kind: 'file' as const, size: 1, sha256: '', oid: '' });
   for (const p of ['.env', 'cfg/.env.local', 'keys/server.pem', 'a/id_ed25519', '.npmrc', 'x/.aws/credentials', '.ENV', 'KEY.PEM']) assert.equal(secretsPresent([e('src/a.ts'), e(p)]), true, p);
   assert.equal(secretsPresent([e('src/a.ts'), e('docs/env.md')]), false);
+  // V1M-T10 (carried T08 L10): the service regex must cover every claude.ts SECRETS glob; .git globs are excluded because nested
+  // repositories are refused by the snapshot already (T09) and .git is never a snapshot entry
+  for (const g of SECRETS.filter((x) => x !== '.git' && x !== '.git/**')) {
+    const sample = g.replaceAll('**', 'x').replaceAll('*', 'k');
+    assert.equal(secretsPresent([e(sample)]), true, g + ' -> ' + sample);
+  }
   assert.equal(familyOf('claude-code'), 'anthropic');
   assert.equal(familyOf('claude'), 'anthropic', 'the S18 evidence alias');
   assert.equal(familyOf('unknown-agent'), null);

@@ -3,7 +3,7 @@
 // textconv): whole-file before/after blocks per changed path. ponytail: whole files, not hunks; add a line diff if reviews need it.
 // Binary content or anything over the bound is missing context, never truncated. Snapshots holding secret-named files are refused;
 // families come from the capability table (same family is labelled and never satisfies Q39).
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { CAPABILITIES } from './policy.ts';
@@ -29,12 +29,15 @@ const text = (b: Buffer): string | null => {
 };
 
 /** Review H1: the change as the checks saw it. */
-export function buildDiff(o: { snapshot: Snapshot; baseTree: { mode: string; oid: string; path: string }[]; readBase: (oid: string) => Buffer | null; oidFormat: OidFormat }):
+export function buildDiff(o: { snapshot: Snapshot; baseTree: { mode: string; oid: string; path: string }[]; readBase: (oid: string) => Buffer | null; oidFormat: OidFormat; marker?: string }):
   { ok: true; diff: string; diffSha: string; changed: string[] } | { ok: false; code: 'empty' | 'missing-context' | 'invalid' | 'changed' } {
   const ch = changes(o.snapshot, o.baseTree);
   if ('problem' in ch || ch.deleted.length) return { ok: false, code: 'invalid' };
   if (!ch.changed.length) return { ok: false, code: 'empty' };
   const base = new Map(o.baseTree.map((e) => [e.path, e]));
+  // V1M-T10 (carried T08 L10): a per-diff marker and both byte lengths in every block header, so file content cannot fake a boundary
+  const mk = o.marker ?? randomBytes(12).toString('hex');
+  if (!/^[A-Za-z0-9]{16,64}$/.test(mk)) return { ok: false, code: 'invalid' };
   let out = '';
   for (const p of ch.changed) {
     const was = base.get(p);
@@ -47,7 +50,9 @@ export function buildDiff(o: { snapshot: Snapshot; baseTree: { mode: string; oid
     if (gitBlobId(after, o.oidFormat) !== entry.oid) return { ok: false, code: 'changed' }; // the bytes the checks saw, or nothing
     const b = before ? text(before) : null, a = text(after);
     if (b === null || a === null) return { ok: false, code: 'missing-context' };
-    out += '=== ' + p + (was ? ' (modified)' : ' (added)') + '\n--- before\n' + b + (b.endsWith('\n') || !b ? '' : '\n') + '+++ after\n' + a + (a.endsWith('\n') || !a ? '' : '\n');
+    if (b.includes(mk) || a.includes(mk) || p.includes(mk)) return { ok: false, code: 'invalid' };
+    out += '=== ' + mk + ' ' + p + (was ? ' (modified)' : ' (added)') + ' before=' + Buffer.byteLength(b) + ' after=' + Buffer.byteLength(a) + '\n--- ' + mk + ' before\n' + b + (b.endsWith('\n') || !b ? '' : '\n')
+      + '+++ ' + mk + ' after\n' + a + (a.endsWith('\n') || !a ? '' : '\n');
     if (Buffer.byteLength(out) > MAX_DIFF) return { ok: false, code: 'missing-context' };
   }
   return { ok: true, diff: out, diffSha: createHash('sha256').update(out).digest('hex'), changed: ch.changed };

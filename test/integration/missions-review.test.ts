@@ -27,12 +27,13 @@ async function setup() {
   const { runId } = ok(m.createRun({ commandId: cmd(), repoKey: 'repo:synthetic', root: 'docs/m1', taskIds: ['T1'], inputsDigest })).value;
   ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } }));
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
+  let attempts = 0;
   const attempt = () => {
     if (m.task(runId, 'T1')?.state !== 'ready') ok(m.transitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', actor: 'service' }));
     ok(m.claim({ commandId: cmd(), runId, taskId: 'T1', paths: ['src/a.ts'] }));
     const a = ok(m.recordIntent({ commandId: cmd(), runId, taskId: 'T1', principal: 'xaibo-author-1', worktree: 'w' + seq, contractDigest: G })).value.attemptId;
     ok(m.transitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'running', actor: 'service' }));
-    ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: AUTHOR_S }));
+    ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: ++attempts === 1 ? AUTHOR_S : '00000000-0000-4000-8000-0000000002' + String(attempts).padStart(2, '0') })); // V1M-T10 L7: unique
     ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'ended', actor: 'supervisor' }));
     ok(m.transitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'awaiting-evidence', actor: 'service' }));
     const check = ok(m.recordEvidence({ commandId: cmd(), attemptId: a, kind: 'check', digest: G, body: JSON.stringify({ snapshotDigest: X, ok: true }) })).value;
