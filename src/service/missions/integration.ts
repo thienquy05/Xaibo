@@ -16,6 +16,8 @@ import { gitArgsPrefix, gitEnv, preflightProblem } from '../worktrees/engine.ts'
 import { containmentValid, type ContainmentRecord } from './containment.ts';
 import type { MissionStore } from './journal.ts';
 import { preparePr } from './pr.ts';
+import { hasMarkers } from './escalation.ts';
+import { claimConflict, claimKey } from './tasks.ts';
 import { changes, freeze, rehash, SNAP_LIMITS, type OidFormat } from './snapshot.ts';
 import { fold, type TasksDoc } from './tasks.ts';
 import type { CheckRunner, CheckSpec } from './verification.ts';
@@ -24,7 +26,7 @@ import type { CheckRunner, CheckSpec } from './verification.ts';
 export const INTEGRATION_GIT = ['config', 'rev-parse', 'read-tree', 'ls-files', 'ls-tree', 'cat-file', 'hash-object', 'update-index', 'write-tree', 'commit-tree', 'update-ref', 'for-each-ref'];
 const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const ZERO = (o: string) => '0'.repeat(o.length);
-type Fail = { ok: false; code: string };
+type Fail = { ok: false; code: string; stop?: string[] };
 type Ok<T> = { ok: true; value: T };
 const IDENT = { GIT_AUTHOR_NAME: 'Xaibo Mission', GIT_AUTHOR_EMAIL: 'mission@example.invalid', GIT_COMMITTER_NAME: 'Xaibo Mission', GIT_COMMITTER_EMAIL: 'mission@example.invalid' };
 const EXTRA = ['commit.gpgSign=false', 'i18n.commitEncoding=UTF-8', 'core.splitIndex=false', 'core.untrackedCache=false', 'core.autocrlf=false', 'core.safecrlf=false'].flatMap((c) => ['-c', c]);
@@ -199,8 +201,16 @@ export function createIntegration(o: {
         if ('ok' in baseTree) return baseTree;
         const ch = changes(f.snapshot, baseTree);
         if ('problem' in ch) return { ok: false, code: ch.problem };
-        if (ch.deleted.length) return { ok: false, code: 'deletion' };
-        if (ch.changed.some((p) => !src.writePaths.includes(p) || !safePath(p))) return { ok: false, code: 'unclaimed-change' };
+        // V1M-T13 review M4: scope refusals of verified work are escalations
+        // code review H-1: a store refusal of the escalation itself is returned (fail closed), never swallowed
+        const scope = (code: string) => { const e = o.store.recordEscalation({ commandId: 'scope:' + c.integrationId + ':' + c.taskId + ':' + code, runId: c.runId, taskId: c.taskId, kind: 'scope', category: code, detail: { integrationId: c.integrationId } }); return { ok: false as const, code: e.ok ? code : e.code }; };
+        if (ch.deleted.length) return scope('deletion');
+        if (ch.changed.some((p) => !src.writePaths.includes(p) || !safePath(p))) return scope('unclaimed-change');
+        // V1M-T13 review M3: conflict markers never reach a candidate
+        if (ch.changed.some((p) => hasMarkers(readFileSync(path.join(f.snapshot.dir, p))))) {
+          const e = o.store.recordEscalation({ commandId: 'markers:' + c.integrationId + ':' + c.taskId, runId: c.runId, taskId: c.taskId, kind: 'escalate', category: 'markers', detail: { integrationId: c.integrationId } });
+          return { ok: false, code: e.ok ? 'markers' : e.code };
+        }
         if (!ch.changed.length) return { ok: false, code: 'empty' };
         // review H1: every path in the private index must still be exactly what the task's base had (absent = absent)
         const idx = await plumb(c.integrationId, ['ls-files', '-s', '-z', '--full-name'], { maxBytes: 64 << 20 });
@@ -212,6 +222,18 @@ export function createIntegration(o: {
         const folded = new Map([...index.keys()].map((p) => [fold(p), p]));
         // ponytail: case collisions are compared on whole paths only; folder-level ones (Docs/a vs docs/b) fail closed at
         // candidate-mismatch on a case-insensitive volume but pass on a case-sensitive one; upgrade by comparing folded folder prefixes
+        const conflicted = ch.changed.filter((p) => (index.get(p) ?? null) !== (baseMap.get(p) ?? null));
+        if (conflicted.length) {
+          // V1M-T13 review H1/H2/L6: park the task (verified or not) and every transitive dependent; record the paths and the chain tasks
+          // whose claims cover them; launch nothing
+          const against = [...steps].filter((id) => (o.doc.tasks.find((t) => t.id === id)?.claims ?? []).some((k) => conflicted.some((p) => claimConflict(claimKey(k), claimKey(p)))));
+          const dependents: string[] = [];
+          const walk = (id: string) => { for (const t of o.doc.tasks) if (t.deps.includes(id) && !dependents.includes(t.id)) { dependents.push(t.id); walk(t.id); } };
+          walk(c.taskId);
+          const rc = o.store.recordConflict({ commandId: 'conflict:' + c.integrationId + ':' + c.taskId, runId: c.runId, taskId: c.taskId, integrationId: c.integrationId, paths: conflicted.slice(0, 64), against, dependents });
+          if (!rc.ok) return { ok: false, code: rc.code };
+          return { ok: false, code: 'conflict', ...(rc.value.stop.length ? { stop: rc.value.stop } : {}) }; // the caller stops the parked work's launches
+        }
         for (const p of ch.changed) {
           if ((index.get(p) ?? null) !== (baseMap.get(p) ?? null)) return { ok: false, code: 'conflict' };
           const other = folded.get(fold(p));
@@ -271,7 +293,10 @@ export function createIntegration(o: {
       const moved = await targetNow(c.integrationId, row.targetHead);
       if ('ok' in moved) return moved;
       if (!c.checks.length) return { ok: false, code: 'no-checks' };
-      if (!containmentValid(c.containment.record, c.containment.current)) return { ok: false, code: 'containment' };
+      if (!containmentValid(c.containment.record, c.containment.current)) { // V1M-T13 code review M5
+        const e = o.store.recordEscalation({ commandId: 'containment:' + c.integrationId, runId: c.runId, kind: 'containment', detail: { integrationId: c.integrationId } });
+        return { ok: false, code: e.ok ? 'containment' : e.code };
+      }
       const tree = await lsTree(c.integrationId, row.chainHead);
       if ('ok' in tree) return tree;
       if (tree.length > SNAP_LIMITS.maxEntries || tree.reduce((n, e) => n + e.size, 0) > SNAP_LIMITS.maxBytes) return { ok: false, code: 'too-large' };
@@ -332,7 +357,8 @@ export function createIntegration(o: {
       const checks = Array.isArray(checkList) ? checkList.filter((x): x is { id: string; exit: number | null } => !!x && typeof x === 'object' && typeof (x as { id?: unknown }).id === 'string') : [];
       const done = new Set(steps.map((s) => s.taskId));
       const pr = preparePr({
-        slug: c.slug, tier: steps.some((s) => (meta.get(s.taskId)?.tier ?? 'large') === 'large') ? 'large' : 'small', candidateHead: row.chainHead, targetHead: row.targetHead, branch: row.ref,
+        // V1M-T13 review M1: a latched task makes the PR large; the caller's tiers can only raise it
+        slug: c.slug, tier: steps.some((s) => (meta.get(s.taskId)?.tier ?? 'large') === 'large' || o.store.tierLatched(c.runId, s.taskId)) ? 'large' : 'small', candidateHead: row.chainHead, targetHead: row.targetHead, branch: row.ref,
         tasks: steps.map((s) => ({ id: s.taskId, title: meta.get(s.taskId)?.title ?? o.doc.tasks.find((t) => t.id === s.taskId)?.title ?? s.taskId })), checks,
         review: { verdict: review.verdict ?? 'unavailable', sameFamily: review.sameFamily !== false }, notes: c.notes ? 'present' : 'absent',
         excluded: order.filter((id) => !done.has(id)), // review M6: tasks left out are named

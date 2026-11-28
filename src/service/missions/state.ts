@@ -30,6 +30,7 @@ const TABLE: Record<Kind, Map<string, readonly Actor[]>> = {
     ['running>awaiting-evidence', S], ['awaiting-evidence>verified', S], ['awaiting-evidence>running', S],
     ['awaiting-evidence>ready', S], // V1M-T08: a revision round returns the task to the scheduler (claims released in decideRound)
     ['verified>awaiting-evidence', S], ['parked>ready', OWNER],
+    ['verified>parked', S], // V1M-T13 review H1: a conflict or escalation parks even verified work (journal parkTask restricts the reasons)
     ...(['pending', 'ready', 'claimed', 'running', 'awaiting-evidence'] as const).map((f): [string, readonly Actor[]] => [`${f}>parked`, S]),
     ...(['claimed', 'running', 'awaiting-evidence'] as const).map((f): [string, readonly Actor[]] => [`${f}>failed`, S]),
   ]),

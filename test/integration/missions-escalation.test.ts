@@ -1,0 +1,216 @@
+// XAIBO-PROD-644 (V1M-T13; design .handoff/v1m-t13-design.md v2 and its review): conflict disposition and monotonic escalation
+// with real git in temp repositories. A conflict parks even a verified task (never an integrator), its dependents park as blocked, the
+// chain goes on with independent work; markers are refused; an unresolved package comes only from the checked, marker-free bytes; a
+// resolution is small only inside both small tasks' claims, large is permanent, a failed resolution check latches large; escalation rows
+// can never be changed or removed; questions from agent output always park; findings follow Q38. Synthetic repositories only.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { openStore } from '../../src/service/store/db.ts';
+import { Writer } from '../../src/service/store/writer.ts';
+import { createMissionStore } from '../../src/service/missions/journal.ts';
+import { resolveRepository } from '../../src/service/history/repository.ts';
+import { resolveGit } from '../../src/service/worktrees/engine.ts';
+import { freeze } from '../../src/service/missions/snapshot.ts';
+import { createIntegration } from '../../src/service/missions/integration.ts';
+import { acceptDefault, hasMarkers, resolutionTier, unresolvedPackage } from '../../src/service/missions/escalation.ts';
+import { PRESETS, type Policy } from '../../src/service/missions/policy.ts';
+import type { TasksDoc } from '../../src/service/missions/tasks.ts';
+import { tempDir } from '../helpers/tmp.ts';
+
+const GIT = resolveGit();
+const skip = !GIT && 'no git on this machine';
+let seq = 0;
+const cmd = () => 'es-' + (++seq);
+const G = 'c'.repeat(64);
+const ok = <T extends { ok: boolean }>(r: T) => { assert.ok(r.ok, JSON.stringify(r)); return r as Extract<T, { ok: true }>; };
+const POLICY = { ...PRESETS.balanced, tokens: 1000, costUsd: 10 } as Policy;
+
+type T = { id: string; deps?: string[]; files: Record<string, string>; tier?: 'small' | 'large' };
+async function setup(tasks: T[], o: { decisions?: { id: string; kind: string; choice: string }[] } = {}) {
+  const dir = realpathSync(tempDir('xes-'));
+  const env = { PATH: '/usr/bin:/bin', HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  mkdirSync(env.HOME);
+  const g = (cwd: string, ...args: string[]) => execFileSync(GIT!, ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', ...args], { cwd, env, encoding: 'utf8' }).trim();
+  const repo = join(dir, 'repo');
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  g(repo, '-c', 'init.defaultBranch=main', 'init', '-q');
+  for (const f of ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts']) writeFileSync(join(repo, f), f + '\n');
+  g(repo, 'add', '.');
+  g(repo, 'commit', '-qm', 'init');
+  const base = g(repo, 'rev-parse', 'HEAD');
+  const data = join(dir, 'data');
+  mkdirSync(data, { mode: 0o700 });
+  const s = await openStore({ file: join(data, 'xaibo.db'), backupDir: join(data, 'backups') });
+  const m = createMissionStore({ db: s.db, writer: new Writer(s.db), readOnly: s.readOnly });
+  const repoKey = (resolveRepository(repo) as { key: string }).key;
+  const template = { repoKey, repoTop: repo, base, branchPrefix: 'mission/m1', root: join(dir, 'wts'), create: true as const };
+  const inputsDigest = ok(m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode(JSON.stringify({ schema: 1, seq: ++seq, decisions: o.decisions ?? [] })) })).value;
+  const { runId } = ok(m.createRun({ commandId: cmd(), repoKey, root: 'docs/m1', taskIds: tasks.map((t) => t.id), inputsDigest })).value;
+  ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } }));
+  ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
+  const doc = { tasks: tasks.map((t) => ({ id: t.id, title: 'Task ' + t.id, role: 'code', tier: t.tier ?? 'small', deps: t.deps ?? [], claims: Object.keys(t.files), acceptance: [], agent: null, tags: [], checks: [] })) } as unknown as TasksDoc;
+  const integ = createIntegration({ store: m, git: GIT!, dataDir: data, template, target: 'main', doc, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
+  const worktree = (t: T, onBase: string) => {
+    const wt = join(dir, 'wt-' + t.id + '-' + (++seq));
+    mkdirSync(join(wt, 'src'), { recursive: true });
+    writeFileSync(join(wt, '.git'), 'gitdir: /elsewhere\n');
+    for (const f of ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts']) writeFileSync(join(wt, f), g(repo, 'show', onBase + ':' + f) + '\n');
+    for (const [f, c] of Object.entries(t.files)) writeFileSync(join(wt, f), c);
+    return wt;
+  };
+  const verified = (t: T, onBase = base, review = true) => {
+    const wt = worktree(t, onBase);
+    const snaps = join(dir, 'snaps-' + (++seq));
+    mkdirSync(snaps, { mode: 0o700 });
+    const fz = freeze({ worktree: wt, into: snaps, allowedUids: [process.getuid!()], oidFormat: 'sha1' });
+    assert.ok(fz.ok, JSON.stringify(fz));
+    if (m.task(runId, t.id)?.state !== 'ready') ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'ready', actor: 'service' }));
+    ok(m.claim({ commandId: cmd(), runId, taskId: t.id, paths: Object.keys(t.files) }));
+    const wid = 'w-' + t.id + '-' + (++seq);
+    s.db.prepare("INSERT INTO mission_worktrees (id, run_id, task_id, repo_key, root, path, path_key, branch, branch_key, base, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'created', 1, 1)")
+      .run(wid, runId, t.id, repoKey, dir, wt, 'k' + wid, 'b' + wid, 'bk' + wid, onBase);
+    const scope = JSON.stringify({ schema: 1, base: onBase, worktreeId: wid, claimKeys: [], writePaths: Object.keys(t.files) });
+    const session = '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
+    const a = ok(m.recordIntent({ commandId: cmd(), runId, taskId: t.id, principal: 'xaibo-author-1', worktree: wt, contractDigest: G, agent: 'codex', scope })).value.attemptId;
+    ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'running', actor: 'service' }));
+    ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session }));
+    ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'ended', actor: 'supervisor' }));
+    ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'awaiting-evidence', actor: 'service' }));
+    const check = ok(m.recordEvidence({ commandId: cmd(), attemptId: a, kind: 'check', digest: G, body: JSON.stringify({ snapshotDigest: fz.snapshot.digest }) })).value;
+    if (review) {
+      const r = ok(m.recordReviewIntent({ commandId: cmd(), runId, taskId: t.id, attemptId: a, principal: 'xaibo-reviewer-1', session: '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0'), contractDigest: G, snapshotDigest: fz.snapshot.digest, promptSha: G, diffSha: G, agent: 'claude-code' })).value;
+      ok(m.transitionReview({ commandId: cmd(), reviewId: r, to: 'launched' }));
+      const ev = ok(m.completeReview({ commandId: cmd(), reviewId: r, verdict: 'approve', findingsDigest: G, body: JSON.stringify({ reviewId: r, verdict: 'approve', snapshotDigest: fz.snapshot.digest, checkEvidenceId: check, sameFamily: false, q39: false }) })).value.evidenceId!;
+      ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'verified', actor: 'service', evidence: [check, ev] }));
+    }
+    return { wt, attemptId: a, session };
+  };
+  const side = (file: string, content: string) => { g(repo, 'checkout', '-qb', 'side' + (++seq)); writeFileSync(join(repo, file), content); g(repo, 'commit', '-qam', 'side'); const h = g(repo, 'rev-parse', 'HEAD'); g(repo, 'checkout', '-q', 'main'); return h; };
+  return { dir, repo, base, data, m, s, integ, runId, repoKey, doc, g, verified, side, worktree };
+}
+
+test('a conflict parks even a verified task and its dependents (never an integrator); the chain goes on with independent work; the run is not complete and the owner cannot unpark a blocked dependent (review H1, L6)', { skip }, async () => {
+  const x = await setup([{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }, { id: 'T3', files: { 'src/b.ts': 'b3\n' } }, { id: 'T4', files: { 'src/c.ts': 'c4\n' } }, { id: 'T5', deps: ['T3'], files: { 'src/d.ts': 'd5\n' } }]);
+  x.verified({ id: 'T1', files: { 'src/a.ts': 'a2\n' } });
+  x.verified({ id: 'T3', files: { 'src/b.ts': 'b3\n' } }, x.side('src/b.ts', 'side\n'));
+  x.verified({ id: 'T4', files: { 'src/c.ts': 'c4\n' } });
+  const b = ok(await x.integ.begin({ runId: x.runId })).value;
+  ok(await x.integ.integrateNext({ runId: x.runId, integrationId: b, taskId: 'T1' }));
+  assert.deepEqual(await x.integ.integrateNext({ runId: x.runId, integrationId: b, taskId: 'T3' }), { ok: false, code: 'conflict' });
+  assert.equal(x.m.task(x.runId, 'T3')?.state, 'parked');
+  assert.equal(x.m.task(x.runId, 'T5')?.state, 'parked');
+  const facts = new Map(x.m.taskFacts(x.runId).map((f) => [f.taskId, f.blocked]));
+  assert.deepEqual([facts.get('T3'), facts.get('T5')], ['conflict', 'blocked-dependency']);
+  const esc = x.m.escalations(x.runId);
+  assert.ok(esc.some((e) => e.kind === 'conflict' && e.taskId === 'T3' && JSON.stringify(e.detail).includes('src/b.ts')));
+  ok(await x.integ.integrateNext({ runId: x.runId, integrationId: b, taskId: 'T4' }));
+  const c = x.m.runCompletion(x.runId);
+  assert.deepEqual([c.complete, c.escalated], [false, true]);
+  assert.deepEqual(x.m.ownerTransitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T5', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } }), { ok: false, code: 'blocked' }, 'blocked while its dependency is parked for a conflict');
+  assert.equal(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T4', to: 'parked', actor: 'service', reason: 'stopped' }).ok, false, 'code review M1: verified work parks only through an escalation');
+  ok(x.m.ownerTransitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T3', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } }));
+  ok(x.m.ownerTransitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T5', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } })); // its dependency is no longer parked
+  assert.equal(x.m.runCompletion(x.runId).escalated, true, 'unparking never clears the escalation');
+});
+
+test('markers: refused on the candidate path and in an unresolved package; a package comes only from the checked, marker-free bytes (review M2, M3, L3)', { skip }, async () => {
+  assert.equal(hasMarkers(Buffer.from('a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> x\n')), true);
+  assert.equal(hasMarkers(Buffer.from('a\r\n||||||| base\r\n')), true);
+  assert.equal(hasMarkers(Buffer.from('a <<<<<<< not at line start\n')), false);
+  assert.equal(hasMarkers(Buffer.from([0xff, 0xfe, 0x00])), true, 'non-UTF-8 fails closed');
+  const x = await setup([{ id: 'T1', files: { 'src/a.ts': 'x\n<<<<<<< HEAD\ny\n' } }]);
+  x.verified({ id: 'T1', files: { 'src/a.ts': 'x\n<<<<<<< HEAD\ny\n' } });
+  const b = ok(await x.integ.begin({ runId: x.runId })).value;
+  assert.deepEqual(await x.integ.integrateNext({ runId: x.runId, integrationId: b, taskId: 'T1' }), { ok: false, code: 'markers' });
+  assert.ok(x.m.escalations(x.runId).some((e) => e.kind === 'escalate' && e.category === 'markers'));
+  const y = await setup([{ id: 'T3', files: { 'src/b.ts': 'b3\n' } }]);
+  const t3 = y.verified({ id: 'T3', files: { 'src/b.ts': 'b3\n' } });
+  assert.deepEqual(await unresolvedPackage({ store: y.m, runId: y.runId, taskId: 'T3', allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }), slug: 'm1', reason: 'x' }), { ok: false, code: 'not-conflicted' }, 'code review M3: only a conflicted, parked task');
+  ok(y.m.recordConflict({ commandId: cmd(), runId: y.runId, taskId: 'T3', integrationId: 'i-1', paths: ['src/b.ts'], against: [], dependents: [] }));
+  const pkg = ok(await unresolvedPackage({ store: y.m, runId: y.runId, taskId: 'T3', allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }), slug: 'm1', reason: 'conflict with the target' })).value;
+  assert.match(pkg.title, /^Unresolved/);
+  assert.ok(pkg.body.includes(y.m.taskCheck(y.runId, 'T3')!.snapshotDigest), 'the package names the checked snapshot');
+  writeFileSync(join(t3.wt, 'src', 'b.ts'), 'edited after the check\n');
+  assert.deepEqual(await unresolvedPackage({ store: y.m, runId: y.runId, taskId: 'T3', allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }), slug: 'm1', reason: 'x' }), { ok: false, code: 'stale-evidence' });
+});
+
+test('resolution tier: small only when every contributing task is small and every edit is inside a claim of each; large is permanent, a failed resolution check latches it, the PR and merge eligibility follow the latch (review H2, H3, M1, M6, M7)', () => {
+  const f = (p: string, added = 2) => ({ path: p, added, deleted: 0, mode: '100644', oldMode: '100644' });
+  const small = { files: [f('src/shared.ts')], contributing: [{ id: 'A', tier: 'small' as const, claims: ['src/shared.ts', 'src/a.ts'] }, { id: 'B', tier: 'small' as const, claims: ['src/'] }], policy: POLICY, missionRoot: 'docs/m1', securityCheck: 'pass' as const };
+  assert.equal(resolutionTier(small).tier, 'small');
+  assert.equal(resolutionTier({ ...small, contributing: [small.contributing[0]!, { ...small.contributing[1]!, tier: 'large' }] }).tier, 'large');
+  assert.equal(resolutionTier({ ...small, files: [f('src/other.ts')] }).tier, 'large', 'an edit outside a claim of each task');
+  assert.equal(resolutionTier({ ...small, files: [f('src/shared.ts', 500)] }).tier, 'large', 'the full resolution diff over the small limit');
+  assert.equal(resolutionTier({ ...small, securityCheck: 'fail' }).tier, 'large');
+  assert.equal(resolutionTier({ ...small, files: [f('SRC/shared.ts')] }).tier, 'large', 'exact paths: a case variant is not inside');
+});
+
+test('the store latches large permanently, invalidates the resolved attempt, and refuses to lower it; escalation rows can never change or vanish (review H2, H3, M1, M7, L1)', { skip }, async () => {
+  const x = await setup([{ id: 'T3', files: { 'src/b.ts': 'b3\n' } }]);
+  const t3 = x.verified({ id: 'T3', files: { 'src/b.ts': 'b3\n' } });
+  const conflict = ok(x.m.recordConflict({ commandId: cmd(), runId: x.runId, taskId: 'T3', integrationId: 'i-0', paths: ['src/b.ts'], against: [], dependents: [] })).value.id;
+  const r1 = ok(x.m.recordResolution({ commandId: cmd(), runId: x.runId, taskId: 'T3', conflictId: conflict, tier: 'large', reasons: ['outside-intersection'] })).value;
+  assert.equal(r1.tier, 'large');
+  assert.equal(x.m.evidenceValidity(t3.attemptId, 'check'), 'invalidated', 'a resolution is new content: old checks no longer count');
+  assert.equal(ok(x.m.recordResolution({ commandId: cmd(), runId: x.runId, taskId: 'T3', conflictId: conflict, tier: 'small', reasons: [] })).value.tier, 'large', 'never lowered');
+  assert.equal(x.m.tierLatched(x.runId, 'T3'), true);
+  const y = await setup([{ id: 'T3', files: { 'src/b.ts': 'b3\n' } }]);
+  y.verified({ id: 'T3', files: { 'src/b.ts': 'b3\n' } });
+  ok(y.m.resolutionCheckFailed({ commandId: cmd(), runId: y.runId, taskId: 'T3' }));
+  assert.equal(y.m.tierLatched(y.runId, 'T3'), true, 'a failed resolution check latches large');
+  for (const sql of ['UPDATE mission_escalations SET kind = \'question\'', 'DELETE FROM mission_escalations', 'UPDATE mission_tier_latch SET reason = \'x\'', 'DELETE FROM mission_tier_latch'])
+    assert.throws(() => x.s.db.prepare(sql).run(), sql);
+  assert.throws(() => x.s.db.prepare("INSERT OR REPLACE INTO mission_tier_latch (run_id, task_id, reason, created_at) VALUES (?, 'T3', 'x', 1)").run(x.runId), 'latch REPLACE aborts');
+  // code review H-1: a conflict with many long paths is recorded (paths cut to fit), never rolled back
+  const many = Array.from({ length: 64 }, (_, i) => 'src/' + 'd'.repeat(90) + '/' + i + '.ts');
+  const big = x.m.recordConflict({ commandId: cmd(), runId: x.runId, taskId: 'T3', integrationId: 'i-2', paths: many, against: [], dependents: [] });
+  assert.ok(big.ok, JSON.stringify(big));
+  assert.ok(JSON.stringify(x.m.escalations(x.runId).at(-1)?.detail).includes('truncated'));
+  const row = x.s.db.prepare('SELECT * FROM mission_escalations LIMIT 1').get() as Record<string, unknown>;
+  assert.throws(() => x.s.db.prepare('INSERT OR REPLACE INTO mission_escalations (id, run_id, task_id, kind, category, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(row.id as string, row.run_id as string, row.task_id as string, 'question', null, '{}', 1), 'INSERT OR REPLACE aborts');
+});
+
+test('questions from agent output always park and name the launched work to stop; a default only for an owner-approved question id; findings follow Q38 and bind to the session (review H4, M5, M8, L4, L7)', { skip }, async () => {
+  const x = await setup([{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }, { id: 'T2', files: { 'src/b.ts': 'b2\n' } }]);
+  ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T1', to: 'ready', actor: 'service' }));
+  ok(x.m.claim({ commandId: cmd(), runId: x.runId, taskId: 'T1', paths: ['src/a.ts'] }));
+  const a = ok(x.m.recordIntent({ commandId: cmd(), runId: x.runId, taskId: 'T1', principal: 'xaibo-author-1', worktree: 'w', contractDigest: G })).value.attemptId;
+  ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T1', to: 'running', actor: 'service' }));
+  const session = '00000000-0000-4000-8000-0000000000e1';
+  ok(x.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session }));
+  const q = ok(x.m.recordQuestion({ commandId: cmd(), runId: x.runId, taskId: 'T1', category: 'style', text: 'Use tabs?' })).value;
+  assert.deepEqual(q.stop, [a], 'the caller stops this launch');
+  ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T2', to: 'ready', actor: 'service' }));
+  ok(x.m.claim({ commandId: cmd(), runId: x.runId, taskId: 'T2', paths: ['src/b.ts'] }));
+  const pending = ok(x.m.recordIntent({ commandId: cmd(), runId: x.runId, taskId: 'T2', principal: 'xaibo-author-2', worktree: 'w2', contractDigest: G })).value.attemptId;
+  assert.deepEqual(ok(x.m.recordQuestion({ commandId: cmd(), runId: x.runId, taskId: 'T2', category: 'secrets', text: 'Token?' })).value.stop, [pending], 'code review M2: a pending launch is stopped too');
+  assert.equal(x.m.transitionAttempt({ commandId: cmd(), attemptId: pending, to: 'launched', actor: 'supervisor', pid: 4243, pidStart: 1, session: '00000000-0000-4000-8000-0000000000e2' }).ok, false, 'a parked task never launches');
+  assert.equal(x.m.task(x.runId, 'T1')?.state, 'parked', 'a runtime question parks whatever its label');
+  assert.equal(acceptDefault({ store: x.m, runId: x.runId, taskId: 'T2', questionId: 'q1', choice: 'tabs' }).ok, false, 'code review M6: only the approved inputs decide (none here)');
+  const z = await setup([{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }], { decisions: [{ id: 'q1', kind: 'default', choice: 'tabs' }] });
+  assert.equal(acceptDefault({ store: z.m, runId: z.runId, taskId: 'T1', questionId: 'q1', choice: 'spaces' }).ok, false, 'another choice than approved');
+  ok(acceptDefault({ store: z.m, runId: z.runId, taskId: 'T1', questionId: 'q1', choice: 'tabs' }));
+  assert.equal(z.m.defaults(z.runId).length, 1);
+  const y = await setup([{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }]);
+  const t1 = y.verified({ id: 'T1', files: { 'src/a.ts': 'a2\n' } }, undefined, false);
+  assert.equal(y.m.recordFinding({ commandId: cmd(), runId: y.runId, taskId: 'T1', rule: 'R2', session: 'other' }).ok, false, 'another session is ignored');
+  assert.equal(ok(y.m.recordFinding({ commandId: cmd(), runId: y.runId, taskId: 'T1', rule: 'R2', session: t1.session })).value.action, 'retry');
+  assert.equal(ok(y.m.recordFinding({ commandId: cmd(), runId: y.runId, taskId: 'T1', rule: 'R2', session: t1.session })).value.action, 'escalate');
+  assert.ok(y.m.escalations(y.runId).some((e) => e.kind === 'finding' && e.category === 'R2'));
+  assert.equal(ok(y.m.recordFinding({ commandId: cmd(), runId: y.runId, taskId: 'T1', rule: 'R1', session: t1.session })).value.action, 'pause', 'no declared expected-long work in v1-M');
+  assert.equal(y.m.escalations(y.runId).filter((e) => e.category === 'R1').length, 0, 'a pause is not an escalation');
+});
+
+test('code review M5: a candidate check without a valid containment record writes a containment escalation', { skip }, async () => {
+  const x = await setup([{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }]);
+  x.verified({ id: 'T1', files: { 'src/a.ts': 'a2\n' } });
+  const b = ok(await x.integ.begin({ runId: x.runId })).value;
+  ok(await x.integ.integrateNext({ runId: x.runId, integrationId: b, taskId: 'T1' }));
+  const cur = { profileSha: 'a'.repeat(64), sandboxExecSha: 'b'.repeat(64), launcherSha: 'c'.repeat(64), macosBuild: '25A1' };
+  const r = await x.integ.checkCandidate({ runId: x.runId, integrationId: b, checks: [{ id: 'unit', timeoutSec: 60 }], canaries: [], run: async () => ({ exit: 0, signal: null, timedOut: false, output: '', cut: false, cleaned: true, stopped: true }), containment: { record: null, current: cur } });
+  assert.deepEqual(r, { ok: false, code: 'containment' });
+  assert.ok(x.m.escalations(x.runId).some((e) => e.kind === 'containment'));
+});

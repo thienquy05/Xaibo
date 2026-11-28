@@ -27,7 +27,7 @@ const EVIDENCE_KINDS = ['check', 'review', 'snapshot', 'ingest'] as const;
 // SQLite primary codes that mean the store itself failed: READONLY, IOERR, CORRUPT, FULL, CANTOPEN, NOTADB (review M8).
 const STORAGE = new Set([8, 10, 11, 13, 14, 26]); // + READONLY (code review L7)
 
-export type Refusal = 'halted' | 'invalid' | 'not-found' | 'conflict' | 'unavailable' | 'not-running' | 'stopped' | 'busy' | 'evidence' | 'failed' | 'authority' | 'unknown-ownership';
+export type Refusal = 'halted' | 'invalid' | 'not-found' | 'conflict' | 'unavailable' | 'not-running' | 'stopped' | 'busy' | 'evidence' | 'failed' | 'authority' | 'unknown-ownership' | 'blocked';
 export type Result<T> = { ok: true; value: T; duplicate?: true } | { ok: false; code: Refusal };
 export type HaltReason = 'read-only' | 'journal-failed' | 'stopped';
 export type EvidenceKind = typeof EVIDENCE_KINDS[number];
@@ -54,6 +54,12 @@ const ids = (a: unknown, max = MAX_ITEMS): a is string[] => Array.isArray(a) && 
 const isSys = (a: unknown): a is Sys => a === 'service' || a === 'supervisor';
 const INVALID: Result<never> = { ok: false, code: 'invalid' };
 const AGENT = /^[a-z0-9-]{1,64}$/;
+const VERIFIED_PARK = new Set(['conflict', 'blocked-dependency', 'escalate', 'large-resolution', 'scope', 'containment']);
+const ESC_KINDS = ['conflict', 'question', 'escalate', 'rounds', 'large-resolution', 'finding', 'scope', 'containment', 'blocked-dependency'] as const;
+/** Q38 / review M8: R1 and R5 pause (v1-M has no declared expected-long-work source, so never a mere warning); R2-R4 retry once, then escalate. */
+const findingAction = (rule: string, count: number): 'pause' | 'retry' | 'escalate' => (rule === 'R1' || rule === 'R5' ? 'pause' : count <= 1 ? 'retry' : 'escalate');
+/** V1M-T13 review H4: these question categories always park; so does every runtime question from agent output. */
+export const MANDATORY_QUESTIONS = ['acceptance', 'authority', 'secrets', 'spending', 'dependencies', 'destruction'];
 const REASON = /^[a-z-]{1,32}$/;
 const COVERAGE = ['full', 'partial', 'unavailable'];
 const TOKEN_KEYS = ['uncachedInput', 'cacheRead', 'cacheWrite', 'output'] as const;
@@ -196,11 +202,36 @@ export function createMissionStore(o: MissionStoreOptions) {
   /** V1M-T11 review N6/M5(c): a stopped or reconciled launch parks its task with the reason, in the same transaction. */
   const parkTask = (d: DatabaseSync, run: RunRow, taskId: string, reason: string, key: string) => {
     const t = loadTask(d, run.id, taskId);
-    if (!['pending', 'ready', 'claimed', 'running', 'awaiting-evidence'].includes(t)) return;
+    // V1M-T13 review H1: verified work parks only for an escalation-class reason (never a launch stop or a restart)
+    const verifiedOk = t === 'verified' && (VERIFIED_PARK.has(reason) || reason.startsWith('question-'));
+    if (!['pending', 'ready', 'claimed', 'running', 'awaiting-evidence'].includes(t) && !verifiedOk) return;
     setTask(d, run.id, taskId, 'parked');
     if (!liveAttempts(d, run.id, taskId)) releaseClaims(d, run.id, taskId);
     journalRow(d, key, { runId: run.id, kind: 'task', subject: taskId, from: t, to: 'parked', detail: JSON.stringify({ reason }) });
   };
+  /** V1M-T13: one write-once escalation row; the task (when not terminal) parks with the kind as reason; returns launched attempts to stop. */
+  const escalate = (d: DatabaseSync, runId: string, taskId: string | null, kind: string, category: string | null, detail: unknown, key: string): { id: string; stop: string[] } => {
+    const id = newId();
+    let det = JSON.stringify(detail ?? {});
+    // code review H-1: a long path list is cut to fit (with the count left out) rather than rolling the escalation back
+    const paths = (detail as { paths?: unknown } | null)?.paths;
+    if (det.length > 4096 && Array.isArray(paths)) {
+      const kept = [...paths];
+      while (det.length > 4096 && kept.length) { kept.pop(); det = JSON.stringify({ ...(detail as object), paths: kept, truncated: paths.length - kept.length }); }
+    }
+    if (det.length > 4096) refuse('invalid');
+    d.prepare('INSERT INTO mission_escalations (id, run_id, task_id, kind, category, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, runId, taskId, kind, category, det, now());
+    if (!taskId) return { id, stop: [] };
+    const run = loadRun(d, runId);
+    parkTask(d, run, taskId, kind === 'question' ? 'question-' + (category ?? 'unknown') : kind === 'finding' ? 'escalate' : kind, key + ':park');
+    // code review M2: a pending launch (intent) is stopped too, and a parked task's intent can no longer launch (transitionAttempt)
+    const stop = (d.prepare("SELECT id FROM mission_attempts WHERE run_id = ? AND task_id = ? AND state IN ('intent', 'launched')").all(runId, taskId) as { id: string }[]).map((r) => r.id);
+    return { id, stop };
+  };
+  const latch = (d: DatabaseSync, runId: string, taskId: string, reason: string) => {
+    if (!d.prepare('SELECT 1 FROM mission_tier_latch WHERE run_id = ? AND task_id = ?').get(runId, taskId)) d.prepare('INSERT INTO mission_tier_latch (run_id, task_id, reason, created_at) VALUES (?, ?, ?, ?)').run(runId, taskId, reason.slice(0, 256), now());
+  };
+
   /** V1M-T12 code review M-1: integration writes need a running, unlatched run, like every other launch path. */
   const integrationRun = (d: DatabaseSync, runId: string) => { const run = loadRun(d, runId); if (latched.has(run.id)) refuse('stopped'); if (run.state !== 'running') refuse('not-running'); return run; };
   /** Review H3 / code review M-7: work started on one of an ended chain's commits parks for the owner. */
@@ -291,11 +322,13 @@ export function createMissionStore(o: MissionStoreOptions) {
         if (f.state !== 'verified' || !review || typeof checkId !== 'string' || !verifiable(db, runId, f.taskId, [checkId, review.id])) complete = false;
         if (bodyOf(review?.body ?? null)?.sameFamily !== false) cross = false;
       }
-      const escalated = !!db.prepare("SELECT 1 FROM mission_reviews WHERE run_id = ? AND verdict = 'escalate'").get(runId)
+      const latchedTier = !!db.prepare('SELECT 1 FROM mission_tier_latch WHERE run_id = ?').get(runId); // V1M-T13 review M1
+      const escalated = !!db.prepare('SELECT 1 FROM mission_escalations WHERE run_id = ?').get(runId) // V1M-T13: monotonic
+        || !!db.prepare("SELECT 1 FROM mission_reviews WHERE run_id = ? AND verdict = 'escalate'").get(runId)
         || (db.prepare("SELECT detail FROM mission_journal WHERE run_id = ? AND kind = 'task' AND to_state = 'parked'").all(runId) as { detail: string | null }[])
           .some((r) => { const x = bodyOf(r.detail)?.reason; return x === 'escalate' || x === 'rounds'; });
       const blocking = facts.filter((f) => f.blocked !== null).map((f) => ({ taskId: f.taskId, reason: f.blocked! }));
-      return { complete: complete && !blocking.length, mergeEligible: complete && cross && !blocking.length && !escalated, escalated, blocking, spend };
+      return { complete: complete && !blocking.length, mergeEligible: complete && cross && !blocking.length && !escalated && !latchedTier, escalated, blocking, spend };
     }, { complete: false, mergeEligible: false, escalated: false, blocking: [] as { taskId: string; reason: string }[], spend });
   };
 
@@ -363,6 +396,7 @@ export function createMissionStore(o: MissionStoreOptions) {
         allow('task', run, from, c.to, c.actor);
         if (c.to === 'verified' && !verifiable(d, run.id, c.taskId, c.evidence)) refuse('evidence');
         if (from === 'awaiting-evidence' && c.to === 'ready') refuse('invalid'); // V1M-T08 code review H-2: only decideRound counts a round
+        if (from === 'verified' && c.to === 'parked') refuse('invalid'); // V1M-T13 code review M1: only an escalation parks verified work
         // V1M-T06 review H2: every exit from claimed releases its claims in this transaction; parking or failing later work releases
         // them once no attempt is live
         if (from === 'claimed' && (c.to === 'ready' || c.to === 'parked' || c.to === 'failed')) { if (liveAttempts(d, run.id, c.taskId)) refuse('busy'); releaseClaims(d, run.id, c.taskId); }
@@ -381,7 +415,14 @@ export function createMissionStore(o: MissionStoreOptions) {
         allow('task', run, from, c.to, 'owner');
         if (run.grant_digest === null || run.grant_digest !== grantDigest) refuse('conflict');
         // V1M-T06 code review M-1: never unpark a task whose attempt still runs; leftover claims go before it can be claimed again
-        if (from === 'parked' && c.to === 'ready') { if (liveAttempts(d, run.id, c.taskId)) refuse('busy'); releaseClaims(d, run.id, c.taskId); }
+        if (from === 'parked' && c.to === 'ready') {
+          if (liveAttempts(d, run.id, c.taskId)) refuse('busy');
+          // V1M-T13 review L6: a blocked dependent stays parked while what it depends on is parked for a conflict
+          const blocks = (d.prepare("SELECT detail FROM mission_escalations WHERE run_id = ? AND kind = 'blocked-dependency'").all(run.id) as { detail: string }[])
+            .map((r) => bodyOf(r.detail)).filter((b) => b?.taskId === c.taskId).map((b) => String(b!.dependsOn));
+          if (blocks.some((dep) => loadTask(d, run.id, dep) === 'parked')) refuse('blocked');
+          releaseClaims(d, run.id, c.taskId);
+        }
         setTask(d, run.id, c.taskId, c.to);
         return { value: c.to, runId: run.id, kind: 'task', subject: c.taskId, from, to: c.to, actor: 'owner', approvalId, ...(c.to === 'parked' ? { detail: JSON.stringify({ reason: 'owner' }) } : {}) };
       });
@@ -451,6 +492,7 @@ export function createMissionStore(o: MissionStoreOptions) {
         const a = d.prepare('SELECT run_id, task_id, state FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string; task_id: string; state: AttemptState } | undefined ?? refuse('not-found');
         const run = loadRun(d, a.run_id);
         allow('attempt', run, a.state, c.to, c.actor);
+        if (c.to === 'launched' && loadTask(d, a.run_id, a.task_id) === 'parked') refuse('invalid'); // V1M-T13 code review M2
         // V1M-T10 review L7: an attempt session is unique and never a reviewer session
         if (c.session !== undefined && (d.prepare('SELECT 1 FROM mission_attempts WHERE session = ?').get(c.session) || d.prepare('SELECT 1 FROM mission_reviews WHERE session = ?').get(c.session))) refuse('conflict');
         if (c.to === 'launched') d.prepare('UPDATE mission_attempts SET state = ?, pid = ?, pid_start = ?, session = ?, updated_at = ? WHERE id = ?').run(c.to, c.pid!, c.pidStart!, c.session ?? null, now(), c.attemptId); // V1M-T08 code review M-1: the launch binds the session, write-once
@@ -1025,6 +1067,9 @@ export function createMissionStore(o: MissionStoreOptions) {
         const checkId = newId();
         const to = c.ok ? 'checked' : 'invalidated';
         const checkBody = JSON.stringify({ checkId, ok: c.ok, body: c.body });
+        if (!c.ok) { // V1M-T13 review H3: a failed candidate check latches large every step task that is under a conflict resolution
+          for (const s of d.prepare("SELECT DISTINCT s.task_id AS t FROM mission_integration_steps s JOIN mission_escalations e ON e.run_id = ? AND e.kind = 'conflict' AND e.task_id = s.task_id WHERE s.integration_id = ?").all(i.run_id, c.integrationId) as { t: string }[]) latch(d, i.run_id, s.t, 'failed-resolution-check');
+        }
         if (checkBody.length > 4096) refuse('invalid'); // code review L-6: never a truncated, unparsable body
         d.prepare('UPDATE mission_integrations SET state = ?, snapshot_digest = ?, check_body = ?, reason = ?, updated_at = ? WHERE id = ?')
           .run(to, c.snapshotDigest, checkBody, c.ok ? null : 'check-failed', now(), c.integrationId);
@@ -1045,6 +1090,7 @@ export function createMissionStore(o: MissionStoreOptions) {
         if (authors.some((a) => a.principal === c.principal || a.session === c.session)) refuse('conflict');
         const same = authors.length === 0 || authors.some((a) => sameFamily(a.agent, c.agent ?? null));
         const to = c.verdict === 'approve' ? 'reviewed' : 'invalidated';
+        if (c.verdict === 'escalate') escalate(d, i.run_id, null, 'escalate', 'candidate-review', { integrationId: c.integrationId }, c.commandId); // V1M-T13 review M4
         d.prepare('UPDATE mission_integrations SET state = ?, review_body = ?, reason = ?, updated_at = ? WHERE id = ?')
           .run(to, JSON.stringify({ verdict: c.verdict, sameFamily: same, agent: c.agent ?? null, findingsDigest: c.findingsDigest }), to === 'invalidated' ? 'adverse-review' : null, now(), c.integrationId);
         return { value: { sameFamily: same }, runId: i.run_id, kind: 'integration', subject: c.integrationId, from: 'checked', to, actor: 'service' };
@@ -1108,6 +1154,120 @@ export function createMissionStore(o: MissionStoreOptions) {
         if (r.ok) n++;
       }
       return n;
+    },
+
+    /** V1M-T13: a write-once escalation (monotonic); the task parks; returns the launched attempts the caller must stop (review M5). */
+    recordEscalation(c: { commandId: string; runId: string; taskId?: string; kind: typeof ESC_KINDS[number]; category?: string; detail: unknown }): Result<{ id: string; stop: string[] }> {
+      // code review low: conflicts and blocked dependents go through recordConflict (it parks the dependents)
+      if (!(ESC_KINDS as readonly string[]).includes(c.kind) || c.kind === 'conflict' || c.kind === 'blocked-dependency' || (c.taskId !== undefined && !str(c.taskId)) || (c.category !== undefined && !/^[A-Za-z0-9-]{1,32}$/.test(c.category))) return INVALID;
+      return act(c.commandId, { kind: 'escalation', runId: c.runId, taskId: c.taskId ?? null, escKind: c.kind, category: c.category ?? null, detail: c.detail ?? null }, (d) => {
+        const run = loadRun(d, c.runId);
+        if (c.taskId) loadTask(d, run.id, c.taskId);
+        const r = escalate(d, run.id, c.taskId ?? null, c.kind, c.category ?? null, c.detail, c.commandId);
+        if (c.kind === 'large-resolution' && c.taskId) latch(d, run.id, c.taskId, 'large-resolution');
+        return { value: r, runId: run.id, kind: 'escalation', subject: c.taskId ?? run.id, actor: 'service', detail: JSON.stringify({ kind: c.kind, category: c.category ?? null }) };
+      });
+    },
+    escalations: (runId: string): { id: string; taskId: string | null; kind: string; category: string | null; detail: unknown }[] => read(() => (db.prepare('SELECT id, task_id, kind, category, detail FROM mission_escalations WHERE run_id = ? ORDER BY created_at, rowid').all(runId) as
+      { id: string; task_id: string | null; kind: string; category: string | null; detail: string }[]).map((r) => ({ id: r.id, taskId: r.task_id, kind: r.kind, category: r.category, detail: bodyOf(r.detail) })), []),
+    tierLatched: (runId: string, taskId: string): boolean => read(() => !!db.prepare('SELECT 1 FROM mission_tier_latch WHERE run_id = ? AND task_id = ?').get(runId, taskId), true),
+
+    /** Review H2/M7: an owner-supplied resolution of a recorded conflict. The tier is the service's measurement, raised by the store: an
+     *  existing latch on the task or on any task of the conflict keeps it large, and large is latched in the same transaction; the task's
+     *  latest attempt evidence is invalidated (a resolution is new content). */
+    recordResolution(c: { commandId: string; runId: string; taskId: string; conflictId: string; tier: 'small' | 'large'; reasons: string[] }): Result<{ tier: 'small' | 'large' }> {
+      if (!str(c.taskId) || !str(c.conflictId) || (c.tier !== 'small' && c.tier !== 'large') || !Array.isArray(c.reasons) || c.reasons.length > 16 || !c.reasons.every((x) => typeof x === 'string' && x.length <= 64)) return INVALID;
+      return act(c.commandId, { kind: 'resolution', ...c, commandId: undefined }, (d) => {
+        const run = loadRun(d, c.runId);
+        const conflict = d.prepare("SELECT task_id, detail FROM mission_escalations WHERE id = ? AND run_id = ? AND kind = 'conflict'").get(c.conflictId, run.id) as { task_id: string | null; detail: string } | undefined ?? refuse('not-found');
+        if (conflict.task_id !== c.taskId) refuse('invalid');
+        const against = bodyOf(conflict.detail)?.against;
+        const contributing = [c.taskId, ...(Array.isArray(against) ? against.filter((x): x is string => typeof x === 'string') : [])];
+        const already = contributing.some((t) => d.prepare('SELECT 1 FROM mission_tier_latch WHERE run_id = ? AND task_id = ?').get(run.id, t));
+        const tier = c.tier === 'large' || already ? 'large' : 'small';
+        if (tier === 'large') { latch(d, run.id, c.taskId, 'large-resolution: ' + (already ? 'latched' : c.reasons.join(','))); escalate(d, run.id, null, 'large-resolution', null, { taskId: c.taskId, reasons: c.reasons }, c.commandId); }
+        const a = d.prepare('SELECT id FROM mission_attempts WHERE run_id = ? AND task_id = ? ORDER BY n DESC LIMIT 1').get(run.id, c.taskId) as { id: string } | undefined;
+        if (a) { // as invalidateEvidence: the time is kept, and a verified task reopens
+          d.prepare("UPDATE mission_evidence SET validity = 'invalidated', invalidated_at = ? WHERE attempt_id = ? AND validity = 'valid'").run(now(), a.id);
+          if (loadTask(d, run.id, c.taskId) === 'verified') setTask(d, run.id, c.taskId, 'awaiting-evidence');
+        }
+        return { value: { tier }, runId: run.id, kind: 'resolution', subject: c.taskId, actor: 'service', detail: JSON.stringify({ tier }) };
+      });
+    },
+    /** Review H3: a failed resolution check makes the tier large for good. */
+    resolutionCheckFailed(c: { commandId: string; runId: string; taskId: string }): Result<string> {
+      if (!str(c.taskId)) return INVALID;
+      return act(c.commandId, { kind: 'resolution-failed', runId: c.runId, taskId: c.taskId }, (d) => {
+        const run = loadRun(d, c.runId);
+        latch(d, run.id, c.taskId, 'failed-resolution-check');
+        escalate(d, run.id, null, 'large-resolution', 'failed-check', { taskId: c.taskId }, c.commandId);
+        return { value: c.taskId, runId: run.id, kind: 'resolution', subject: c.taskId, actor: 'service' };
+      });
+    },
+    /** Review H4/M5/M9: a question from agent output always parks, whatever its label; only its length is kept. */
+    recordQuestion(c: { commandId: string; runId: string; taskId: string; category: string; text: string }): Result<{ id: string; stop: string[] }> {
+      if (!str(c.taskId) || !/^[a-z-]{1,32}$/.test(c.category) || !text(c.text, 1024)) return INVALID;
+      return act(c.commandId, { kind: 'question', runId: c.runId, taskId: c.taskId, category: c.category, length: c.text.length }, (d) => {
+        const run = loadRun(d, c.runId);
+        const cat = MANDATORY_QUESTIONS.includes(c.category) ? c.category : 'runtime';
+        const r = escalate(d, run.id, c.taskId, 'question', cat, { category: c.category, length: c.text.length }, c.commandId);
+        return { value: r, runId: run.id, kind: 'question', subject: c.taskId, actor: 'service', detail: JSON.stringify({ category: cat }) };
+      });
+    },
+    /** A safe in-scope default the owner approved in the inputs (the service checks the approved decision; review H4). */
+    recordDefault(c: { commandId: string; runId: string; taskId: string; questionId: string; choice: string }): Result<string> {
+      if (!str(c.taskId) || !str(c.questionId) || !text(c.choice, 1024)) return INVALID;
+      return act(c.commandId, { kind: 'default', ...c, commandId: undefined }, (d) => {
+        const run = loadRun(d, c.runId);
+        loadTask(d, run.id, c.taskId);
+        const id = newId();
+        d.prepare('INSERT INTO mission_defaults (id, run_id, task_id, question_id, choice, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, run.id, c.taskId, c.questionId, c.choice, now());
+        return { value: id, runId: run.id, kind: 'default', subject: c.taskId, actor: 'service' };
+      });
+    },
+    defaults: (runId: string): { taskId: string; questionId: string; choice: string }[] => read(() => (db.prepare('SELECT task_id AS taskId, question_id AS questionId, choice FROM mission_defaults WHERE run_id = ? ORDER BY created_at, rowid').all(runId) as { taskId: string; questionId: string; choice: string }[]), []),
+    /** Q38 / review M8, L4, L7: an R1-R5 finding on the task's own recorded session; only 'escalate' writes an escalation; 'pause' parks. */
+    recordFinding(c: { commandId: string; runId: string; taskId: string; rule: 'R1' | 'R2' | 'R3' | 'R4' | 'R5'; session: string }): Result<{ action: 'pause' | 'retry' | 'escalate'; count: number }> {
+      if (!str(c.taskId) || !['R1', 'R2', 'R3', 'R4', 'R5'].includes(c.rule) || !text(c.session, 64)) return INVALID;
+      return act(c.commandId, { kind: 'finding', ...c, commandId: undefined }, (d) => {
+        const run = loadRun(d, c.runId);
+        const a = d.prepare('SELECT session FROM mission_attempts WHERE run_id = ? AND task_id = ? ORDER BY n DESC LIMIT 1').get(run.id, c.taskId) as { session: string | null } | undefined;
+        if (!a || a.session !== c.session) refuse('invalid');
+        const prev = d.prepare('SELECT count, action FROM mission_findings WHERE run_id = ? AND task_id = ? AND rule = ?').get(run.id, c.taskId, c.rule) as { count: number; action: string } | undefined;
+        const count = Math.min(1000, (prev?.count ?? 0) + 1);
+        const action = prev?.action === 'escalate' ? 'escalate' : findingAction(c.rule, count);
+        if (prev) d.prepare('UPDATE mission_findings SET count = ?, action = ?, last_at = ? WHERE run_id = ? AND task_id = ? AND rule = ?').run(count, action, now(), run.id, c.taskId, c.rule);
+        else d.prepare('INSERT INTO mission_findings (run_id, task_id, rule, action, count, last_at) VALUES (?, ?, ?, ?, ?, ?)').run(run.id, c.taskId, c.rule, action, count, now());
+        if (action === 'escalate' && prev?.action !== 'escalate') escalate(d, run.id, c.taskId, 'finding', c.rule, { count }, c.commandId);
+        if (action === 'pause') parkTask(d, run, c.taskId, 'finding-pause', c.commandId + ':park');
+        return { value: { action, count }, runId: run.id, kind: 'finding', subject: c.taskId, actor: 'service', detail: JSON.stringify({ rule: c.rule, action }) };
+      });
+    },
+    /** Review M2: an unresolved local package, recorded (never 'prepared'). */
+    recordPackage(c: { commandId: string; runId: string; taskId: string; snapshotDigest: string; prDigest: string }): Result<string> {
+      if (!str(c.taskId) || !HEX64.test(c.snapshotDigest) || !HEX64.test(c.prDigest)) return INVALID;
+      return act(c.commandId, { kind: 'package', ...c, commandId: undefined }, (d) => {
+        const run = loadRun(d, c.runId);
+        const id = newId();
+        d.prepare("INSERT INTO mission_packages (id, run_id, task_id, kind, snapshot_digest, pr_digest, created_at) VALUES (?, ?, ?, 'unresolved', ?, ?, ?)").run(id, run.id, c.taskId, c.snapshotDigest, c.prDigest, now());
+        return { value: id, runId: run.id, kind: 'package', subject: c.taskId, actor: 'service' };
+      });
+    },
+    /** Review H1/L6: a conflict parks the task and every (transitive) dependent, in one transaction; deps come from the approved doc. */
+    recordConflict(c: { commandId: string; runId: string; taskId: string; integrationId: string; paths: string[]; against: string[]; dependents: string[] }): Result<{ id: string; stop: string[] }> {
+      if (![c.taskId, c.integrationId, ...c.against, ...c.dependents].every(str) || !Array.isArray(c.paths) || c.paths.length > 64 || !c.paths.every((p) => typeof p === 'string' && p.length < 1024)) return INVALID;
+      return act(c.commandId, { kind: 'conflict', ...c, commandId: undefined }, (d) => {
+        const run = loadRun(d, c.runId);
+        const r = escalate(d, run.id, c.taskId, 'conflict', null, { integrationId: c.integrationId, paths: c.paths, against: c.against }, c.commandId);
+        const stop = [...r.stop];
+        for (const t of c.dependents) {
+          escalate(d, run.id, null, 'blocked-dependency', null, { taskId: t, dependsOn: c.taskId }, c.commandId + ':dep:' + t);
+          parkTask(d, run, t, 'blocked-dependency', c.commandId + ':dep:' + t);
+          // code review M7: parked dependents stop spending too
+          stop.push(...(d.prepare("SELECT id FROM mission_attempts WHERE run_id = ? AND task_id = ? AND state IN ('intent', 'launched')").all(run.id, t) as { id: string }[]).map((x) => x.id));
+        }
+        return { value: { id: r.id, stop }, runId: run.id, kind: 'escalation', subject: c.taskId, actor: 'service', detail: JSON.stringify({ kind: 'conflict' }) };
+      });
     },
 
     runSpend: (runId: string) => runSpend(runId),
