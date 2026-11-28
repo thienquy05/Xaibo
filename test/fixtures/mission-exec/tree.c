@@ -1,6 +1,13 @@
 // XAIBO-PROD-636 (V1M-T05) test helper: synthetic process trees for the mission-exec sweep tests. Started with an absolute
 // argv[0] under the test root, so the test build of the launcher selects it by executable path. Synthetic, no network.
+#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <libproc.h>
+#include <netinet/in.h>
+#include <servers/bootstrap.h>
+#include <sys/socket.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,6 +68,21 @@ int main(int argc, char **argv) {
     }
     return 0;
   }
+  if (!strcmp(mode, "-f")) { // V1M-T09: a fake sandbox-exec that shows the argv and environment the launcher built
+    for (int i = 0; i < argc; i++) printf("arg=%s\n", argv[i]);
+    char cwd[1024]; printf("cwd=%s\n", getcwd(cwd, sizeof cwd) ? cwd : "?");
+    for (char **e = environ; *e; e++) printf("env=%s\n", *e);
+    return 0;
+  }
+  // V1M-T09 containment probes: exit 0 when the operation was allowed, 1 when it was refused
+  if (!strcmp(mode, "connect")) { int s = socket(AF_INET, SOCK_STREAM, 0); if (s < 0) return 1; struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(9) };
+    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr); int r = connect(s, (struct sockaddr *)&a, sizeof a); return (r == 0 || errno == ECONNREFUSED) ? 0 : 1; }
+  if (!strcmp(mode, "write")) { int fd = open(secs, O_WRONLY | O_CREAT | O_TRUNC, 0600); return fd >= 0 ? 0 : 1; }
+  if (!strcmp(mode, "read")) { int fd = open(secs, O_RDONLY); return fd >= 0 ? 0 : 1; }
+  if (!strcmp(mode, "mach")) { mach_port_t p; return bootstrap_look_up(bootstrap_port, secs, &p) == KERN_SUCCESS ? 0 : 1; }
+  if (!strcmp(mode, "exec")) { char *a[] = { (char *)secs, "sleep", "0", NULL }; execv(secs, a); return 1; }
+  if (!strcmp(mode, "dlopen")) { return dlopen(secs, RTLD_NOW) ? 0 : 1; }
+  if (!strcmp(mode, "kill")) { return kill(atoi(secs), SIGCONT) == 0 ? 0 : 1; }
   if (!strcmp(mode, "argv-stdin")) { // V1M-T07: a fake claude that shows the launcher-built argv and the prompt it got on stdin
     for (int i = 0; i < argc; i++) printf("arg=%s\n", argv[i]);
     char buf[4096]; size_t n = fread(buf, 1, sizeof buf - 1, stdin); buf[n] = 0;

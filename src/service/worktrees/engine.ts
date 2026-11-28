@@ -252,7 +252,8 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
 
     /** V1M-T06 review H3/M4: tree entries of the pinned base for literal paths (recursive for an area), through the same isolated
      *  git. Output over the byte cap is refused, never truncated. */
-    async listFiles(c: { template: unknown; base: string; paths: string[]; recursive: boolean }): Promise<{ ok: true; entries: { mode: string; path: string }[] } | Fail> {
+    /** V1M-T09 review M6: each entry carries its object id; maxBytes (default 1 MiB, at most 64 MiB) bounds the listing. */
+    async listFiles(c: { template: unknown; base: string; paths: string[]; recursive: boolean; maxBytes?: number }): Promise<{ ok: true; entries: { mode: string; path: string; oid: string }[] } | Fail> {
       if (!git) return fail('no-git');
       const t = parseTemplate(c.template, { denied: o.denied });
       if (!t.ok) return t;
@@ -264,15 +265,15 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
       const p = await preflight(tp.repoTop);
       if (p) return fail(p);
       const r = await run(git, [...gitArgsPrefix(tp.repoTop, o.dataDir), 'ls-tree', '-z', '--full-tree', ...(c.recursive ? ['-r'] : []), c.base, '--', ...c.paths],
-        { timeoutMs: 30_000, maxBytes: 1 << 20, env: { ...env, GIT_LITERAL_PATHSPECS: '1' } });
+        { timeoutMs: 60_000, maxBytes: Number.isInteger(c.maxBytes) ? Math.min(Math.max(c.maxBytes!, 1 << 10), 64 << 20) : 1 << 20, env: { ...env, GIT_LITERAL_PATHSPECS: '1' } });
       if (r.overflow) return fail('overflow');
       if (!succeeded(r)) return fail('git-failed');
-      const entries: { mode: string; path: string }[] = [];
+      const entries: { mode: string; path: string; oid: string }[] = [];
       for (const rec of r.stdout.toString('utf8').split('\0')) {
         if (!rec) continue;
-        const m = /^(\d{6}) (blob|tree|commit) [0-9a-f]{40,64}\t(.+)$/s.exec(rec);
+        const m = /^(\d{6}) (blob|tree|commit) ([0-9a-f]{40,64})\t(.+)$/s.exec(rec);
         if (!m) return fail('git-failed');
-        entries.push({ mode: m[1]!, path: m[3]! });
+        entries.push({ mode: m[1]!, path: m[4]!, oid: m[3]! });
       }
       return { ok: true, entries };
     },

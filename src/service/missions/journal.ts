@@ -305,7 +305,8 @@ export function createMissionStore(o: MissionStoreOptions) {
     recordEvidence(c: { commandId: string; attemptId: string; kind: EvidenceKind; digest: string; body?: string }): Result<string> {
       if (!str(c.attemptId) || !EVIDENCE_KINDS.includes(c.kind) || !HEX64.test(c.digest) || (c.body !== undefined && !text(c.body, MAX_BODY))) return INVALID;
       return act(c.commandId, { kind: 'evidence', attemptId: c.attemptId, evidenceKind: c.kind, digest: c.digest, body: c.body ?? null }, (d) => {
-        const a = d.prepare('SELECT run_id FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string } | undefined ?? refuse('not-found');
+        const a = d.prepare('SELECT run_id, state FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string; state: AttemptState } | undefined ?? refuse('not-found');
+        if (c.kind === 'check' && a.state !== 'ended') refuse('invalid'); // V1M-T09 review H1: checks only verify an attempt that has ended
         const run = loadRun(d, a.run_id);
         const id = newId();
         d.prepare("INSERT INTO mission_evidence (id, run_id, attempt_id, kind, validity, digest, body, created_at) VALUES (?, ?, ?, ?, 'valid', ?, ?, ?)")

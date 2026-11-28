@@ -6,6 +6,8 @@
 //   watch <lease>                      heartbeat on stdin; EOF, silence or 'S' sweeps every process of this user
 //   stop <lease>                       the same sweep on demand
 //   kill <lease>                       freeze then KILL with no grace period and no resume (the fallback when a sweep stalls)
+//   check <lease> <check-cmd> <snap>   V1M-T09: run an owner-installed check command under the pinned sandbox-exec profile
+//   clean <lease>                      V1M-T09: remove the lease's check scratch without following links
 // Because each user is exclusive to one lease, "every process of this uid" is exactly the lease's tree, whatever it detached,
 // renamed or cleared. Review H1: mission code runs as the same uid and could freeze a sweep that walks a pid list, so production
 // signals the whole uid in one kernel pass (__kill(-1, sig, 0): every process of the caller's uid except the caller), and stop
@@ -27,6 +29,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <fts.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -47,12 +50,17 @@ extern int __kill(int pid, int signum, int posix); // libsystem_kernel: posix=0 
 
 struct contract { char *id, *sha, *exe; char *args[MAX_FIELDS]; int nargs; char *env[MAX_ENV]; int nenv; };
 struct probe { char *name; char *argv[MAX_FIELDS]; int n; };
+struct check_exe { char *id, *path, *sha, *execdir; };
+struct check_cmd { char *id, *exe, *cwd; char *args[MAX_FIELDS]; int nargs; };
 static struct {
   char *root; char *opath[MAX_PATHS + 1];
   struct contract c[MAX_CONTRACTS]; int nc;
   struct probe p[MAX_PROBES]; int np;
   char *daemon[MAX_DAEMONS]; int nd;
   long nproc, beat_ms; char *test_root, *test_excuse, *test_home;
+  char *sbx_path, *sbx_sha, *prof_path, *prof_sha; long fsize, cpu;
+  struct check_exe ce[16]; int nce;
+  struct check_cmd cc[32]; int ncc;
 } cfg;
 static char conf_buf[MAX_CONF + 1];
 
@@ -178,6 +186,17 @@ static void load_config(void) {
       p->argv[p->n] = NULL;
     } else if (!strcmp(f[0], "daemon") && nf == 2 && f[1][0] == '/' && cfg.nd < MAX_DAEMONS) cfg.daemon[cfg.nd++] = f[1];
     else if (!strcmp(f[0], "nproc") && nf == 2) cfg.nproc = num(f[1], 16, 100000);
+    else if (!strcmp(f[0], "sandbox-exec") && nf == 3 && f[1][0] == '/' && strlen(f[2]) == 64) { cfg.sbx_path = f[1]; cfg.sbx_sha = f[2]; }
+    else if (!strcmp(f[0], "check-profile") && nf == 3 && f[1][0] == '/' && strlen(f[2]) == 64) { cfg.prof_path = f[1]; cfg.prof_sha = f[2]; }
+    else if (!strcmp(f[0], "check-exe") && nf == 5 && cfg.nce < 16 && valid_id(f[1], 64) && f[2][0] == '/' && strlen(f[3]) == 64 && f[4][0] == '/') {
+      for (int i = 0; i < cfg.nce; i++) if (!strcmp(cfg.ce[i].id, f[1])) refuse("config"); // code review L-12
+      cfg.ce[cfg.nce++] = (struct check_exe){ f[1], f[2], f[3], f[4] };
+    } else if (!strcmp(f[0], "check-cmd") && nf >= 4 && nf - 4 <= MAX_FIELDS - 1 && cfg.ncc < 32 && valid_id(f[1], 64) && valid_id(f[2], 64) && f[3][0] != '/' && !strstr(f[3], "..")) {
+      for (int i = 0; i < cfg.ncc; i++) if (!strcmp(cfg.cc[i].id, f[1])) refuse("config"); // code review L-12
+      struct check_cmd *k = &cfg.cc[cfg.ncc++];
+      k->id = f[1]; k->exe = f[2]; k->cwd = f[3];
+      for (int i = 4; i < nf; i++) k->args[k->nargs++] = f[i];
+    } else if (!strcmp(f[0], "check-limits") && nf == 3) { cfg.fsize = num(f[1], 1 << 20, 1L << 40); cfg.cpu = num(f[2], 1, 86400); }
     else if (!strcmp(f[0], "beat-timeout-ms") && nf == 2) cfg.beat_ms = num(f[1], 100, 60000);
 #ifdef XAIBO_TEST
     else if (!strcmp(f[0], "test-root") && nf == 2 && f[1][0] == '/') cfg.test_root = f[1];
@@ -574,7 +593,155 @@ static int watch(int argc, char **argv) {
   return sweep(why, !strcmp(why, "stop")) ? 3 : 0; // re-review B: without main, no TERM grace that resumes the uid
 }
 
+/* ---- check (V1M-T09) ---- */
+/* Code review M-5: <root>/scratch is installed by the owner, sticky, owned by root or the mission root's owner, not group-owned writable
+   without the sticky bit; nobody but its owner can rename or plant entries a check user's clean would follow. */
+static int scratch_parent_ok(const char *dir) {
+  struct stat st, rs;
+  char root[PATH_MAX];
+  if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || !(st.st_mode & S_ISVTX)) return 0;
+  if (!realpath(cfg.root, root) || lstat(root, &rs) != 0) return 0; // re-review: the resolved root's owner, never a link's
+  return st.st_uid == 0 || st.st_uid == rs.st_uid;
+}
+
+/* A pinned file: in production root-owned in root-owned folders; in the test build owned by the test user (checks its own folder). */
+static int pinned(const char *p, const char *sha) {
+#ifdef XAIBO_TEST
+  char d[PATH_MAX];
+  if (strlen(p) >= sizeof d) return 0;
+  strcpy(d, p);
+  char *s = strrchr(d, '/'); if (!s || s == d) return 0; *s = 0;
+  s = strrchr(d, '/'); if (s && s != d) *s = 0;
+  if (!secure_chain(p, d, 1)) return 0;
+#else
+  if (!secure_chain(p, NULL, 1)) return 0;
+#endif
+  return hash_ok(p, sha);
+}
+
+static int check(int argc, char **argv) {
+  if (argc != 5) refuse("usage");
+  const char *lease = argv[2], *name = argv[4];
+  if (!valid_id(lease, 64) || strchr(lease, '.')) refuse("lease");
+  struct check_cmd *k = NULL; struct check_exe *x = NULL;
+  for (int i = 0; i < cfg.ncc; i++) if (!strcmp(cfg.cc[i].id, argv[3])) k = &cfg.cc[i];
+  if (k) for (int i = 0; i < cfg.nce; i++) if (!strcmp(cfg.ce[i].id, k->exe)) x = &cfg.ce[i];
+  if (!k || !x || !cfg.sbx_path || !cfg.prof_path) refuse("contract");
+  if (!cfg.fsize || !cfg.cpu) refuse("limits"); // code review L-4: no check runs without file-size and CPU limits
+  size_t nl = strlen(name);
+  if (nl < 16 || nl > 64) refuse("snapshot");
+  for (size_t i = 0; i < nl; i++) if (!((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= '0' && name[i] <= '9'))) refuse("snapshot");
+  char root[PATH_MAX], snap[PATH_MAX], real[PATH_MAX], cwd[PATH_MAX], scratch[PATH_MAX], dir[PATH_MAX];
+  if (!realpath(cfg.root, root)) refuse("snapshot");
+  if (snprintf(snap, sizeof snap, "%s/snapshots/%s", root, name) >= (int)sizeof snap) refuse("snapshot");
+  struct stat st;
+  /* the executed snapshot: a real folder, not the check user's, writable by nobody else (review M1) */
+  if (lstat(snap, &st) != 0 || !S_ISDIR(st.st_mode) || (st.st_mode & 022)) refuse("snapshot");
 #ifndef XAIBO_TEST
+  if (st.st_uid == getuid()) refuse("snapshot");
+#endif
+  if (!realpath(snap, real) || strcmp(real, snap) != 0) refuse("snapshot");
+  if (strcmp(k->cwd, ".") == 0) strcpy(cwd, snap);
+  else if (snprintf(cwd, sizeof cwd, "%s/%s", snap, k->cwd) >= (int)sizeof cwd) refuse("cwd");
+  if (!realpath(cwd, real) || strcmp(real, cwd) != 0) refuse("cwd");
+  /* code review M-5/L-1: the scratch parent is the owner-installed sticky folder; the lease's scratch is created fresh by the check user */
+  if (snprintf(dir, sizeof dir, "%s/scratch", root) >= (int)sizeof dir || snprintf(scratch, sizeof scratch, "%s/%s", dir, lease) >= (int)sizeof scratch) refuse("scratch");
+  if (!scratch_parent_ok(dir)) refuse("scratch");
+  if (mkdir(scratch, 0700) != 0) refuse("scratch");
+  if (lstat(scratch, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) refuse("scratch");
+  if (!pinned(cfg.sbx_path, cfg.sbx_sha) || !pinned(cfg.prof_path, cfg.prof_sha) || !pinned(x->path, x->sha)) refuse("exe");
+  /* code review M-1: EXECDIR is a pinned, root-owned folder that holds the executable; never "/" and never above the mission root */
+  {
+    size_t el = strlen(x->execdir);
+    char ed[PATH_MAX];
+    if (el < 2 || x->execdir[el - 1] == '/' || !realpath(x->execdir, ed) || strcmp(ed, x->execdir) != 0) refuse("exe");
+    if (strncmp(x->path, x->execdir, el) != 0 || x->path[el] != '/') refuse("exe");
+    if (strncmp(root, x->execdir, el) == 0 && (root[el] == '/' || root[el] == 0)) refuse("exe");
+#ifdef XAIBO_TEST
+    if (!secure_chain(x->execdir, cfg.test_root, 0) && strcmp(x->execdir, cfg.test_root) != 0) refuse("exe");
+#else
+    if (!secure_chain(x->execdir, NULL, 0)) refuse("exe");
+#endif
+  }
+  /* parameters only from config and the fixed paths: SNAPSHOT, SCRATCH, EXE, EXECDIR, and the mission root's ancestors for metadata */
+  static char ps[PATH_MAX + 16], pc[PATH_MAX + 16], pe[PATH_MAX + 16], pd[PATH_MAX + 16], pp[PATH_MAX + 16], pq[PATH_MAX + 16], anc[8][PATH_MAX + 16];
+  snprintf(ps, sizeof ps, "SNAPSHOT=%s", snap); snprintf(pc, sizeof pc, "SCRATCH=%s", scratch);
+  snprintf(pe, sizeof pe, "EXE=%s", x->path); snprintf(pd, sizeof pd, "EXECDIR=%s", x->execdir);
+  snprintf(pp, sizeof pp, "SNAPPARENT=%s/snapshots", root); snprintf(pq, sizeof pq, "SCRATCHPARENT=%s", dir); // code review M-2
+  char *av[MAX_FIELDS + 44]; int na = 0;
+  av[na++] = cfg.sbx_path; av[na++] = "-f"; av[na++] = cfg.prof_path;
+  av[na++] = "-D"; av[na++] = ps; av[na++] = "-D"; av[na++] = pc; av[na++] = "-D"; av[na++] = pe; av[na++] = "-D"; av[na++] = pd;
+  av[na++] = "-D"; av[na++] = pp; av[na++] = "-D"; av[na++] = pq;
+  {
+    char pre[PATH_MAX]; size_t at = 0; int i = 0;
+    for (const char *c = root + 1; i < 8; c++) {
+      if (*c == '/' || *c == 0) {
+        at = (size_t)(c - root);
+        memcpy(pre, root, at); pre[at] = 0;
+        snprintf(anc[i], sizeof anc[i], "ANC%d=%s", i, pre); av[na++] = "-D"; av[na++] = anc[i]; i++;
+        if (*c == 0) break;
+      }
+    }
+    for (; i < 8; i++) { snprintf(anc[i], sizeof anc[i], "ANC%d=%s", i, root); av[na++] = "-D"; av[na++] = anc[i]; }
+  }
+  av[na++] = x->path;
+  for (int i = 0; i < k->nargs; i++) av[na++] = k->args[i];
+  av[na] = NULL;
+  static char home[PATH_MAX + 8], tmp[PATH_MAX + 8];
+  snprintf(home, sizeof home, "HOME=%s", scratch); snprintf(tmp, sizeof tmp, "TMPDIR=%s", scratch);
+  char *envp[] = { "PATH=/usr/bin:/bin", home, tmp, "LANG=C", NULL };
+  struct rlimit np = { (rlim_t)cfg.nproc, (rlim_t)cfg.nproc }, cur;
+  if (getrlimit(RLIMIT_NPROC, &cur) == 0 && cur.rlim_max != RLIM_INFINITY && np.rlim_max > cur.rlim_max) np.rlim_cur = np.rlim_max = cur.rlim_max;
+  if (setrlimit(RLIMIT_NPROC, &np) != 0) refuse("limits");
+  if (cfg.fsize) { struct rlimit fs = { (rlim_t)cfg.fsize, (rlim_t)cfg.fsize }; if (setrlimit(RLIMIT_FSIZE, &fs) != 0) refuse("limits"); }
+  if (cfg.cpu) { struct rlimit cp = { (rlim_t)cfg.cpu, (rlim_t)cfg.cpu }; if (setrlimit(RLIMIT_CPU, &cp) != 0) refuse("limits"); }
+  if (chdir(cwd) != 0) refuse("cwd");
+  if (setsid() < 0) {
+    pid_t c = fork();
+    if (c < 0) refuse("fork");
+    if (c > 0) { int s; while (waitpid(c, &s, 0) < 0 && errno == EINTR) {} _exit(WIFEXITED(s) ? WEXITSTATUS(s) : 128 + WTERMSIG(s)); }
+    if (setsid() < 0) _exit(2);
+  }
+  execve(cfg.sbx_path, av, envp);
+  refuse("exec");
+  return 2;
+}
+
+/* Review M2: remove the lease's scratch as the check user, never following links (fts physical, one device). */
+static int clean(int argc, char **argv) {
+  if (argc != 3) refuse("usage");
+  if (!valid_id(argv[2], 64) || strchr(argv[2], '.')) refuse("lease");
+  char root[PATH_MAX], scratch[PATH_MAX];
+  if (!realpath(cfg.root, root) || snprintf(scratch, sizeof scratch, "%s/scratch/%s", root, argv[2]) >= (int)sizeof scratch) refuse("scratch");
+  struct stat st;
+  if (lstat(scratch, &st) != 0) return errno == ENOENT ? 0 : (refuse("scratch"), 2);
+  if (!S_ISDIR(st.st_mode) || st.st_uid != getuid()) refuse("scratch");
+  char parent[PATH_MAX];
+  if (snprintf(parent, sizeof parent, "%s/scratch", root) >= (int)sizeof parent || !scratch_parent_ok(parent)) refuse("scratch");
+  char *paths[] = { scratch, NULL };
+  /* fts changes directory as it descends (no FTS_NOCHDIR): unlinks are relative, so deep trees and renamed parents cannot redirect them */
+  FTS *t = fts_open(paths, FTS_PHYSICAL | FTS_XDEV, NULL);
+  if (!t) refuse("clean");
+  FTSENT *e;
+  int bad = 0;
+  while ((e = fts_read(t))) {
+    switch (e->fts_info) {
+      case FTS_D: chmod(e->fts_accpath, 0700); break;
+      case FTS_DP: if (rmdir(e->fts_accpath) != 0) bad = 1; break;
+      case FTS_DNR: case FTS_ERR: case FTS_NS: bad = 1; break;
+      default: if (unlink(e->fts_accpath) != 0) bad = 1; break;
+    }
+  }
+  fts_close(t);
+  if (bad) refuse("clean");
+  return 0;
+}
+
+#ifndef XAIBO_TEST
+static int check_user(void) {
+  struct passwd *pw = getpwuid(getuid());
+  return pw && strncmp(pw->pw_name, "xaibo-check-", 12) == 0;
+}
 /* Review M4: only a mission user may run this; run as the owner, a sweep would end the owner's whole session. */
 static int mission_user(void) {
   struct passwd *pw = getpwuid(getuid());
@@ -598,11 +765,12 @@ int main(int argc, char **argv) {
   if (getuid() == 0 || geteuid() == 0 || getuid() != geteuid() || getgid() != getegid()) refuse("root");
 #ifndef XAIBO_TEST
   if (!mission_user()) refuse("user");
+  if ((!strcmp(argc > 1 ? argv[1] : "", "check") || !strcmp(argc > 1 ? argv[1] : "", "clean")) && !check_user()) refuse("user"); // code review L-5
 #endif
   if (argc < 2) refuse("usage");
   const char *sub = argv[1];
   int sweeping = !strcmp(sub, "stop") || !strcmp(sub, "kill");
-  if (strcmp(sub, "probe") && strcmp(sub, "run") && strcmp(sub, "watch") && !sweeping) refuse("usage");
+  if (strcmp(sub, "probe") && strcmp(sub, "run") && strcmp(sub, "watch") && strcmp(sub, "check") && strcmp(sub, "clean") && !sweeping) refuse("usage");
   if (sweeping) {
     if (argc != 3 || !valid_id(argv[2], 64) || strchr(argv[2], '.')) refuse(argc != 3 ? "usage" : "lease");
     ignore_signals();
@@ -615,6 +783,8 @@ int main(int argc, char **argv) {
   if (!strcmp(sub, "probe")) { if (argc != 2) refuse("usage"); return probe(); }
   if (!strcmp(sub, "run")) return run(argc, argv);
   if (!strcmp(sub, "watch")) return watch(argc, argv);
+  if (!strcmp(sub, "check")) return check(argc, argv);
+  if (!strcmp(sub, "clean")) return clean(argc, argv);
   if (argc != 3) refuse("usage");
   if (!valid_id(argv[2], 64) || strchr(argv[2], '.')) refuse("lease");
   return sweep(sub, !strcmp(sub, "stop")) ? 3 : 0;

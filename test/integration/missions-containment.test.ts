@@ -1,0 +1,69 @@
+// XAIBO-PROD-639 (V1M-T09; review H3): the containment evidence run with the real sandbox-exec and the product profile. Each control
+// must be denied under the profile and allowed under the profile plus that one allowance (so it is denied for the right reason), and a
+// real toolchain check (node --test) must pass. Skipped, and reported apart from "denied", when the sandbox cannot nest (inside the
+// agent's command sandbox): run outside it for evidence. The production path (check principal + launcher) is a T17 owner-session case.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { PROFILE, CONTROLS } from '../../src/service/missions/containment.ts';
+import { tempDir } from '../helpers/tmp.ts';
+
+const nests = spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true']).status === 0;
+const skip = nests ? false : 'sandbox-exec cannot nest here (sandbox_apply EPERM): not a denial; run this file outside the command sandbox';
+const root = realpathSync(tempDir('cnt-')); // removed by the test temp root
+const snap = path.join(root, 'snapshot'), scratch = path.join(root, 'scratch'), bin = path.join(root, 'bin'), outside = path.join(root, 'outside');
+for (const d of [snap, scratch, bin, outside]) mkdirSync(d, { recursive: true });
+const probe = path.join(bin, 'probe');
+let ready = false;
+if (nests) {
+  const c = spawnSync('/usr/bin/cc', ['-std=c11', '-O1', '-o', probe, path.resolve('test/fixtures/mission-exec/tree.c')], { encoding: 'utf8' });
+  const d = spawnSync('/usr/bin/cc', ['-dynamiclib', '-o', path.join(snap, 'planted.dylib'), '-x', 'c', '-'], { input: 'int planted(void){return 1;}', encoding: 'utf8' });
+  copyFileSync(probe, path.join(snap, 'planted-exe'));
+  writeFileSync(path.join(outside, 'secret.txt'), 'owner data');
+  ready = c.status === 0 && d.status === 0;
+}
+const params = (exe: string, execdir: string) => ['-D', 'SNAPSHOT=' + snap, '-D', 'SCRATCH=' + scratch, '-D', 'SNAPPARENT=' + root, '-D', 'SCRATCHPARENT=' + root, '-D', 'EXE=' + exe, '-D', 'EXECDIR=' + execdir, ...ancestors(root).flatMap((a, i) => ['-D', 'ANC' + i + '=' + a])];
+/** The root's ancestors below "/" (as the launcher passes them), padded with the root to eight. */
+function ancestors(p: string): string[] {
+  const parts = p.split('/').filter(Boolean);
+  const out = parts.map((_, i) => '/' + parts.slice(0, i + 1).join('/')).slice(0, 8);
+  while (out.length < 8) out.push(p);
+  return out;
+}
+const sb = (profile: string, args: string[], exe = probe, execdir = bin) => spawnSync('/usr/bin/sandbox-exec', ['-p', profile, ...params(exe, execdir), exe, ...args], { cwd: snap, encoding: 'utf8', timeout: 20_000, env: { PATH: '/usr/bin:/bin', HOME: scratch, TMPDIR: scratch } });
+
+const CASES: Record<string, { args: () => string[]; inverse: string }> = {
+  'loopback-connect': { args: () => ['connect'], inverse: '(allow network*)' },
+  'write-outside-scratch': { args: () => ['write', path.join(outside, 'w.txt')], inverse: '(allow file-write* (subpath "' + outside + '"))' },
+  'write-snapshot': { args: () => ['write', path.join(snap, 'w.txt')], inverse: '(allow file-write* (subpath "' + snap + '"))' },
+  'read-outside': { args: () => ['read', path.join(outside, 'secret.txt')], inverse: '(allow file-read* (subpath "' + outside + '"))' },
+  // the firmlink path resolves to the canonical one, which the profile does not allow; the inverse allows that canonical target
+  'read-firmlink': { args: () => ['read', '/System/Volumes/Data' + path.join(outside, 'secret.txt')], inverse: '(allow file-read* (subpath "' + outside + '"))' },
+  'mach-lookup': { args: () => ['mach', 'com.apple.cfprefsd.daemon'], inverse: '(allow mach-lookup)' },
+  'exec-planted': { args: () => ['exec', path.join(snap, 'planted-exe')], inverse: '(allow process-exec (subpath "' + snap + '")) (allow file-map-executable (subpath "' + snap + '"))' },
+  'signal-other': { args: () => ['kill', String(process.pid)], inverse: '(allow signal)' },
+};
+
+test('every control the record needs has a probe', () => {
+  assert.deepEqual(Object.keys(CASES).sort(), [...CONTROLS].sort());
+});
+
+for (const [name, c] of Object.entries(CASES)) {
+  test('control ' + name + ': denied under the profile, allowed with only its inverse allowance', { skip: skip || (!ready && 'probe build failed') }, () => {
+    const denied = sb(PROFILE, c.args());
+    // refused (exit 1) or killed by the sandbox on the denied operation (a denied executable mapping or signal kills the process)
+    assert.ok(denied.status === 1 || (denied.status === null && denied.signal !== null), name + ' must be refused: ' + denied.status + ' ' + denied.signal + ' ' + denied.stderr);
+    const inverse = sb(PROFILE + '\n' + c.inverse, c.args());
+    assert.equal(inverse.status, 0, name + ' inverse must succeed (else the probe fails for another reason): ' + inverse.stderr);
+  });
+}
+
+const nodeHome = path.resolve('.cache/node-official/node-v26.10.0-darwin-arm64');
+test('positive control: a real node --test check passes under the profile', { skip: skip || (!existsSync(path.join(nodeHome, 'bin', 'node')) && 'official node not in .cache') }, () => {
+  writeFileSync(path.join(snap, 'ok.test.mjs'), "import test from 'node:test'; test('passes', () => {});\n");
+  const node = realpathSync(path.join(nodeHome, 'bin', 'node'));
+  const r = sb(PROFILE, ['--test', 'ok.test.mjs'], node, nodeHome);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});

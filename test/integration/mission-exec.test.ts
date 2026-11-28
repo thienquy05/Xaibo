@@ -8,7 +8,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, copyFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { SETTINGS_TEMPLATE, renderSettings } from '../../src/main/missions/claude.ts';
@@ -21,7 +21,8 @@ const exe = path.join(bin, 'mission-exec');
 const tree = path.join(bin, 'tree');
 const spoof = path.join(bin, 'fake-cfprefsd');
 const daemonish = path.join(bin, 'fake-daemon'); // excused through the test-only test-excuse line, like a platform daemon
-const lister = path.join(root, 'lister'); // outside bin/, the swept test root, so no synthetic tree can freeze the count
+const lister = path.join(root, 'lister');
+const profileFile = path.join(root, 'conf', 'check.sb'); // outside bin/, the swept test root, so no synthetic tree can freeze the count
 const missions = path.join(root, 'missions.noindex');
 const work = path.join(missions, 'w1');
 const conf = path.join(root, 'conf', 'mission-exec.conf');
@@ -35,6 +36,8 @@ function compile(): boolean {
   if (b.status !== 0) throw new Error('tree helper does not compile:\n' + b.stderr);
   copyFileSync(tree, spoof);
   chmodSync(spoof, 0o755);
+  mkdirSync(path.join(root, 'conf'), { recursive: true, mode: 0o755 });
+  writeFileSync(profileFile, '(version 1)(deny default)\n', { mode: 0o644 });
   copyFileSync(tree, lister);
   chmodSync(lister, 0o755);
   copyFileSync(tree, daemonish);
@@ -51,6 +54,8 @@ function writeConf(extra: string[] = [], over: { treeHash?: string } = {}) {
     ['contract', 'sess', h, tree, 'env', '--session-id', '{session}'],
     ['contract', 'sleeper', h, tree, 'sleep', '30'],
     ['contract', 'claude-fake', h, tree, 'argv-stdin', '--session-id', '{session}', '--settings', SETTINGS_TEMPLATE], ['test-home', path.join(root, 'home')],
+    ['sandbox-exec', tree, h], ['check-profile', profileFile, sha(profileFile)], ['check-exe', 'nodeish', tree, h, bin], ['check-cmd', 'unit', 'nodeish', 'src', '--test', 'x.test.mjs'],
+    ['check-limits', '268435456', '120'],
     ['probe-cmd', 'crontab', '/usr/bin/true'], ['probe-cmd', 'atq', '/bin/echo', 'job-{uid}'],
     ['daemon', spoof], ['nproc', '2048'], ['beat-timeout-ms', '600'], ['test-root', bin], ['test-excuse', daemonish], ...extra.map((l) => l.split(T)),
   ];
@@ -295,6 +300,39 @@ test('V1M-T07: unclaimable paths, too many paths, paths for a contract without r
   assert.equal(me(['run', 'L9', 'claude-fake', work, S, 'src/a.ts'], 'p').status, 0);
   writeConf(['contract	two	' + sha(tree) + '	' + tree + '	argv-stdin	{claimed-rules}{claimed-rules}']);
   assert.equal(me(['probe']).stderr.trim(), 'refused config', 'code review F3: one marker per contract');
+  writeConf();
+});
+
+test('V1M-T09: check builds sandbox-exec argv from config only: pinned profile, fixed snapshot and scratch paths, the check-cmd line', { skip: skip() }, () => {
+  mkdirSync(path.join(missions, 'scratch'), { recursive: true });
+  chmodSync(path.join(missions, 'scratch'), 0o1733); // the owner-installed sticky scratch parent (code review M-5)
+  const name = 'a1b2c3d4e5f60718';
+  const snapDir = path.join(missions, 'snapshots', name);
+  mkdirSync(path.join(snapDir, 'src'), { recursive: true, mode: 0o750 });
+  const r = me(['check', 'L10', 'unit', name]);
+  assert.equal(r.status, 0, r.stderr);
+  const args = r.stdout.split('\n').filter((l) => l.startsWith('arg=')).map((l) => l.slice(4));
+  const scratchDir = path.join(missions, 'scratch', 'L10');
+  assert.deepEqual(args.slice(1, 11), ['-f', profileFile, '-D', 'SNAPSHOT=' + snapDir, '-D', 'SCRATCH=' + scratchDir, '-D', 'EXE=' + tree, '-D', 'EXECDIR=' + bin]);
+  assert.deepEqual(args.slice(-3), [tree, '--test', 'x.test.mjs'], 'the check-exe and the owner-installed check-cmd arguments only');
+  assert.ok(args.includes('SNAPPARENT=' + path.join(missions, 'snapshots')) && args.includes('SCRATCHPARENT=' + path.join(missions, 'scratch')), 'code review M-2');
+  assert.ok(r.stdout.includes('cwd=' + path.join(snapDir, 'src') + '\n'));
+  const env = r.stdout.split('\n').filter((l) => l.startsWith('env=')).map((l) => l.slice(4)).sort();
+  assert.deepEqual(env, ['HOME=' + scratchDir, 'LANG=C', 'PATH=/usr/bin:/bin', 'TMPDIR=' + scratchDir]);
+  for (const [a, why] of [[['check', 'L10', 'nope', name], 'contract'], [['check', 'L10', 'unit', 'BAD!'], 'snapshot'], [['check', 'L10', 'unit', 'ffffffffffffffff'], 'snapshot'], [['check', 'L10', 'unit', name, 'extra'], 'usage']] as [string[], string][])
+    assert.equal(me(a).stderr.trim(), 'refused ' + why, a.join(' '));
+  symlinkSync(root, path.join(missions, 'snapshots', 'ffffffffffffffff'));
+  assert.equal(me(['check', 'L10', 'unit', 'ffffffffffffffff']).stderr.trim(), 'refused snapshot', 'a link is never a snapshot');
+  assert.equal(me(['check', 'L10', 'unit', name]).stderr.trim(), 'refused scratch', 'code review L-1: a left-over scratch is never reused');
+  writeFileSync(path.join(scratchDir, 'left.txt'), 'x');
+  const c = me(['clean', 'L10']);
+  assert.equal(c.status, 0, c.stderr);
+  assert.ok(!existsSync(scratchDir), 'clean removes the lease scratch');
+  chmodSync(path.join(missions, 'scratch'), 0o755);
+  assert.equal(me(['check', 'L10', 'unit', name]).stderr.trim(), 'refused scratch', 'code review M-5: the parent must be the sticky one');
+  chmodSync(path.join(missions, 'scratch'), 0o1733);
+  writeConf(['check-exe\twide\t' + tree + '\t' + sha(tree) + '\t/', 'check-cmd\tw\twide\t.']);
+  assert.equal(me(['check', 'L10', 'w', name]).stderr.trim(), 'refused exe', 'code review M-1: EXECDIR must be a root-owned folder holding the exe, never / or an ancestor of the mission root');
   writeConf();
 });
 

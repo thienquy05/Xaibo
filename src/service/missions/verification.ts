@@ -1,0 +1,80 @@
+// XAIBO-PROD-639 (V1M-T09; plan v1-M, design .handoff/v1m-t09-design.md and its security review): the independent verifier. It
+// starts only after the attempt ended and the author's whole user was confirmed stopped; freezes the candidate by content; rejects
+// unclaimed changes, deletions and a moved head before any check; runs the owner-installed canaries (each must be refused) and then the
+// approved checks in order through the runner (production: a check-principal lease and the launcher's check contract under the
+// pinned profile, then the uid sweep and the launcher's clean); re-hashes the executed snapshot after every check and the live worktree
+// at the end. Evidence (bounded, no paths outside the mission root) is recorded only when everything is clean. Nothing the author
+// wrote is ever read as a result.
+import { createHash } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import type { MissionStore } from './journal.ts';
+import { changes, freeze, rehash, type OidFormat } from './snapshot.ts';
+import { containmentValid, type ContainmentRecord } from './containment.ts';
+
+export interface CheckSpec { id: string; timeoutSec: number }
+export interface CheckResult { exit: number | null; signal: string | null; timedOut: boolean; output: string; cut: boolean; cleaned: boolean; stopped: boolean }
+export type CheckRunner = (c: { id: string; snapshotDir: string; timeoutMs: number }) => Promise<CheckResult>;
+/** What the runner executed under; scopeSha and effectiveChecksDigest are computed here from what was actually enforced (code review M-3). */
+export interface Identity { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string; principal: string }
+
+/** Review M8: changed paths that look like inputs of the checks themselves (tests, specs, package and tool configs), for T10/review. */
+const CHECK_INPUT = /(^|\/)(test|tests|__tests__|spec|specs)\/|\.(test|spec)\.[A-Za-z0-9]+$|(^|\/)(package\.json|package-lock\.json|tsconfig[^/]*\.json|[^/]*\.config\.[A-Za-z0-9]+|jest[^/]*|vitest[^/]*|\.eslintrc[^/]*|Makefile)$/;
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+
+export async function verify(o: {
+  store: MissionStore; attemptId: string; authorStop: { stopped: boolean; survivors: string[] }; worktree: string; head: string; base: string;
+  oidFormat: OidFormat; baseTree: { mode: string; oid: string; path: string }[]; scope: { writePaths: string[] }; checks: CheckSpec[]; snapshotRoot: string;
+  allowedUids: number[]; identity: Identity; run: CheckRunner; canaries: CheckSpec[]; canaryRun?: CheckRunner;
+  containment: { record: ContainmentRecord | null; current: { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string } };
+}): Promise<{ ok: boolean; reason: string; body: Record<string, unknown>; evidenceId?: string }> {
+  const fail = (reason: string, extra: Record<string, unknown> = {}) => ({ ok: false, reason, body: { schema: 1, attemptId: o.attemptId, ok: false, reason, ...extra } });
+  // review H1: nobody can still write the candidate
+  if (o.store.attempt(o.attemptId)?.state !== 'ended') return fail('attempt-live');
+  if (o.authorStop?.stopped !== true || !Array.isArray(o.authorStop.survivors) || o.authorStop.survivors.length) return fail('author-live');
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(o.head) || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(o.base)) return fail('invalid');
+  if (o.head !== o.base) return fail('head-moved'); // review M5: authors have no commands, so HEAD stays at the base
+  if (!o.checks.length) return fail('no-checks');
+  // code review M-4: checks run only under a containment record that matches the current profile, sandbox-exec, launcher and macOS
+  // build, and only after owner-installed canaries were each refused cleanly
+  if (!containmentValid(o.containment?.record ?? null, o.containment?.current)) return fail('containment');
+  if (!o.canaries?.length) return fail('no-canaries');
+  const f = freeze({ worktree: o.worktree, into: o.snapshotRoot, allowedUids: o.allowedUids, oidFormat: o.oidFormat });
+  if (!f.ok) return fail(f.code);
+  const snap = f.snapshot;
+  const ch = changes(snap, o.baseTree);
+  if ('problem' in ch) return fail(ch.problem);
+  if (ch.deleted.length) return fail('deletion');
+  if (ch.changed.some((p) => !o.scope.writePaths.includes(p))) return fail('unclaimed-change');
+  for (const c of o.canaries ?? []) { // review H3: each canary must be refused under the real profile, or containment is broken
+    const r = await (o.canaryRun ?? o.run)({ id: c.id, snapshotDir: snap.dir, timeoutMs: c.timeoutSec * 1000 });
+    if ((r.exit === 0 && !r.timedOut && !r.signal) || r.timedOut || !r.cleaned || !r.stopped) return fail('canary'); // ambiguous is not refused
+  }
+  const commands: Record<string, unknown>[] = [];
+  for (const c of o.checks) { // review M9: run, stop and clean (inside the runner), then re-hash; only then the next check
+    const t0 = performance.now();
+    const r = await o.run({ id: c.id, snapshotDir: snap.dir, timeoutMs: c.timeoutSec * 1000 });
+    commands.push({ id: c.id, exit: r.exit, signal: r.signal, timedOut: r.timedOut, ms: Math.round(performance.now() - t0), cut: r.cut });
+    if (rehash(snap.dir, o.oidFormat) !== snap.digest) return fail('snapshot-modified', { commands });
+    if (!r.cleaned || !r.stopped) return fail('cleanup', { commands });
+    if (r.timedOut) return fail('timeout', { commands });
+    if (r.signal) return fail('signal', { commands });
+    if (r.exit !== 0) return fail('check-failed', { commands });
+  }
+  const after = freeze({ worktree: o.worktree, into: o.snapshotRoot, allowedUids: o.allowedUids, oidFormat: o.oidFormat });
+  if (after.ok) rmSync(after.snapshot.dir, { recursive: true, force: true });
+  if (!after.ok || after.snapshot.digest !== snap.digest) return fail('changed-during-check', { commands });
+  // re-review: the recorded identity is the containment state that was checked; the bound fields come last so nothing overwrites them
+  const c = o.containment.current;
+  const body = {
+    profileSha: c.profileSha, sandboxExecSha: c.sandboxExecSha, launcherSha: c.launcherSha, macosBuild: c.macosBuild, principal: o.identity.principal,
+    schema: 1, attemptId: o.attemptId, base: o.base, head: o.head, snapshotDigest: snap.digest,
+    scopeSha: sha(JSON.stringify([...o.scope.writePaths].sort())), effectiveChecksDigest: sha(JSON.stringify(o.checks)),
+    canaries: o.canaries.map((c) => c.id), commands,
+    checkInputsTouched: ch.changed.filter((p) => CHECK_INPUT.test(p)), ok: true, reason: 'passed',
+  };
+  const text = JSON.stringify(body);
+  if (Buffer.byteLength(text) > 8192) return fail('evidence-too-large');
+  const rec = o.store.recordEvidence({ commandId: 'verify:' + o.attemptId + ':' + snap.digest, attemptId: o.attemptId, kind: 'check', digest: sha(text), body: text });
+  if (!rec.ok) return fail('journal');
+  return { ok: true, reason: 'passed', body, evidenceId: rec.value };
+}
