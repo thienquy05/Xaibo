@@ -1,6 +1,6 @@
 # S18 — Headless mission contract
 
-Status: **narrowed** (proposed; owner disposition pending; revised after the Codex first review)
+Status: **narrowed** (accepted by the owner 2026-11-28, D-M-03)
 Scope: pinned macOS contracts (Claude Code 2.1.332, Codex 0.160.0); spike evidence only. S18 does not pass Gate M, M19..M22, packaged-app regressions or UI acceptance.
 
 #### Needs owner
