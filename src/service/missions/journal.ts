@@ -335,6 +335,63 @@ export function createMissionStore(o: MissionStoreOptions) {
       return r && sha(r.content) === digest ? new Uint8Array(r.content) : 'unavailable';
     },
 
+    /** V1M-T04 (XAIBO-PROD-635): the worktree manifest row, journaled before git runs. Dispatch direction: the run is running and
+     *  not stop-latched, and the task is claimed. A path or branch key still held by a live row fails the insert (refused, no halt). */
+    recordWorktree(c: { commandId: string; runId: string; taskId: string; repoKey: string; root: string; path: string; pathKey: string; branch: string; branchKey: string; base: string }): Result<string> {
+      if (!str(c.taskId) || ![c.repoKey, c.root, c.path, c.pathKey, c.branch, c.branchKey].every((s) => text(s)) || !WT_BASE.test(c.base)) return INVALID;
+      const { commandId, ...req } = c;
+      return act(commandId, { kind: 'worktree', ...req }, (d) => {
+        const run = loadRun(d, c.runId);
+        if (latched.has(run.id)) refuse('stopped');
+        if (run.state !== 'running') refuse('not-running');
+        if (loadTask(d, run.id, c.taskId) !== 'claimed') refuse('invalid');
+        const id = newId();
+        const t = now();
+        d.prepare(`INSERT INTO mission_worktrees (id, run_id, task_id, repo_key, root, path, path_key, branch, branch_key, base, state, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`).run(id, run.id, c.taskId, c.repoKey, c.root, c.path, c.pathKey, c.branch, c.branchKey, c.base, t, t);
+        return { value: id, runId: run.id, kind: 'worktree', subject: id, from: null, to: 'pending', actor: 'service' };
+      });
+    },
+
+    /** Service-observed worktree outcomes (creation, reconcile, removal result); removing is entered only through ownerRemoveWorktree. */
+    transitionWorktree(c: { commandId: string; worktreeId: string; to: WorktreeState; head?: string; reason?: string }): Result<WorktreeState> {
+      if (!str(c.worktreeId) || !WT_STATES.includes(c.to) || (c.head !== undefined && !WT_BASE.test(c.head)) || (c.reason !== undefined && !text(c.reason, 64))) return INVALID;
+      return act(c.commandId, { kind: 'worktreeState', worktreeId: c.worktreeId, to: c.to, head: c.head ?? null, reason: c.reason ?? null }, (d) => {
+        const w = d.prepare('SELECT run_id, state FROM mission_worktrees WHERE id = ?').get(c.worktreeId) as { run_id: string; state: WorktreeState } | undefined ?? refuse('not-found');
+        const run = loadRun(d, w.run_id);
+        if (!WT_EDGES.has(`${w.state}>${c.to}`)) refuse('invalid');
+        d.prepare('UPDATE mission_worktrees SET state = ?, head = coalesce(?, head), reason = ?, updated_at = ? WHERE id = ?').run(c.to, c.head ?? null, c.reason ?? null, now(), c.worktreeId);
+        return { value: c.to, runId: run.id, kind: 'worktree', subject: c.worktreeId, from: w.state, to: c.to, actor: 'service', ...(c.reason ? { detail: JSON.stringify({ reason: c.reason }) } : {}) };
+      });
+    },
+
+    /** Removal is an individually owner-confirmed action: a single-use approval bound to the run's grant digest. */
+    ownerRemoveWorktree(c: { commandId: string; worktreeId: string; approval: Approval }): Result<'removing'> {
+      if (!str(c.worktreeId) || !approvalOk(c.approval)) return INVALID;
+      const { approvalId, grantDigest } = c.approval;
+      return act(c.commandId, { kind: 'ownerWorktree', worktreeId: c.worktreeId, approvalId, grantDigest }, (d) => {
+        const w = d.prepare('SELECT run_id, state FROM mission_worktrees WHERE id = ?').get(c.worktreeId) as { run_id: string; state: WorktreeState } | undefined ?? refuse('not-found');
+        const run = loadRun(d, w.run_id);
+        if (run.grant_digest === null || run.grant_digest !== grantDigest) refuse('conflict');
+        if (w.state !== 'created' && w.state !== 'partial') refuse('invalid');
+        d.prepare("UPDATE mission_worktrees SET state = 'removing', updated_at = ? WHERE id = ?").run(now(), c.worktreeId);
+        return { value: 'removing' as const, runId: run.id, kind: 'worktree', subject: c.worktreeId, from: w.state, to: 'removing', actor: 'owner', approvalId };
+      });
+    },
+
+    /** V1M-T04 code review L8: lets a caller refuse before any external call. */
+    isLatched(runId: string): boolean { return latched.has(runId); },
+    worktrees(runId: string): WorktreeRow[] {
+      return read(() => db.prepare(`${WT_SELECT} WHERE run_id = ? ORDER BY created_at, rowid`).all(runId) as unknown as WorktreeRow[], []);
+    },
+    worktree(id: string): WorktreeRow | null {
+      return read(() => (db.prepare(`${WT_SELECT} WHERE id = ?`).get(id) as unknown as WorktreeRow | undefined) ?? null, null);
+    },
+    /** Rows a restart must reconcile (never failed or removed ones). */
+    openWorktrees(): WorktreeRow[] {
+      return read(() => db.prepare(`${WT_SELECT} WHERE state IN ('pending', 'partial', 'created', 'removing') ORDER BY created_at, rowid`).all() as unknown as WorktreeRow[], []);
+    },
+
     /** Never throws or waits on a halted store (M20): the latch is set first, then the transition is journaled if possible.
      *  The caller signals main before calling (T05). */
     requestStop(runId: string, by: Actor): { stop: true; journaled: boolean } {
@@ -398,3 +455,12 @@ export function createMissionStore(o: MissionStoreOptions) {
 }
 
 export type MissionStore = ReturnType<typeof createMissionStore>;
+
+// V1M-T04 (XAIBO-PROD-635): the worktree manifest. failed = git verifiably wrote nothing (keys freed); partial keeps them.
+export const WT_STATES = ['pending', 'created', 'failed', 'partial', 'removing', 'removed'] as const;
+export type WorktreeState = typeof WT_STATES[number];
+const WT_EDGES = new Set(['pending>created', 'pending>failed', 'pending>partial', 'partial>created', 'created>partial', // code review N10: no partial>failed
+  'removing>removed', 'removing>created', 'removing>partial']);
+const WT_BASE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const WT_SELECT = 'SELECT id, run_id, task_id, repo_key, root, path, branch, base, state, head, reason FROM mission_worktrees';
+export interface WorktreeRow { id: string; run_id: string; task_id: string; repo_key: string; root: string; path: string; branch: string; base: string; state: WorktreeState; head: string | null; reason: string | null }
