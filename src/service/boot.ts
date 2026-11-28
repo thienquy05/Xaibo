@@ -32,6 +32,7 @@ import { holdDeletes, resumePurges, spoolResumeDelay } from './history/purge.ts'
 import { retentionScheduler, runRetention, type RetentionResult } from './retention/job.ts';
 import { loadInstallSecret } from '../shared/log.ts';
 import { openStore, type Store } from './store/db.ts';
+import { createMissionStore, type MissionStore } from './missions/journal.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
 import { Writer, type Batch } from './store/writer.ts';
 import { loadScopeSalt } from './usage/snapshots.ts';
@@ -129,6 +130,8 @@ export interface Service {
   saveRetention(value: RetentionSetting): SaveRetentionResult;
   /** XAIBO-PROD-572 (P6-T01a slice 3): the owner's sign-in declaration for a synced profile (read, set, clear, account change). */
   signIn(req: SignInRequest): { code: SignInReplyCode; view: SignInView | null; changed: boolean };
+  /** XAIBO-PROD-632 (V1M-T01): the service-owned mission authority store (halted when the store is read-only). */
+  missions: MissionStore;
   stop(): void;
 }
 
@@ -306,6 +309,7 @@ export async function boot(o: BootOptions): Promise<Service> {
   // P4-T10c2: the peak parse lag (parseLagOf) over committed batches that carry records; the writer's queue age uses its
   // own monotonic clock (review L2).
   let parseLag = 0;
+  let missionRef: MissionStore | undefined; // code review L10: the mission store, once created (onDiskFull may fire only after)
   const writer = new Writer(db, {
     onCommit: (b) => {
       const lag = b.file && b.events.length ? parseLagOf(clock(), b.file.mtime) : null;
@@ -313,8 +317,12 @@ export async function boot(o: BootOptions): Promise<Service> {
       price(); feed(b); o.onCommit?.(b);
     },
     // PROD-549: on recovery the remembered gaps are written and the spool is replayed now, not at the backed-off interval
-    onDiskFull: (full) => { o.log?.log('disk_full', { full }); if (!full) { hooks?.intake.recovered(); hooks?.replayNow(); } },
+    onDiskFull: (full) => { o.log?.log('disk_full', { full }); if (full) missionRef?.halt('journal-failed'); else { hooks?.intake.recovered(); hooks?.replayNow(); } },
   });
+  // XAIBO-PROD-632 (V1M-T01, review M8): a full store halts mission authority too; runs that were running pause at startup.
+  const missions: MissionStore = createMissionStore({ db, writer, readOnly, onHalt: (reason) => o.log?.log('mission_halt', { reason }) });
+  missionRef = missions;
+  missions.reconcileOnStart();
   const detections: Detection[] = [];
   const reloadPrices = (explicit = true) => {
     try {
@@ -564,7 +572,7 @@ export async function boot(o: BootOptions): Promise<Service> {
   void done.then(() => { settled = true; }, () => { settled = true; }); // XAIBO-PROD-590: rescan waits for startup (review M3)
   done.catch(() => undefined); // callers observe it; this only keeps an early failure from being unhandled meanwhile
   return {
-    store, detections, adapters, done, agents,
+    store, detections, adapters, done, agents, missions,
     profiles: () => (synced ? profiles : null),
     setupAccess: (agent) => (bundled ? setupAccess(o.dataDir, bundled, agent, { home: o.home, allowed: o.allowedRoots ?? [], denied: deniedRootsFrom(env) }) : null),
     loginEnv: () => (env.PATH ? env : null),
@@ -645,6 +653,7 @@ export async function boot(o: BootOptions): Promise<Service> {
     signIn: (req) => answerSignIn({ db, writer, readOnly: readOnly || stopped, profile: (id) => (synced ? profiles.some((p) => p.id === id) : null), allow: signInGate }, req, Date.now()),
     stop: () => {
       stopped = true;
+      missions.halt('stopped');
       if (due) clearTimeout(due.timer);
       scheduler.stop();
       clearTimeout(nightly);
