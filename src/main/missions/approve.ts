@@ -33,6 +33,8 @@ export function approvalDialog(s: ApprovalSummary): GrantDialog | null {
     // code review 3: the value is already canonical JSON from the service: escaped once, never re-quoted
     'Policy:', ...s.policy.map((p) => '  ' + p.key + ': ' + esc(p.value) + (p.changed ? ' (changed from the preset)' : '')),
     'Questions:', ...(s.questions.length ? s.questions.map((x) => '  ' + q(x.id) + (x.blocking ? ' (blocking)' : '') + ': ' + x.decision + (x.text === null ? '' : ' ' + q(x.text))) : ['  none']),
+    // XAIBO-PROD-651 (security review L2): the binary each check name runs, as the owner-installed line pins it
+    'Check executables:', ...(s.pins.length ? s.pins.map((p) => '  ' + q(p.name) + ' -> ' + q(p.path) + ' ' + p.sha.slice(0, 12)) : ['  none']),
     'Agents:', ...s.contracts.map((c) => '  ' + c.role + ': ' + q(c.agent) + (c.pin ? ' ' + q(c.pin) : '') + ', contract ' + q(c.digest)),
     'Narrowed:', ...(s.narrowed.length ? s.narrowed.map((x) => '  ' + q(x)) : ['  none']),
     'Disabled:', ...(s.disabled.length ? s.disabled.map((x) => '  ' + q(x)) : ['  none']),

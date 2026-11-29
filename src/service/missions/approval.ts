@@ -12,17 +12,20 @@ import { ACTIONS, grantBytes, grantDigest, validateGrant, type Grant } from './g
 import type { MissionStore } from './journal.ts';
 import { CAPABILITIES, PRESETS, canon, effective, effectiveChecks, policyBytes, type Admission, type Policy } from './policy.ts';
 import type { Check } from './tasks.ts';
+import { installProblem, matchPair, pairDigest, parseExe, runCheckDigest, type Pair } from './checks.ts';
 import { parseTemplate, type Template } from '../worktrees/engine.ts';
 
 /** caps (V1M-T15e, D-M-16): the per-launch budgets the root-owned contracts enforce; the grant reserves the larger. */
-export interface ApprovalFacts { principals: { author: string[]; reviewer: string[]; check: string[] }; contracts: { author: string; reviewer: string; check: string }; managed: string; root: string; caps: { author: number; reviewer: number } }
+/** checks (XAIBO-PROD-651, V1M-T15f review L2): the installed mission check line pairs; contracts.check is the check-infrastructure digest. */
+export interface ApprovalFacts { principals: { author: string[]; reviewer: string[]; check: string[] }; contracts: { author: string; reviewer: string; check: string }; managed: string; root: string; caps: { author: number; reviewer: number }; checks: Pair[] }
 export type Pin = (c: { repoTop: string; repoKey: string; target: string; prefix: string }) => Promise<{ ok: true; base: string } | { ok: false; lock: string }>;
 export interface ApprovalSummary {
   slug: string; repoKey: string; tasks: number; may: string[]; wont: string[];
   limits: { workers: number; wallMinutes: number; tokens: number; costUsd: number; target: string; launchCapUsd: number };
   managed: string; principals: { author: number; reviewer: number; check: number };
   /** code review 3: every bound policy field as canonical JSON; changed marks a value that differs from its preset. */
-  checks: Check[]; policy: { key: string; value: string; changed: boolean }[]; questions: { id: string; blocking: boolean; decision: string; text: string | null }[];
+  /** XAIBO-PROD-651 (security review L2): each check executable with the real path and hash its installed line pins. */
+  checks: Check[]; pins: { name: string; path: string; sha: string }[]; policy: { key: string; value: string; changed: boolean }[]; questions: { id: string; blocking: boolean; decision: string; text: string | null }[];
   contracts: { role: string; digest: string; agent: string; pin: string | null }[]; worktree: { root: string; base: string; branchPrefix: string };
   claims: { paths: number }; inputsDigest: string; policyDigest: string; expiresAt: number; narrowed: string[]; disabled: string[];
 }
@@ -36,8 +39,10 @@ const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 const enc = (x: unknown) => new TextEncoder().encode(JSON.stringify(canon(x)));
 const exact = (x: unknown, keys: string[]): x is Record<string, unknown> => isObj(x) && Object.keys(x).length === keys.length && keys.every((k) => Object.hasOwn(x, k));
 
+const checksOk = (c: unknown) => Array.isArray(c) && c.length <= 32 && c.every((p) => exact(p, ['cmd', 'exe']) && typeof p.cmd === 'string' && typeof p.exe === 'string')
+  && JSON.stringify(c).length <= 48 * 1024;
 export function factsOk(f: unknown): f is ApprovalFacts {
-  if (!exact(f, ['principals', 'contracts', 'managed', 'root', 'caps']) || !exact(f.principals, ['author', 'reviewer', 'check']) || !exact(f.contracts, ['author', 'reviewer', 'check'])
+  if (!exact(f, ['principals', 'contracts', 'managed', 'root', 'caps', 'checks']) || !checksOk(f.checks) || !exact(f.principals, ['author', 'reviewer', 'check']) || !exact(f.contracts, ['author', 'reviewer', 'check'])
     || !exact(f.caps, ['author', 'reviewer']) || !Object.values(f.caps).every((c) => typeof c === 'number' && Number.isFinite(c) && c > 0 && c <= 9999.99)) return false;
   const p = f.principals as Record<keyof typeof ROLE, unknown>, c = f.contracts as Record<string, unknown>;
   return (Object.keys(ROLE) as (keyof typeof ROLE)[]).every((r) => Array.isArray(p[r]) && (p[r] as unknown[]).length > 0 && (p[r] as unknown[]).length <= 8
@@ -86,6 +91,15 @@ export function createApprovals(o: { store: MissionStore; global: () => Policy |
       if (!eff.dispatch.allowed) locks.push(...eff.dispatch.reasons);
       if (eff.policy.costUsd <= Math.max(facts.caps.author, facts.caps.reviewer)) locks.push('threshold-too-low'); // one launch can never be the whole limit
     }
+    // XAIBO-PROD-651 (V1M-T15f): every effective check must be an installed owner line pair; the grant binds their digests
+    const checks = new Map<string, Check>();
+    if (eff.ok) for (const t of p.inp.doc.tasks) for (const k of effectiveChecks(t, eff.policy)) checks.set(JSON.stringify(k), k);
+    const pairs = new Map<string, Pair>();
+    for (const k of checks.values()) {
+      const m = installProblem(k) ? null : matchPair(k, facts.checks);
+      if (!m) { locks.push('check-not-installed'); break; }
+      pairs.set(pairDigest(m), m);
+    }
     let template: Template | null = null;
     if (p.pinned?.ok) {
       const t = parseTemplate({ repoKey: p.inp.repoKey, repoTop: p.repoTop, base: p.pinned.base, branchPrefix: p.prefix, root: facts.root, create: true }, { denied });
@@ -94,14 +108,12 @@ export function createApprovals(o: { store: MissionStore; global: () => Policy |
     if (locks.length || !eff.ok || !template) return { ok: false, locks: [...new Set(locks.length ? locks : ['unavailable'])] };
     const pol = eff.policy;
     const policyDigest = sha(policyBytes(pol));
-    const grant: Grant = { schema: 1, runId, repoKey: p.inp.repoKey, inputsDigest: run.inputsDigest!, policyDigest, principals: facts.principals, contracts: facts.contracts,
+    const grant: Grant = { schema: 1, runId, repoKey: p.inp.repoKey, inputsDigest: run.inputsDigest!, policyDigest, principals: facts.principals, contracts: { ...facts.contracts, check: runCheckDigest(facts.contracts.check, [...pairs.values()]) },
       template: sha(enc(template)), actions: [...ACTIONS], target: p.target, remote: 'disabled', issuedAt, expiresAt: issuedAt + GRANT_TTL_MS,
       // V1M-T15e (D-M-16): the cap the launcher's contracts enforce, never a guess
       limits: { wallMinutes: pol.wallMinutes, tokens: pol.tokens, costUsd: pol.costUsd, graceSec: pol.graceSec, workers: pol.workers, attempt: { ...pol.attempt },
         retries: pol.retries, rounds: pol.rounds, launchCapUsd: Math.max(facts.caps.author, facts.caps.reviewer) }, managed: facts.managed };
     if (!validateGrant(grant, pol).ok) return { ok: false, locks: ['grant-invalid'] };
-    const checks = new Map<string, Check>();
-    for (const t of p.inp.doc.tasks) for (const k of effectiveChecks(t, pol)) checks.set(JSON.stringify(k), k);
     const decided = new Map(p.inp.decisions.map((d) => [d.id, d]));
     const claude = CAPABILITIES['claude-code'];
     const summary: ApprovalSummary = {
@@ -112,13 +124,14 @@ export function createApprovals(o: { store: MissionStore; global: () => Policy |
       limits: { workers: pol.workers, wallMinutes: pol.wallMinutes, tokens: pol.tokens, costUsd: pol.costUsd, target: p.target, launchCapUsd: grant.limits.launchCapUsd },
       managed: facts.managed, principals: { author: facts.principals.author.length, reviewer: facts.principals.reviewer.length, check: facts.principals.check.length },
       checks: [...checks.values()],
+      pins: [...new Map([...checks.values()].map((k) => { const e = parseExe(matchPair(k, facts.checks)!.exe)!; return [k.executable, { name: k.executable, path: e.path, sha: e.sha }] as const; })).values()],
       policy: Object.entries(canon(pol) as Record<string, unknown>).map(([key, x]) => {
         const preset = PRESETS[pol.preset] as Record<string, unknown>;
         return { key, value: JSON.stringify(x), changed: Object.hasOwn(preset, key) && JSON.stringify(canon(preset[key])) !== JSON.stringify(x) };
       }),
       questions: p.inp.doc.questions.map((q) => { const d = decided.get(q.id); return { id: q.id, blocking: q.blocking, decision: d?.kind ?? 'none', text: d?.text ?? q.default ?? null }; }),
       contracts: [{ role: 'author', digest: facts.contracts.author.slice(0, 12), agent: 'claude-code', pin: claude.pin }, { role: 'reviewer', digest: facts.contracts.reviewer.slice(0, 12), agent: 'claude-code', pin: claude.pin },
-        { role: 'check', digest: facts.contracts.check.slice(0, 12), agent: 'verifier', pin: null }],
+        { role: 'check', digest: grant.contracts.check.slice(0, 12), agent: 'verifier', pin: null }],
       worktree: { root: template.root, base: template.base, branchPrefix: template.branchPrefix },
       claims: { paths: p.inp.doc.tasks.reduce((n, t) => n + t.claims.length, 0) },
       inputsDigest: grant.inputsDigest, policyDigest, expiresAt: grant.expiresAt,
@@ -164,6 +177,18 @@ export function createApprovals(o: { store: MissionStore; global: () => Policy |
         approval: { approvalId: 'approval:' + r.digest, grantDigest: r.digest, inputsDigest: r.grant.inputsDigest } });
       if (!t.ok) return { ok: false, code: t.code };
       return t.duplicate ? { ok: true, grantDigest: r.digest, duplicate: true } : { ok: true, grantDigest: r.digest };
+    },
+
+    /** XAIBO-PROD-651: the run's effective checks (as compose computes them), so main can show the owner the lines still to install. */
+    runChecks(runId: string): { ok: true; checks: Check[] } | { ok: false; code: string } {
+      const run = s.run(runId);
+      if (!run || run === 'unavailable') return { ok: false, code: 'unavailable' };
+      const inp = approvedInputs({ store: s, runId });
+      if (inp === 'unavailable') return { ok: false, code: 'unavailable' };
+      const eff = effective({ global: o.global(), admission: o.admission() });
+      const out = new Map<string, Check>();
+      for (const t of inp.doc.tasks) for (const k of eff.ok ? effectiveChecks(t, eff.policy) : t.checks) out.set(JSON.stringify(k), k);
+      return { ok: true, checks: [...out.values()] };
     },
 
     resumeOffer(runId: string): { ok: true; grantDigest: string; pauseReason: string | null } | { ok: false; code: string } {

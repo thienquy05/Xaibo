@@ -68,7 +68,9 @@ export const MISSION_OPS = ['authorize', 'cheapCheck', 'attempt', 'bindAttempt',
   // XAIBO-PROD-648 (V1M-T15c): approval, resume offer, bounded reads and Settings -> Autonomy; main builds every one from parsed ids
   'approvalOffer', 'approveRun', 'resumeOffer', 'missionList', 'missionView', 'missionTasks', 'missionAudit', 'missionArtifact', 'autonomy', 'setAutonomy',
   // XAIBO-PROD-649 (V1M-T15d): intake/draft operations
-  'intakeOpen', 'intakeReview', 'intakeQuestions', 'intakeText', 'intakeAnswer', 'intakeDefault', 'intakeApprove', 'intakeClose'] as const;
+  'intakeOpen', 'intakeReview', 'intakeQuestions', 'intakeText', 'intakeAnswer', 'intakeDefault', 'intakeApprove', 'intakeClose',
+  // XAIBO-PROD-651 (V1M-T15f): a run's effective checks, for the lines main shows the owner to install
+  'missionChecks'] as const;
 export type MissionOp = (typeof MISSION_OPS)[number];
 
 /** XAIBO-PROD-648 (V1M-T15c; design v2 F): what the renderer may ask main for. Run ids only: no digest, facts, path, command or verdict
@@ -81,7 +83,9 @@ export type MissionAsk = { op: 'list'; cursor: number | null; limit: number } | 
   | { op: 'intakeText'; intakeId: string; name: 'prd' | 'plan' | 'tasks'; offset: number } | { op: 'intakeAnswer'; intakeId: string; questionId: string; text: string }
   | { op: 'intakeDefault'; intakeId: string; questionId: string }
   // XAIBO-PROD-650 (V1M-T15e): provisioning status, the owner-confirmed baseline and a recheck; no arguments
-  | { op: 'missionSetup' | 'missionSetupBaseline' | 'missionSetupRecheck' };
+  | { op: 'missionSetup' | 'missionSetupBaseline' | 'missionSetupRecheck' }
+  // XAIBO-PROD-651 (V1M-T15f): the check lines a run still needs (a run id only; main computes the lines and the install command)
+  | { op: 'missionChecks'; runId: string };
 export type MissionReply = { status: 'ok'; value: unknown } | { status: 'refused'; code: string } | { status: 'locked'; locks: string[] } | { status: 'cancelled' }
   | { status: 'approved' } | { status: 'resumed' } | { status: 'unknown' } | { status: 'invalid'; problems: { code: string; at?: string }[] };
 const RUN_ID = /^[\x21-\x7e]{1,128}$/;
@@ -93,7 +97,7 @@ export function parseMissionAsk(x: unknown): MissionAsk | null {
   const n = (v: unknown, min: number, max: number) => Number.isSafeInteger(v) && (v as number) >= min && (v as number) <= max;
   switch (m.op) {
     case 'list': return keys('cursor', 'limit') && (m.cursor === null || n(m.cursor, 0, Number.MAX_SAFE_INTEGER)) && n(m.limit, 1, 50) ? { op: 'list', cursor: m.cursor as number | null, limit: m.limit as number } : null;
-    case 'view': case 'approve': case 'resume': case 'stop': return keys('runId') && id ? { op: m.op, runId: m.runId as string } : null;
+    case 'view': case 'approve': case 'resume': case 'stop': case 'missionChecks': return keys('runId') && id ? { op: m.op, runId: m.runId as string } : null;
     case 'tasks': return keys('runId', 'cursor', 'limit') && id && n(m.cursor, 0, 4096) && n(m.limit, 1, 50) ? { op: 'tasks', runId: m.runId as string, cursor: m.cursor as number, limit: m.limit as number } : null;
     case 'audit': return keys('runId', 'after', 'limit') && id && (m.after === null || n(m.after, 0, Number.MAX_SAFE_INTEGER)) && n(m.limit, 1, 50) ? { op: 'audit', runId: m.runId as string, after: m.after as number | null, limit: m.limit as number } : null;
     case 'artifact': return keys('runId', 'name', 'offset') && id && (m.name === 'prd' || m.name === 'plan' || m.name === 'tasks') && n(m.offset, 0, 1 << 20) ? { op: 'artifact', runId: m.runId as string, name: m.name, offset: m.offset as number } : null;

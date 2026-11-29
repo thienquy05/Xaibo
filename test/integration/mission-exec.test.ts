@@ -326,6 +326,7 @@ test('V1M-T09: check builds sandbox-exec argv from config only: pinned profile, 
   assert.ok(r.stdout.includes('cwd=' + path.join(snapDir, 'src') + '\n'));
   const env = r.stdout.split('\n').filter((l) => l.startsWith('env=')).map((l) => l.slice(4)).sort();
   assert.deepEqual(env, ['HOME=' + scratchDir, 'LANG=C', 'PATH=/usr/bin:/bin', 'TMPDIR=' + scratchDir]);
+  assert.ok(r.stdout.includes('stderr=merged\n') && !r.stderr.includes('stderr=merged'), 'XAIBO-PROD-651 (V1M-T15f review H1): the check\'s stderr reaches stdout (hold() ignores stderr)');
   for (const [a, why] of [[['check', 'L10', 'nope', name], 'contract'], [['check', 'L10', 'unit', 'BAD!'], 'snapshot'], [['check', 'L10', 'unit', 'ffffffffffffffff'], 'snapshot'], [['check', 'L10', 'unit', name, 'extra'], 'usage']] as [string[], string][])
     assert.equal(me(a).stderr.trim(), 'refused ' + why, a.join(' '));
   symlinkSync(root, path.join(missions, 'snapshots', 'ffffffffffffffff'));

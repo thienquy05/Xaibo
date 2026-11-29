@@ -13,7 +13,7 @@ const RLO = String.fromCodePoint(0x202e);
 const summary = (o: Record<string, unknown> = {}) => ({
   slug: 'nav', repoKey: 'repo:synthetic', tasks: 2, may: ['Edit claimed files in task worktrees'], wont: ['Merge or publish anything'],
   limits: { workers: 1, wallMinutes: 120, tokens: 1000000, costUsd: 10, target: 'mission/nav', launchCapUsd: 2.5 }, managed: 'none', principals: { author: 1, reviewer: 1, check: 1 },
-  checks: [{ executable: 'npm', args: ['test'], cwd: '.', timeoutSec: 600 }],
+  checks: [{ executable: 'npm', args: ['test'], cwd: '.', timeoutSec: 600 }], pins: [{ name: 'npm', path: '/usr/local/bin/npm', sha: 'e'.repeat(64) }],
   policy: Object.entries(GLOBAL).map(([key, v]) => ({ key, value: JSON.stringify(v), changed: key === 'merge' })),
   questions: [{ id: 'q1', blocking: false, decision: 'default', text: 'use tabs' }],
   contracts: [{ role: 'author', digest: '111111111111', agent: 'claude-code', pin: '2.1.332' }],
@@ -153,4 +153,15 @@ test('parseMissionAsk setup ops (V1M-T15e): no arguments, nothing else accepted'
     assert.deepEqual(parseMissionAsk({ op }), { op });
     assert.equal(parseMissionAsk({ op, labels: ['com.apple.x'] }), null);
   }
+});
+
+
+test('XAIBO-PROD-651 (V1M-T15f): parseMissionAsk missionChecks takes a run id only', () => {
+  assert.deepEqual(parseMissionAsk({ op: 'missionChecks', runId: RUN }), { op: 'missionChecks', runId: RUN });
+  for (const bad of [{ op: 'missionChecks' }, { op: 'missionChecks', runId: RUN, checks: [] }, { op: 'missionChecks', runId: 'a b' }]) assert.equal(parseMissionAsk(bad), null, JSON.stringify(bad));
+});
+
+test('XAIBO-PROD-651 security review L2: approvalDialog shows each check executable with its pinned path and hash', () => {
+  const d = approvalDialog(summary() as never)!;
+  assert.ok(d.detail.includes('Check executables:\n  "npm" -> "/usr/local/bin/npm" ' + 'e'.repeat(12)), d.detail);
 });

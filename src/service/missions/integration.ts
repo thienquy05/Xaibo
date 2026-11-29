@@ -22,7 +22,7 @@ import { storedGrant } from './grant.ts';
 import { claimConflict, claimKey } from './tasks.ts';
 import { changes, freeze, rehash, SNAP_LIMITS, type OidFormat } from './snapshot.ts';
 import { fold, type TasksDoc } from './tasks.ts';
-import type { CheckRunner, CheckSpec } from './verification.ts';
+import { canaryHeld, type CheckRunner, type CheckSpec } from './verification.ts';
 
 /** Review L5: the only git subcommands integration ever runs. */
 export const INTEGRATION_GIT = ['config', 'rev-parse', 'read-tree', 'ls-files', 'ls-tree', 'cat-file', 'hash-object', 'update-index', 'write-tree', 'commit-tree', 'update-ref', 'for-each-ref', 'diff-tree'];
@@ -416,16 +416,17 @@ export function createIntegration(o: {
       for (const k of c.canaries) {
         if (!o.authorize().ok) return { ok: false, code: 'interrupted' };
         const r = await (c.canaryRun ?? c.run)({ id: k.id, snapshotDir: f.snapshot.dir, timeoutMs: k.timeoutSec * 1000 });
-        if ((r.exit === 0 && !r.timedOut && !r.signal) || r.timedOut || !r.cleaned || !r.stopped) return { ok: false, code: 'canary' };
+        if (!canaryHeld(k, r)) return { ok: false, code: 'canary' }; // V1M-T15f review H1
       }
       const results: { id: string; exit: number | null }[] = [];
       let ok = true;
       for (const k of c.checks) {
         if (!o.authorize().ok) return { ok: false, code: 'interrupted' };
         const r = await c.run({ id: k.id, snapshotDir: f.snapshot.dir, timeoutMs: k.timeoutSec * 1000 });
+        if (rehash(f.snapshot.dir, o.oidFormat) !== f.snapshot.digest) return { ok: false, code: 'snapshot-modified' }; // re-review L-A: first, as verify does
+        if (r.refused) return { ok: false, code: 'refused' }; // XAIBO-PROD-651 code review M4: Xaibo's own setup, never the candidate's verdict
         results.push({ id: k.id, exit: r.exit });
-        if (rehash(f.snapshot.dir, o.oidFormat) !== f.snapshot.digest) return { ok: false, code: 'snapshot-modified' };
-        if (!r.cleaned || !r.stopped || r.timedOut || r.signal || r.exit !== 0) { ok = false; break; }
+        if (!r.cleaned || !r.stopped || r.refused || r.timedOut || r.signal || r.exit !== 0) { ok = false; break; }
       }
       const rec = o.store.recordCandidateCheck({ commandId: 'integration-check:' + c.integrationId + ':' + f.snapshot.digest, integrationId: c.integrationId, candidateHead: row.chainHead, targetHead: row.targetHead,
         snapshotDigest: f.snapshot.digest, ok, body: JSON.stringify({ checks: results }) });

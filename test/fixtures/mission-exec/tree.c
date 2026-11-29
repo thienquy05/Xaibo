@@ -72,6 +72,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < argc; i++) printf("arg=%s\n", argv[i]);
     char cwd[1024]; printf("cwd=%s\n", getcwd(cwd, sizeof cwd) ? cwd : "?");
     for (char **e = environ; *e; e++) printf("env=%s\n", *e);
+    fflush(stdout); fprintf(stderr, "stderr=merged\n"); // V1M-T15f: the launcher merges the check's stderr into stdout
     return 0;
   }
   // V1M-T09 containment probes: exit 0 when the operation was allowed, 1 when it was refused

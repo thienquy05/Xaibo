@@ -67,3 +67,16 @@ test('positive control: a real node --test check passes under the profile', { sk
   const r = sb(PROFILE, ['--test', 'ok.test.mjs'], node, nodeHome);
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
+
+
+test('XAIBO-PROD-651 (V1M-T15f review H1): the setup canaries under the product profile: canary-run runs, canary-write and canary-read are denied by the sandbox (EPERM text); without the profile both succeed (inverse into a temp folder)', { skip }, () => {
+  const run = sb(PROFILE, ['.'], '/bin/ls', '/bin');
+  assert.equal(run.status, 0, 'canary-run: ' + run.stderr);
+  const write = sb(PROFILE, ['/private/tmp/xaibo-canary.XXXXXXXX'], '/usr/bin/mktemp', '/usr/bin'); // privacy-scan:allow the fixed macOS temp folder
+  assert.ok(write.status !== 0 && write.status !== null && (write.stdout + write.stderr).includes('Operation not permitted'), 'canary-write: ' + write.status + ' ' + write.stderr);
+  const read = sb(PROFILE, ['/Users'], '/bin/ls', '/bin');
+  assert.ok(read.status !== 0 && read.status !== null && (read.stdout + read.stderr).includes('Operation not permitted'), 'canary-read: ' + read.status + ' ' + read.stderr);
+  const plain = (exe: string, args: string[]) => spawnSync(exe, args, { encoding: 'utf8', timeout: 20_000, env: { PATH: '/usr/bin:/bin' } });
+  assert.equal(plain('/usr/bin/mktemp', [path.join(outside, 'xaibo-canary.XXXXXXXX')]).status, 0, 'inverse: mktemp works without the profile');
+  assert.equal(plain('/bin/ls', ['/Users']).status, 0, 'inverse: /Users is readable without the profile');
+});

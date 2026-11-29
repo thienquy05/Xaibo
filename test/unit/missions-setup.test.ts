@@ -78,3 +78,34 @@ test('V1M-T08 re-review B-1: each contract names the users it runs as; the launc
   assert.ok(c.split('\n').includes('contract-user\tclaude-reviewer\txaibo-reviewer-'));
   assert.throws(() => launcherConfig({ root: MISSION_ROOT, ownerPaths: [], daemons: [], nproc: 256, contracts: [{ id: 'c', sha256: 'a'.repeat(64), exe: '/x', args: [], user: 'owner' as 'xaibo-author-' }] }), 'only a mission user prefix');
 });
+
+
+test('XAIBO-PROD-651 (V1M-T15f): launcherConfig renders the check section after the contracts: sandbox-exec, profile, limits, check-exe (execdir = folder), check-cmd; bad ids, paths or limits refused', () => {
+  const check = { sandboxExec: { path: '/usr/bin/sandbox-exec', sha256: 'a'.repeat(64) }, profile: { path: '/Library/Application Support/Xaibo/check.sb', sha256: 'b'.repeat(64) }, limits: { fsize: 1 << 30, cpu: 600 },
+    exes: [{ id: 'c-ls', path: '/bin/ls', sha256: 'c'.repeat(64) }], cmds: [{ id: 'canary-run', exe: 'c-ls', cwd: '.', args: ['.'] }] };
+  const c = launcherConfig({ root: MISSION_ROOT, ownerPaths: [], daemons: [], nproc: 256, contracts: [{ id: 'k', sha256: 'd'.repeat(64), exe: '/x', args: [] }], check });
+  const lines = c.trimEnd().split('\n');
+  const at = lines.indexOf('sandbox-exec\t/usr/bin/sandbox-exec\t' + 'a'.repeat(64));
+  assert.ok(at > lines.findIndex((l) => l.startsWith('contract\tk\t')), 'after the contracts');
+  assert.deepEqual(lines.slice(at, at + 5), ['sandbox-exec\t/usr/bin/sandbox-exec\t' + 'a'.repeat(64), 'check-profile\t/Library/Application Support/Xaibo/check.sb\t' + 'b'.repeat(64),
+    'check-limits\t' + (1 << 30) + '\t600', 'check-exe\tc-ls\t/bin/ls\t' + 'c'.repeat(64) + '\t/bin', 'check-cmd\tcanary-run\tc-ls\t.\t.']);
+  assert.ok(!launcherConfig({ root: MISSION_ROOT, ownerPaths: [], daemons: [], nproc: 256, contracts: [] }).includes('sandbox-exec'), 'optional');
+  for (const bad of [{ exes: [{ id: 'bad id', path: '/bin/ls', sha256: 'c'.repeat(64) }] }, { exes: [{ id: 'e', path: 'ls', sha256: 'c'.repeat(64) }] }, { cmds: [{ id: 'k', exe: 'nope', cwd: '.', args: [] }] },
+    { cmds: [{ id: 'k', exe: 'c-ls', cwd: '/abs', args: [] }] }, { cmds: [{ id: 'k', exe: 'c-ls', cwd: '.', args: ['a\tb'] }] }, { limits: { fsize: 1, cpu: 600 } }, { sandboxExec: { path: '/usr/bin/sandbox-exec', sha256: 'x' } }])
+    assert.throws(() => launcherConfig({ root: MISSION_ROOT, ownerPaths: [], daemons: [], nproc: 256, contracts: [], check: { ...check, ...bad } as never }), JSON.stringify(bad));
+});
+
+test('XAIBO-PROD-651 (V1M-T15f): setupCommands installs the check profile root-owned and makes the owner scratch (1700 + add/search/delete ACE) and snapshots (0700 + inheritable read ACE) folders, with a search ACE on the root, for every check user (review L3, L4)', () => {
+  const s = setupCommands({ owner: 'owner', principals: P, resources: '/Applications/Xaibo.app/Contents/Resources', configDraft: '/tmp/xaibo-draft.conf', profileDraft: '/tmp/check.sb.draft' });
+  const all = s.setup.join('\n');
+  assert.ok(all.includes("sudo install -o root -g wheel -m 0644 '/tmp/check.sb.draft' '/Library/Application Support/Xaibo/check.sb'"));
+  assert.ok(all.includes("mkdir -p '" + MISSION_ROOT + "/scratch' && chmod 1700 '" + MISSION_ROOT + "/scratch'"));
+  assert.ok(all.includes("mkdir -p '" + MISSION_ROOT + "/snapshots' && chmod 0700 '" + MISSION_ROOT + "/snapshots'"));
+  for (const u of P.check) {
+    assert.ok(all.includes("chmod +a 'user:" + u + " allow add_subdirectory,search,delete_child' '" + MISSION_ROOT + "/scratch'"));
+    assert.ok(all.includes("chmod +a 'user:" + u + " allow list,search,readattr,readextattr,readsecurity,read,file_inherit,directory_inherit' '" + MISSION_ROOT + "/snapshots'"));
+    assert.ok(all.includes("chmod +a 'user:" + u + " allow search' '" + MISSION_ROOT + "'"));
+  }
+  assert.ok(s.setup.findIndex((l) => l.includes('/snapshots')) > s.setup.findIndex((l) => l.includes('sudo mkdir -m 0700 ' + "'" + MISSION_ROOT)), 'after the mission root exists');
+  assert.ok(!setupCommands({ owner: 'owner', principals: P, resources: '/r', configDraft: '/tmp/c' }).setup.join('\n').includes('check.sb'), 'optional');
+});

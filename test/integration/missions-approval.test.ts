@@ -12,6 +12,7 @@ import { openStore } from '../../src/service/store/db.ts';
 import { Writer } from '../../src/service/store/writer.ts';
 import { createMissionStore, type MissionStore } from '../../src/service/missions/journal.ts';
 import { createIntake } from '../../src/service/missions/artifacts.ts';
+import { checkPair, runCheckDigest } from '../../src/service/missions/checks.ts';
 import { createApprovals, type ApprovalFacts } from '../../src/service/missions/approval.ts';
 import { storedGrant } from '../../src/service/missions/grant.ts';
 import { effectiveNow, policyBytes, type Policy } from '../../src/service/missions/policy.ts';
@@ -25,8 +26,10 @@ const cmd = () => 'ap-' + (++seq);
 const sha = (b: Uint8Array | string) => createHash('sha256').update(b).digest('hex');
 const ok = <T extends { ok: boolean }>(r: T, what = ''): Extract<T, { ok: true }> => { assert.equal(r.ok, true, what + ': ' + JSON.stringify(r)); return r as Extract<T, { ok: true }>; };
 const BASE = 'a'.repeat(40);
+const CHECK = { executable: 'npm', args: ['test'], cwd: '.', timeoutSec: 600 };
+const PAIR = checkPair(CHECK, '/usr/local/bin/npm', 'e'.repeat(64)); // V1M-T15f: the owner-installed lines for the bare name
 const task = (id: string, o: Record<string, unknown> = {}) => ({ id, title: 'Task ' + id, role: 'code', tier: 'small', deps: [], claims: ['src/' + id + '.ts'], acceptance: ['AC-1'],
-  agent: 'claude-code', tags: ['ui'], checks: [{ executable: 'npm', args: ['test'], cwd: '.', timeoutSec: 600 }], ...o });
+  agent: 'claude-code', tags: ['ui'], checks: [CHECK], ...o });
 const tasksJson = (o: Record<string, unknown> = {}) => JSON.stringify({ schemaVersion: 1, acceptance: [{ id: 'AC-1', text: 'Nav works' }], questions: [], tasks: [task('T1'), task('T2', { deps: ['T1'] })], ...o }, null, 2);
 
 async function world(o: { slug?: string; tasks?: string; global?: Policy | null; denyRepo?: boolean } = {}) {
@@ -49,7 +52,7 @@ async function world(o: { slug?: string; tasks?: string; global?: Policy | null;
   const { runId } = ok(intake.approve({ reviewedDigest: rv.reviewedDigest, commandId: cmd() }), 'inputs');
   const env = { global: (o.global === undefined ? GLOBAL : o.global) as Policy | null, admission: { ...ADMISSION }, base: BASE as string | null, pinned: [] as unknown[], hold: null as Promise<void> | null };
   const facts: ApprovalFacts = { principals: { author: ['xaibo-author-1'], reviewer: ['xaibo-reviewer-1'], check: ['xaibo-check-1'] },
-    contracts: { author: '1'.repeat(64), reviewer: '2'.repeat(64), check: '3'.repeat(64) }, managed: 'none', root: mroot, caps: { author: 1, reviewer: 0.5 } };
+    contracts: { author: '1'.repeat(64), reviewer: '2'.repeat(64), check: '3'.repeat(64) }, managed: 'none', root: mroot, caps: { author: 1, reviewer: 0.5 }, checks: [PAIR] };
   const approvals = createApprovals({ store: m, global: () => env.global, admission: () => env.admission, denied: () => (o.denyRepo ? [...denied, wt] : denied), now: () => clock.t,
     pin: async (c) => { env.pinned.push(c); const h = env.hold; env.hold = null; if (h) await h; return env.base ? { ok: true, base: env.base } : { ok: false, lock: 'target-missing' }; } });
   return { dir, wt, m, runId, clock, env, facts, approvals, slug, mroot };
@@ -74,7 +77,7 @@ test('offer: a draft with configured Autonomy, admission and facts yields a dige
   assert.equal(sm.managed, 'none');
   assert.deepEqual(sm.principals, { author: 1, reviewer: 1, check: 1 });
   for (const k of Object.keys(GLOBAL)) assert.ok(keys.includes(k), 'review 1: policy key shown: ' + k);
-  assert.deepEqual(sm.checks, [{ executable: 'npm', args: ['test'], cwd: '.', timeoutSec: 600 }]);
+  assert.deepEqual(sm.checks, [CHECK]);
   assert.deepEqual(sm.worktree, { root: w.mroot, base: BASE, branchPrefix: 'mission/m1-tasks' });
   assert.ok(sm.wont.length > 0 && sm.may.length > 0);
   assert.ok(sm.contracts.every((c: { digest: string }) => /^[0-9a-f]{12}$/.test(c.digest)));
@@ -115,7 +118,7 @@ test('approve writes exactly the offered grant: contract line digests, managed s
   assert.equal(run.grantDigest, o.digest);
   const sg = storedGrant(w.m, w.runId);
   assert.ok(sg, 'the stored grant validates');
-  assert.deepEqual(sg.grant.contracts, w.facts.contracts);
+  assert.deepEqual(sg.grant.contracts, { ...w.facts.contracts, check: runCheckDigest(w.facts.contracts.check, [PAIR]) }, 'V1M-T15f: the run check digest binds the infra digest and the run lines');
   assert.equal(sg.grant.managed, 'd'.repeat(64));
   assert.deepEqual(sg.grant.principals, w.facts.principals);
   assert.equal(sg.grant.target, 'mission/m1');
@@ -237,4 +240,25 @@ test('re-review 1: a worktree under a denied root never reaches git (code review
   ok(await w.approvals.approve({ runId: w.runId, digest: o.digest, issuedAt: o.issuedAt, facts: w.facts }));
   const e = w.m.journal(w.runId).find((x) => x.kind === 'run' && x.to_state === 'approved');
   assert.equal(e?.command_id, 'approve:' + o.digest);
+});
+
+test('XAIBO-PROD-651 (V1M-T15f): a check that is not installed (no matching pair, a bare executable, a pair for other arguments) locks check-not-installed; malformed facts.checks are unprovisioned; a new executable hash changes the grant', async () => {
+  const w = await world();
+  assert.ok(locks(await w.approvals.offer({ runId: w.runId, facts: { ...w.facts, checks: [] } })).includes('check-not-installed'));
+  assert.ok(locks(await w.approvals.offer({ runId: w.runId, facts: { ...w.facts, checks: [checkPair({ ...CHECK, args: ['other'] }, '/usr/local/bin/npm', 'e'.repeat(64))] } })).includes('check-not-installed'));
+  const repo = { executable: 'scripts/test.sh', args: [], cwd: '.', timeoutSec: 600 };
+  const b = await world({ tasks: tasksJson({ tasks: [task('T1', { checks: [repo] })] }) });
+  assert.ok(locks(await b.approvals.offer({ runId: b.runId, facts: { ...b.facts, checks: [checkPair({ ...repo, executable: 'test.sh' }, '/usr/local/bin/test.sh', 'e'.repeat(64))] } })).includes('check-not-installed'), 'T09 M4: a repository executable is never installable');
+  for (const checks of [undefined, 'x', [{ cmd: 1, exe: 'y' }], [{ cmd: PAIR.cmd, exe: PAIR.exe, extra: 1 }], Array.from({ length: 33 }, () => PAIR)])
+    assert.equal((await w.approvals.offer({ runId: w.runId, facts: { ...w.facts, checks } as never }) as { code?: string }).code, 'unprovisioned', JSON.stringify(checks)?.slice(0, 60));
+  const one = ok(await w.approvals.offer({ runId: w.runId, facts: w.facts }));
+  const two = ok(await w.approvals.offer({ runId: w.runId, facts: { ...w.facts, checks: [checkPair(CHECK, '/usr/local/bin/npm', 'f'.repeat(64))] } }));
+  assert.notEqual(one.digest, two.digest);
+  assert.equal(one.summary.contracts.find((c) => c.role === 'check')!.digest, runCheckDigest(w.facts.contracts.check, [PAIR]).slice(0, 12));
+});
+
+test('XAIBO-PROD-651 security review L2: the summary names each check executable with its pinned real path and hash', async () => {
+  const w = await world();
+  const o = ok(await w.approvals.offer({ runId: w.runId, facts: w.facts }));
+  assert.deepEqual(o.summary.pins, [{ name: 'npm', path: '/usr/local/bin/npm', sha: 'e'.repeat(64) }]);
 });

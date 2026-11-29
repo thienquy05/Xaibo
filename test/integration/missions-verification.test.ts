@@ -69,7 +69,7 @@ async function setup() {
   return { m, wt, base, attemptId, runId, snaps, baseTree: listed.ok ? listed.entries : [], end };
 }
 const passing: CheckRunner = async () => ({ exit: 0, signal: null, timedOut: false, output: 'ok', cut: false, cleaned: true, stopped: true });
-const refusing: CheckRunner = async () => ({ exit: 1, signal: null, timedOut: false, output: 'refused', cut: false, cleaned: true, stopped: true });
+const refusing: CheckRunner = async () => ({ exit: 1, signal: null, timedOut: false, output: 'Operation not permitted', cut: false, cleaned: true, stopped: true, refused: false, denied: true });
 type S = Awaited<ReturnType<typeof setup>>;
 const opts = (s: S, o: Record<string, unknown> = {}) => ({ store: s.m, attemptId: s.attemptId, authorStop: { stopped: true, survivors: [] as string[] }, worktree: s.wt, head: s.base, base: s.base,
   oidFormat: 'sha1' as const, baseTree: s.baseTree, scope: { writePaths: ['src/a.ts'] }, checks: [{ id: 'unit', timeoutSec: 60 }], snapshotRoot: s.snaps,
@@ -181,4 +181,27 @@ test('V1M-T11 review N2: a gate refusal before the canaries or between checks is
   const r = await verify(opts(s, { checks: [{ id: 'unit', timeoutSec: 60 }, { id: 'lint', timeoutSec: 60 }], gate: () => n++ < 2 }));
   assert.equal(r.reason, 'interrupted');
   assert.equal(s.m.evidenceValidity(s.attemptId, 'check'), 'unavailable');
+});
+
+test('XAIBO-PROD-651 (V1M-T15f review H1): a negative canary counts only when denied (a non-zero exit or a launcher refusal is not a denial); a positive canary must run; a refused check is refused, never evidence', { skip }, async () => {
+  const s = await setup();
+  s.end();
+  const ran = (o: Record<string, unknown>) => (async () => ({ exit: 0, signal: null, timedOut: false, output: '', cut: false, cleaned: true, stopped: true, refused: false, denied: false, ...o })) as CheckRunner;
+  assert.equal((await verify(opts(s, { canaryRun: ran({ exit: 1, output: 'Permission denied' }) }))).reason, 'canary', 'non-zero without a sandbox denial');
+  assert.equal((await verify(opts(s, { canaryRun: ran({ exit: 2, refused: true }) }))).reason, 'canary', 'a launcher refusal proves nothing');
+  const positive = { id: 'canary-run', timeoutSec: 10, expect: 'run' as const };
+  const byId = (m: Record<string, CheckRunner>): CheckRunner => (c) => m[c.id]!(c);
+  assert.equal((await verify(opts(s, { canaries: [positive, { id: 'canary-net', timeoutSec: 10 }], canaryRun: byId({ 'canary-run': ran({ exit: 2, refused: true }), 'canary-net': refusing }) }))).reason, 'canary', 'the positive canary did not run');
+  assert.equal((await verify(opts(s, { canaries: [positive], canaryRun: byId({ 'canary-run': ran({ cleaned: false }) }) }))).reason, 'canary');
+  assert.equal((await verify(opts(s, { run: ran({ exit: 2, refused: true }) }))).reason, 'refused');
+  const good = await verify(opts(s, { canaries: [positive, { id: 'canary-net', timeoutSec: 10 }], canaryRun: byId({ 'canary-run': ran({}), 'canary-net': refusing }) }));
+  assert.equal(good.ok, true, JSON.stringify(good));
+  assert.deepEqual(good.body.canaries, ['canary-run', 'canary-net']);
+});
+
+test('XAIBO-PROD-651 security review M1: a timed-out check is reported as timeout even when its scratch was not cleaned yet', { skip }, async () => {
+  const s = await setup();
+  s.end();
+  const r = await verify(opts(s, { run: async () => ({ exit: null, signal: null, timedOut: true, output: '', cut: false, cleaned: false, stopped: true, refused: false, denied: false }) }));
+  assert.equal(r.reason, 'timeout');
 });

@@ -346,3 +346,33 @@ test('V1M-T11 code review M5: a takeover arriving during an end stop is refused,
   assert.deepEqual(await h.sup.takeover(a.lease.id), { ok: false, code: 'not-active' });
   ok(await end);
 });
+
+
+test('XAIBO-PROD-651 (V1M-T15f): launchCheck runs only a check-role lease, as its user, with the launcher check or clean argv; launch() refuses a check lease; bad ids refused', async () => {
+  const h = harness();
+  ok(await h.sup.reconcile());
+  const c = ok(await h.sup.acquire({ runId: 'r1', slot: 0, role: 'check' }));
+  const a = ok(await h.sup.acquire({ runId: 'r1', slot: 0, role: 'author' }));
+  const snap = 'ab'.repeat(16), cmd = 'm' + 'cd'.repeat(8); // synthetic snapshot name and mission check id
+  const exits: (number | null)[] = [];
+  const r = h.sup.launchCheck(c.lease.id, { op: 'check', cmd, snapshot: snap, onLine: () => {}, onExit: (code) => { exits.push(code); } });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual(h.fakes.at(-1)!.args, ['-n', '-u', 'xaibo-check-1', L, 'check', c.lease.id, cmd, snap]);
+  assert.deepEqual(h.fakes.at(-1)!.o.env, {});
+  assert.deepEqual(h.sup.launchCheck(c.lease.id, { op: 'clean', onLine: () => {}, onExit: () => {} }), { ok: false, code: 'busy' }, 'one launch per lease');
+  h.fakes.at(-1)!.exit(0);
+  assert.ok(await until(() => exits.length === 1));
+  assert.ok(h.sup.launchCheck(c.lease.id, { op: 'clean', onLine: () => {}, onExit: () => {} }).ok);
+  assert.deepEqual(h.fakes.at(-1)!.args, ['-n', '-u', 'xaibo-check-1', L, 'clean', c.lease.id]);
+  h.fakes.at(-1)!.exit(0);
+  const rr0 = h.sup.launchCheck(c.lease.id, { op: 'clean', target: 'old-lease-1', onLine: () => {}, onExit: () => {} });
+  assert.ok(rr0.ok, 'security review M1: a stale lease scratch ' + JSON.stringify(rr0));
+  assert.deepEqual(h.fakes.at(-1)!.args, ['-n', '-u', 'xaibo-check-1', L, 'clean', 'old-lease-1']);
+  h.fakes.at(-1)!.exit(0);
+  assert.deepEqual(h.sup.launchCheck(c.lease.id, { op: 'clean', target: '../x', onLine: () => {}, onExit: () => {} } as never), { ok: false, code: 'invalid' });
+  assert.deepEqual(h.sup.launchCheck(a.lease.id, { op: 'check', cmd, snapshot: snap, onLine: () => {}, onExit: () => {} }), { ok: false, code: 'role' });
+  assert.deepEqual(h.sup.launch(c.lease.id, { contract: 'claude-author', cwd: '/tmp', onLine: () => {}, onExit: () => {} }), { ok: false, code: 'role' });
+  for (const bad of [{ op: 'check', cmd: 'npm test', snapshot: snap }, { op: 'check', cmd, snapshot: '../x' }, { op: 'check', cmd, snapshot: 'ABC' }, { op: 'other' }])
+    assert.deepEqual(h.sup.launchCheck(c.lease.id, { ...bad, onLine: () => {}, onExit: () => {} } as never), { ok: false, code: 'invalid' }, JSON.stringify(bad));
+  await h.sup.stopAll('test');
+});

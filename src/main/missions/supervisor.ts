@@ -30,6 +30,8 @@ const ID = /^[A-Za-z0-9-]{1,64}$/;
 const CONTRACT = /^[A-Za-z0-9._-]{1,64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CONTROL = /[\x00-\x1f\x7f]/;
+const CHECK_CMD = /^(m[0-9a-f]{16}|canary-[a-z]{1,16})$/; // XAIBO-PROD-651: mission check ids and the setup canaries
+const SNAP_NAME = /^[0-9a-f]{32}$/; // snapshot.ts freeze names
 
 export interface SupervisorOptions {
   dataDir: string; launcher: string; principals: Principals; services: string[];
@@ -214,6 +216,28 @@ export function createSupervisor(o: SupervisorOptions) {
     ? { leaseId: l.id, runId: l.runId, stopped: r.value.stopped, survivors: r.value.survivors, elapsedMs: r.value.elapsedMs }
     : { leaseId: l.id, runId: l.runId, stopped: false, survivors: [], code: r.code }), (): LeaseStop => ({ leaseId: l.id, runId: l.runId, stopped: false, survivors: [], code: 'error' })))); // code review L6
 
+  /** One launch on a lease (XAIBO-PROD-651: shared by launch and launchCheck); id is the lease id, args the launcher subcommand and its arguments. */
+  function spawnIn(l: Lease, args: string[], c: { launch?: Flight; onLine: (line: string) => void; onOverflow?: () => void; onPartial?: () => void; onExit: HoldOptions['onExit'] }): R<{ held: Held }> {
+    const id = l.id;
+    if (isBlocked(l.runId)) return { ok: false, code: 'blocked' };
+    const w = watches.get(id);
+    if (l.state !== 'active' || stopping.has(id) || !w?.alive) return { ok: false, code: 'not-active' };
+    if (pending(id).length) return { ok: false, code: 'busy' }; // V1M-T07 review M2: one live launch per lease
+    let resolve!: () => void;
+    const entry: Launch = { alive: true, done: new Promise<void>((r) => { resolve = r; }) };
+    const list = launches.get(id) ?? [];
+    launches.set(id, [...list.filter((x) => x.alive), entry]);
+    if (c.launch) flights.set(entry, { leaseId: id, runId: l.runId, flight: { kind: c.launch.kind, id: c.launch.id } }); // same tick as the spawn
+    let held: Held;
+    try {
+      held = o.hold(SUDO, as(l.user, ...args), {
+      env: {}, onLine: c.onLine, maxLine: 2 << 20, ...(c.onOverflow ? { onOverflow: c.onOverflow } : {}), ...(c.onPartial ? { onPartial: c.onPartial } : {}),
+      onExit: (code, signal) => { entry.alive = false; flights.delete(entry); resolve(); c.onExit(code, signal); },
+    });
+    } catch (e) { flights.delete(entry); entry.alive = false; resolve(); throw e; } // code review L7: no stale flight
+    return { ok: true, value: { held } };
+  }
+
   const api = {
     budgetMs: o.budgetMs ?? 4_000, // V1M-T11 (M20): a 1 s watchdog tick plus a 4 s stop stays within 5 s of authority loss
 
@@ -268,26 +292,24 @@ export function createSupervisor(o: SupervisorOptions) {
       if (typeof c?.contract !== 'string' || !CONTRACT.test(c.contract) || typeof c.cwd !== 'string' || !path.isAbsolute(c.cwd) || CONTROL.test(c.cwd)
         || (c.session !== undefined && (typeof c.session !== 'string' || !UUID.test(c.session)))
         || (c.paths !== undefined && !(Array.isArray(c.paths) && c.paths.length <= MAX_CLAIMS && c.paths.every(claimable)))) return { ok: false, code: 'invalid' };
+      if (c.launch !== undefined && !((c.launch.kind === 'attempt' || c.launch.kind === 'review') && typeof c.launch.id === 'string' && ID.test(c.launch.id))) return { ok: false, code: 'invalid' };
       const l = leases.find((x) => x.id === id);
       if (!l) return { ok: false, code: 'not-found' };
-      if (isBlocked(l.runId)) return { ok: false, code: 'blocked' };
-      if (c.launch !== undefined && !((c.launch.kind === 'attempt' || c.launch.kind === 'review') && typeof c.launch.id === 'string' && ID.test(c.launch.id))) return { ok: false, code: 'invalid' };
-      const w = watches.get(id);
-      if (l.state !== 'active' || stopping.has(id) || !w?.alive) return { ok: false, code: 'not-active' };
-      if (pending(id).length) return { ok: false, code: 'busy' }; // V1M-T07 review M2: one live launch per lease
-      let resolve!: () => void;
-      const entry: Launch = { alive: true, done: new Promise<void>((r) => { resolve = r; }) };
-      const list = launches.get(id) ?? [];
-      launches.set(id, [...list.filter((x) => x.alive), entry]);
-      if (c.launch) flights.set(entry, { leaseId: id, runId: l.runId, flight: { kind: c.launch.kind, id: c.launch.id } }); // same tick as the spawn
-      let held: Held;
-      try {
-        held = o.hold(SUDO, as(l.user, 'run', id, c.contract, c.cwd, ...(c.session ? [c.session] : []), ...(c.paths ?? [])), {
-        env: {}, onLine: c.onLine, maxLine: 2 << 20, ...(c.onOverflow ? { onOverflow: c.onOverflow } : {}), ...(c.onPartial ? { onPartial: c.onPartial } : {}),
-        onExit: (code, signal) => { entry.alive = false; flights.delete(entry); resolve(); c.onExit(code, signal); },
-      });
-      } catch (e) { flights.delete(entry); entry.alive = false; resolve(); throw e; } // code review L7: no stale flight
-      return { ok: true, value: { held } };
+      if (l.role === 'check') return { ok: false, code: 'role' }; // XAIBO-PROD-651: a check user runs only the launcher's check contract
+      return spawnIn(l, ['run', id, c.contract, c.cwd, ...(c.session ? [c.session] : []), ...(c.paths ?? [])], c);
+    },
+
+    /** XAIBO-PROD-651 (V1M-T15f): the launcher's check (an owner-installed check-cmd id and a snapshot name; the launcher builds the
+     *  argv) or clean, only on a check-role lease, with the same bookkeeping as launch (blocked run, live watcher, one launch at a time). */
+    launchCheck(id: string, c: ({ op: 'check'; cmd: string; snapshot: string } | { op: 'clean'; target?: string }) & { onLine: (line: string) => void; onOverflow?: () => void; onExit: HoldOptions['onExit'] }): R<{ held: Held }> {
+      // security review M1: clean may name an earlier (timed-out) lease's scratch; the launcher removes only a folder this user owns
+      const args = c?.op === 'clean' ? (c.target === undefined ? ['clean', id] : typeof c.target === 'string' && ID.test(c.target) ? ['clean', c.target] : null)
+        : c?.op === 'check' && typeof c.cmd === 'string' && CHECK_CMD.test(c.cmd) && typeof c.snapshot === 'string' && SNAP_NAME.test(c.snapshot) ? ['check', id, c.cmd, c.snapshot] : null;
+      if (!args) return { ok: false, code: 'invalid' };
+      const l = leases.find((x) => x.id === id);
+      if (!l) return { ok: false, code: 'not-found' };
+      if (l.role !== 'check') return { ok: false, code: 'role' };
+      return spawnIn(l, args, c);
     },
 
     stop: (id: string, _reason: string): Promise<R<StopResult>> => stopLease(id, 'end'),

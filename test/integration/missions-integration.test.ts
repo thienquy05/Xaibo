@@ -29,7 +29,7 @@ const cmd = () => 'ig-' + (++seq);
 const G = 'c'.repeat(64);
 const ok = <T extends { ok: boolean }>(r: T) => { assert.ok(r.ok, JSON.stringify(r)); return r as Extract<T, { ok: true }>; };
 const passing: CheckRunner = async () => ({ exit: 0, signal: null, timedOut: false, output: 'ok', cut: false, cleaned: true, stopped: true });
-const refusing: CheckRunner = async () => ({ exit: 1, signal: null, timedOut: false, output: 'refused', cut: false, cleaned: true, stopped: true });
+const refusing: CheckRunner = async () => ({ exit: 1, signal: null, timedOut: false, output: 'Operation not permitted', cut: false, cleaned: true, stopped: true, refused: false, denied: true });
 const CUR = { profileSha: 'a'.repeat(64), sandboxExecSha: 'b'.repeat(64), launcherSha: 'c'.repeat(64), macosBuild: '25A1' };
 const REC = { ...CUR, at: 1, positive: true, controls: CONTROLS.map((name) => ({ name, denied: true, inverseAllowed: true })) };
 const FORBIDDEN = ['merge', 'push', 'fetch', 'remote', 'pull', 'rebase', 'clone', 'archive', 'checkout', 'switch', 'reset', 'commit', 'gc'];
@@ -360,4 +360,25 @@ test('re-review: a step that failed after writing the private index leaves nothi
   const c1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
   assert.equal(s.g(s.repo, 'show', c1 + ':src/c.ts'), 'src/c.ts', 'nothing of A1 reached the T1 commit');
   assert.ok(a1.wt);
+});
+
+test('XAIBO-PROD-651 code review M4: a launcher refusal in checkCandidate is refused and records nothing, so a later run with the setup fixed can still pass', { skip }, async () => {
+  const x = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
+  x.verified(x.tasks[0]!);
+  const xb = ok(await x.integ.begin({ runId: x.runId })).value;
+  ok(await x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' }));
+  const opts = { runId: x.runId, integrationId: xb, checks: [{ id: 'unit', timeoutSec: 60 }], canaries: [{ id: 'canary-net', timeoutSec: 10 }], canaryRun: refusing, containment: { record: REC, current: CUR } };
+  const refusedRun: CheckRunner = async () => ({ exit: 2, signal: null, timedOut: false, output: '', cut: false, cleaned: true, stopped: true, refused: true, denied: false });
+  assert.deepEqual(await x.integ.checkCandidate({ ...opts, run: refusedRun }), { ok: false, code: 'refused' });
+  ok(await x.integ.checkCandidate({ ...opts, run: passing }));
+});
+
+test('XAIBO-PROD-651 re-review L-A: a refused result after a run that changed the executed snapshot is snapshot-modified (rehash before the refusal)', { skip }, async () => {
+  const x = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
+  x.verified(x.tasks[0]!);
+  const xb = ok(await x.integ.begin({ runId: x.runId })).value;
+  ok(await x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' }));
+  const writer: CheckRunner = async (c) => { writeFileSync(join(c.snapshotDir, 'planted.txt'), 'x'); return { exit: 2, signal: null, timedOut: false, output: '', cut: false, cleaned: true, stopped: true, refused: true, denied: false }; };
+  assert.deepEqual(await x.integ.checkCandidate({ runId: x.runId, integrationId: xb, checks: [{ id: 'unit', timeoutSec: 60 }], canaries: [{ id: 'canary-net', timeoutSec: 10 }], canaryRun: refusing, run: writer, containment: { record: REC, current: CUR } }),
+    { ok: false, code: 'snapshot-modified' });
 });

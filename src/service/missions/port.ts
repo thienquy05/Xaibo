@@ -60,6 +60,7 @@ export function createInProcessPort(o: { store: MissionStore; admission: Admissi
     approvalOffer: async (c: { runId: string; facts: ApprovalFacts }) => (o.approvals ? o.approvals.offer(c) : none),
     approveRun: async (c: { runId: string; digest: string; issuedAt: number; facts: ApprovalFacts }) => (o.approvals ? o.approvals.approve(c) : none),
     resumeOffer: async (runId: string) => (o.approvals ? o.approvals.resumeOffer(runId) : none),
+    missionChecks: async (runId: string) => (o.approvals ? o.approvals.runChecks(runId) : none), // XAIBO-PROD-651: main shows the lines to install
     missionList: async (c: { cursor: number | null; limit: number }) => views.list(c),
     missionView: async (runId: string) => views.view(runId),
     missionTasks: async (c: { runId: string; cursor: number; limit: number }) => views.tasks(c),

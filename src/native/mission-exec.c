@@ -718,6 +718,9 @@ static int check(int argc, char **argv) {
     if (c > 0) { int s; while (waitpid(c, &s, 0) < 0 && errno == EINTR) {} _exit(WIFEXITED(s) ? WEXITSTATUS(s) : 128 + WTERMSIG(s)); }
     if (setsid() < 0) _exit(2);
   }
+  /* XAIBO-PROD-651 (V1M-T15f review H1/L5): the check's stderr goes to stdout (main reads stdout only), so its failures and the
+     sandbox's denial text are visible; every refusal above stays on stderr, so a launcher refusal is exit 2 with no output. */
+  if (dup2(STDOUT_FILENO, STDERR_FILENO) < 0) refuse("exec");
   execve(cfg.sbx_path, av, envp);
   refuse("exec");
   return 2;

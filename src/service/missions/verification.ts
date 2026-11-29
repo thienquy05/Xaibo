@@ -11,8 +11,12 @@ import type { MissionStore } from './journal.ts';
 import { changes, freeze, rehash, type OidFormat } from './snapshot.ts';
 import { containmentValid, type ContainmentRecord } from './containment.ts';
 
-export interface CheckSpec { id: string; timeoutSec: number }
-export interface CheckResult { exit: number | null; signal: string | null; timedOut: boolean; output: string; cut: boolean; cleaned: boolean; stopped: boolean }
+/** expect 'run' (V1M-T15f review H1): a positive canary that must run cleanly, proving the whole chain ran. */
+export interface CheckSpec { id: string; timeoutSec: number; expect?: 'run' }
+/** refused: the launcher refused before the exec (never a result); denied: a non-zero exit with the sandbox's EPERM text (XAIBO-PROD-651). */
+export interface CheckResult { exit: number | null; signal: string | null; timedOut: boolean; output: string; cut: boolean; cleaned: boolean; stopped: boolean; refused?: boolean; denied?: boolean }
+/** V1M-T15f review H1: a positive canary must run cleanly; a negative one holds only as a sandbox denial, never a refusal or any failure. */
+export const canaryHeld = (c: CheckSpec, r: CheckResult) => r.cleaned && r.stopped && !r.timedOut && !r.refused && (c.expect === 'run' ? r.exit === 0 && !r.signal : r.denied === true);
 export type CheckRunner = (c: { id: string; snapshotDir: string; timeoutMs: number }) => Promise<CheckResult>;
 /** What the runner executed under; scopeSha and effectiveChecksDigest are computed here from what was actually enforced (code review M-3). */
 export interface Identity { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string; principal: string }
@@ -51,7 +55,7 @@ export async function verify(o: {
   if (!o.gate()) return fail('interrupted');
   for (const c of o.canaries ?? []) { // review H3: each canary must be refused under the real profile, or containment is broken
     const r = await (o.canaryRun ?? o.run)({ id: c.id, snapshotDir: snap.dir, timeoutMs: c.timeoutSec * 1000 });
-    if ((r.exit === 0 && !r.timedOut && !r.signal) || r.timedOut || !r.cleaned || !r.stopped) return fail('canary'); // ambiguous is not refused
+    if (!canaryHeld(c, r)) return fail('canary'); // ambiguous is not refused
   }
   const commands: Record<string, unknown>[] = [];
   for (const c of o.checks) { // review M9: run, stop and clean (inside the runner), then re-hash; only then the next check
@@ -60,8 +64,9 @@ export async function verify(o: {
     const r = await o.run({ id: c.id, snapshotDir: snap.dir, timeoutMs: c.timeoutSec * 1000 });
     commands.push({ id: c.id, exit: r.exit, signal: r.signal, timedOut: r.timedOut, ms: Math.round(performance.now() - t0), cut: r.cut });
     if (rehash(snap.dir, o.oidFormat) !== snap.digest) return fail('snapshot-modified', { commands });
+    if (r.timedOut) return fail('timeout', { commands }); // XAIBO-PROD-651 security review M1: before cleanup (a timed-out scratch is cleaned later)
     if (!r.cleaned || !r.stopped) return fail('cleanup', { commands });
-    if (r.timedOut) return fail('timeout', { commands });
+    if (r.refused) return fail('refused', { commands }); // V1M-T15f: the launcher refused; nothing ran
     if (r.signal) return fail('signal', { commands });
     if (r.exit !== 0) return fail('check-failed', { commands });
   }

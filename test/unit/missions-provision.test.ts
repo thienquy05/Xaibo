@@ -6,11 +6,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CAPS, CLAUDE_BIN, createProvision, readRecord, setupPlan, writeRecord } from '../../src/main/missions/provision.ts';
 import { CONFIG_PATH, MISSION_ROOT, XAIBO_SUPPORT } from '../../src/main/missions/setup.ts';
 import { CLAUDE_VERSION } from '../../src/main/missions/claude.ts';
+import { checkPair, infraDigest, splitConfig } from '../../src/service/missions/checks.ts';
+import { PROFILE } from '../../src/service/missions/containment.ts';
 import { createMissionRuntime } from '../../src/main/missions/runtime.ts';
 import { createLiveSpend, createPendingEnds, createStopMarks } from '../../src/main/missions/authority.ts';
 import { tempDir } from '../helpers/tmp.ts';
@@ -19,6 +21,7 @@ const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex')
 const NO = { authorSlots: 0, reviewerPrincipal: false, checkPrincipal: false, verified: [] };
 const OK_ADMISSION = { authorSlots: 1, reviewerPrincipal: true, checkPrincipal: true, verified: ['claude-code'] };
 const LABELS = ['com.apple.cfprefsd.xpc.agent', 'com.apple.trustd.agent'];
+const SYSTEM_TOOLS = ['/usr/bin/sandbox-exec', '/bin/ls', '/usr/bin/mktemp']; // V1M-T15f: real root-owned macOS binaries, pinned by the draft
 const CLAUDE_BYTES = Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from('claude-bytes')]);
 
 function files() {
@@ -30,7 +33,7 @@ function files() {
   writeFileSync(claude, CLAUDE_BYTES);
   const read = (p: string) => { try { return readFileSync(p); } catch { return null; } };
   const installed = { bytes: null as Buffer | null, rootOwned: true };
-  const inspect = (p: string) => { const b = p === CLAUDE_BIN ? installed.bytes : read(p); return b ? { sha: sha(b), macho: [0xcffaedfe, 0xcafebabe, 0xfeedfacf, 0xbebafeca].includes(b.readUInt32BE(0)), rootOwned: p === CLAUDE_BIN ? installed.rootOwned : false } : null; };
+  const inspect = (p: string) => { const b = p === CLAUDE_BIN ? installed.bytes : read(p); return b ? { sha: sha(b), macho: [0xcffaedfe, 0xcafebabe, 0xfeedfacf, 0xbebafeca].includes(b.readUInt32BE(0)), rootOwned: p === CLAUDE_BIN ? installed.rootOwned : SYSTEM_TOOLS.includes(p) } : null; };
   const plan = (claudeInfo: { executable: string; version: string | null } | null = { executable: claude, version: CLAUDE_VERSION }) =>
     setupPlan({ home, dataDir: data, resources, owner: 'fixture', claude: claudeInfo, read, inspect, realpath: realpathSync });
   return { dir, home, data, resources, claude, plan, installed, inspect, read };
@@ -78,12 +81,12 @@ test('record: write-once, validated on read (Apple labels only, sorted, unique, 
   }
 });
 
-function world(o: { planFail?: { v: boolean }; confirmMs?: number; holdFirstAdmit?: Promise<void>; launcher?: boolean; record?: boolean; config?: 'match' | 'other' | 'none'; exe?: 'match' | 'missing'; admit?: (s: any) => any; probe?: string[] | null; contracts?: string[] } = {}) {
+function world(o: { planFail?: { v: boolean }; confirmMs?: number; holdFirstAdmit?: Promise<void>; launcher?: boolean; record?: boolean; config?: 'match' | 'other' | 'none'; extra?: string; secure?: boolean; resolve?: string | null; exe?: 'match' | 'missing'; admit?: (s: any) => any; probe?: string[] | null; contracts?: string[] } = {}) {
   const f = files();
   const p = f.plan();
   assert.ok(p.ok);
   if (o.record) writeRecord(f.data, LABELS);
-  const cfg = { v: o.config ?? 'match' };
+  const cfg = { v: o.config ?? 'match', extra: o.extra ?? '' };
   const calls: string[] = [];
   const sent: unknown[] = [];
   const sups: { leases: () => { user: string; state: string }[] }[] = [];
@@ -95,7 +98,9 @@ function world(o: { planFail?: { v: boolean }; confirmMs?: number; holdFirstAdmi
   const pv = createProvision({
     dataDir: f.data, ownerUid: 501, plan: async () => (o.planFail?.v ? { ok: false as const, code: 'claude-version' } : p),
     launcherPresent: () => o.launcher ?? true,
-    readConfig: () => (cfg.v === 'none' ? null : cfg.v === 'other' ? p.configDraft + 'daemon\t/tmp/extra\n' : p.configDraft),
+    readConfig: () => (cfg.v === 'none' ? null : cfg.v === 'other' ? p.configDraft + 'daemon\t/tmp/extra\n' : p.configDraft + cfg.extra),
+    secure: () => o.secure ?? true,
+    resolve: (n) => (o.resolve === undefined ? '/usr/local/bin/' + n : o.resolve),
     inspect: () => (o.exe === 'missing' ? null : { sha: sha(CLAUDE_BYTES), macho: true, rootOwned: true }),
     admit: async (s) => { calls.push('admit:' + JSON.stringify(s.leased ?? [])); if (o.holdFirstAdmit && calls.filter((c) => c.startsWith('admit')).length === 1) await o.holdFirstAdmit; return (o.admit ?? admitDefault)(s); },
     probeLabels: async () => o.probe === undefined ? LABELS : o.probe,
@@ -174,13 +179,25 @@ test('baseline: captured from probes, admitted with the candidate, written only 
 test('facts: null until admitted cleanly with a supervisor and every contract (check included); then contract line digests, managed state, root and the D-M-16 caps (review 9)', async () => {
   const w = world({ record: true });
   await w.pv.ready();
-  assert.equal(w.pv.facts(), null, 'no check contract yet (T15f)');
-  assert.equal((await w.pv.status()).factsReason, 'no-check-contract');
-  const c = world({ record: true, contracts: ['claude-author', 'claude-reviewer', 'check'] });
+  const f0 = w.pv.facts();
+  assert.ok(f0, 'V1M-T15f: the draft carries the check contract');
+  assert.equal((await w.pv.status()).factsReason, null);
+  assert.deepEqual(f0.checks, [], 'no mission check installed yet');
+  const n = world({ record: true, contracts: ['claude-author'] });
+  await n.pv.ready();
+  assert.equal(n.pv.facts(), null);
+  assert.equal((await n.pv.status()).factsReason, 'no-contract');
+  const pair = checkPair({ executable: 'node', args: ['--test'], cwd: '.', timeoutSec: 60 }, '/usr/local/bin/node', sha(CLAUDE_BYTES));
+  const c = world({ record: true, extra: pair.exe + '\n' + pair.cmd + '\n' });
   await c.pv.ready();
+  assert.equal((await c.pv.status()).state, 'admitted', 'valid appended mission lines are not a config change');
   const f = c.pv.facts();
   assert.ok(f);
-  assert.deepEqual(f.contracts, { author: sha('contract\tclaude-author'), reviewer: sha('contract\tclaude-reviewer'), check: sha('contract\tcheck') });
+  assert.deepEqual(f.contracts, { author: sha('contract\tclaude-author'), reviewer: sha('contract\tclaude-reviewer'), check: infraDigest(c.p.configDraft) });
+  assert.deepEqual(f.checks, [pair], 'L2: the full installed line pairs');
+  const insecure = world({ record: true, extra: pair.exe + '\n' + pair.cmd + '\n', secure: false });
+  await insecure.pv.ready();
+  assert.deepEqual(insecure.pv.facts()?.checks, [], 'review L1: an executable off a root-owned chain is left out');
   assert.deepEqual(f.caps, CAPS);
   assert.deepEqual(CAPS, { author: 1, reviewer: 0.5 });
   assert.equal(f.root, MISSION_ROOT);
@@ -244,4 +261,90 @@ test('baseline: an early click is a Cancel and starts the 10 s cooldown; an inva
   writeFileSync(join(b.f.data, 'missions', 'setup.json'), '{"schema":1,"services":["com.evil.job"]}');
   await b.pv.ready();
   assert.deepEqual([(await b.pv.status()).state, (await b.pv.status()).problems], ['problems', ['baseline-invalid']]);
+});
+
+test('XAIBO-PROD-651 (V1M-T15f): setupPlan pins sandbox-exec, the check profile (draft written 0600 with the PROFILE bytes), limits and the three canaries; a check tool that is not a root-owned Mach-O refuses check-tools (review H1)', () => {
+  const f = files();
+  const p = f.plan();
+  assert.ok(p.ok, JSON.stringify(p));
+  const lines = p.configDraft.trimEnd().split('\n');
+  const tool = (x: string) => sha(readFileSync(x));
+  assert.ok(lines.includes('sandbox-exec\t/usr/bin/sandbox-exec\t' + tool('/usr/bin/sandbox-exec')));
+  assert.ok(lines.includes('check-profile\t' + XAIBO_SUPPORT + '/check.sb\t' + sha(PROFILE)));
+  assert.ok(lines.includes('check-limits\t' + (1 << 30) + '\t600'));
+  assert.ok(lines.includes('check-exe\tc-ls\t/bin/ls\t' + tool('/bin/ls') + '\t/bin'));
+  assert.ok(lines.includes('check-exe\tc-mktemp\t/usr/bin/mktemp\t' + tool('/usr/bin/mktemp') + '\t/usr/bin'));
+  assert.ok(lines.includes('check-cmd\tcanary-run\tc-ls\t.\t.'));
+  assert.ok(lines.includes('check-cmd\tcanary-write\tc-mktemp\t.\t/private/tmp/xaibo-canary.XXXXXXXX'));
+  assert.ok(lines.includes('check-cmd\tcanary-read\tc-ls\t.\t/Users'));
+  assert.equal(readFileSync(p.profileDraft, 'utf8'), PROFILE);
+  assert.equal(statSync(p.profileDraft).mode & 0o777, 0o600);
+  assert.ok(p.commands.setup.some((c) => c.includes(p.profileDraft) && c.includes(XAIBO_SUPPORT + '/check.sb')));
+  const g = files();
+  const r = setupPlan({ home: g.home, dataDir: g.data, resources: g.resources, owner: 'fixture', claude: { executable: g.claude, version: CLAUDE_VERSION }, read: g.read, realpath: realpathSync,
+    inspect: (x) => (x === '/usr/bin/mktemp' ? { sha: 'a'.repeat(64), macho: true, rootOwned: false } : g.inspect(x)) });
+  assert.deepEqual(r, { ok: false, code: 'check-tools' });
+});
+
+test('XAIBO-PROD-651 (V1M-T15f): installed() refuses tampered or foreign mission lines and anything else added (review H2)', async () => {
+  const pair = checkPair({ executable: 'node', args: ['--test'], cwd: '.', timeoutSec: 60 }, '/usr/local/bin/node', sha(CLAUDE_BYTES));
+  for (const extra of [pair.cmd + '\n', pair.exe.replace(/\t[^\t]*$/, '\t/') + '\n' + pair.cmd + '\n', 'check-cmd\tunit\tc-ls\t.\n', pair.exe + '\n' + pair.cmd + '\n' + pair.cmd + '\n']) {
+    const w = world({ record: true, extra });
+    await w.pv.ready();
+    assert.deepEqual((await w.pv.status()).problems, ['config-changed'], JSON.stringify(extra));
+    assert.equal(w.pv.facts(), null);
+  }
+});
+
+test('XAIBO-PROD-651 (V1M-T15f): checkDraft shows the lines a run still needs and one idempotent install of a complete draft (base + the run first + other installed lines), never an append; problems per check (review H2, L1)', async () => {
+  const k1 = { executable: 'node', args: ['--test'], cwd: '.', timeoutSec: 60 };
+  const k2 = { executable: 'node', args: ['--lint'], cwd: 'src', timeoutSec: 60 };
+  const old = checkPair({ executable: 'node', args: ['--old'], cwd: '.', timeoutSec: 60 }, '/usr/local/bin/node', sha(CLAUDE_BYTES));
+  const w = world({ record: true, extra: old.exe + '\n' + old.cmd + '\n' });
+  await w.pv.ready();
+  const d = w.pv.checkDraft([k1, k2, { ...k1, executable: 'scripts/test.sh' }]);
+  assert.deepEqual(d.problems, [{ index: 2, code: 'repo-executable' }]);
+  assert.equal(d.command, null, 'no command while a check cannot be installed');
+  const r = w.pv.checkDraft([k1, k2]);
+  assert.deepEqual(r.problems, []);
+  const p1 = checkPair(k1, '/usr/local/bin/node', sha(CLAUDE_BYTES)), p2 = checkPair(k2, '/usr/local/bin/node', sha(CLAUDE_BYTES));
+  assert.deepEqual(r.missing, [p1.cmd, p2.cmd], 'the exe line is already installed (shared)');
+  assert.equal(r.command, "sudo install -o root -g wheel -m 0644 '" + r.draftPath + "' '" + CONFIG_PATH + "'");
+  const text = readFileSync(r.draftPath!, 'utf8');
+  assert.ok(text.startsWith(w.p.configDraft), 'the base draft first');
+  assert.equal(text.slice(w.p.configDraft.length), p1.exe + '\n' + p1.cmd + '\n' + p2.cmd + '\n' + old.cmd + '\n', 'the run first, then other installed lines');
+  assert.equal(statSync(r.draftPath!).mode & 0o777, 0o600);
+  w.cfg.extra = text.slice(w.p.configDraft.length);
+  assert.deepEqual(w.pv.checkDraft([k1, k2]), { missing: [], problems: [], command: null, draftPath: null }, 'installed: nothing to do');
+  const s = world({ record: true, secure: false });
+  await s.pv.ready();
+  assert.deepEqual(s.pv.checkDraft([k1]).problems, [{ index: 0, code: 'not-secure' }]);
+  const nf = world({ record: true, resolve: null });
+  await nf.pv.ready();
+  assert.deepEqual(nf.pv.checkDraft([k1]).problems, [{ index: 0, code: 'not-found' }], 'a name found in no trusted folder');
+  const many = Array.from({ length: 30 }, (_, i) => ({ ...k1, args: [String(i)] }));
+  assert.deepEqual(w.pv.checkDraft(many).problems, [{ index: -1, code: 'capacity' }], 'canaries + 30 > 32 check-cmd lines');
+});
+
+test('XAIBO-PROD-651 code review M1 / security review L3: after a tool upgrade the draft carries one exe line per id (the new one) and drops installed pairs bound to the old line; the draft is named by its content', async () => {
+  const k1 = { executable: 'node', args: ['--test'], cwd: '.', timeoutSec: 60 };
+  const stale = checkPair({ executable: 'node', args: ['--old'], cwd: '.', timeoutSec: 60 }, '/usr/local/bin/node', 'f'.repeat(64)); // the hash before the upgrade
+  const w = world({ record: true, extra: stale.exe + '\n' + stale.cmd + '\n' });
+  await w.pv.ready();
+  const r = w.pv.checkDraft([k1]);
+  const p1 = checkPair(k1, '/usr/local/bin/node', sha(CLAUDE_BYTES));
+  const text = readFileSync(r.draftPath!, 'utf8');
+  assert.equal(text.slice(w.p.configDraft.length), p1.exe + '\n' + p1.cmd + '\n', 'no second exe line under the same id; the stale pair is pruned');
+  assert.equal(splitConfig(text).problem, null, 'the installed draft is a valid config');
+  assert.match(r.draftPath!, /mission-exec\.conf\.checks\.[0-9a-f]{16}\.draft$/);
+  assert.ok(r.draftPath!.includes(sha(text).slice(0, 16)), 'the shown name names the content');
+});
+
+test('XAIBO-PROD-651 re-review L-B: writing a new content-named install draft removes the older ones', async () => {
+  const w = world({ record: true });
+  await w.pv.ready();
+  const a = w.pv.checkDraft([{ executable: 'node', args: ['--a'], cwd: '.', timeoutSec: 60 }]);
+  const b = w.pv.checkDraft([{ executable: 'node', args: ['--b'], cwd: '.', timeoutSec: 60 }]);
+  assert.notEqual(a.draftPath, b.draftPath);
+  assert.deepEqual(readdirSync(join(w.f.data, 'missions')).filter((n) => n.startsWith('mission-exec.conf.checks.')), [b.draftPath!.split('/').pop()]);
 });

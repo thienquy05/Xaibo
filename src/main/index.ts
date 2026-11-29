@@ -30,10 +30,12 @@ import { createRemotePort } from './missions/remote-port.ts';
 import { createMissionRuntime } from './missions/runtime.ts';
 import { createApprovalFlow } from './missions/approve.ts';
 import { createProvision, setupPlan } from './missions/provision.ts';
+import { resolveTool, secureChain } from './missions/checks.ts';
+import type { Check } from '../service/missions/tasks.ts';
 import { admit, parseProbe, serviceLabels, systemDeps } from './missions/admission.ts';
 import { createSupervisor } from './missions/supervisor.ts';
 import { managedState, readContract } from './missions/claude.ts';
-import { CONFIG_PATH, LAUNCHER_PATH } from './missions/setup.ts';
+import { CONFIG_PATH, LAUNCHER_PATH, MISSION_ROOT } from './missions/setup.ts';
 import { hold } from '../service/spawn.ts';
 import { createLiveSpend, createPendingEnds, createStopMarks } from './missions/authority.ts';
 
@@ -188,6 +190,9 @@ function start(dataDir: string) {
     now: () => performance.now(),
     readContract: (id) => readContract(CONFIG_PATH, id),
     managed: () => managedState(),
+    secure: (p) => secureChain(p, (x) => { try { return lstatSync(x); } catch { return null; } }, MISSION_ROOT), // XAIBO-PROD-651 review L1
+    resolve: (name) => resolveTool(name, (x) => { try { lstatSync(x); return true; } catch { return false; } }, (x) => realpathSync.native(x),
+      (p) => secureChain(p, (x) => { try { return lstatSync(x); } catch { return null; } }, MISSION_ROOT)),
   });
   const missionApprovals = createApprovalFlow({ port: remoteMissions.port, facts: () => provision.facts(),
     confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
@@ -358,6 +363,13 @@ function start(dataDir: string) {
       case 'missionSetup': return { status: 'ok', value: await provision.status() };
       case 'missionSetupRecheck': await provision.recheck(); return { status: 'ok', value: await provision.status() };
       case 'missionSetupBaseline': out = await provision.baseline(); break;
+      case 'missionChecks': { // XAIBO-PROD-651 (V1M-T15f): the service names the run's checks; main computes the lines and the install command
+        const r = await port.missionChecks(ask.runId).catch(() => null) as { ok?: unknown; checks?: unknown; code?: unknown } | null;
+        const isCheck = (k: unknown) => { const c = k as Check; return !!c && typeof c === 'object' && typeof c.executable === 'string' && typeof c.cwd === 'string' && Array.isArray(c.args) && c.args.every((a) => typeof a === 'string') && Number.isSafeInteger(c.timeoutSec); };
+        out = r?.ok === true && Array.isArray(r.checks) && r.checks.length <= 256 && r.checks.every(isCheck) ? { status: 'ok', value: provision.checkDraft(r.checks as Check[]) }
+          : { status: 'refused', code: typeof r?.code === 'string' && /^[a-z-]{1,32}$/.test(r.code) ? r.code : 'unavailable' };
+        break;
+      }
       case 'setAutonomy': { // code review 4: the rejected fields reach Settings (codes and field names only, capped)
         const r = await port.setAutonomy(ask.policy).catch(() => null) as { ok?: unknown; problems?: unknown } | null;
         const problems = Array.isArray(r?.problems) ? (r.problems as { code?: unknown; at?: unknown }[]).slice(0, 32)
