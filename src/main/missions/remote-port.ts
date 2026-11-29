@@ -5,7 +5,9 @@
 import { MISSION_ARGS_MAX, MISSION_OPS, missionJson, type MissionOp, type ServiceCommand, type ServiceEvent } from '../../shared/ipc.ts';
 import type { MissionPort } from '../../service/missions/port.ts';
 
-const SLOW = new Set<MissionOp>(['resume', 'reconcileLaunches', 'approvalOffer', 'approveRun', 'nextAttempt', 'verifyInputs', 'reviewInputs', 'readBase']); // XAIBO-PROD-648 review 3: git, re-hash and fsynced writes
+const SLOW = new Set<MissionOp>(['resume', 'reconcileLaunches', 'approvalOffer', 'approveRun', 'nextAttempt', 'verifyInputs', 'reviewInputs', 'readBase', 'candidateReviewInputs', 'candidateReadBase', 'integrationPrepare', 'candidateReviewed']);
+// XAIBO-PROD-655 (V1M-T15j): git materialization, repeated cat-file and the report write can take longer than the slow bound
+const LONG = new Set<MissionOp>(['integrate', 'candidatePrepare', 'candidateRecord', 'finishRun']); // XAIBO-PROD-648 review 3: git, re-hash and fsynced writes
 export function createRemotePort(o: { send: (c: ServiceCommand) => void; timeoutMs?: number; slowMs?: number; maxPending?: number }) {
   const waits = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   let id = 0;
@@ -13,7 +15,7 @@ export function createRemotePort(o: { send: (c: ServiceCommand) => void; timeout
     if (args.some((a) => a === undefined) || !missionJson(args, MISSION_ARGS_MAX)) { reject(new Error('invalid')); return; }
     if (waits.size >= (o.maxPending ?? 256)) { reject(new Error('busy')); return; }
     const n = ++id;
-    const timer = setTimeout(() => { waits.delete(n); reject(new Error('timeout')); }, SLOW.has(op) ? (o.slowMs ?? 10_000) : (o.timeoutMs ?? 2_000));
+    const timer = setTimeout(() => { waits.delete(n); reject(new Error('timeout')); }, LONG.has(op) ? 600_000 : SLOW.has(op) ? (o.slowMs ?? 10_000) : (o.timeoutMs ?? 2_000)); // T15j code review M5: large trees
     waits.set(n, { resolve, reject, timer });
     try { o.send({ v: 1, type: 'mission', id: n, op, args }); } catch { clearTimeout(timer); waits.delete(n); reject(new Error('unavailable')); }
   });

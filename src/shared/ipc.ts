@@ -72,6 +72,7 @@ export const MISSION_OPS = ['authorize', 'cheapCheck', 'attempt', 'bindAttempt',
   // XAIBO-PROD-652 (V1M-T15g): the run loop (main -> service on the parent channel; never in parseMissionAsk)
   'startRun', 'checkPlan', 'nextAttempt', 'taskLaunched', 'verifyInputs', 'recordCheckEvidence', 'checked', 'verifyFailed',
   'reviewInputs', 'readBase', 'reviewed', // XAIBO-PROD-653 (V1M-T15h)
+  'integrate', 'candidatePrepare', 'candidateRecord', 'candidateReviewInputs', 'candidateReadBase', 'candidateReviewed', 'integrationPrepare', 'finishRun', // XAIBO-PROD-655 (V1M-T15j)
   // XAIBO-PROD-651 (V1M-T15f): a run's effective checks, for the lines main shows the owner to install
   'missionChecks'] as const;
 export type MissionOp = (typeof MISSION_OPS)[number];

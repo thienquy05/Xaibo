@@ -33,7 +33,7 @@ import { autonomyOf } from './missions/policy.ts';
 import { verifyInputs } from './missions/artifacts.ts';
 import { createApprovals } from './missions/approval.ts';
 import { createIntakes } from './missions/intakes.ts';
-import { createWorktreeEngine } from './worktrees/engine.ts';
+import { createWorktreeEngine, resolveGit } from './worktrees/engine.ts';
 import type { MissionAdmission } from '../shared/ipc.ts';
 
 // P3-T10: 50 ms keeps one push per window while leaving most of M1's 250 ms hook-to-paint budget; the tick re-reads
@@ -127,7 +127,8 @@ const missionPortOf = (s: Service): MissionPort => missionPort ??= (() => {
     verify: (runId) => verifyInputs({ store: s.missions, runId, denied: s.missionDenied(), pause: false }), now: Date.now,
     approvals, intakes: createIntakes({ store: s.missions, denied: () => s.missionDenied() }), settings: { get: global, set: (x) => s.setAutonomy(x) },
     // XAIBO-PROD-652 (V1M-T15g): the run loop's service side; the engine is built per call with the current denied roots
-    engine: () => createWorktreeEngine({ store: s.missions, dataDir: dataDir!, denied: s.missionDenied() }), deniedNow: () => s.missionDenied() });
+    engine: () => createWorktreeEngine({ store: s.missions, dataDir: dataDir!, denied: s.missionDenied() }), deniedNow: () => s.missionDenied(),
+    finish: { git: () => resolveGit(), dataDir: dataDir!, uid: process.getuid?.() ?? -1 } }); // XAIBO-PROD-655 (V1M-T15j)
 })();
 
 const removed = () => { ledger?.invalidate(); if (hub.anyLive()) hub.sessions({ v: IPC_VERSION, type: 'resync' }); };

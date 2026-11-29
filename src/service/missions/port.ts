@@ -9,6 +9,7 @@ import type { ApprovalFacts, Approvals } from './approval.ts';
 import type { Intakes } from './intakes.ts';
 import { createViews } from './views.ts';
 import { createDispatch } from './dispatch.ts';
+import { createFinish } from './finish.ts';
 import type { createWorktreeEngine } from '../worktrees/engine.ts';
 
 type Exit = { code: number | null; signal: string | null };
@@ -23,12 +24,16 @@ export function createInProcessPort(o: { store: MissionStore; admission: Admissi
   approvals?: Approvals; intakes?: Intakes; settings?: { get: () => Policy | null; set: (x: unknown) => { ok: true } | { ok: false; problems: { code: string; at?: string }[] } };
   /** XAIBO-PROD-652 (V1M-T15g): the run loop's service side (absent: unavailable); the engine is built per call, deniedNow gives the current
    *  denied roots for the stored template. */
-  engine?: () => ReturnType<typeof createWorktreeEngine>; deniedNow?: () => string[] | null }) {
+  engine?: () => ReturnType<typeof createWorktreeEngine>; deniedNow?: () => string[] | null;
+  /** XAIBO-PROD-655 (V1M-T15j): the run finish (absent: unavailable). */
+  finish?: { git: () => string | null; dataDir: string; uid: number } }) {
   const views = createViews({ store: o.store });
   const none = { ok: false as const, code: 'unavailable' };
   // V1M-T15b review M3: admission is read at every check (main may send a new one at any time)
   const admission = () => (typeof o.admission === 'function' ? o.admission() : o.admission);
   const dispatch = o.engine ? createDispatch({ store: o.store, engine: o.engine, global: o.global, admission, now: o.now, verify: o.verify,
+    denied: () => (o.deniedNow ? o.deniedNow() : o.denied ?? null), authorize: (runId, action) => authorize({ ...base(runId), action }) }) : null;
+  const finish = o.engine && o.finish ? createFinish({ store: o.store, git: o.finish.git, engine: o.engine, dataDir: o.finish.dataDir, uid: o.finish.uid, now: o.now,
     denied: () => (o.deniedNow ? o.deniedNow() : o.denied ?? null), authorize: (runId, action) => authorize({ ...base(runId), action }) }) : null;
   const base = (runId: string) => ({ store: o.store, runId, now: o.now(), admission: admission(), global: o.global(), ...(o.denied !== undefined ? { denied: o.denied } : {}), verify: () => o.verify(runId) });
   return {
@@ -97,6 +102,15 @@ export function createInProcessPort(o: { store: MissionStore; admission: Admissi
     reviewInputs: async (attemptId: string) => (dispatch ? dispatch.reviewInputs(attemptId) : none),
     readBase: async (c: { attemptId: string; oid: string }) => (dispatch ? dispatch.readBase(c) : none),
     reviewed: async (attemptId: string) => (dispatch ? dispatch.reviewed(attemptId) : none),
+    // XAIBO-PROD-655 (V1M-T15j): the run finish
+    integrate: async (runId: string) => (finish ? finish.integrate(runId) : none),
+    candidatePrepare: async (c: Parameters<NonNullable<typeof finish>['candidatePrepare']>[0]) => (finish ? finish.candidatePrepare(c) : none),
+    candidateRecord: async (c: Parameters<NonNullable<typeof finish>['candidateRecord']>[0]) => (finish ? finish.candidateRecord(c) : none),
+    candidateReviewInputs: async (c: { runId: string; integrationId: string; cursor: number }) => (finish ? finish.candidateReviewInputs(c) : none),
+    candidateReadBase: async (c: { runId: string; integrationId: string; oid: string }) => (finish ? finish.candidateReadBase(c) : none),
+    candidateReviewed: async (c: { runId: string; integrationId: string }) => (finish ? finish.candidateReviewed(c) : none),
+    integrationPrepare: async (c: { runId: string; integrationId: string }) => (finish ? finish.integrationPrepare(c) : none),
+    finishRun: async (runId: string) => (finish ? finish.finishRun(runId) : none),
   };
 }
 export type MissionPort = ReturnType<typeof createInProcessPort>;

@@ -61,7 +61,8 @@ async function setup(o: { expired?: boolean } = {}) {
   const { runId } = (m.createRun({ commandId: cmd(), repoKey, root: 'docs/missions/m1', taskIds: ['T1', 'T2'], inputsDigest }) as { value: { runId: string } }).value;
   const { grant } = approveWithGrant(m, { runId, inputsDigest, cmd, repoKey, now: o.expired ? clock.t - 9 * 3600_000 : clock.t,
     grant: { template: templateDigest, contracts: { author: AUTHOR, reviewer: 'd'.repeat(64), check: CHECKD } } });
-  const port = createInProcessPort({ store: m, admission: ADMISSION, global: () => GLOBAL, verify: () => ({ ok: true }), now: () => clock.t, engine: () => engine, denied });
+  const port = createInProcessPort({ store: m, admission: ADMISSION, global: () => GLOBAL, verify: () => ({ ok: true }), now: () => clock.t, engine: () => engine, denied,
+    finish: { git: () => GIT, dataDir: data, uid: process.getuid!() } });
   return { dir, repo, base, root, m, port, runId, grant, clock, engine, g };
 }
 type S = Awaited<ReturnType<typeof setup>>;
@@ -290,4 +291,96 @@ test('T15h sweep: an awaiting-evidence task with check and review evidence becom
   assert.ok(JSON.stringify(s2.m.journal(s2.runId)).includes('review-restart'));
   const p = ok(await s.port.checkPlan(s.runId) as { ok: boolean } & Record<string, unknown>) as unknown as { contracts: { author: string; reviewer: string } };
   assert.deepEqual(p.contracts, { author: AUTHOR, reviewer: 'd'.repeat(64) });
+});
+
+// XAIBO-PROD-655 (V1M-T15j code review M6): the service finish ops end to end through the port, from stored state, with real git
+test('T15j finish: integrate (idle, one verified task), freeze and record the candidate, review inputs and claimed base blobs, no verdict ends it, the rejection refuses a rebuild, the report runs and the run stays (a task is parked)', { skip }, async () => {
+  const s = await setup();
+  s.g(s.repo, 'branch', 'mission/m1'); // the target branch the grant names (Xaibo never creates it)
+  ok(await s.port.startRun(s.runId) as { ok: boolean });
+  const n = await launched(s);
+  assert.equal(((await s.port.integrate(s.runId)) as { code?: string }).code, 'not-idle');
+  writeFileSync(join(n.cwd, 'src', 't1.ts'), 'src/t1.ts changed\n');
+  end(s, n.attemptId);
+  const { freeze: fz } = await import('../../src/service/missions/snapshot.ts');
+  const snaps = join(s.dir, 'probe-snaps');
+  mkdirSync(snaps, { mode: 0o700 });
+  const f = fz({ worktree: n.cwd, into: snaps, allowedUids: [process.getuid!()], oidFormat: 'sha1' });
+  assert.ok(f.ok, JSON.stringify(f));
+  const digest = f.ok ? f.snapshot.digest : '';
+  const good = body(s, n, { snapshotDigest: digest });
+  ok(await s.port.recordCheckEvidence({ attemptId: n.attemptId, digest: sha(good), body: good }) as { ok: boolean });
+  ok(await s.port.checked(n.attemptId) as { ok: boolean });
+  const session = '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
+  const rid = ok(s.m.recordReviewIntent({ commandId: cmd(), runId: s.runId, taskId: 'T1', attemptId: n.attemptId, principal: 'xaibo-reviewer-1', session, contractDigest: 'd'.repeat(64), snapshotDigest: digest, promptSha: 'a'.repeat(64), diffSha: 'b'.repeat(64), bindingDigest: 'c'.repeat(64) })).value;
+  ok(s.m.transitionReview({ commandId: cmd(), reviewId: rid, to: 'launched' }));
+  ok(s.m.completeReview({ commandId: cmd(), reviewId: rid, verdict: 'approve', findingsDigest: 'f'.repeat(64), body: JSON.stringify({ reviewId: rid, verdict: 'approve', snapshotDigest: digest, checkEvidenceId: s.m.taskCheck(s.runId, 'T1')!.checkId, sameFamily: s.m.reviewFamily(rid) ?? true, q39: false }) }));
+  assert.equal((await s.port.reviewed(n.attemptId) as { state?: string }).state, 'verified');
+  const t2 = s.m.task(s.runId, 'T2')!.state;
+  ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T2', to: 'parked', actor: 'service', reason: 'test' }), 'park T2 from ' + t2);
+  const it = ok(await s.port.integrate(s.runId) as { ok: boolean } & Record<string, unknown>) as unknown as { integrationId: string; state: string };
+  assert.equal(it.state, 'building');
+  mkdirSync(join(s.root, 'snapshots'), { mode: 0o700 });
+  const { CONTROLS } = await import('../../src/service/missions/containment.ts');
+  const CUR = { profileSha: 'a'.repeat(64), sandboxExecSha: 'b'.repeat(64), launcherSha: 'd'.repeat(64), macosBuild: '27C55' };
+  const REC = { ...CUR, at: 1, positive: true, controls: CONTROLS.map((name) => ({ name, denied: true, inverseAllowed: true })) };
+  const p = ok(await s.port.candidatePrepare({ runId: s.runId, integrationId: it.integrationId, containment: { record: REC, current: CUR } }) as { ok: boolean } & Record<string, unknown>) as unknown as { dir: string; snapshotDigest: string; checks: { id: string }[] };
+  assert.ok(p.dir.startsWith(join(s.root, 'snapshots') + '/'));
+  assert.deepEqual(p.checks.map((k) => k.id), [checkIds(CHECK).cmd]);
+  const res = (denied: boolean, exit: number) => ({ exit, signal: null, timedOut: false, output: '', cut: false, cleaned: true, stopped: true, refused: false, denied });
+  const canaries = [{ id: 'canary-run', expect: 'run', timeoutSec: 10, result: res(false, 0) }, { id: 'canary-write', timeoutSec: 10, result: res(true, 1) }, { id: 'canary-read', timeoutSec: 10, result: res(true, 1) }];
+  assert.equal(((await s.port.candidateRecord({ runId: s.runId, integrationId: it.integrationId, dir: p.dir, snapshotDigest: p.snapshotDigest, canaries: canaries.slice(0, 1) as never, results: [] })) as { code?: string }).code, 'canary', 'code review L7: exactly the three canaries');
+  ok(await s.port.candidateRecord({ runId: s.runId, integrationId: it.integrationId, dir: p.dir, snapshotDigest: p.snapshotDigest, canaries: canaries as never,
+    results: [{ id: checkIds(CHECK).cmd, exit: 0, signal: null, timedOut: false, cleaned: true, stopped: true, refused: false }] }) as { ok: boolean });
+  const ri = ok(await s.port.candidateReviewInputs({ runId: s.runId, integrationId: it.integrationId, cursor: 0 }) as { ok: boolean } & Record<string, unknown>) as unknown as { checkId: string; entries: { path: string }[] };
+  assert.match(ri.checkId, /./);
+  assert.ok(ri.entries.some((e) => e.path === 'src/t1.ts'));
+  ok(await s.port.candidateReadBase({ runId: s.runId, integrationId: it.integrationId, oid: s.g(s.repo, 'rev-parse', s.base + ':src/t1.ts') }) as { ok: boolean });
+  assert.equal(((await s.port.candidateReadBase({ runId: s.runId, integrationId: it.integrationId, oid: s.g(s.repo, 'rev-parse', s.base + ':README.md') })) as { ok: boolean }).ok, false);
+  assert.equal((await s.port.candidateReviewed({ runId: s.runId, integrationId: it.integrationId }) as { state?: string }).state, 'failed', 'no verdict ends the integration');
+  assert.equal(((await s.port.integrate(s.runId)) as { code?: string }).code, 'candidate-rejected', 'security review M3: no rebuild while nothing changed');
+  const fin = ok(await s.port.finishRun(s.runId) as { ok: boolean } & Record<string, unknown>) as unknown as { state: string; report: string };
+  assert.equal(fin.state, 'running', 'a parked task: the run stays');
+});
+
+// T15j re-review M: a candidate left pending by an interrupted finish never blocks adding a newly verified task
+async function verifyNext(s: S, file: string) {
+  const n = await launched(s);
+  writeFileSync(join(n.cwd, file), file + ' changed\n');
+  end(s, n.attemptId);
+  const { freeze: fz } = await import('../../src/service/missions/snapshot.ts');
+  const snaps = join(s.dir, 'probe-' + (++seq));
+  mkdirSync(snaps, { mode: 0o700 });
+  const f = fz({ worktree: n.cwd, into: snaps, allowedUids: [process.getuid!()], oidFormat: 'sha1' });
+  assert.ok(f.ok, JSON.stringify(f));
+  const digest = f.ok ? f.snapshot.digest : '';
+  const good = body(s, n, { snapshotDigest: digest });
+  ok(await s.port.recordCheckEvidence({ attemptId: n.attemptId, digest: sha(good), body: good }) as { ok: boolean });
+  ok(await s.port.checked(n.attemptId) as { ok: boolean });
+  const a = s.m.attempt(n.attemptId)!;
+  const rid = ok(s.m.recordReviewIntent({ commandId: cmd(), runId: s.runId, taskId: a.taskId, attemptId: n.attemptId, principal: 'xaibo-reviewer-1', session: '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0'),
+    contractDigest: 'd'.repeat(64), snapshotDigest: digest, promptSha: 'a'.repeat(64), diffSha: 'b'.repeat(64), bindingDigest: 'c'.repeat(64) })).value;
+  ok(s.m.transitionReview({ commandId: cmd(), reviewId: rid, to: 'launched' }));
+  ok(s.m.completeReview({ commandId: cmd(), reviewId: rid, verdict: 'approve', findingsDigest: 'f'.repeat(64), body: JSON.stringify({ reviewId: rid, verdict: 'approve', snapshotDigest: digest, checkEvidenceId: s.m.taskCheck(s.runId, a.taskId)!.checkId, sameFamily: s.m.reviewFamily(rid) ?? true, q39: false }) }));
+  assert.equal((await s.port.reviewed(n.attemptId) as { state?: string }).state, 'verified');
+  return a.taskId;
+}
+test('T15j re-review: a stale pending candidate is released when a newly verified task joins the building integration', { skip }, async () => {
+  const s = await setup();
+  s.g(s.repo, 'branch', 'mission/m1');
+  ok(await s.port.startRun(s.runId) as { ok: boolean });
+  assert.equal(await verifyNext(s, 'src/t1.ts'), 'T1');
+  ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T2', to: 'parked', actor: 'service', reason: 'test' }));
+  const it = ok(await s.port.integrate(s.runId) as { ok: boolean } & Record<string, unknown>) as unknown as { integrationId: string };
+  mkdirSync(join(s.root, 'snapshots'), { mode: 0o700 });
+  const { CONTROLS } = await import('../../src/service/missions/containment.ts');
+  const CUR = { profileSha: 'a'.repeat(64), sandboxExecSha: 'b'.repeat(64), launcherSha: 'd'.repeat(64), macosBuild: '27C55' };
+  ok(await s.port.candidatePrepare({ runId: s.runId, integrationId: it.integrationId, containment: { record: { ...CUR, at: 1, positive: true, controls: CONTROLS.map((name) => ({ name, denied: true, inverseAllowed: true })) }, current: CUR } }) as { ok: boolean });
+  // the finish was interrupted here (main returned before recording); the owner unparks T2 and it is verified
+  const run = s.m.run(s.runId) as { grantDigest: string };
+  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T2', to: 'ready', approval: { approvalId: cmd(), grantDigest: run.grantDigest } }));
+  assert.equal(await verifyNext(s, 'src/t2.ts'), 'T2');
+  const again = await s.port.integrate(s.runId) as { ok: boolean; code?: string; state?: string };
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.deepEqual(s.m.integrationSteps(it.integrationId).map((x) => x.taskId), ['T1', 'T2']);
 });

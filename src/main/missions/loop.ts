@@ -8,7 +8,8 @@ import path from 'node:path';
 import { readdirSync, rmSync } from 'node:fs';
 import { launchReview } from './review.ts';
 import { CONTRACT_IDS } from './claude.ts';
-import { changes, rehash, type Snapshot } from '../../service/missions/snapshot.ts';
+import { changes, gitBlobId, load, rehash, type Snapshot } from '../../service/missions/snapshot.ts';
+import { createHash } from 'node:crypto';
 import { isProtected } from '../../service/missions/scheduler.ts';
 import { claimKey } from '../../service/missions/tasks.ts';
 import { MAX_DIFF } from '../../service/missions/review.ts';
@@ -18,7 +19,7 @@ import { CANARIES, createCheckRunner, readContainment, type CheckSupervisor } fr
 import type { Aces } from './aces.ts';
 import type { MissionPort } from '../../service/missions/port.ts';
 import { infraDigest, pairDigest, runCheckDigest, splitConfig } from '../../service/missions/checks.ts';
-import { verify } from '../../service/missions/verification.ts';
+import { canaryHeld, verify } from '../../service/missions/verification.ts';
 import type { Lease } from './supervisor.ts';
 
 type Code = { code: string };
@@ -35,7 +36,7 @@ type Tree = { mode: string; oid: string; path: string }[];
 /** XAIBO-PROD-653 (V1M-T15h review L7): a passed verification hands its frozen snapshot, the base tree it used and its findings to the review. */
 export type Verified = { snapshot: Snapshot; baseTree: Tree; checkInputsTouched: string[]; oidFormat: 'sha1' | 'sha256' };
 type Verifier = (c: { runId: string; attemptId: string; author: string; authorStop: { stopped: boolean; survivors: string[] } }) => Promise<({ ok: true; evidenceId: string } & Partial<Verified>) | { ok: false; reason: string }>;
-type Reviewer = (c: { runId: string; attemptId: string; verified: Verified }) => Promise<Code>;
+type Reviewer = (c: { runId: string; attemptId?: string; kind?: 'task' | 'candidate'; integrationId?: string; verified: Verified }) => Promise<Code>;
 const REVIEW_NEXT = new Set(['verified', 'ready', 'parked']);
 const within = <T>(p: Promise<T>, ms: number): Promise<T | null> => {
   let t: ReturnType<typeof setTimeout> | undefined;
@@ -49,6 +50,8 @@ export function createRunLoop(o: {
   bind: (c: { cwd: string; paths: string[]; prompt: string; managed: string; binding: Record<string, string> }) => { ok: true; digest: string } | { ok: false; code: string };
   start: Parameters<typeof launchAttempt>[0]['start']; startOptions: () => Record<string, unknown>;
   verifier: Verifier; reviewer: Reviewer; pending: PendingEnds;
+  /** XAIBO-PROD-655 (V1M-T15j): an idle author leg finishes the run (integration, candidate check and review, PR text, report, completion). */
+  finisher?: (runId: string) => Promise<Code>;
   /** T15h review M3: at boot, frozen snapshots left by a crash are removed (inside the leg lock). */
   cleanSnapshots?: () => void; live: LiveSpend; now: () => number; newSession: () => string;
   /** Review M6: how long to wait for an author's end (default: the attempt minutes, the stop budget and 30 s). */
@@ -74,7 +77,11 @@ export function createRunLoop(o: {
     const stopOnce = (id: string, why: string) => { let p = stops.get(id); if (!p) { p = sup.stop(id, why); stops.set(id, p); } return p; };
     const wrapped: LoopSupervisor = { ...sup, stop: stopOnce };
     const next = await settle(o.port.nextAttempt({ runId, principal: lease.user })) as Next | { ok: false; code: string } | null;
-    if (!next?.ok) { await settle(stopOnce(lease.id, 'idle')); return next ? next.code : 'failed'; }
+    if (!next?.ok) {
+      await settle(stopOnce(lease.id, 'idle'));
+      if (next?.code === 'idle' && o.finisher) return (await o.finisher(runId).catch(() => ({ code: 'failed' }))).code; // inside the leg lock
+      return next ? next.code : 'failed';
+    }
     let code = 'next';
     let authorStop: { stopped: boolean; survivors: string[] } = { stopped: false, survivors: [] };
     let launched = false;
@@ -236,9 +243,12 @@ export function createMainReviewer(o: {
     const stops = new Map<string, Promise<StopR>>();
     const stopOnce = (id: string, why: string) => { let p = stops.get(id); if (!p) { p = sup!.stop(id, why); stops.set(id, p); } return p; };
     /** The review itself; cleanup and the outcome are decided after it, whatever it returned (code review M1). */
+    const cand = c.kind === 'candidate';
+    const unit = cand ? c.integrationId! : c.attemptId!;
     const run = async (): Promise<{ code: string; settled?: true; task?: true }> => {
       if (!sup) return { code: 'unprovisioned' };
-      const ri = await settle(o.port.reviewInputs(c.attemptId)) as ReviewInputs | { ok: false; code: string } | null;
+      // XAIBO-PROD-655 (V1M-T15j): a candidate review takes its inputs from the integration (review L13 binding fields below)
+      const ri = (cand ? candidateInputs(await settle(o.port.candidateReviewInputs({ runId: c.runId, integrationId: unit, cursor: 0 }))) : await settle(o.port.reviewInputs(unit))) as ReviewInputs | { ok: false; code: string } | null;
       if (!ri?.ok) return { code: ri?.code ?? 'failed', ...(ri && ['not-awaiting-evidence', 'evidence', 'conflict'].includes(ri.code) ? { task: true as const } : {}) };
       if (ri.snapshotDigest !== snap.digest) return { code: 'changed', task: true };
       const ch = changes(snap, c.verified.baseTree);
@@ -256,22 +266,24 @@ export function createMainReviewer(o: {
       for (const p of ch.changed) {
         const e = c.verified.baseTree.find((x) => x.path === p);
         if (!e || blobs.has(e.oid)) continue;
-        const b = await settle(o.port.readBase({ attemptId: c.attemptId, oid: e.oid })) as { ok: true; base64: string } | { ok: false } | null;
+        const b = await settle(cand ? o.port.candidateReadBase({ runId: c.runId, integrationId: unit, oid: e.oid }) : o.port.readBase({ attemptId: unit, oid: e.oid })) as { ok: true; base64: string } | { ok: false } | null;
         if (!b?.ok) return { code: 'missing-context', task: true };
         const buf = Buffer.from(b.base64, 'base64');
+        if (gitBlobId(buf, c.verified.oidFormat) !== e.oid) return { code: 'missing-context', task: true }; // T15j review L12
         if ((total += buf.length) > 4 * MAX_DIFF) return { code: 'missing-context', task: true }; // review L3/L4: launchReview's prefetch bound
         blobs.set(e.oid, buf);
       }
-      const binding = { worktreeId: ri.worktreeId, base: ri.base, head: ri.head, principal: user, leaseId, attemptId: c.attemptId, session: o.newSession(), scopeSha: ri.scopeSha };
+      const binding = { worktreeId: cand ? unit : ri.worktreeId, base: ri.base, head: ri.head, principal: user, leaseId, attemptId: unit, session: o.newSession(), scopeSha: ri.scopeSha };
       let finished!: () => void;
       const done = new Promise<void>((r) => { finished = r; });
       const l = await (o.launch ?? launchReview)({ port: o.port, pending: o.pending, live: o.live, now: o.now, supervisor: { ...sup, stop: stopOnce },
-        target: { kind: 'task', runId: c.runId, taskId: ri.taskId, attemptId: c.attemptId, checkEvidenceId: ri.checkEvidenceId }, leaseId, session: binding.session, principal: user,
+        target: cand ? { kind: 'candidate', runId: c.runId, integrationId: unit, checkId: ri.checkEvidenceId } : { kind: 'task', runId: c.runId, taskId: ri.taskId, attemptId: unit, checkEvidenceId: ri.checkEvidenceId }, leaseId, session: binding.session, principal: user,
         contractDigest: ri.contractDigest, snapshot: snap, rehash: () => rehash(snap.dir, c.verified.oidFormat), baseTree: c.verified.baseTree, readBase: (oid) => blobs.get(oid) ?? null,
         oidFormat: c.verified.oidFormat, base: ri.base, head: ri.head, acceptance: ri.acceptance, checks: ri.checks, checkInputsTouched: c.verified.checkInputsTouched,
         start: o.start, startOptions: { ...o.startOptions(), contract: CONTRACT_IDS.reviewer, cwd: snap.dir, paths: [], approvedManaged: ri.managed, binding },
         bind: (prompt) => o.bind({ cwd: snap.dir, prompt, managed: ri.managed, binding }), onFinished: () => finished() });
-      if (!l.ok) return { code: l.code, ...(TASK_REVIEW.has(l.code) ? { task: true as const } : {}) };
+      // T15j code review M4: a candidate's exhausted review retries ('busy') end the integration through candidateReviewed
+      if (!l.ok) return { code: l.code, ...(TASK_REVIEW.has(l.code) || (cand && l.code === 'busy') ? { task: true as const } : {}) };
       const lim = await settle(o.port.authorize({ runId: c.runId, action: 'review' }));
       const minutes = lim?.ok ? lim.limits.attempt.minutes : 30;
       const ended = await within(done, o.endWaitMs ? o.endWaitMs({ minutes }) : minutes * 60_000 + 35_000);
@@ -288,10 +300,97 @@ export function createMainReviewer(o: {
     if (leaseId && !(st?.ok && st.value.stopped && st.value.survivors.length === 0)) return { code: 'review-survivors' };
     // code review M2: a settled review or a refusal that is the task's own is decided by reviewed() (verified, ready, or parked review-failed)
     if (!out.settled && !out.task) return { code: out.code };
-    const r = await settle(o.port.reviewed(c.attemptId)) as { ok: true; state: string } | { ok: false; code: string } | null;
+    const r = await settle(cand ? o.port.candidateReviewed({ runId: c.runId, integrationId: unit }) : o.port.reviewed(unit)) as { ok: true; state: string } | { ok: false; code: string } | null;
     return { code: r?.ok ? r.state : r?.code ?? 'failed' };
   };
 }
 /** Review refusals that belong to one task (its diff, context, prompt, snapshot or worktree), never the environment's. */
 // re-review M-1: spawn and binding are the environment's (no pid, lease or bind refusal): they end the drive and the sweep parks the task later
 const TASK_REVIEW = new Set(['missing-context', 'empty', 'prompt', 'changed', 'invalid', 'paths', 'worktree-symlink', 'local-settings', 'memory-ancestor', 'unreadable', 'worktree-too-large']);
+
+/** A candidate's review inputs in the task reviewer's shape (T15j review L13: worktreeId and attemptId name the integration, scopeSha binds
+ *  the candidate snapshot). */
+function candidateInputs(x: unknown): ReviewInputs | { ok: false; code: string } | null {
+  const r = x as { ok?: boolean; code?: string; checkId: string; snapshotDigest: string; candidateHead: string; base: string; acceptance: { id: string; text: string }[];
+    checks: { id: string; exit: number | null }[]; contractDigest: string; reviewerPrincipals: string[]; managed: string } | null;
+  if (!r || r.ok !== true) return r as { ok: false; code: string } | null;
+  return { ok: true, taskId: '', checkEvidenceId: r.checkId, snapshotDigest: r.snapshotDigest, base: r.base, head: r.candidateHead, worktreeId: '', scopeSha: createHash('sha256').update(r.snapshotDigest).digest('hex'),
+    acceptance: r.acceptance, checks: r.checks, contractDigest: r.contractDigest, reviewerPrincipals: r.reviewerPrincipals, managed: r.managed };
+}
+
+/** XAIBO-PROD-655 (V1M-T15j; design v2 B and its security review): the run finish in main, by the open integration's state (review M2):
+ *  building -> the candidate frozen by the service, canaries then checks through the runner (re-hashed after each, stop at the first
+ *  unclean), recorded by the service; checked -> one fresh candidate review on the frozen candidate; reviewed -> local PR text; then the
+ *  report and completion. The candidate folder is removed only when it is <root>/snapshots/<32 hex> (review L9). */
+export function createMainFinisher(o: {
+  port: MissionPort; root: string;
+  readyRunner: (c: { runId: string; checks: { id: string; timeoutSec: number }[]; checkDigest: string }) => Promise<string | null>;
+  makeRunner: (c: { runId: string; checks: { id: string; timeoutSec: number }[]; checkPrincipals: string[] }) => import('../../service/missions/verification.ts').CheckRunner;
+  containment: () => Promise<{ record: import('../../service/missions/containment.ts').ContainmentRecord | null; current: { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string } | null }>;
+  reviewer: Reviewer;
+  /** T15j code review H2 / security M2: full authority and not blocked, before every canary and check. */
+  gate: (runId: string) => Promise<boolean>;
+}): (runId: string) => Promise<Code> {
+  const okDir = (d: unknown): d is string => typeof d === 'string' && path.dirname(d) === path.join(o.root, 'snapshots') && /^[0-9a-f]{32}$/.test(path.basename(d));
+  return async (runId) => {
+    const it = await settle(o.port.integrate(runId)) as { ok: true; integrationId: string; state: string } | { ok: false; code: string } | null;
+    if (!it?.ok) return { code: it?.code ?? 'failed' };
+    const id = it.integrationId;
+    let dir: string | null = null;
+    const step = async (): Promise<string | null> => { // a failure code, or null when the integration is prepared
+      let state = it.state;
+      if (state === 'building' || state === 'checked') {
+        const cont = await o.containment();
+        const prep = await settle(o.port.candidatePrepare({ runId, integrationId: id, containment: cont as never })) as { ok: true; dir: string; snapshotDigest: string; oidFormat: 'sha1' | 'sha256';
+          checks: { id: string; timeoutSec: number }[]; checkDigest: string; checkPrincipals: string[] } | { ok: false; code: string } | null;
+        if (!prep?.ok) return prep?.code ?? 'failed';
+        if (!okDir(prep.dir)) return 'invalid';
+        dir = prep.dir;
+        if (state === 'building') {
+          const pre = await o.readyRunner({ runId, checks: prep.checks, checkDigest: prep.checkDigest });
+          if (pre) return pre;
+          const run = o.makeRunner({ runId, checks: prep.checks, checkPrincipals: prep.checkPrincipals });
+          const canaries = [];
+          for (const k of CANARIES) {
+            if (!(await o.gate(runId))) return 'interrupted';
+            const r = await run({ id: k.id, snapshotDir: dir, timeoutMs: k.timeoutSec * 1000 });
+            if (!canaryHeld(k, r)) return 'canary'; // code review H2: containment broken: no check runs
+            canaries.push({ ...k, result: { ...r, output: '', cut: false } }); // security review L5: the service needs no output
+          }
+          const results: { id: string; exit: number | null; signal: string | null; timedOut: boolean; cleaned: boolean; stopped: boolean; refused: boolean }[] = [];
+          for (const k of prep.checks) {
+            if (!(await o.gate(runId))) return 'interrupted';
+            const r = await run({ id: k.id, snapshotDir: dir, timeoutMs: k.timeoutSec * 1000 });
+            if (rehash(dir, prep.oidFormat) !== prep.snapshotDigest) return 'snapshot-modified'; // review L8
+            results.push({ id: k.id, exit: r.exit, signal: r.signal, timedOut: r.timedOut, cleaned: r.cleaned, stopped: r.stopped, refused: !!r.refused });
+            if (r.refused || !r.cleaned || !r.stopped || r.timedOut || r.signal || r.exit !== 0) break;
+          }
+          const rec = await settle(o.port.candidateRecord({ runId, integrationId: id, dir, snapshotDigest: prep.snapshotDigest, canaries: canaries as never, results })) as { ok: boolean; code?: string } | null;
+          if (!rec?.ok) return rec?.code ?? 'failed';
+          state = 'checked';
+        }
+        const snap = load(dir, prep.oidFormat); // review M5: entries recomputed from the bytes and bound to the digest
+        if (!snap || snap.digest !== prep.snapshotDigest) return 'changed';
+        const tree: { mode: string; oid: string; path: string }[] = [];
+        for (let cursor: number | null = 0; cursor !== null;) {
+          const p = await settle(o.port.candidateReviewInputs({ runId, integrationId: id, cursor })) as { ok: true; entries: typeof tree; next: number | null } | { ok: false; code: string } | null;
+          if (!p?.ok || tree.length + p.entries.length > 50_000 || (p.next !== null && p.next <= cursor)) return p && !p.ok ? p.code : 'inputs';
+          tree.push(...p.entries);
+          cursor = p.next;
+        }
+        const rv = await o.reviewer({ runId, kind: 'candidate', integrationId: id, verified: { snapshot: snap, baseTree: tree, checkInputsTouched: [], oidFormat: prep.oidFormat } }).catch(() => ({ code: 'failed' }));
+        if (rv.code !== 'reviewed') return rv.code;
+        state = 'reviewed';
+      }
+      if (state === 'reviewed') {
+        const p = await settle(o.port.integrationPrepare({ runId, integrationId: id })) as { ok: boolean; code?: string } | null;
+        if (!p?.ok) return p?.code ?? 'failed';
+      }
+      return null;
+    };
+    let failure: string | null;
+    try { failure = await step(); } catch { failure = 'failed'; } finally { if (okDir(dir)) { try { rmSync(dir, { recursive: true, force: true }); } catch { /* recover removes it */ } } }
+    const f = await settle(o.port.finishRun(runId)) as { ok: true; state: string } | { ok: false; code: string } | null;
+    return { code: failure ?? (f?.ok ? f.state : f?.code ?? 'failed') };
+  };
+}

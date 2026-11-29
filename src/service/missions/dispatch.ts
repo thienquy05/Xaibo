@@ -29,22 +29,25 @@ const OPEN = new Set(['pending', 'ready', 'claimed', 'running']);
 const invalid: Fail = { ok: false, code: 'invalid' };
 const unavailable: Fail = { ok: false, code: 'unavailable' };
 
+/** XAIBO-PROD-652/655: the stored, approved state of a run (grant, policy, approved doc and slug, template under the current denied roots). */
+export function loadStored(s: MissionStore, runId: string, denied: string[] | null): { grant: NonNullable<ReturnType<typeof storedGrant>>['grant']; policy: Policy; doc: TasksDoc; slug: string; template: Template } | null {
+  const sg = storedGrant(s, runId);
+  if (!sg) return null;
+  const inp = approvedInputs({ store: s, runId });
+  if (inp === 'unavailable') return null;
+  const bytes = s.getSnapshot(sg.grant.template);
+  if (bytes === 'unavailable' || sha(bytes) !== sg.grant.template) return null;
+  let raw: unknown;
+  try { raw = JSON.parse(Buffer.from(bytes).toString('utf8')); } catch { return null; }
+  const t = parseTemplate(raw, { denied }); // the current denied roots, as at approval
+  return t.ok ? { grant: sg.grant, policy: sg.policy, doc: inp.doc, slug: inp.slug, template: t.template } : null;
+}
+
 export function createDispatch(o: { store: MissionStore; engine: () => Engine; authorize: (runId: string, action: Action) => Authorized; global: () => Policy | null;
   admission: () => Admission; denied: () => string[] | null; verify: (runId: string) => { ok: true } | { ok: false; code: string }; now: () => number }) {
   const s = o.store;
   const trees = new Map<string, { mode: string; oid: string; path: string }[]>(); // ponytail: 8 attempts in memory; a restart lists again
-  const stored = (runId: string): { grant: NonNullable<ReturnType<typeof storedGrant>>['grant']; policy: Policy; doc: TasksDoc; template: Template } | null => {
-    const sg = storedGrant(s, runId);
-    if (!sg) return null;
-    const inp = approvedInputs({ store: s, runId });
-    if (inp === 'unavailable') return null;
-    const bytes = s.getSnapshot(sg.grant.template);
-    if (bytes === 'unavailable' || sha(bytes) !== sg.grant.template) return null;
-    let raw: unknown;
-    try { raw = JSON.parse(Buffer.from(bytes).toString('utf8')); } catch { return null; }
-    const t = parseTemplate(raw, { denied: o.denied() }); // the current denied roots, as at approval
-    return t.ok ? { grant: sg.grant, policy: sg.policy, doc: inp.doc, template: t.template } : null;
-  };
+  const stored = (runId: string) => loadStored(s, runId, o.denied());
   const taskChecks = (policy: Policy, doc: TasksDoc, taskId: string) => {
     const t = doc.tasks.find((x) => x.id === taskId);
     return t ? [...new Map(effectiveChecks(t, policy).map((k) => [checkIds(k).cmd, { id: checkIds(k).cmd, timeoutSec: k.timeoutSec }])).values()] : null;

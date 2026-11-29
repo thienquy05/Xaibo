@@ -22,7 +22,7 @@ import { storedGrant } from './grant.ts';
 import { claimConflict, claimKey } from './tasks.ts';
 import { changes, freeze, rehash, SNAP_LIMITS, type OidFormat } from './snapshot.ts';
 import { fold, type TasksDoc } from './tasks.ts';
-import { canaryHeld, type CheckRunner, type CheckSpec } from './verification.ts';
+import { canaryHeld, type CheckResult, type CheckRunner, type CheckSpec } from './verification.ts';
 
 /** Review L5: the only git subcommands integration ever runs. */
 export const INTEGRATION_GIT = ['config', 'rev-parse', 'read-tree', 'ls-files', 'ls-tree', 'cat-file', 'hash-object', 'update-index', 'write-tree', 'commit-tree', 'update-ref', 'for-each-ref', 'diff-tree'];
@@ -129,7 +129,12 @@ export function createIntegration(o: {
     return out;
   };
   // code review L-9: a leading underscore can never be a task id, so the name never collides with a task branch
-  const refFor = (runId: string) => o.template.branchPrefix.replace(/\/+$/, '') + '/_integration-' + runId.slice(0, 8);
+  // XAIBO-PROD-655 (V1M-T15j review M6): one ref per integration (the first keeps the plain name), so a later finish never moves a branch
+  // an earlier prepared PR names
+  const refFor = (runId: string) => { const n = o.store.integrationsOf(runId).length; return o.template.branchPrefix.replace(/\/+$/, '') + '/_integration-' + runId.slice(0, 8) + (n ? '-' + (n + 1) : ''); };
+  const pending = new Map<string, { dir: string; digest: string; head: string }>(); // review L10: one frozen candidate per integration
+  const preparing = new Set<string>(); // T15j code review M5: one prepare in flight per integration
+  const dropPending = (id: string) => { const p = pending.get(id); if (p) { rmSync(p.dir, { recursive: true, force: true }); pending.delete(id); } };
   /** Code review M-4: a branch some worktree has checked out is never moved under it (HEAD files of the common dir and its worktrees). */
   const checkedOut = (ref: string): boolean => {
     const want = fold('ref: refs/heads/' + ref); // re-review 2: a case variant on a case-insensitive volume is the same branch
@@ -188,7 +193,7 @@ export function createIntegration(o: {
 
     /** One verified task onto the chain from its re-frozen checked bytes (review H1/H2/M5/M6). */
     async integrateNext(c: { runId: string; integrationId: string; taskId: string }): Promise<Ok<string> | Fail> {
-      if (busy.has(c.integrationId)) return { ok: false, code: 'busy' };
+      if (busy.has(c.integrationId) || pending.has(c.integrationId) || preparing.has(c.integrationId)) return { ok: false, code: 'busy' }; // T15j security H1
       busy.add(c.integrationId);
       const temp: string[] = [];
       try {
@@ -379,15 +384,18 @@ export function createIntegration(o: {
       }
     },
 
-    /** Review H2: the candidate materialized from its own tree, frozen, proven equal to that tree, then checked under containment. */
-    async checkCandidate(c: { runId: string; integrationId: string; checks: CheckSpec[]; canaries: CheckSpec[]; run: CheckRunner; canaryRun?: CheckRunner;
-      containment: { record: ContainmentRecord | null; current: { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string } } }): Promise<Ok<{ checkId: string; snapshotDigest: string }> | Fail> {
+    /** XAIBO-PROD-655 (V1M-T15j; review H2 of T12 kept): the candidate materialized from its own tree, frozen into `into` (production: the check
+     *  runner's <root>/snapshots), proven equal to that tree; a checked integration is re-frozen and must give the digest it was checked with. */
+    async prepareCandidate(c: { runId: string; integrationId: string; into: string;
+      containment: { record: ContainmentRecord | null; current: { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string } } }): Promise<Ok<{ dir: string; snapshotDigest: string; candidateHead: string }> | Fail> {
       if (!o.authorize().ok) return { ok: false, code: 'authority' };
+      if (preparing.has(c.integrationId) || busy.has(c.integrationId)) return { ok: false, code: 'busy' }; // T15j code review M5
+      preparing.add(c.integrationId);
+      try {
       const row = o.store.integration(c.integrationId);
-      if (!row || row.runId !== c.runId || row.state !== 'building') return { ok: false, code: 'invalid' };
+      if (!row || row.runId !== c.runId || (row.state !== 'building' && row.state !== 'checked')) return { ok: false, code: 'invalid' };
       const moved = await targetNow(c.integrationId, row.targetHead);
       if ('ok' in moved) return moved;
-      if (!c.checks.length) return { ok: false, code: 'no-checks' };
       if (!containmentValid(c.containment.record, c.containment.current)) { // V1M-T13 code review M5
         const e = o.store.recordEscalation({ commandId: 'containment:' + c.integrationId, runId: c.runId, kind: 'containment', detail: { integrationId: c.integrationId } });
         return { ok: false, code: e.ok ? 'containment' : e.code };
@@ -398,41 +406,92 @@ export function createIntegration(o: {
       if (tree.some((e) => e.mode !== '100644' && e.mode !== '100755') || tree.some((e) => !safePath(e.path))) return { ok: false, code: 'unsupported-entry' };
       if (tree.some((e) => e.size > MAX_BLOB)) return { ok: false, code: 'too-large' };
       const dir = path.join(dirOf(c.integrationId), 'tree-' + Date.now());
-      const snaps = path.join(dirOf(c.integrationId), 'candidate-' + Date.now());
       privateDir(dir);
       try {
-      for (const e of tree) { // ponytail: one cat-file per blob; use cat-file --batch when repositories are large
-        const b = await plumb(c.integrationId, ['cat-file', 'blob', e.oid], { maxBytes: Math.max(1, e.size + 1) });
-        if (isFail(b) || !succeeded(b)) return { ok: false, code: 'git-failed' };
-        mkdirSync(path.dirname(path.join(dir, e.path)), { recursive: true, mode: 0o700 });
-        writeFileSync(path.join(dir, e.path), b.stdout, { mode: e.mode === '100755' ? 0o700 : 0o600 });
-      }
-      privateDir(snaps);
-      const f = freeze({ worktree: dir, into: snaps, allowedUids: o.allowedUids, oidFormat: o.oidFormat });
-      if (!f.ok) return { ok: false, code: f.code };
-      const want = new Set(tree.map((e) => e.mode + ' ' + e.oid + ' ' + e.path));
-      const got = new Set(f.snapshot.entries.map((e) => (e.kind === 'exec' ? '100755' : '100644') + ' ' + e.oid + ' ' + e.path));
-      if (want.size !== got.size || [...want].some((x) => !got.has(x))) return { ok: false, code: 'candidate-mismatch' };
-      for (const k of c.canaries) {
-        if (!o.authorize().ok) return { ok: false, code: 'interrupted' };
-        const r = await (c.canaryRun ?? c.run)({ id: k.id, snapshotDir: f.snapshot.dir, timeoutMs: k.timeoutSec * 1000 });
-        if (!canaryHeld(k, r)) return { ok: false, code: 'canary' }; // V1M-T15f review H1
-      }
-      const results: { id: string; exit: number | null }[] = [];
-      let ok = true;
-      for (const k of c.checks) {
-        if (!o.authorize().ok) return { ok: false, code: 'interrupted' };
-        const r = await c.run({ id: k.id, snapshotDir: f.snapshot.dir, timeoutMs: k.timeoutSec * 1000 });
-        if (rehash(f.snapshot.dir, o.oidFormat) !== f.snapshot.digest) return { ok: false, code: 'snapshot-modified' }; // re-review L-A: first, as verify does
-        if (r.refused) return { ok: false, code: 'refused' }; // XAIBO-PROD-651 code review M4: Xaibo's own setup, never the candidate's verdict
-        results.push({ id: k.id, exit: r.exit });
-        if (!r.cleaned || !r.stopped || r.refused || r.timedOut || r.signal || r.exit !== 0) { ok = false; break; }
-      }
-      const rec = o.store.recordCandidateCheck({ commandId: 'integration-check:' + c.integrationId + ':' + f.snapshot.digest, integrationId: c.integrationId, candidateHead: row.chainHead, targetHead: row.targetHead,
-        snapshotDigest: f.snapshot.digest, ok, body: JSON.stringify({ checks: results }) });
+        for (const e of tree) { // ponytail: one cat-file per blob; use cat-file --batch when repositories are large
+          const b = await plumb(c.integrationId, ['cat-file', 'blob', e.oid], { maxBytes: Math.max(1, e.size + 1) });
+          if (isFail(b) || !succeeded(b)) return { ok: false, code: 'git-failed' };
+          mkdirSync(path.dirname(path.join(dir, e.path)), { recursive: true, mode: 0o700 });
+          writeFileSync(path.join(dir, e.path), b.stdout, { mode: e.mode === '100755' ? 0o700 : 0o600 });
+        }
+        const f = freeze({ worktree: dir, into: c.into, allowedUids: o.allowedUids, oidFormat: o.oidFormat });
+        if (!f.ok) return { ok: false, code: f.code };
+        const want = new Set(tree.map((e) => e.mode + ' ' + e.oid + ' ' + e.path));
+        const got = new Set(f.snapshot.entries.map((e) => (e.kind === 'exec' ? '100755' : '100644') + ' ' + e.oid + ' ' + e.path));
+        if (want.size !== got.size || [...want].some((x) => !got.has(x)) || (row.state === 'checked' && f.snapshot.digest !== row.snapshotDigest)) {
+          rmSync(f.snapshot.dir, { recursive: true, force: true });
+          return { ok: false, code: 'candidate-mismatch' };
+        }
+        dropPending(c.integrationId);
+        pending.set(c.integrationId, { dir: f.snapshot.dir, digest: f.snapshot.digest, head: row.chainHead });
+        return { ok: true, value: { dir: f.snapshot.dir, snapshotDigest: f.snapshot.digest, candidateHead: row.chainHead } };
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+      } finally { preparing.delete(c.integrationId); }
+    },
+
+    /** T15j: main ran the canaries and the checks on the pending candidate; the results are recorded only for that exact folder and digest,
+     *  re-hashed here, with the canaries judged by canaryHeld (review L12) and the results the full list or a prefix ending at the first
+     *  unclean one (review M3); a refusal or a canary not held records nothing; a failure escalates (review M4). */
+    async recordCandidate(c: { runId: string; integrationId: string; dir: string; snapshotDigest: string; checks: string[];
+      canaries: (CheckSpec & { result: CheckResult })[]; results: { id: string; exit: number | null; signal: string | null; timedOut: boolean; cleaned: boolean; stopped: boolean; refused?: boolean }[] }): Promise<Ok<{ checkId: string; snapshotDigest: string }> | Fail> {
+      if (!o.authorize().ok) return { ok: false, code: 'authority' }; // review L11
+      const p = pending.get(c.integrationId);
+      const row = o.store.integration(c.integrationId);
+      if (!p || p.dir !== c.dir || p.digest !== c.snapshotDigest || !row || row.runId !== c.runId || row.state !== 'building') return { ok: false, code: 'invalid' };
+      if (row.chainHead !== p.head) { dropPending(c.integrationId); return { ok: false, code: 'changed' }; } // security review H1: the frozen head only
+      const moved = await targetNow(c.integrationId, row.targetHead);
+      if ('ok' in moved) return moved;
+      if (rehash(p.dir, o.oidFormat) !== p.digest) { dropPending(c.integrationId); return { ok: false, code: 'snapshot-modified' }; }
+      if (!Array.isArray(c.canaries) || !c.canaries.length || !c.canaries.every((k) => canaryHeld(k, k.result))) return { ok: false, code: 'canary' };
+      if (!c.checks.length) return { ok: false, code: 'no-checks' };
+      const r = c.results;
+      const cleanOf = (x: (typeof r)[number]) => x.cleaned && x.stopped && !x.refused && !x.timedOut && !x.signal && x.exit === 0;
+      if (!Array.isArray(r) || !r.length || r.length > c.checks.length || r.some((x, i) => x.id !== c.checks[i]) || r.slice(0, -1).some((x) => !cleanOf(x))
+        || (r.length < c.checks.length && cleanOf(r[r.length - 1]!))) return { ok: false, code: 'invalid' };
+      if (r.some((x) => x.refused)) return { ok: false, code: 'refused' }; // Xaibo's own setup, never the candidate's verdict
+      const ok = r.length === c.checks.length && r.every(cleanOf);
+      const rec = o.store.recordCandidateCheck({ commandId: 'integration-check:' + c.integrationId + ':' + p.digest, integrationId: c.integrationId, candidateHead: row.chainHead, targetHead: row.targetHead,
+        snapshotDigest: p.digest, ok, body: JSON.stringify({ checks: r.map((x) => ({ id: x.id, exit: x.exit })) }) });
       if (!rec.ok) return { ok: false, code: rec.code };
-      return ok ? { ok: true, value: { checkId: rec.value, snapshotDigest: f.snapshot.digest } } : { ok: false, code: 'check-failed' };
-      } finally { for (const t of [dir, snaps]) rmSync(t, { recursive: true, force: true }); } // code review L-8
+      if (!ok) {
+        dropPending(c.integrationId);
+        o.store.recordEscalation({ commandId: 'candidate-check:' + c.integrationId, runId: c.runId, kind: 'escalate', category: 'candidate-check', detail: { integrationId: c.integrationId } });
+        return { ok: false, code: 'check-failed' };
+      }
+      return { ok: true, value: { checkId: rec.value, snapshotDigest: p.digest } };
+    },
+    /** The pending candidate is done with (after its review): its folder is removed. */
+    releaseCandidate: (integrationId: string) => dropPending(integrationId),
+
+    /** T12's single call (tests and the in-process path): prepare into a private folder, run, record. */
+    async checkCandidate(c: { runId: string; integrationId: string; checks: CheckSpec[]; canaries: CheckSpec[]; run: CheckRunner; canaryRun?: CheckRunner;
+      containment: { record: ContainmentRecord | null; current: { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string } } }): Promise<Ok<{ checkId: string; snapshotDigest: string }> | Fail> {
+      if (!c.checks.length) return { ok: false, code: 'no-checks' };
+      const into = path.join(dirOf(c.integrationId), 'candidate-' + Date.now());
+      privateDir(into);
+      try {
+        const p = await this.prepareCandidate({ runId: c.runId, integrationId: c.integrationId, into, containment: c.containment });
+        if (!p.ok) return p;
+        if (!c.canaries.length) return { ok: false, code: 'canary' }; // security review L4: never without canaries (after containment)
+        const canaries: (CheckSpec & { result: CheckResult })[] = [];
+        for (const k of c.canaries) {
+          if (!o.authorize().ok) return { ok: false, code: 'interrupted' };
+          canaries.push({ ...k, result: await (c.canaryRun ?? c.run)({ id: k.id, snapshotDir: p.value.dir, timeoutMs: k.timeoutSec * 1000 }) });
+          if (!canaryHeld(k, canaries.at(-1)!.result)) { dropPending(c.integrationId); return { ok: false, code: 'canary' }; } // V1M-T15f review H1
+        }
+        const results: Parameters<typeof this.recordCandidate>[0]['results'] = [];
+        for (const k of c.checks) {
+          if (!o.authorize().ok) return { ok: false, code: 'interrupted' };
+          const r = await c.run({ id: k.id, snapshotDir: p.value.dir, timeoutMs: k.timeoutSec * 1000 });
+          if (rehash(p.value.dir, o.oidFormat) !== p.value.snapshotDigest) { dropPending(c.integrationId); return { ok: false, code: 'snapshot-modified' }; } // re-review L-A
+          if (r.refused) { dropPending(c.integrationId); return { ok: false, code: 'refused' }; } // XAIBO-PROD-651 code review M4
+          results.push({ id: k.id, exit: r.exit, signal: r.signal, timedOut: r.timedOut, cleaned: r.cleaned, stopped: r.stopped, refused: false });
+          if (!r.cleaned || !r.stopped || r.timedOut || r.signal || r.exit !== 0) break;
+        }
+        const rec = await this.recordCandidate({ runId: c.runId, integrationId: c.integrationId, dir: p.value.dir, snapshotDigest: p.value.snapshotDigest, checks: c.checks.map((k) => k.id),
+          canaries, results });
+        return rec;
+      } finally { dropPending(c.integrationId); rmSync(into, { recursive: true, force: true }); } // code review L-8
     },
 
     /** Local PR text (review L3/M8): reviewed with approval, the pinned target still current, the ref still at the candidate. */

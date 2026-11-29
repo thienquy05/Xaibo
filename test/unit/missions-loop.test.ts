@@ -86,6 +86,7 @@ function world(o: { reviewCode?: string; startCode?: string; preflightThrows?: b
     start: start as never, startOptions: () => ({ configPath: '/cfg' }),
     verifier: (async (c: { attemptId: string }) => { calls.push('verifier:' + c.attemptId); return o.verifier ?? { ok: true, evidenceId: 'ev1', snapshot: { dir: '/nonexistent/xaibo-snapshot', digest: 'f'.repeat(64), entries: [] }, baseTree: [], oidFormat: 'sha1' }; }) as never,
     reviewer: (async (c: { attemptId: string }) => { calls.push('reviewer:' + c.attemptId); return { code: o.reviewCode ?? 'verified' }; }) as never,
+    finisher: (async () => { calls.push('finisher'); return { code: 'completed' }; }) as never,
     pending: createPendingEnds(tempDir('xlp-')), live: createLiveSpend(), now: Date.now,
     newSession: () => '00000000-0000-4000-8000-000000000001', endWaitMs: () => 200,
   });
@@ -96,13 +97,14 @@ const at = (calls: string[], p: string) => calls.findIndex((c) => c.startsWith(p
 test('order per task: preflight -> start -> watch -> author lease -> next -> ACEs -> bind -> bindAttempt -> spawn -> end -> author stop -> revoke -> verifier -> checked; idle ends the drive with the lease stopped', async () => {
   const w = world();
   const r = await w.loop.drive(RUN);
-  assert.equal(r.code, 'idle');
+  assert.equal(r.code, 'completed', 'T15j: idle -> the finisher\'s code');
   const c = w.calls;
   for (const [a, b] of [['preflight', 'startRun'], ['startRun', 'watch:'], ['watch:', 'acquire:author'], ['acquire:author', 'nextAttempt'], ['nextAttempt', 'grant:'], ['grant:', 'bind'],
     ['bind', 'bindAttempt'], ['bindAttempt', 'spawn'], ['spawn', 'taskLaunched'], ['endAttempt', 'stop:ended'], ['stop:ended', 'revoke'], ['revoke', 'verifier:'], ['verifier:', 'checked'], ['checked', 'reviewer:']] as const)
     assert.ok(at(c, a) >= 0 && at(c, a) < at(c, b), a + ' before ' + b + ': ' + c.join(' '));
   assert.ok(c.includes('grant:xaibo-author-1:/m:src/a.ts'), 'H3: the root is passed for the per-lease search entry');
   assert.equal(c.filter((x) => x === 'stop:idle').length, 1, 'the idle lease is stopped');
+  assert.ok(at(c, 'stop:idle') < at(c, 'finisher'), 'T15j: an idle author leg finishes the run (inside the lock, after the lease)');
   const s = w.starts[0]!;
   assert.equal(s.intentDigest, B);
   assert.equal(s.approvedManaged, 'none');

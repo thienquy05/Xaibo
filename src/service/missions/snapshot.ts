@@ -99,7 +99,20 @@ function fchmodSafe(p: string, mode: number) {
 
 /** The manifest digest of a folder as it is now (null when anything is not a plain file or folder). */
 export function rehash(dir: string, oidFormat: OidFormat): string | null {
+  const e = scan(dir, oidFormat);
+  return e ? manifestDigest(e) : null;
+}
+
+/** XAIBO-PROD-655 (V1M-T15j review M5): a frozen folder as a Snapshot (entries recomputed from the bytes, bounded by SNAP_LIMITS); the
+ *  caller compares the digest with the one it was given. */
+export function load(dir: string, oidFormat: OidFormat): Snapshot | null {
+  const e = scan(dir, oidFormat);
+  return e ? { dir, digest: manifestDigest(e), entries: e } : null;
+}
+
+function scan(dir: string, oidFormat: OidFormat): Entry[] | null {
   const entries: Entry[] = [];
+  let bytes = 0;
   const walk = (rel: string): boolean => {
     let names: string[];
     try { names = readdirSync(path.join(dir, rel)).sort(); } catch { return false; }
@@ -111,13 +124,14 @@ export function rehash(dir: string, oidFormat: OidFormat): string | null {
       if (!st.isFile()) return false;
       const b = readOnce(path.join(dir, r), st, MAX_FILE);
       if (typeof b === 'string') return false;
+      if (entries.length >= SNAP_LIMITS.maxEntries || (bytes += b.length) > SNAP_LIMITS.maxBytes) return false;
       entries.push({ path: r, kind: (st.mode & 0o111) !== 0 ? 'exec' : 'file', size: b.length, sha256: createHash('sha256').update(b).digest('hex'), oid: gitBlobId(b, oidFormat) });
     }
     return true;
   };
   if (!walk('')) return null;
   entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return manifestDigest(entries);
+  return entries;
 }
 
 /** Changes of a snapshot against the base tree (git ls-tree entries): differing (mode, oid), new and deleted paths. Gitlinks, any

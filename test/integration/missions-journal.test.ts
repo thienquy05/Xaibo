@@ -108,9 +108,11 @@ test('a run moves draft -> approved -> running -> completed only with evidence; 
   assert.equal(code(m.recordEvidence({ commandId: cmd(), attemptId: a, kind: 'review', digest: G, body: '{}' })), 'invalid', 'V1M-T08 code review H-1: review evidence only from a completed review');
   const review = reviewed(m, runId, 't1', a, check);
   ok(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'verified', actor: 'service', evidence: [check, review] }), 'verify');
-  ok(m.transitionRun({ commandId: cmd(), runId, to: 'completed', actor: 'service' }), 'complete');
+  // XAIBO-PROD-655 (V1M-T15j review H1): every task verified is no longer enough without a prepared integration covering them all
+  // (the positive path is in missions-integration: "T15j completion")
+  assert.equal(code(m.transitionRun({ commandId: cmd(), runId, to: 'completed', actor: 'service' })), 'evidence', 'no prepared integration');
   const j = m.journal(runId);
-  assert.deepEqual(j.filter((r) => r.kind === 'run').map((r) => r.to_state), ['draft', 'approved', 'running', 'completed']);
+  assert.deepEqual(j.filter((r) => r.kind === 'run').map((r) => r.to_state), ['draft', 'approved', 'running'], 'T15j: completion waits for a prepared integration');
   assert.deepEqual(j.map((r) => r.seq), [...j.map((r) => r.seq)].sort((x, y) => x - y));
   assert.ok(j.every((r) => r.actor === 'owner' || r.actor === 'service' || r.actor === 'supervisor'));
 });

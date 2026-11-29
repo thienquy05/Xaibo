@@ -39,9 +39,10 @@ import { CHECK_PROFILE, CONFIG_PATH, LAUNCHER_PATH, MISSION_ROOT, SANDBOX_EXEC }
 import { runEvidence } from './missions/evidence.ts';
 import { hold, runSync } from '../service/spawn.ts';
 import { createLiveSpend, createPendingEnds, createRunWatches, createStopMarks, loseAuthority, type RunWatches } from './missions/authority.ts';
-import { cleanSnapshots, createMainReviewer, createMainVerifier, createRunLoop, type LoopSupervisor } from './missions/loop.ts';
+import { cleanSnapshots, createMainFinisher, createMainReviewer, createMainVerifier, createRunLoop, type LoopSupervisor } from './missions/loop.ts';
+import { infraDigest, pairDigest, runCheckDigest, splitConfig } from '../service/missions/checks.ts';
 import { createAces } from './missions/aces.ts';
-import { containmentState, readContainment, verifierReady } from './missions/checks.ts';
+import { containmentState, createCheckRunner, readContainment, verifierReady } from './missions/checks.ts';
 import { CONTRACT_IDS, bindLaunch, contractLineDigest, startAuthor, type Binding } from './missions/claude.ts';
 import { loadModels } from '../service/usage/models.ts';
 
@@ -174,16 +175,35 @@ function start(dataDir: string) {
   const contractsReady = (c?: { author: string; reviewer: string }) => !!c && ([['author', CONTRACT_IDS.author], ['reviewer', CONTRACT_IDS.reviewer]] as const)
     .every(([k, id]) => { const l = readContract(CONFIG_PATH, id); return !!l && contractLineDigest(l.line) === c[k]; });
   let modelTable: ReturnType<typeof loadModels> | null = null; // ponytail: loaded on first launch; a missing table refuses the launch (T17 checks the packaged path)
+  const missionReviewer = createMainReviewer({ port: remoteMissions.port, supervisor: () => missionSup as unknown as LoopSupervisor | null, aces, start: startClaude,
+    startOptions: () => ({ configPath: CONFIG_PATH, launcherPath: LAUNCHER_PATH }),
+    bind: (c) => bindLaunch({ configPath: CONFIG_PATH, launcherPath: LAUNCHER_PATH, approvedManaged: c.managed, contract: CONTRACT_IDS.reviewer, role: 'reviewer', cwd: c.cwd, paths: [], prompt: c.prompt, binding: c.binding as unknown as Binding }),
+    pending: missionPending, live: missionLive, now: Date.now, newSession: randomUUID });
   const loop = createRunLoop({
     port: remoteMissions.port, supervisor: () => missionSup as unknown as LoopSupervisor | null, aces, watches,
     preflight: async (plan) => (contractsReady(plan.contracts) ? verifierReady({ record: readContainment(dataDir!), current: await currentContainment(), config: readConfigText(), plan }) : 'contract-changed'),
     bind: (c) => bindLaunch({ configPath: CONFIG_PATH, launcherPath: LAUNCHER_PATH, approvedManaged: c.managed, contract: CONTRACT_IDS.author, cwd: c.cwd, paths: c.paths, prompt: c.prompt, binding: c.binding as unknown as Binding }),
     start: startClaude,
     cleanSnapshots: () => cleanSnapshots(MISSION_ROOT),
-    reviewer: createMainReviewer({ port: remoteMissions.port, supervisor: () => missionSup as unknown as LoopSupervisor | null, aces, start: startClaude,
-      startOptions: () => ({ configPath: CONFIG_PATH, launcherPath: LAUNCHER_PATH }),
-      bind: (c) => bindLaunch({ configPath: CONFIG_PATH, launcherPath: LAUNCHER_PATH, approvedManaged: c.managed, contract: CONTRACT_IDS.reviewer, role: 'reviewer', cwd: c.cwd, paths: [], prompt: c.prompt, binding: c.binding as unknown as Binding }),
-      pending: missionPending, live: missionLive, now: Date.now, newSession: randomUUID }),
+    reviewer: missionReviewer,
+    // XAIBO-PROD-655 (V1M-T15j): the run finish; the candidate's checks use the verifier's runner and bound digests
+    finisher: createMainFinisher({ port: remoteMissions.port, root: MISSION_ROOT, reviewer: missionReviewer,
+      gate: async (runId) => (await remoteMissions.port.authorize({ runId, action: 'check' }).catch(() => null))?.ok === true && !(missionSup?.blocked(runId) ?? true),
+      containment: async () => ({ record: readContainment(dataDir!), current: await currentContainment() }),
+      readyRunner: async (c) => {
+        const plan = await remoteMissions.port.checkPlan(c.runId).catch(() => null) as { ok?: boolean; ids?: string[] } | null;
+        const text = readConfigText();
+        if (!plan?.ok || !Array.isArray(plan.ids) || typeof text !== 'string') return 'contract-changed';
+        const sp = splitConfig(text);
+        const pairs = plan.ids.map((id) => sp.pairs.get(id));
+        return sp.problem || pairs.some((p) => !p) || c.checks.some((k) => !sp.pairs.has(k.id)) || runCheckDigest(infraDigest(text), pairs as never) !== c.checkDigest ? 'contract-changed' : null;
+      },
+      makeRunner: (c) => {
+        const text = readConfigText() ?? '';
+        const sp = splitConfig(text);
+        return createCheckRunner({ supervisor: missionSup as never, root: MISSION_ROOT, runId: c.runId, readConfig: readConfigText, allowed: c.checkPrincipals,
+          bound: { infra: infraDigest(text), pairs: Object.fromEntries(c.checks.filter((k) => sp.pairs.has(k.id)).map((k) => [k.id, pairDigest(sp.pairs.get(k.id)!)])) } });
+      } }),
     startOptions: () => ({ configPath: CONFIG_PATH, launcherPath: LAUNCHER_PATH }),
     verifier: (c) => {
       const s = missionSup;

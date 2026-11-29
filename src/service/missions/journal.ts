@@ -398,6 +398,12 @@ export function createMissionStore(o: MissionStoreOptions) {
         const run = loadRun(d, c.runId);
         allow('run', run, run.state, c.to, c.actor);
         if (c.to === 'completed' && (d.prepare("SELECT count(*) AS n FROM mission_tasks WHERE run_id = ? AND state != 'verified'").get(run.id) as { n: number }).n) refuse('evidence');
+        // XAIBO-PROD-655 (V1M-T15j review H1): and the run's latest integration is prepared with steps covering every task
+        if (c.to === 'completed') {
+          const last = d.prepare('SELECT id, state FROM mission_integrations WHERE run_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(run.id) as { id: string; state: string } | undefined;
+          const missing = last ? (d.prepare('SELECT count(*) AS n FROM mission_tasks t WHERE t.run_id = ? AND NOT EXISTS (SELECT 1 FROM mission_integration_steps s WHERE s.integration_id = ? AND s.task_id = t.task_id)').get(run.id, last.id) as { n: number }).n : 1;
+          if (last?.state !== 'prepared' || missing) refuse('evidence');
+        }
         setRun(d, run.id, c.to, c.reason ?? null);
         // V1M-T06 review M8: a run that ended holds no claims
         if (c.to === 'stopped' || c.to === 'completed' || (c.to === 'failed' && !liveAttempts(d, run.id))) d.prepare('UPDATE mission_claims SET released_at = ? WHERE run_id = ? AND released_at IS NULL').run(now(), run.id);
@@ -1170,7 +1176,8 @@ export function createMissionStore(o: MissionStoreOptions) {
         const s = bodyOf(a?.scope ?? null);
         if (!a || !s || typeof s.worktreeId !== 'string' || typeof s.base !== 'string' || !Array.isArray(s.writePaths) || !s.writePaths.every((p) => typeof p === 'string')) return null;
         const w = db.prepare('SELECT path, base FROM mission_worktrees WHERE id = ? AND run_id = ? AND task_id = ?').get(s.worktreeId, runId, taskId) as { path: string; base: string } | undefined;
-        if (!w || w.path !== a.worktree || w.base !== s.base) return null;
+        // XAIBO-PROD-655 (V1M-T15j): the scheduler records the worktree id on the attempt (commitIntent); older rows hold the path
+        if (!w || (w.path !== a.worktree && s.worktreeId !== a.worktree) || w.base !== s.base) return null;
         return { attemptId: a.id, path: w.path, base: w.base, writePaths: s.writePaths as string[] };
       }, null);
     },
@@ -1297,7 +1304,7 @@ export function createMissionStore(o: MissionStoreOptions) {
         { id: string; runId: string; repoKey: string; target: string; targetHead: string; ref: string; state: string; chainHead: string; snapshotDigest: string | null; checkBody: string | null; reviewBody: string | null; prDigest: string | null; reason: string | null } | undefined) ?? null, null);
     },
     integrationsOf: (runId: string): { id: string; state: string; reason: string | null; prDigest: string | null }[] => read(() => (db.prepare('SELECT id, state, reason, pr_digest AS prDigest FROM mission_integrations WHERE run_id = ? ORDER BY created_at, rowid').all(runId) as { id: string; state: string; reason: string | null; prDigest: string | null }[]), []),
-    integrationSteps: (id: string): { taskId: string; commit: string; parent: string }[] => read(() => (db.prepare('SELECT task_id AS taskId, commit_id AS "commit", parent FROM mission_integration_steps WHERE integration_id = ? ORDER BY seq').all(id) as { taskId: string; commit: string; parent: string }[]), []),
+    integrationSteps: (id: string): { taskId: string; commit: string; parent: string; snapshotDigest: string }[] => read(() => (db.prepare('SELECT task_id AS taskId, commit_id AS "commit", parent, snapshot_digest AS snapshotDigest FROM mission_integration_steps WHERE integration_id = ? ORDER BY seq').all(id) as { taskId: string; commit: string; parent: string; snapshotDigest: string }[]), []),
     /** Every commit this run's integrations journaled at a ref (review M4: only those may be found at the integration ref). */
     journaledHeads: (runId: string, ref: string): string[] => read(() => (db.prepare('SELECT s.commit_id AS c FROM mission_integration_steps s JOIN mission_integrations i ON i.id = s.integration_id WHERE i.run_id = ? AND i.ref = ? ORDER BY i.created_at, s.seq').all(runId, ref) as { c: string }[]).map((r) => r.c), []),
     /** Review H3: only the run's single active integration answers, and only when every dependency is integrated in it. */

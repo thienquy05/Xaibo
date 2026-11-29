@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { openStore } from '../../src/service/store/db.ts';
 import { Writer } from '../../src/service/store/writer.ts';
 import { createMissionStore } from '../../src/service/missions/journal.ts';
@@ -283,7 +283,8 @@ test('restart: an active integration of a run that is not running is failed as i
   ok(s.m.ownerTransitionRun({ commandId: cmd(), runId: s.runId, to: 'running', approval: { approvalId: cmd(), grantDigest: s.grantDigest } }));
   const b2 = ok(await s.integ.begin({ runId: s.runId })).value; // the repository is free again
   ok(s.integ.fail({ integrationId: b2, reason: 'test' }));
-  s.g(s.repo, 'branch', 'mission/m1/_integration-' + s.runId.slice(0, 8), s.base);
+  // T15j review M6: each integration has its own ref (the third is "-3"); a foreign branch at that name is still never adopted
+  s.g(s.repo, 'branch', 'mission/m1/_integration-' + s.runId.slice(0, 8) + '-3', s.base);
   assert.deepEqual(await s.integ.begin({ runId: s.runId }), { ok: false, code: 'ref-foreign' }, 'review M4: never adopt a ref the journal did not write');
   assert.ok(t1.wt);
   noForbidden(s);
@@ -381,4 +382,103 @@ test('XAIBO-PROD-651 re-review L-A: a refused result after a run that changed th
   const writer: CheckRunner = async (c) => { writeFileSync(join(c.snapshotDir, 'planted.txt'), 'x'); return { exit: 2, signal: null, timedOut: false, output: '', cut: false, cleaned: true, stopped: true, refused: true, denied: false }; };
   assert.deepEqual(await x.integ.checkCandidate({ runId: x.runId, integrationId: xb, checks: [{ id: 'unit', timeoutSec: 60 }], canaries: [{ id: 'canary-net', timeoutSec: 10 }], canaryRun: refusing, run: writer, containment: { record: REC, current: CUR } }),
     { ok: false, code: 'snapshot-modified' });
+});
+
+// XAIBO-PROD-655 (V1M-T15j; design .handoff/v1m-t15j-design.md v2 and its security review): the candidate check split in two halves (the
+// service freezes into the check runner's folder; main runs the checks; the service records), per-integration refs, the completion guard.
+async function built(s: S) {
+  const a = s.verified(s.tasks[0]!), b = s.verified(s.tasks[1]!);
+  void a; void b;
+  const id = ok(await s.integ.begin({ runId: s.runId })).value;
+  ok(await s.integ.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T1' }));
+  ok(await s.integ.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T2' }));
+  return id;
+}
+const clean = (id: string) => ({ id, exit: 0, signal: null, timedOut: false, cleaned: true, stopped: true, refused: false });
+const canaryOk = [{ id: 'canary-run', expect: 'run' as const, timeoutSec: 10, result: { exit: 0, signal: null, timedOut: false, output: '', cut: false, cleaned: true, stopped: true, refused: false, denied: false } },
+  { id: 'canary-write', timeoutSec: 10, result: { exit: 1, signal: null, timedOut: false, output: 'Operation not permitted', cut: false, cleaned: true, stopped: true, refused: false, denied: true } },
+  { id: 'canary-read', timeoutSec: 10, result: { exit: 1, signal: null, timedOut: false, output: 'Operation not permitted', cut: false, cleaned: true, stopped: true, refused: false, denied: true } }];
+
+test('T15j prepareCandidate freezes the chain head into a 32-hex folder under the given snapshots folder; recordCandidate records a clean full list as checked', { skip }, async () => {
+  const s = await setup();
+  const id = await built(s);
+  const into = join(s.dir, 'mroot', 'snapshots');
+  mkdirSync(into, { recursive: true, mode: 0o700 });
+  const p = ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })).value;
+  assert.equal(dirname(p.dir), into);
+  assert.match(basename(p.dir), /^[0-9a-f]{32}$/);
+  assert.match(p.snapshotDigest, /^[0-9a-f]{64}$/);
+  const r = ok(await s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit', 'lint'], canaries: canaryOk, results: [clean('unit'), clean('lint')] })).value;
+  assert.match(r.checkId, /./);
+  assert.equal(s.m.integration(id)?.state, 'checked');
+});
+
+test('T15j recordCandidate refuses a folder or digest other than the pending one, a modified snapshot, results that are not a prefix, a canary not held; nothing is recorded', { skip }, async () => {
+  const s = await setup();
+  const id = await built(s);
+  const into = join(s.dir, 'mroot', 'snapshots');
+  mkdirSync(into, { recursive: true, mode: 0o700 });
+  const p = ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })).value;
+  const base = { runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit', 'lint'], canaries: canaryOk };
+  assert.equal((await s.integ.recordCandidate({ ...base, dir: join(into, 'f'.repeat(32)), results: [clean('unit'), clean('lint')] }) as { code?: string }).code, 'invalid');
+  assert.equal((await s.integ.recordCandidate({ ...base, results: [clean('lint'), clean('unit')] }) as { code?: string }).code, 'invalid', 'out of order');
+  assert.equal((await s.integ.recordCandidate({ ...base, results: [clean('unit')] }) as { code?: string }).code, 'invalid', 'a clean prefix is not a verdict');
+  assert.equal((await s.integ.recordCandidate({ ...base, canaries: [{ ...canaryOk[1]!, result: { ...canaryOk[1]!.result, denied: false } }], results: [clean('unit'), clean('lint')] }) as { code?: string }).code, 'canary');
+  writeFileSync(join(p.dir, 'src', 'a.ts'), 'tampered\n');
+  assert.equal((await s.integ.recordCandidate({ ...base, results: [clean('unit'), clean('lint')] }) as { code?: string }).code, 'snapshot-modified');
+  assert.equal(s.m.integration(id)?.state, 'building');
+});
+
+test('T15j a prefix ending at the first unclean result records a failed check (invalidated) with a candidate-check escalation', { skip }, async () => {
+  const s = await setup();
+  const id = await built(s);
+  const into = join(s.dir, 'mroot', 'snapshots');
+  mkdirSync(into, { recursive: true, mode: 0o700 });
+  const p = ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })).value;
+  const r = await s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit', 'lint'], canaries: canaryOk, results: [{ ...clean('unit'), exit: 1 }] }) as { ok: boolean; code?: string };
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'check-failed');
+  assert.equal(s.m.integration(id)?.state, 'invalidated');
+  assert.ok(JSON.stringify(s.m.journal(s.runId)).includes('candidate-check'));
+});
+
+test('T15j completion: every task verified is not enough; the run completes only when its latest integration is prepared and covers every task', { skip }, async () => {
+  const s = await setup();
+  const id = await built(s);
+  assert.equal(s.m.transitionRun({ commandId: cmd(), runId: s.runId, to: 'completed', actor: 'service' }).ok, false, 'no prepared integration');
+  const into = join(s.dir, 'mroot', 'snapshots');
+  mkdirSync(into, { recursive: true, mode: 0o700 });
+  const p = ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })).value;
+  const chk = ok(await s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit'], canaries: canaryOk, results: [clean('unit')] })).value;
+  ok(s.candReview(id, s.m.integration(id)!.chainHead, { checkId: chk.checkId, snapshotDigest: p.snapshotDigest }));
+  ok(await s.integ.prepare({ runId: s.runId, integrationId: id, slug: 'm1', notes: null }));
+  ok(s.m.transitionRun({ commandId: cmd(), runId: s.runId, to: 'completed', actor: 'service' }));
+});
+
+test('T15j a later integration of the same run uses its own ref, never the branch an earlier one named; snapshot load matches the freeze digest', { skip }, async () => {
+  const s = await setup();
+  const id = await built(s);
+  s.m.endIntegration({ commandId: cmd(), integrationId: id, to: 'failed', reason: 'test' });
+  const id2 = ok(await s.integ.begin({ runId: s.runId })).value;
+  assert.equal(s.m.integration(id2)?.ref, 'mission/m1/_integration-' + s.runId.slice(0, 8) + '-2');
+  const { load, freeze: fz, manifestDigest } = await import('../../src/service/missions/snapshot.ts');
+  const snaps = join(s.dir, 'loadtest');
+  mkdirSync(snaps, { mode: 0o700 });
+  const wt = join(s.dir, 'wt-T1');
+  const f = fz({ worktree: wt, into: snaps, allowedUids: [process.getuid!()], oidFormat: 'sha1' });
+  assert.ok(f.ok);
+  const l = load(f.ok ? f.snapshot.dir : '', 'sha1');
+  assert.ok(l && manifestDigest(l.entries) === (f.ok ? f.snapshot.digest : ''));
+});
+
+test('T15j security review H1: while a candidate is pending, no step moves the chain; the record binds the frozen head', { skip }, async () => {
+  const s = await setup();
+  s.verified(s.tasks[0]!); s.verified(s.tasks[1]!);
+  const id = ok(await s.integ.begin({ runId: s.runId })).value;
+  ok(await s.integ.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T1' }));
+  const into = join(s.dir, 'mroot', 'snapshots');
+  mkdirSync(into, { recursive: true, mode: 0o700 });
+  ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } }));
+  assert.equal((await s.integ.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T2' }) as { code?: string }).code, 'busy');
+  assert.equal((await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } }) as { ok: boolean }).ok, true, 'a re-prepare replaces the pending one');
 });
