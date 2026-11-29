@@ -16,6 +16,8 @@ import { settingsProfiles } from '../usage/sign-in-view.ts';
 import { APPLYING, RESULT_UNAVAILABLE } from '../model.ts';
 import { asOfText, checkText, fallbackRows, reloadText, revealText, sourceText } from './prices-view.ts';
 import { canSave, startupText } from './startup-view.ts';
+import { AutonomySection } from './Autonomy.tsx';
+import { MissionSetupSection } from './MissionSetup.tsx';
 import { initialRetention, lastRunText, measureStorage, retentionReducer, saveText, storageView, storageWhen, toSend, type Draft, type RetentionState, type StorageRow } from './retention-view.ts';
 
 export interface SettingsApi {
@@ -53,7 +55,8 @@ export function routeResult(r: Exclude<Phase, 'applying' | null>, dialogOpen: bo
 /** XAIBO-PROD-586 (P6-T10a unit 4b, D-P6-17): what the Sign-in declarations section needs; absent, the section is left out. */
 export interface SignInSettings { profiles(): Promise<UsageProfile[]>; api: SignInApi; name: (agent: string) => string; open: (key: IntegrationKey) => void; live: boolean }
 
-export function Settings({ api, readOnly, signIn }: { api: SettingsApi; readOnly: boolean; signIn?: SignInSettings }) {
+/** XAIBO-PROD-658 (V1M-T16c): mission, when present (the Missions bridge), adds Autonomy and Mission setup at the end. */
+export function Settings({ api, readOnly, signIn, mission }: { api: SettingsApi; readOnly: boolean; signIn?: SignInSettings; mission?: (r: unknown) => Promise<unknown> }) {
   const [phase, setPhase] = useState<Phase>(null); // the dialog's transaction
   const [section, setSection] = useState<Phase>(null); // the announcement next to the button
   const dialog = useRef<HTMLDialogElement>(null);
@@ -114,6 +117,8 @@ export function Settings({ api, readOnly, signIn }: { api: SettingsApi; readOnly
           + ' afterwards appears as usual. Sessions, account usage snapshots and quotas are not deleted.'}
         onConfirm={confirm} onDismiss={close} onClosed={closed} />
       <StartupSection api={api} />
+      {mission ? <AutonomySection call={mission} readOnly={readOnly} /> : null}
+      {mission ? <MissionSetupSection call={mission} /> : null}
     </div>
   );
 }

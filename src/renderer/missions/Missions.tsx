@@ -6,6 +6,7 @@
 // Dismiss names, bidi controls shown in repository text, and the Dashboard's mission attention records. Owner actions behind Needs you: T16c/T16d.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApprovalSheet } from './Approval.tsx';
+import { needsNotice, parseSetup } from '../settings/MissionSetup.tsx';
 import { formatTime } from '../model.ts';
 import { visibleBlock } from '../text.ts';
 import { evidenceText, filterItems, isLive, resumeText, runName, stopLabel, STOPPING, taskStateLabel, urgentStop, nameOf, needText, PAGE, parseAudit, parseList, parseSlice, parseTasks, parseView, spendText, stateLabel, STATES,
@@ -23,13 +24,16 @@ const AUDIT_MAX = 150; // three retained 50-record pages
 const tone = (s: string) => (s === 'paused' || s === 'stopping' ? ' x-mstate-warn' : s === 'running' || s === 'completed' ? ' x-mstate-ok' : s === 'failed' ? ' x-mstate-bad' : '');
 const Chip = ({ state, task }: { state: string; task?: boolean }) => <span className={`x-chip x-mstate${tone(state)}`}>{task ? taskStateLabel(state) : stateLabel(state)}</span>;
 
-export function MissionList(p: { state: ListState; query: string; filter: string; onQuery(q: string): void; onFilter(f: string): void; onOpen(runId: string): void; onMore(): void; onRetry(): void }) {
+export function MissionList(p: { state: ListState; query: string; filter: string; onQuery(q: string): void; onFilter(f: string): void; onOpen(runId: string): void; onMore(): void; onRetry(): void;
+  setup?: string | null; onOpenSetup?(): void }) {
   const [draft, setDraft] = useState(p.query);
   const s = p.state;
   const shown = s.kind === 'ok' ? filterItems(s.items, p.query, p.filter) : [];
   return (
     <section aria-labelledby="missions-heading">
       <div className="x-mhead"><h1 id="missions-heading" tabIndex={-1}>Missions</h1></div>
+      {/* XAIBO-PROD-658 (D-M-23): one line when the setup needs the owner */}
+      {needsNotice(p.setup ?? null) && p.onOpenSetup && <p className="x-hint x-setup-note">Setup incomplete · <a href="#settings" onClick={(e) => { e.preventDefault(); p.onOpenSetup!(); }}>Open setup</a></p>}
       <div className="x-mfilters">
         <label>Search<input className="x-input" type="search" value={draft} placeholder="Mission name" onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') p.onQuery(draft); }} onBlur={() => { if (!draft) p.onQuery(''); }} /></label>
@@ -237,7 +241,7 @@ export function MissionAttention(p: { items: MissionItem[]; stale: boolean; onOp
 
 /** The Missions area: inventory, then one mission at a time; Back restores the list, its query/filter and the opened row's focus. */
 export function Missions(p: { call: MissionCall | undefined; openRun: string | null; onOpenRun(runId: string | null): void; onStop(runId: string): void; notes: Record<string, string>;
-  peers?: MissionItem[]; anchor?: 'needs' | null; backTo?: 'Dashboard' | null; onReturn?(): void }) {
+  peers?: MissionItem[]; anchor?: 'needs' | null; backTo?: 'Dashboard' | null; onReturn?(): void; onOpenSetup?(): void }) {
   const call = p.call;
   const [list, setList] = useState<ListState>({ kind: 'loading' });
   const [query, setQuery] = useState('');
@@ -263,6 +267,9 @@ export function Missions(p: { call: MissionCall | undefined; openRun: string | n
     }, () => setList((s) => (s.kind === 'ok' ? s : { kind: 'failed' })));
   }, [call]);
   useEffect(() => { if (runId === null) loadList(null, []); }, [runId, loadList]);
+  // XAIBO-PROD-658: the setup notice; ponytail: one status read per list mount (it hashes the installed files in main)
+  const [setup, setSetup] = useState<string | null>(null);
+  useEffect(() => { if (runId !== null || !call) return; void call({ op: 'missionSetup' }).then((r) => setSetup(parseSetup(r)?.state ?? null), () => setSetup(null)); }, [runId, call]);
 
   // security review M1: a reply for another run (Back, then another mission) is dropped, so the page and its Stop name the same run
   const current = useRef<string | null>(null);
@@ -341,6 +348,6 @@ export function Missions(p: { call: MissionCall | undefined; openRun: string | n
     {reading && call && <ReadView call={call} runId={runId} name={reading} mission={view.kind === 'ok' ? nameOf(view.view) : 'Mission'} onClose={closeView} />}
     {sheet && call && view.kind === 'ok' && <ApprovalSheet call={call} runId={runId} name={nameOf(view.view)} state={view.view.state} onClose={closeSheet} onCheck={() => checkRun(runId)} />}
   </>);
-  return <MissionList state={list} query={query} filter={filter} onQuery={setQuery} onFilter={setFilter} onOpen={open}
+  return <MissionList state={list} query={query} filter={filter} onQuery={setQuery} onFilter={setFilter} onOpen={open} setup={setup} onOpenSetup={p.onOpenSetup}
     onMore={() => { if (list.kind === 'ok' && list.next !== null) loadList(list.next, list.items); }} onRetry={() => { setList({ kind: 'loading' }); loadList(null, []); }} />;
 }

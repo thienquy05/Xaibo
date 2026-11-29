@@ -276,3 +276,16 @@ test('XAIBO-PROD-651 code review L8: resolveTool falls through an insecure folde
   assert.equal(resolveTool('../x', exists, (p) => p, () => true), null);
   assert.equal(resolveTool('deno', exists, (p) => p, () => true), null);
 });
+
+// XAIBO-PROD-658 (V1M-T16c): the setup page's containment line: names and a time only (never hashes or paths)
+test('XAIBO-PROD-658: containmentSummary: none without a record; current when it matches this Mac; stale otherwise', async () => {
+  const m = await import('../../src/main/missions/checks.ts') as Record<string, unknown>;
+  const summary = m.containmentSummary as (r: unknown, c: unknown) => unknown;
+  assert.equal(typeof summary, 'function');
+  const rec = { profileSha: 'a'.repeat(64), sandboxExecSha: 'b'.repeat(64), launcherSha: 'c'.repeat(64), macosBuild: '27C55', at: 1, positive: true, controls: CONTROLS.map((name) => ({ name, denied: true, inverseAllowed: true })) };
+  const cur = { profileSha: 'a'.repeat(64), sandboxExecSha: 'b'.repeat(64), launcherSha: 'c'.repeat(64), macosBuild: '27C55' };
+  assert.deepEqual(summary(null, cur), { containment: 'none', containmentAt: null });
+  assert.deepEqual(summary(rec, cur), { containment: 'current', containmentAt: 1 });
+  assert.deepEqual(summary(rec, { ...cur, macosBuild: '28A1' }), { containment: 'stale', containmentAt: 1 });
+  assert.deepEqual(summary(rec, null), { containment: 'stale', containmentAt: 1 });
+});

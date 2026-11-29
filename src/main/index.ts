@@ -42,7 +42,7 @@ import { createLiveSpend, createPendingEnds, createRunWatches, createStopMarks, 
 import { cleanSnapshots, createMainFinisher, createMainReviewer, createMainVerifier, createRunLoop, type LoopSupervisor } from './missions/loop.ts';
 import { infraDigest, pairDigest, runCheckDigest, splitConfig } from '../service/missions/checks.ts';
 import { createAces } from './missions/aces.ts';
-import { containmentState, createCheckRunner, readContainment, verifierReady } from './missions/checks.ts';
+import { containmentState, containmentSummary, createCheckRunner, readContainment, verifierReady } from './missions/checks.ts';
 import { CONTRACT_IDS, bindLaunch, contractLineDigest, startAuthor, type Binding } from './missions/claude.ts';
 import { loadModels } from '../service/usage/models.ts';
 
@@ -389,6 +389,10 @@ function start(dataDir: string) {
   // XAIBO-PROD-648 (V1M-T15c): mission reads and operations. Our window's main frame only, parsed here; run ids only reach the service,
   // inside commands main builds; approve and resume need main's native consent; Stop needs none (design §6.14.5). Mutations log op and outcome.
   let intakeBusy = false;
+  // XAIBO-PROD-658 (T16c security review L2): the setup status's containment state is read once at a time and reused for 5 s (it hashes
+  // three files and runs sw_vers); the record itself is read fresh every time
+  let containmentCache: { at: number; p: ReturnType<typeof currentContainment> } | null = null;
+  const containmentNow = () => { const t = Date.now(); if (!containmentCache || t - containmentCache.at > 5_000) containmentCache = { at: t, p: currentContainment() }; return containmentCache.p; };
   // XAIBO-PROD-649 (V1M-T15d): the repository is picked here in a native folder sheet (never a renderer path) and realpathed; the slug is parsed.
   const intakeOp = async (ask: MissionAsk, read: (p: Promise<unknown>) => Promise<MissionReply>): Promise<MissionReply> => {
     const port = remoteMissions.port;
@@ -441,8 +445,10 @@ function start(dataDir: string) {
       case 'audit': return read(port.missionAudit({ runId: ask.runId, after: ask.after, limit: ask.limit }));
       case 'artifact': return read(port.missionArtifact({ runId: ask.runId, name: ask.name, offset: ask.offset }));
       case 'autonomy': return read(port.autonomy());
-      case 'missionSetup': return { status: 'ok', value: await provision.status() };
-      case 'missionSetupRecheck': await provision.recheck(); return { status: 'ok', value: await provision.status() };
+      // XAIBO-PROD-658 (V1M-T16c): the setup page also shows whether the containment record matches this Mac (names and a time only)
+      case 'missionSetup': return { status: 'ok', value: { ...await provision.status(), ...containmentSummary(readContainment(dataDir!), await containmentNow()) } };
+      case 'missionSetupRecheck': containmentCache = null; await provision.recheck(); return { // T16c re-review: Recheck reads the installed files fresh
+        status: 'ok', value: { ...await provision.status(), ...containmentSummary(readContainment(dataDir!), await containmentNow()) } };
       case 'missionContainment': { // XAIBO-PROD-654 (V1M-T15i): the owner-started evidence run; one at a time; names and booleans only
         if (evidenceBusy) { out = { status: 'refused', code: 'busy' }; break; }
         evidenceBusy = true;

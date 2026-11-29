@@ -419,8 +419,9 @@ function App() {
       <main id="main" className="x-main" tabIndex={-1}>
         <RunStrip runs={stripRuns(missionItems, stopNotes)} peers={missionItems} notes={stopNotes} stale={missionStale} onOpen={openMission} onStop={stopMission} onDismiss={dismissStop} onStopAll={stopAll} />
         {area === 'missions' ? <Missions call={window.xaibo?.mission} openRun={missionRun} onOpenRun={(id) => { setMissionBack(null); setMissionRun(id); }} onStop={stopMission} notes={stopNotes}
-            peers={missionItems} anchor={missionBack ? 'needs' : null} backTo={missionBack ? 'Dashboard' : null} onReturn={returnFromMission} />
-          : area === 'settings' ? <Settings api={settingsApi} readOnly={!!health?.readOnly} signIn={{
+            peers={missionItems} anchor={missionBack ? 'needs' : null} backTo={missionBack ? 'Dashboard' : null} onReturn={returnFromMission}
+            onOpenSetup={() => { setArea('settings'); requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById('mission-setup-heading')?.focus())); }} />
+          : area === 'settings' ? <Settings api={settingsApi} readOnly={!!health?.readOnly} mission={window.xaibo?.mission} signIn={{
             profiles: () => client.current?.usageAll().then((r) => r.profiles) ?? Promise.reject(new Error('no service connection')), api: mapApi.signIn,
             name: (a) => agents?.find((x) => x.agent === a)?.name ?? a, open: toIntegration, live: lastKnown === null }} />
           : area === 'map' ? <AgentMap api={mapApi} importResult={catalogImport} onImport={() => window.xaibo?.importCatalog?.()} agents={agents ?? []} lastKnown={lastKnown} tick={tick} onOpen={openFromMap}

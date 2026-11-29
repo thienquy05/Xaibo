@@ -69,6 +69,9 @@ export function readContainment(dataDir: string): ContainmentRecord | null {
 }
 
 type Current = { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string };
+/** XAIBO-PROD-658 (V1M-T16c): the setup page's containment line: names and a time only (never hashes or paths). */
+export const containmentSummary = (record: ContainmentRecord | null, current: Current | null): { containment: 'none' | 'current' | 'stale'; containmentAt: number | null } =>
+  !record ? { containment: 'none', containmentAt: null } : { containment: current && containmentValid(record, current) ? 'current' : 'stale', containmentAt: record.at };
 /** XAIBO-PROD-652 (V1M-T15g; design D): what the checks would run under now: the installed profile, sandbox-exec and launcher hashes and
  *  the macOS build (sw_vers, bounded by the runner); null when any is unreadable, which never matches a record. */
 export async function containmentState(o: { read: (p: string) => Buffer | null; run: (file: string, args: readonly string[]) => Promise<{ code: number | null; stdout: Buffer } | null> }): Promise<Current | null> {
