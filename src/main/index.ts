@@ -8,7 +8,7 @@ import { appendFileSync, readFileSync, realpathSync, unlinkSync } from 'node:fs'
 import { release } from 'node:os';
 import path from 'node:path';
 import { installCrashPolicy } from '../shared/crash.ts';
-import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type StartupReply } from '../shared/ipc.ts';
+import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type StartupReply } from '../shared/ipc.ts';
 import { launchFlow } from './launch/flow.ts';
 import { sweepLaunchScripts, terminalSpawner } from './launch/terminal.ts';
 import { grantFlow } from './grants.ts';
@@ -249,15 +249,52 @@ function start(dataDir: string) {
   });
   // XAIBO-PROD-648 (V1M-T15c): mission reads and operations. Our window's main frame only, parsed here; run ids only reach the service,
   // inside commands main builds; approve and resume need main's native consent; Stop needs none (design §6.14.5). Mutations log op and outcome.
+  let intakeBusy = false;
+  // XAIBO-PROD-649 (V1M-T15d): the repository is picked here in a native folder sheet (never a renderer path) and realpathed; the slug is parsed.
+  const intakeOp = async (ask: MissionAsk, read: (p: Promise<unknown>) => Promise<MissionReply>): Promise<MissionReply> => {
+    const port = remoteMissions.port;
+    switch (ask.op) {
+      case 'intakeOpen': {
+        if (!win || win.isDestroyed()) return { status: 'refused', code: 'unavailable' };
+        const r = await dialog.showOpenDialog(win, { title: 'Choose the repository for this mission', properties: ['openDirectory'] });
+        const pick = r.filePaths[0];
+        if (r.canceled || !pick) return { status: 'cancelled' };
+        let worktree: string;
+        try { worktree = realpathSync.native(pick); } catch { return { status: 'refused', code: 'not-repository' }; }
+        return read(port.intakeOpen({ worktree, slug: ask.slug }));
+      }
+      case 'intakeReview': return read(port.intakeReview(ask.intakeId));
+      case 'intakeQuestions': return read(port.intakeQuestions({ intakeId: ask.intakeId, cursor: ask.cursor }));
+      case 'intakeText': return read(port.intakeText({ intakeId: ask.intakeId, name: ask.name, offset: ask.offset }));
+      case 'intakeAnswer': return read(port.intakeAnswer({ intakeId: ask.intakeId, questionId: ask.questionId, text: ask.text }));
+      case 'intakeDefault': return read(port.intakeDefault({ intakeId: ask.intakeId, questionId: ask.questionId }));
+      case 'intakeApprove': return read(port.intakeApprove(ask.intakeId));
+      case 'intakeClose': return read(port.intakeClose(ask.intakeId));
+      default: return { status: 'refused', code: 'invalid' };
+    }
+  };
   ipcMain.handle('mission', async (e, request: unknown): Promise<MissionReply> => {
     const ask = parseMissionAsk(request);
     if (!win || win.isDestroyed() || !fromOurWindow(e, win) || !ask) return { status: 'refused', code: 'invalid' };
     const read = async (p: Promise<unknown>): Promise<MissionReply> => {
-      try { const v = await p as { ok?: unknown; code?: unknown }; return v && v.ok === false ? { status: 'refused', code: typeof v.code === 'string' ? v.code : 'failed' } : { status: 'ok', value: v }; }
+      try {
+        const v = await p as { ok?: unknown; code?: unknown; locks?: unknown };
+        if (v && v.ok === false && v.code === 'locked' && Array.isArray(v.locks)) return { status: 'locked', locks: (v.locks as { code?: unknown; at?: unknown }[]).slice(0, 64).map((l) => String(l?.code) + (typeof l?.at === 'string' ? ':' + l.at : '')) };
+        return v && v.ok === false ? { status: 'refused', code: typeof v.code === 'string' ? v.code : 'failed' } : { status: 'ok', value: v };
+      }
       catch (err) { return { status: 'refused', code: err instanceof Error && /^[a-z-]{1,32}$/.test(err.message) ? err.message : 'failed' }; }
     };
     const port = remoteMissions.port;
     let out: MissionReply;
+    if (ask.op.startsWith('intake')) { // XAIBO-PROD-649 (V1M-T15d review 4, code review 4): one folder picker at a time; reads stay parallel
+      if (ask.op === 'intakeOpen') {
+        if (intakeBusy) return { status: 'refused', code: 'busy' };
+        intakeBusy = true;
+        try { out = await intakeOp(ask, read); } finally { intakeBusy = false; }
+      } else out = await intakeOp(ask, read);
+      if (ask.op !== 'intakeReview' && ask.op !== 'intakeQuestions' && ask.op !== 'intakeText') log.log(`mission_${ask.op}_${out.status === 'refused' ? out.code : out.status}`);
+      return out;
+    }
     switch (ask.op) {
       case 'list': return read(port.missionList({ cursor: ask.cursor, limit: ask.limit }));
       case 'view': return read(port.missionView(ask.runId));
@@ -275,6 +312,7 @@ function start(dataDir: string) {
       case 'stop': out = await read(missions.stop(ask.runId)); break;
       case 'approve': out = await missionApprovals.approve(ask.runId); break;
       case 'resume': out = await missionApprovals.resume(ask.runId); break;
+      default: return { status: 'refused', code: 'invalid' };
     }
     log.log(`mission_${ask.op}_${out.status === 'refused' ? out.code : out.status}`);
     return out;

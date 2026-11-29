@@ -14,6 +14,16 @@ const NO = { ok: false as const, code: 'unavailable' };
 const BAD = { ok: false as const, code: 'invalid' };
 const clamp = (n: unknown) => (Number.isSafeInteger(n) ? Math.min(Math.max(n as number, 1), PAGE) : PAGE);
 const word = (s: string | null) => (s === null ? null : WORD.test(s) ? s : 'other');
+/** XAIBO-PROD-649 (V1M-T15d review 4): the one slicer for approved and reviewed texts: SLICE characters, never splitting a surrogate pair. */
+export function sliceText(text: string, offset: unknown): { ok: true; text: string; offset: number; next: number | null; total: number } | { ok: false; code: string } {
+  if (!Number.isSafeInteger(offset) || (offset as number) < 0) return BAD;
+  const at = offset as number;
+  const lowAt = (i: number) => { const u = text.charCodeAt(i); return u >= 0xdc00 && u <= 0xdfff; };
+  if (at > text.length || (at > 0 && at < text.length && lowAt(at))) return BAD;
+  let end = Math.min(at + SLICE, text.length);
+  if (end < text.length && lowAt(end)) end--;
+  return { ok: true, text: text.slice(at, end), offset: at, next: end < text.length ? end : null, total: text.length };
+}
 type Need = { kind: 'answer-question' | 'resolve-escalation' | 'review-pr' | 'restore-coverage'; taskId: string | null };
 
 export function createViews(o: { store: MissionStore }) {
@@ -93,12 +103,7 @@ export function createViews(o: { store: MissionStore }) {
       if (!live(c.runId)) return NO;
       const inp = approvedInputs({ store: s, runId: c.runId });
       if (inp === 'unavailable') return NO;
-      const text = inp[c.name];
-      const lowAt = (i: number) => { const u = text.charCodeAt(i); return u >= 0xdc00 && u <= 0xdfff; };
-      if (c.offset > text.length || (c.offset > 0 && c.offset < text.length && lowAt(c.offset))) return BAD;
-      let end = Math.min(c.offset + SLICE, text.length);
-      if (end < text.length && lowAt(end)) end--; // never split a surrogate pair
-      return { ok: true as const, text: text.slice(c.offset, end), offset: c.offset, next: end < text.length ? end : null, total: text.length };
+      return sliceText(inp[c.name], c.offset);
     },
   };
 }

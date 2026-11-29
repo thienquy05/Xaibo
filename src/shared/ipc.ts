@@ -66,14 +66,20 @@ export const MISSION_OPS = ['authorize', 'cheapCheck', 'attempt', 'bindAttempt',
   'recordReviewIntent', 'transitionReview', 'completeReview', 'decideRound', 'reviewFamily', 'recordCandidateReviewIntent', 'transitionCandidateReview', 'recordCandidateReview',
   'runState', 'endReview', 'loseAuthority', 'recordAuthorityLost', 'reconcileLaunches', 'requestStop', 'resume', 'runningRuns', 'openRuns', 'reconcileWorktrees',
   // XAIBO-PROD-648 (V1M-T15c): approval, resume offer, bounded reads and Settings -> Autonomy; main builds every one from parsed ids
-  'approvalOffer', 'approveRun', 'resumeOffer', 'missionList', 'missionView', 'missionTasks', 'missionAudit', 'missionArtifact', 'autonomy', 'setAutonomy'] as const;
+  'approvalOffer', 'approveRun', 'resumeOffer', 'missionList', 'missionView', 'missionTasks', 'missionAudit', 'missionArtifact', 'autonomy', 'setAutonomy',
+  // XAIBO-PROD-649 (V1M-T15d): intake/draft operations
+  'intakeOpen', 'intakeReview', 'intakeQuestions', 'intakeText', 'intakeAnswer', 'intakeDefault', 'intakeApprove', 'intakeClose'] as const;
 export type MissionOp = (typeof MISSION_OPS)[number];
 
 /** XAIBO-PROD-648 (V1M-T15c; design v2 F): what the renderer may ask main for. Run ids only: no digest, facts, path, command or verdict
  *  ever comes from the renderer; numbers are bounded safe integers; a settings policy is plain JSON (parsePolicy in the service decides). */
 export type MissionAsk = { op: 'list'; cursor: number | null; limit: number } | { op: 'view'; runId: string } | { op: 'tasks'; runId: string; cursor: number; limit: number }
   | { op: 'audit'; runId: string; after: number | null; limit: number } | { op: 'artifact'; runId: string; name: 'prd' | 'plan' | 'tasks'; offset: number }
-  | { op: 'approve' | 'resume' | 'stop'; runId: string } | { op: 'autonomy' } | { op: 'setAutonomy'; policy: unknown };
+  | { op: 'approve' | 'resume' | 'stop'; runId: string } | { op: 'autonomy' } | { op: 'setAutonomy'; policy: unknown }
+  // XAIBO-PROD-649 (V1M-T15d): a slug only for open (main picks the folder natively); intake ids are the service's uuids; no digest
+  | { op: 'intakeOpen'; slug: string } | { op: 'intakeReview' | 'intakeApprove' | 'intakeClose'; intakeId: string } | { op: 'intakeQuestions'; intakeId: string; cursor: number }
+  | { op: 'intakeText'; intakeId: string; name: 'prd' | 'plan' | 'tasks'; offset: number } | { op: 'intakeAnswer'; intakeId: string; questionId: string; text: string }
+  | { op: 'intakeDefault'; intakeId: string; questionId: string };
 export type MissionReply = { status: 'ok'; value: unknown } | { status: 'refused'; code: string } | { status: 'locked'; locks: string[] } | { status: 'cancelled' }
   | { status: 'approved' } | { status: 'resumed' } | { status: 'unknown' } | { status: 'invalid'; problems: { code: string; at?: string }[] };
 const RUN_ID = /^[\x21-\x7e]{1,128}$/;
@@ -90,6 +96,13 @@ export function parseMissionAsk(x: unknown): MissionAsk | null {
     case 'audit': return keys('runId', 'after', 'limit') && id && (m.after === null || n(m.after, 0, Number.MAX_SAFE_INTEGER)) && n(m.limit, 1, 50) ? { op: 'audit', runId: m.runId as string, after: m.after as number | null, limit: m.limit as number } : null;
     case 'artifact': return keys('runId', 'name', 'offset') && id && (m.name === 'prd' || m.name === 'plan' || m.name === 'tasks') && n(m.offset, 0, 1 << 20) ? { op: 'artifact', runId: m.runId as string, name: m.name, offset: m.offset as number } : null;
     case 'autonomy': return keys() ? { op: 'autonomy' } : null;
+    case 'intakeOpen': return keys('slug') && typeof m.slug === 'string' && /^[a-z0-9][a-z0-9-]{0,57}$/.test(m.slug) ? { op: 'intakeOpen', slug: m.slug } : null;
+    case 'intakeReview': case 'intakeApprove': case 'intakeClose': return keys('intakeId') && uuid(m.intakeId) ? { op: m.op, intakeId: m.intakeId as string } : null;
+    case 'intakeQuestions': return keys('intakeId', 'cursor') && uuid(m.intakeId) && n(m.cursor, 0, 1000) ? { op: 'intakeQuestions', intakeId: m.intakeId as string, cursor: m.cursor as number } : null;
+    case 'intakeText': return keys('intakeId', 'name', 'offset') && uuid(m.intakeId) && (m.name === 'prd' || m.name === 'plan' || m.name === 'tasks') && n(m.offset, 0, 1 << 20) ? { op: 'intakeText', intakeId: m.intakeId as string, name: m.name, offset: m.offset as number } : null;
+    case 'intakeAnswer': return keys('intakeId', 'questionId', 'text') && uuid(m.intakeId) && typeof m.questionId === 'string' && RUN_ID.test(m.questionId) && typeof m.text === 'string' && m.text.length >= 1 && m.text.length <= 2000
+      ? { op: 'intakeAnswer', intakeId: m.intakeId as string, questionId: m.questionId, text: m.text } : null;
+    case 'intakeDefault': return keys('intakeId', 'questionId') && uuid(m.intakeId) && typeof m.questionId === 'string' && RUN_ID.test(m.questionId) ? { op: 'intakeDefault', intakeId: m.intakeId as string, questionId: m.questionId } : null;
     case 'setAutonomy': return keys('policy') && typeof m.policy === 'object' && m.policy !== null && missionJson(m.policy, 16 * 1024) ? { op: 'setAutonomy', policy: m.policy } : null;
     default: return null;
   }

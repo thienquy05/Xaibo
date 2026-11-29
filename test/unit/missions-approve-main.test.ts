@@ -130,3 +130,20 @@ test('resume: unprovisioned refuses before any dialog (review 10); otherwise a d
   assert.deepEqual(await c.flow.resume(RUN), { status: 'cancelled' });
   assert.ok(!c.calls.some((x) => x.startsWith('resume:')));
 });
+
+test('parseMissionAsk intake ops (V1M-T15d): a slug only for open (no path field, <= 58), uuid intake ids, bounded answers, no digest on approve', () => {
+  const I = '00000000-0000-4000-8000-000000000001';
+  assert.deepEqual(parseMissionAsk({ op: 'intakeOpen', slug: 'nav' }), { op: 'intakeOpen', slug: 'nav' });
+  assert.deepEqual(parseMissionAsk({ op: 'intakeReview', intakeId: I }), { op: 'intakeReview', intakeId: I });
+  assert.deepEqual(parseMissionAsk({ op: 'intakeQuestions', intakeId: I, cursor: 25 }), { op: 'intakeQuestions', intakeId: I, cursor: 25 });
+  assert.deepEqual(parseMissionAsk({ op: 'intakeText', intakeId: I, name: 'tasks', offset: 0 }), { op: 'intakeText', intakeId: I, name: 'tasks', offset: 0 });
+  assert.deepEqual(parseMissionAsk({ op: 'intakeAnswer', intakeId: I, questionId: 'q1', text: 'Spaces' }), { op: 'intakeAnswer', intakeId: I, questionId: 'q1', text: 'Spaces' });
+  assert.deepEqual(parseMissionAsk({ op: 'intakeDefault', intakeId: I, questionId: 'q1' }), { op: 'intakeDefault', intakeId: I, questionId: 'q1' });
+  assert.deepEqual(parseMissionAsk({ op: 'intakeApprove', intakeId: I }), { op: 'intakeApprove', intakeId: I });
+  assert.deepEqual(parseMissionAsk({ op: 'intakeClose', intakeId: I }), { op: 'intakeClose', intakeId: I });
+  const bad: unknown[] = [{ op: 'intakeOpen', slug: 'nav', path: '/opt/repo' }, { op: 'intakeOpen', slug: 'a'.repeat(59) }, { op: 'intakeOpen', slug: 'Nav' }, { op: 'intakeOpen' },
+    { op: 'intakeReview', intakeId: 'not-a-uuid' }, { op: 'intakeApprove', intakeId: I, reviewedDigest: 'e'.repeat(64) }, { op: 'intakeAnswer', intakeId: I, questionId: 'q1', text: '' },
+    { op: 'intakeAnswer', intakeId: I, questionId: 'q1', text: 'x'.repeat(2001) }, { op: 'intakeAnswer', intakeId: I, questionId: 'a b', text: 'x' }, { op: 'intakeText', intakeId: I, name: 'report', offset: 0 },
+    { op: 'intakeQuestions', intakeId: I, cursor: -1 }, { op: 'intakeClose', intakeId: I, extra: true }];
+  for (const b of bad) assert.equal(parseMissionAsk(b), null, JSON.stringify(b));
+});

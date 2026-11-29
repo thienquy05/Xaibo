@@ -32,6 +32,7 @@ import { answerMission } from './missions/port-ipc.ts';
 import { autonomyOf } from './missions/policy.ts';
 import { verifyInputs } from './missions/artifacts.ts';
 import { createApprovals } from './missions/approval.ts';
+import { createIntakes } from './missions/intakes.ts';
 import { createWorktreeEngine } from './worktrees/engine.ts';
 import type { MissionAdmission } from '../shared/ipc.ts';
 
@@ -124,7 +125,7 @@ const missionPortOf = (s: Service): MissionPort => missionPort ??= (() => {
     pin: (c) => createWorktreeEngine({ store: s.missions, dataDir: dataDir!, denied: s.missionDenied() }).pinTarget(c), now: Date.now });
   return createInProcessPort({ store: s.missions, admission: () => missionAdmission, global,
     verify: (runId) => verifyInputs({ store: s.missions, runId, denied: s.missionDenied(), pause: false }), now: Date.now,
-    approvals, settings: { get: global, set: (x) => s.setAutonomy(x) } });
+    approvals, intakes: createIntakes({ store: s.missions, denied: () => s.missionDenied() }), settings: { get: global, set: (x) => s.setAutonomy(x) } });
 })();
 
 const removed = () => { ledger?.invalidate(); if (hub.anyLive()) hub.sessions({ v: IPC_VERSION, type: 'resync' }); };

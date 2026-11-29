@@ -200,7 +200,9 @@ export function renderDecisions(slug: string, ds: Decision[]): string {
 }
 
 /** texts are exactly what reviewedDigest covers (code review L3): T15 shows these, never a separate read. */
-export interface Reviewed { ok: true; reviewedDigest: string; locks: Problem[]; tasks: { id: string; role: string; tier: string; dispatchable: boolean }[]; texts: Record<Input, string> }
+export interface Reviewed { ok: true; reviewedDigest: string; locks: Problem[]; tasks: { id: string; role: string; tier: string; dispatchable: boolean }[]; texts: Record<Input, string>; repoKey: string;
+  /** XAIBO-PROD-649 (V1M-T15d code review 2): the questions and decisions this same read bound. */
+  questions: Question[]; decided: Decision[] }
 export interface Snapshot { schema: 1; profile: string; repoKey: string; worktree: string; slug: string; root: string; prd: string; plan: string; tasks: string; digests: Record<Input, string>; decisions: Decision[] }
 
 /** In memory per draft. ponytail: answers, acceptances and owned digests are lost on restart (the owner re-accepts; files written
@@ -255,7 +257,7 @@ export function createIntake(o: { store: MissionStore; worktree: string; slug: s
     const snap: Snapshot = { schema: 1, profile: o.profile, repoKey: r.repoKey, worktree: r.wt, slug: o.slug, root, ...text,
       digests: { prd: sha(r.bytes.prd), plan: sha(r.bytes.plan), tasks: sha(r.bytes.tasks) }, decisions: decisions(qs) };
     const bytes = Buffer.from(JSON.stringify(snap));
-    return { ok: true, reviewedDigest: sha(bytes), locks, bytes, repoKey: r.repoKey, texts: text, ...(v.doc ? { doc: v.doc } : {}),
+    return { ok: true, reviewedDigest: sha(bytes), locks, bytes, repoKey: r.repoKey, texts: text, decided: snap.decisions, questions: v.doc?.questions ?? [], ...(v.doc ? { doc: v.doc } : {}),
       tasks: (v.doc?.tasks ?? []).map((t) => ({ id: t.id, role: t.role, tier: t.tier, dispatchable: dispatchable(t) })) };
   }
 
@@ -311,7 +313,7 @@ export function createIntake(o: { store: MissionStore; worktree: string; slug: s
 
     review(): Reviewed | Fail {
       const r = review();
-      return r.ok ? { ok: true, reviewedDigest: r.reviewedDigest, locks: r.locks, tasks: r.tasks, texts: r.texts } : r;
+      return r.ok ? { ok: true, reviewedDigest: r.reviewedDigest, locks: r.locks, tasks: r.tasks, texts: r.texts, repoKey: r.repoKey, questions: r.questions, decided: r.decided } : r;
     },
 
     /** One run against exactly the reviewed inputs. Idempotent through the command id. */

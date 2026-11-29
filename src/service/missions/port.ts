@@ -6,6 +6,7 @@ import type { LaunchUsage } from './ingestion.ts';
 import type { MissionStore } from './journal.ts';
 import { PRESETS, type Admission, type Policy } from './policy.ts';
 import type { ApprovalFacts, Approvals } from './approval.ts';
+import type { Intakes } from './intakes.ts';
 import { createViews } from './views.ts';
 
 type Exit = { code: number | null; signal: string | null };
@@ -17,7 +18,7 @@ type S = MissionStore;
  *  identity, grant limits and family from its own rows. */
 export function createInProcessPort(o: { store: MissionStore; admission: Admission | (() => Admission); global: () => Policy | null; denied?: string[] | null; verify: (runId: string) => { ok: true } | { ok: false; code: string }; now: () => number; reconcileWorktrees?: () => Promise<number>;
   /** XAIBO-PROD-648 (V1M-T15c): run approval (absent: refused) and Settings -> Autonomy (absent: unavailable). */
-  approvals?: Approvals; settings?: { get: () => Policy | null; set: (x: unknown) => { ok: true } | { ok: false; problems: { code: string; at?: string }[] } } }) {
+  approvals?: Approvals; intakes?: Intakes; settings?: { get: () => Policy | null; set: (x: unknown) => { ok: true } | { ok: false; problems: { code: string; at?: string }[] } } }) {
   const views = createViews({ store: o.store });
   const none = { ok: false as const, code: 'unavailable' };
   // V1M-T15b review M3: admission is read at every check (main may send a new one at any time)
@@ -66,6 +67,15 @@ export function createInProcessPort(o: { store: MissionStore; admission: Admissi
     missionArtifact: async (c: { runId: string; name: 'prd' | 'plan' | 'tasks'; offset: number }) => views.artifact(c),
     autonomy: async () => ({ ok: true as const, policy: o.settings?.get() ?? null, presets: PRESETS }),
     setAutonomy: async (x: unknown) => (o.settings ? o.settings.set(x) : none),
+    // XAIBO-PROD-649 (V1M-T15d): intake/draft operations; the worktree comes from main's native picker only
+    intakeOpen: async (c: { worktree: string; slug: string }) => (o.intakes ? o.intakes.open(c) : none),
+    intakeReview: async (id: string) => (o.intakes ? o.intakes.review(id) : none),
+    intakeQuestions: async (c: { intakeId: string; cursor: number }) => (o.intakes ? o.intakes.questions(c) : none),
+    intakeText: async (c: { intakeId: string; name: 'prd' | 'plan' | 'tasks'; offset: number }) => (o.intakes ? o.intakes.text(c) : none),
+    intakeAnswer: async (c: { intakeId: string; questionId: string; text: string }) => (o.intakes ? o.intakes.answer(c) : none),
+    intakeDefault: async (c: { intakeId: string; questionId: string }) => (o.intakes ? o.intakes.acceptDefault(c) : none),
+    intakeApprove: async (id: string) => (o.intakes ? o.intakes.approve(id) : none),
+    intakeClose: async (id: string) => (o.intakes ? o.intakes.close(id) : none),
   };
 }
 export type MissionPort = ReturnType<typeof createInProcessPort>;
