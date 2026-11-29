@@ -3,6 +3,7 @@
 // so a malformed or oversized reply reads as unavailable, never as empty. Words keep coverage and uncertainty: a refused or unknown
 // Stop is never "Stopped", a draft never spent zero, a partial spend is a subtotal. Strings are data for text nodes only.
 import { usdText } from '../workspace/cost/present.ts';
+import { visible } from '../text.ts';
 
 export const PAGE = 50;
 export const SLICE_MAX = 16 * 1024;
@@ -222,12 +223,22 @@ const LOCK_TEXT: Record<string, string> = {
   'not-draft': 'This run is no longer awaiting approval', 'not-paused': 'This run is not paused', oversize: 'The approval details are too long to show', busy: 'Another approval is in progress',
   cooldown: 'Wait a few seconds after Cancel', unavailable: 'The service is unavailable', changed: 'Details changed. Review again.', conflict: 'The run was already approved or changed',
   expired: 'The review expired. Review again.', failed: 'The request failed', invalid: 'The request was not valid',
+  // XAIBO-PROD-659 (V1M-T16d, design review 4): intake refusals and blockers, one table for every mission word
+  unanswered: 'Answer question', 'unresolved-default': 'Accept or answer the default of question', 'consent-oversize': 'The answers are too long together',
+  'not-repository': 'That folder is not a Git repository root', 'native-store': 'That folder is inside an agent data folder', symlink: 'A mission folder is a link',
+  'not-directory': 'A mission folder is not a folder', 'tasks-invalid': 'tasks.json is not valid', encoding: 'A mission document is not UTF-8 text',
+  'too-large': 'The mission documents are too large', 'denied-unavailable': 'Xaibo is still reading its protected folders; try again in a moment',
+  missing: 'A mission document is missing: write prd.md, plan.md and tasks.json first', 'not-regular': 'A mission document is not a regular file',
+  unreadable: 'A mission document cannot be read', 'control-char': 'A document contains control characters',
+  sensitive: 'A document looks like it contains a secret or a private identifier', 'invalid-root': 'The mission folder path is not valid',
+  'no-default': 'That question has no default', 'not-found': 'This intake was closed. Start again',
 };
 /** Words for a lock or refusal code (optionally ':' and the field); an unknown code stays visible as data. */
 export function lockText(l: string): string {
   const i = l.indexOf(':'), code = i < 0 ? l : l.slice(0, i), at = i < 0 ? '' : l.slice(i + 1);
   const words = Object.hasOwn(LOCK_TEXT, code) ? LOCK_TEXT[code]! : null;
-  return words ? (at ? `${words} (${at})` : words) : `Locked (${l})`;
+  // design review 4: an at part can be an owner-written question id or pattern: shown with controls visible
+  return words ? (at ? `${words} (${visible(at)})` : words) : `Locked (${visible(l)})`;
 }
 const UNKNOWN = 'Approval outcome unknown. Check the run before approving again.';
 /** Design §6.14.5: an unknown or malformed submit outcome is never approved; the owner reconciles before a retry (never a second grant). */

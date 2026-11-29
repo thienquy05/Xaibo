@@ -6,6 +6,7 @@
 // Dismiss names, bidi controls shown in repository text, and the Dashboard's mission attention records. Owner actions behind Needs you: T16c/T16d.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApprovalSheet } from './Approval.tsx';
+import { Intake } from './Intake.tsx';
 import { needsNotice, parseSetup } from '../settings/MissionSetup.tsx';
 import { formatTime } from '../model.ts';
 import { visibleBlock } from '../text.ts';
@@ -25,13 +26,14 @@ const tone = (s: string) => (s === 'paused' || s === 'stopping' ? ' x-mstate-war
 const Chip = ({ state, task }: { state: string; task?: boolean }) => <span className={`x-chip x-mstate${tone(state)}`}>{task ? taskStateLabel(state) : stateLabel(state)}</span>;
 
 export function MissionList(p: { state: ListState; query: string; filter: string; onQuery(q: string): void; onFilter(f: string): void; onOpen(runId: string): void; onMore(): void; onRetry(): void;
-  setup?: string | null; onOpenSetup?(): void }) {
+  setup?: string | null; onOpenSetup?(): void; onNew?(): void }) {
   const [draft, setDraft] = useState(p.query);
   const s = p.state;
   const shown = s.kind === 'ok' ? filterItems(s.items, p.query, p.filter) : [];
   return (
     <section aria-labelledby="missions-heading">
-      <div className="x-mhead"><h1 id="missions-heading" tabIndex={-1}>Missions</h1></div>
+      <div className="x-mhead"><h1 id="missions-heading" tabIndex={-1}>Missions</h1><span className="x-spacer" />
+        {p.onNew && <button type="button" className="x-btn x-btn-primary" onClick={p.onNew}>New mission</button>}</div>
       {/* XAIBO-PROD-658 (D-M-23): one line when the setup needs the owner */}
       {needsNotice(p.setup ?? null) && p.onOpenSetup && <p className="x-hint x-setup-note">Setup incomplete · <a href="#settings" onClick={(e) => { e.preventDefault(); p.onOpenSetup!(); }}>Open setup</a></p>}
       <div className="x-mfilters">
@@ -269,6 +271,7 @@ export function Missions(p: { call: MissionCall | undefined; openRun: string | n
   useEffect(() => { if (runId === null) loadList(null, []); }, [runId, loadList]);
   // XAIBO-PROD-658: the setup notice; ponytail: one status read per list mount (it hashes the installed files in main)
   const [setup, setSetup] = useState<string | null>(null);
+  const [intake, setIntake] = useState(false); // XAIBO-PROD-659: the New mission flow (one intake at a time, held by the service)
   useEffect(() => { if (runId !== null || !call) return; void call({ op: 'missionSetup' }).then((r) => setSetup(parseSetup(r)?.state ?? null), () => setSetup(null)); }, [runId, call]);
 
   // security review M1: a reply for another run (Back, then another mission) is dropped, so the page and its Stop name the same run
@@ -291,6 +294,7 @@ export function Missions(p: { call: MissionCall | undefined; openRun: string | n
     anchored.current = null;
     if (runId === null) return;
     setView({ kind: 'loading' }); setTasks({ kind: 'loading' }); setReading(null); setSheet(false); setPageNote('');
+    setIntake(false); // T16d code review 5: a run page opened from the strip ends the New mission flow (its intake is closed on unmount)
     // security review M2: one refresh in flight at a time; a hung service never piles up requests
     let busy = true;
     void loadRun(runId, true).finally(() => { busy = false; });
@@ -348,6 +352,8 @@ export function Missions(p: { call: MissionCall | undefined; openRun: string | n
     {reading && call && <ReadView call={call} runId={runId} name={reading} mission={view.kind === 'ok' ? nameOf(view.view) : 'Mission'} onClose={closeView} />}
     {sheet && call && view.kind === 'ok' && <ApprovalSheet call={call} runId={runId} name={nameOf(view.view)} state={view.view.state} onClose={closeSheet} onCheck={() => checkRun(runId)} />}
   </>);
+  if (intake && call) return <Intake call={call} onBack={() => { setIntake(false); loadList(null, []); }} onOpenRun={(id) => { setIntake(false); open(id); }} />;
   return <MissionList state={list} query={query} filter={filter} onQuery={setQuery} onFilter={setFilter} onOpen={open} setup={setup} onOpenSetup={p.onOpenSetup}
+    onNew={call ? () => setIntake(true) : undefined}
     onMore={() => { if (list.kind === 'ok' && list.next !== null) loadList(list.next, list.items); }} onRetry={() => { setList({ kind: 'loading' }); loadList(null, []); }} />;
 }

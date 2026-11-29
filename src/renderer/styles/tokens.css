@@ -892,6 +892,14 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
 .x-setup-facts dd { margin: 0; }
 .x-setup .x-mtext { max-height: 16rem; }
 .x-main .x-setup-note { margin: 0 0 var(--x-space-3); }
+/* XAIBO-PROD-659 (V1M-T16d): the New mission intake on existing tokens */
+.x-intake { display: grid; gap: var(--x-space-3); justify-items: start; }
+.x-questions { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--x-space-3); }
+.x-questions > li { display: grid; gap: var(--x-space-1); padding-bottom: var(--x-space-3); border-bottom: 1px solid var(--x-divider); }
+.x-main .x-qtext { margin: 0; font-weight: var(--x-weight-strong); white-space: pre-wrap; }
+.x-main .x-questions p { margin: 0; }
+.x-main .x-qtext-hint { white-space: pre-wrap; }
+.x-questions .x-afield textarea.x-input { width: min(40rem, 100%); }
 .x-approve .x-facts { padding: 0; grid-template-columns: max-content minmax(0, 1fr); gap: 2px var(--x-space-4); align-items: baseline; }
 .x-approve .x-facts dd { margin: 0; }
 .x-audit td { padding: var(--x-space-1) var(--x-space-2); border-top: 1px solid var(--x-divider); overflow-wrap: anywhere; }
