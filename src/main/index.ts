@@ -37,7 +37,12 @@ import { createSupervisor } from './missions/supervisor.ts';
 import { managedState, readContract } from './missions/claude.ts';
 import { CONFIG_PATH, LAUNCHER_PATH, MISSION_ROOT } from './missions/setup.ts';
 import { hold } from '../service/spawn.ts';
-import { createLiveSpend, createPendingEnds, createStopMarks } from './missions/authority.ts';
+import { createLiveSpend, createPendingEnds, createRunWatches, createStopMarks, loseAuthority, type RunWatches } from './missions/authority.ts';
+import { createMainVerifier, createRunLoop, type LoopSupervisor } from './missions/loop.ts';
+import { createAces } from './missions/aces.ts';
+import { containmentState, readContainment, verifierReady } from './missions/checks.ts';
+import { bindLaunch, startAuthor, type Binding } from './missions/claude.ts';
+import { loadModels } from '../service/usage/models.ts';
 
 const SERVICE_QUIT_MS = 2_000;
 const here = import.meta.dirname;
@@ -140,8 +145,35 @@ function start(dataDir: string) {
   // send the real admission. Nothing can launch meanwhile; Stop and Quit still journal through the service.
   const missionDir = path.join(dataDir!, 'missions');
   const remoteMissions = createRemotePort({ send: (c) => supervisor.send(c) });
-  const missions = createMissionRuntime({ port: remoteMissions.port, reset: (why) => remoteMissions.reset(why), supervisor: null, pending: createPendingEnds(missionDir),
-    stops: createStopMarks(missionDir), live: createLiveSpend(), watches: { watch: () => {}, unwatch: () => {}, watching: () => [] }, now: Date.now });
+  // XAIBO-PROD-652 (V1M-T15g; design v2 B, review M9): the run watchdog and the run loop exist once provisioning made the supervisor;
+  // until then nothing can launch, so a watch before it is a no-op by design.
+  const missionLive = createLiveSpend();
+  const missionPending = createPendingEnds(missionDir);
+  let missionSup: ReturnType<typeof createSupervisor> | null = null;
+  let realWatches: RunWatches | null = null;
+  const watches: RunWatches = { watch: (id) => realWatches?.watch(id), unwatch: (id) => realWatches?.unwatch(id), watching: () => realWatches?.watching() ?? [] };
+  const readConfigText = () => { try { return readFileSync(CONFIG_PATH, 'utf8'); } catch { return null; } };
+  const currentContainment = () => containmentState({ read: (p) => { try { return readFileSync(p); } catch { return null; } }, run: systemDeps().run });
+  const aces = createAces({ dataDir: dataDir!, run: systemDeps().run, owner: userInfo().username, ownerUid: process.getuid?.() ?? -1 });
+  let modelTable: ReturnType<typeof loadModels> | null = null; // ponytail: loaded on first launch; a missing table refuses the launch (T17 checks the packaged path)
+  const loop = createRunLoop({
+    port: remoteMissions.port, supervisor: () => missionSup as unknown as LoopSupervisor | null, aces, watches,
+    preflight: async (plan) => verifierReady({ record: readContainment(dataDir!), current: await currentContainment(), config: readConfigText(), plan }),
+    bind: (c) => bindLaunch({ configPath: CONFIG_PATH, launcherPath: LAUNCHER_PATH, approvedManaged: c.managed, contract: 'author', cwd: c.cwd, paths: c.paths, prompt: c.prompt, binding: c.binding as unknown as Binding }),
+    start: ((s: Record<string, unknown>) => { try { modelTable ??= loadModels(); } catch { return { ok: false, code: 'models' }; } return startAuthor({ ...s, table: modelTable } as never); }) as never,
+    startOptions: () => ({ configPath: CONFIG_PATH, launcherPath: LAUNCHER_PATH }),
+    verifier: (c) => {
+      const s = missionSup;
+      if (!s) return Promise.resolve({ ok: false as const, reason: 'unprovisioned' });
+      return createMainVerifier({ port: remoteMissions.port, supervisor: s as never, dataDir: dataDir!, root: MISSION_ROOT, readConfig: readConfigText, containment: currentContainment,
+        ownerUid: process.getuid?.() ?? -1,
+        uidOf: async (u) => { const r = await systemDeps().run('/usr/bin/id', ['-u', u]); const t = r && r.code === 0 ? r.stdout.toString('utf8').trim() : ''; return /^\d+$/.test(t) ? Number(t) : null; } })(c);
+    },
+    pending: missionPending, live: missionLive, now: Date.now, newSession: randomUUID,
+  });
+  const missions = createMissionRuntime({ port: remoteMissions.port, reset: (why) => remoteMissions.reset(why), supervisor: null, pending: missionPending,
+    stops: createStopMarks(missionDir), live: missionLive, watches, now: Date.now, recover: () => loop.recover(),
+    drive: (id) => { void loop.drive(id).then((r) => log.log('mission_drive_' + r.code)); } }); // code review M4: the end code is logged (an enum, never ids)
   // XAIBO-PROD-648 (V1M-T15c): main owns the run approval and resume consent (approve.ts); the dialog is a sheet on our window.
   // Facts come from provisioning (V1M-T15e): null until admitted with every contract, so approvals refuse 'unprovisioned' meanwhile.
   // XAIBO-PROD-650 (V1M-T15e; design .handoff/v1m-t15e-design.md v2, D-M-16): provisioning. Xaibo only drafts the config and shows the
@@ -183,7 +215,13 @@ function start(dataDir: string) {
       }
       return all;
     },
-    makeSupervisor: ({ principals, services }) => createSupervisor({ dataDir: dataDir!, launcher: LAUNCHER_PATH, principals, services, hold, run: systemDeps().run }),
+    makeSupervisor: ({ principals, services }) => {
+      const s = createSupervisor({ dataDir: dataDir!, launcher: LAUNCHER_PATH, principals, services, hold, run: systemDeps().run });
+      missionSup = s; // XAIBO-PROD-652: the loop, the verifier and the watchdog use the one supervisor provisioning made
+      realWatches = createRunWatches({ port: remoteMissions.port, supervisor: s, live: missionLive,
+        onLose: (runId, reason) => { void loseAuthority({ port: remoteMissions.port, supervisor: s, runId, reason, detectedAt: Date.now(), now: Date.now }).catch(() => null); } });
+      return s;
+    },
     runtime: missions,
     send: (admission) => supervisor.send({ v: IPC_VERSION, type: 'missionAdmission', admission }),
     confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
@@ -378,7 +416,7 @@ function start(dataDir: string) {
         break;
       }
       case 'stop': out = await read(missions.stop(ask.runId)); break;
-      case 'approve': out = await missionApprovals.approve(ask.runId); break;
+      case 'approve': out = await missionApprovals.approve(ask.runId); if (out.status === 'approved') void loop.drive(ask.runId).then((r) => log.log('mission_drive_' + r.code)); break; // XAIBO-PROD-652
       case 'resume': out = await missionApprovals.resume(ask.runId); break;
       default: return { status: 'refused', code: 'invalid' };
     }

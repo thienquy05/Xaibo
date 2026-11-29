@@ -314,6 +314,22 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
       return { ok: true, entries };
     },
 
+    /** XAIBO-PROD-652 (V1M-T15g review L16): a created worktree's live HEAD (path, metadata, lock, branch verified as at reconcile),
+     *  never the journaled one: the binding and the verifier compare it with the base. */
+    async liveHead(c: { worktreeId: string }): Promise<{ ok: true; head: string } | Fail> {
+      if (!git) return fail('no-git');
+      const w = typeof c?.worktreeId === 'string' ? o.store.worktree(c.worktreeId) : null;
+      if (!w || w.state !== 'created') return fail('not-found');
+      if (!setup()) return fail('setup');
+      const v = await verify(w.repo_key, w, false);
+      const admin = v.state === 'created' ? findAdmin(w.repo_key, w.path) : null;
+      if (!admin) return fail(v.reason ?? 'unverified');
+      const h = await safe(w.repo_key, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], ['--git-dir', admin]);
+      if ('refused' in h) return fail(h.refused);
+      const head = succeeded(h.r) ? h.r.stdout.toString('utf8').trim() : '';
+      return /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(head) ? { ok: true, head } : fail('head');
+    },
+
     /** At start: pending, partial, created and removing rows against the disk; never removes or prunes. */
     async reconcile(): Promise<number> {
       if (!git || !setup()) return 0;

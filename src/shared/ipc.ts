@@ -69,6 +69,8 @@ export const MISSION_OPS = ['authorize', 'cheapCheck', 'attempt', 'bindAttempt',
   'approvalOffer', 'approveRun', 'resumeOffer', 'missionList', 'missionView', 'missionTasks', 'missionAudit', 'missionArtifact', 'autonomy', 'setAutonomy',
   // XAIBO-PROD-649 (V1M-T15d): intake/draft operations
   'intakeOpen', 'intakeReview', 'intakeQuestions', 'intakeText', 'intakeAnswer', 'intakeDefault', 'intakeApprove', 'intakeClose',
+  // XAIBO-PROD-652 (V1M-T15g): the run loop (main -> service on the parent channel; never in parseMissionAsk)
+  'startRun', 'checkPlan', 'nextAttempt', 'taskLaunched', 'verifyInputs', 'recordCheckEvidence', 'checked', 'verifyFailed',
   // XAIBO-PROD-651 (V1M-T15f): a run's effective checks, for the lines main shows the owner to install
   'missionChecks'] as const;
 export type MissionOp = (typeof MISSION_OPS)[number];

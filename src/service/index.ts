@@ -125,7 +125,9 @@ const missionPortOf = (s: Service): MissionPort => missionPort ??= (() => {
     pin: (c) => createWorktreeEngine({ store: s.missions, dataDir: dataDir!, denied: s.missionDenied() }).pinTarget(c), now: Date.now });
   return createInProcessPort({ store: s.missions, admission: () => missionAdmission, global,
     verify: (runId) => verifyInputs({ store: s.missions, runId, denied: s.missionDenied(), pause: false }), now: Date.now,
-    approvals, intakes: createIntakes({ store: s.missions, denied: () => s.missionDenied() }), settings: { get: global, set: (x) => s.setAutonomy(x) } });
+    approvals, intakes: createIntakes({ store: s.missions, denied: () => s.missionDenied() }), settings: { get: global, set: (x) => s.setAutonomy(x) },
+    // XAIBO-PROD-652 (V1M-T15g): the run loop's service side; the engine is built per call with the current denied roots
+    engine: () => createWorktreeEngine({ store: s.missions, dataDir: dataDir!, denied: s.missionDenied() }), deniedNow: () => s.missionDenied() });
 })();
 
 const removed = () => { ledger?.invalidate(); if (hub.anyLive()) hub.sessions({ v: IPC_VERSION, type: 'resync' }); };

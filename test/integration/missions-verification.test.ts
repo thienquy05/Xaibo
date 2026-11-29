@@ -205,3 +205,16 @@ test('XAIBO-PROD-651 security review M1: a timed-out check is reported as timeou
   const r = await verify(opts(s, { run: async () => ({ exit: null, signal: null, timedOut: true, output: '', cut: false, cleaned: false, stopped: true, refused: false, denied: false }) }));
   assert.equal(r.reason, 'timeout');
 });
+
+test('XAIBO-PROD-652 (V1M-T15g review M8/L15): an async gate that refuses interrupts; every failure after the freeze removes its snapshot', { skip }, async () => {
+  const { readdirSync } = await import('node:fs');
+  const s = await setup(); s.end();
+  assert.equal((await verify(opts(s, { gate: async () => false }))).reason, 'interrupted');
+  assert.deepEqual(readdirSync(s.snaps), [], 'interrupted: no snapshot left');
+  const failing: CheckRunner = async () => ({ exit: 1, signal: null, timedOut: false, output: 'no', cut: false, cleaned: true, stopped: true });
+  assert.equal((await verify(opts(s, { run: failing }))).reason, 'check-failed');
+  assert.deepEqual(readdirSync(s.snaps), [], 'check-failed: no snapshot left');
+  const ok = await verify(opts(s, { gate: async () => true }));
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.equal(readdirSync(s.snaps).length, 1, 'a passed verification keeps its snapshot for the review');
+});

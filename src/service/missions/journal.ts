@@ -814,6 +814,10 @@ export function createMissionStore(o: MissionStoreOptions) {
     attemptScope(attemptId: string): string | null {
       return read(() => (db.prepare('SELECT scope FROM mission_attempts WHERE id = ?').get(attemptId) as { scope: string | null } | undefined)?.scope ?? null, null);
     },
+    /** XAIBO-PROD-652 (V1M-T15g review M5): a task's newest attempt, for the dispatch sweep. */
+    latestAttempt(runId: string, taskId: string): { id: string; state: AttemptState } | null {
+      return read(() => (db.prepare('SELECT id, state FROM mission_attempts WHERE run_id = ? AND task_id = ? ORDER BY n DESC LIMIT 1').get(runId, taskId) as { id: string; state: AttemptState } | undefined) ?? null, null);
+    },
     openAttempts(runId: string): { id: string; taskId: string; state: AttemptState }[] {
       return read(() => db.prepare("SELECT id, task_id AS taskId, state FROM mission_attempts WHERE run_id = ? AND state IN ('intent', 'launched') ORDER BY created_at, rowid").all(runId) as { id: string; taskId: string; state: AttemptState }[], []);
     },

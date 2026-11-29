@@ -24,6 +24,8 @@ export async function launchAttempt(o: {
   start: StartFn; startOptions: Record<string, unknown>;
   /** V1M-T15a (D-M-07): the run's live spend registry; the watchdog reads it. */
   live: LiveSpend;
+  /** XAIBO-PROD-652 (V1M-T15g): called once when the end of a recorded launch has been handled (delivered or kept in pending ends). */
+  onFinished?: () => void;
 }): Promise<{ ok: true } | { ok: false; code: string; pause?: string }> {
   const a = await o.port.attempt(o.attemptId);
   if (!a || a.state !== 'intent' || a.runId !== o.runId) return { ok: false, code: 'not-intent' }; // review M5(d): never twice
@@ -55,6 +57,9 @@ export async function launchAttempt(o: {
   let recorded: Promise<boolean> = Promise.resolve(false);
   const lose = (reason: string) => loseAuthority({ port: o.port, supervisor: o.supervisor, runId: o.runId, reason, detectedAt: o.now(), now: o.now });
   const finish = async (e: { exit: Exit; usage: LaunchUsage; result?: Record<string, unknown> | null }) => {
+    try { await finishOnce(e); } finally { o.onFinished?.(); }
+  };
+  const finishOnce = async (e: { exit: Exit; usage: LaunchUsage; result?: Record<string, unknown> | null }) => {
     if (!(await recorded)) return; // code review L1/H2: an end only for a launch the store recorded
     const key = 'end:attempt:' + o.attemptId;
     // V1M-T15a review M6: questions in the author's result travel with the end (categories and lengths only) and park in its transaction

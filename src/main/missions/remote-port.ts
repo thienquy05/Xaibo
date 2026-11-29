@@ -5,7 +5,7 @@
 import { MISSION_ARGS_MAX, MISSION_OPS, missionJson, type MissionOp, type ServiceCommand, type ServiceEvent } from '../../shared/ipc.ts';
 import type { MissionPort } from '../../service/missions/port.ts';
 
-const SLOW = new Set<MissionOp>(['resume', 'reconcileLaunches', 'approvalOffer', 'approveRun']); // XAIBO-PROD-648 review 3: git, re-hash and fsynced writes
+const SLOW = new Set<MissionOp>(['resume', 'reconcileLaunches', 'approvalOffer', 'approveRun', 'nextAttempt', 'verifyInputs']); // XAIBO-PROD-648 review 3: git, re-hash and fsynced writes
 export function createRemotePort(o: { send: (c: ServiceCommand) => void; timeoutMs?: number; slowMs?: number; maxPending?: number }) {
   const waits = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   let id = 0;

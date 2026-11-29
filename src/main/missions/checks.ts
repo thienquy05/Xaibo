@@ -6,8 +6,10 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { CheckResult, CheckRunner, CheckSpec } from '../../service/missions/verification.ts';
-import { infraDigest, pairDigest, splitConfig } from '../../service/missions/checks.ts';
-import { CONTROLS, type ContainmentRecord } from '../../service/missions/containment.ts';
+import { infraDigest, pairDigest, runCheckDigest, splitConfig } from '../../service/missions/checks.ts';
+import { CONTROLS, containmentValid, type ContainmentRecord } from '../../service/missions/containment.ts';
+import { createHash } from 'node:crypto';
+import { CHECK_PROFILE, LAUNCHER_PATH, SANDBOX_EXEC } from './setup.ts';
 
 /** Owner-installed canaries (setup.ts draft): canary-run must run; canary-write and canary-read must be denied by the sandbox. */
 export const CANARIES: CheckSpec[] = [{ id: 'canary-run', timeoutSec: 10, expect: 'run' }, { id: 'canary-write', timeoutSec: 10 }, { id: 'canary-read', timeoutSec: 10 }];
@@ -66,10 +68,36 @@ export function readContainment(dataDir: string): ContainmentRecord | null {
   } catch { return null; }
 }
 
+type Current = { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string };
+/** XAIBO-PROD-652 (V1M-T15g; design D): what the checks would run under now: the installed profile, sandbox-exec and launcher hashes and
+ *  the macOS build (sw_vers, bounded by the runner); null when any is unreadable, which never matches a record. */
+export async function containmentState(o: { read: (p: string) => Buffer | null; run: (file: string, args: readonly string[]) => Promise<{ code: number | null; stdout: Buffer } | null> }): Promise<Current | null> {
+  const h = (p: string) => { const b = o.read(p); return b ? createHash('sha256').update(b).digest('hex') : null; };
+  const profileSha = h(CHECK_PROFILE), sandboxExecSha = h(SANDBOX_EXEC), launcherSha = h(LAUNCHER_PATH);
+  const r = await o.run('/usr/bin/sw_vers', ['-buildVersion']).catch(() => null);
+  const macosBuild = r && r.code === 0 ? r.stdout.toString('utf8').trim() : '';
+  return profileSha && sandboxExecSha && launcherSha && /^[0-9A-Za-z]{1,16}$/.test(macosBuild) ? { profileSha, sandboxExecSha, launcherSha, macosBuild } : null;
+}
+
+/** V1M-T15g review M7: the verifier can run at all: a containment record matching the current state, the three canary lines installed, and
+ *  the run's bound check digest (every run-wide id paired) equal to the grant's. Checked before a run starts and before each author lease,
+ *  so no author is paid for a task the verifier must refuse. */
+export function verifierReady(o: { record: ContainmentRecord | null; current: Current | null; config: string | null; plan: { ids: string[]; checkDigest: string } }): string | null {
+  if (!o.current || !containmentValid(o.record, o.current)) return 'containment';
+  if (typeof o.config !== 'string') return 'config';
+  const s = splitConfig(o.config);
+  if (s.problem) return 'config';
+  const lines = o.config.split('\n');
+  if (!CANARIES.every((c) => lines.some((l) => l.startsWith('check-cmd\t' + c.id + '\t')))) return 'canaries';
+  const pairs = o.plan.ids.map((id) => s.pairs.get(id));
+  if (pairs.some((p) => !p) || runCheckDigest(infraDigest(o.config), pairs as NonNullable<typeof pairs[number]>[]) !== o.plan.checkDigest) return 'contract-changed';
+  return null;
+}
+
 type Exit = { code: number | null; signal: string | null };
 type R<T> = { ok: true; value: T } | { ok: false; code: string };
 export interface CheckSupervisor {
-  acquire(c: { runId: string; slot: number; role: 'check' }): Promise<{ ok: true; lease: { id: string } } | { ok: false; code: string }>;
+  acquire(c: { runId: string; slot: number; role: 'check' }): Promise<{ ok: true; lease: { id: string; user?: string } } | { ok: false; code: string }>;
   launchCheck(id: string, c: ({ op: 'check'; cmd: string; snapshot: string } | { op: 'clean'; target?: string }) & { onLine: (l: string) => void; onOverflow?: () => void; onExit: (code: number | null, signal: NodeJS.Signals | null) => void }): R<unknown>;
   stop(id: string, reason: string): Promise<R<{ stopped: boolean; survivors: string[] }>>;
 }
@@ -79,6 +107,8 @@ const within = <T>(p: Promise<T>, ms: number): Promise<T | null> => {
 };
 
 export function createCheckRunner(o: { supervisor: CheckSupervisor; root: string; runId: string; bound: { infra: string; pairs: Record<string, string> }; readConfig: () => string | null;
+  /** V1M-T15g review L12: the check lease's user must be one the grant names; onLease reports it (the evidence principal). */
+  allowed?: string[]; onLease?: (user: string) => void;
   exists?: (p: string) => boolean; graceMs?: number; cleanMs?: number; acquireMs?: number; stopMs?: number }): CheckRunner {
   const exists = o.exists ?? ((p: string) => { try { lstatSync(p); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ENOENT'; } });
   const stale = new Set<string>(); // security review M1: scratch folders of timed-out leases, cleaned by the next check lease
@@ -114,6 +144,8 @@ export function createCheckRunner(o: { supervisor: CheckSupervisor; root: string
     if (!a.ok) return refused();
     const lease = a.lease.id;
     const stopLease = async () => { const r = await within(o.supervisor.stop(lease, 'check'), o.stopMs ?? 10_000); return !!r?.ok && r.value.stopped && r.value.survivors.length === 0; };
+    if (o.allowed && !o.allowed.includes(a.lease.user ?? '')) return refused(await stopLease());
+    if (a.lease.user) o.onLease?.(a.lease.user);
     for (const old of [...stale]) { // security review M1: as the check user, before this check runs; gone only when lstat says so
       const e = await runClean(lease, old);
       if (e?.code === 0 && !e.signal && !exists(path.join(o.root, 'scratch', old))) stale.delete(old);

@@ -7,7 +7,11 @@ import type { MissionPort } from '../../service/missions/port.ts';
 import { onServiceExit, quitMissions, reconcileMissions, resumeMissionRun, stopMissionRun, type AuthoritySupervisor, type LiveSpend, type PendingEnds, type RunWatches, type StopMarks } from './authority.ts';
 
 export function createMissionRuntime(o: { port: MissionPort; reset: (why: string) => void; supervisor: AuthoritySupervisor | null; pending: PendingEnds; stops: StopMarks;
-  live: LiveSpend; watches: RunWatches; now: () => number }) {
+  live: LiveSpend; watches: RunWatches; now: () => number;
+  /** XAIBO-PROD-652 (V1M-T15g): the run loop; boot drives approved and running runs (review M10), a resume drives its run. */
+  drive?: (runId: string) => void;
+  /** Code review L5: revokes a crashed lease's leftover ACEs at boot, before any drive. */
+  recover?: () => Promise<unknown> }) {
   // XAIBO-PROD-650 (V1M-T15e review 8): set once by provisioning (never replaced or cleared); every method reads it when called
   let sup = o.supervisor;
   let exiting: Promise<unknown> = Promise.resolve();
@@ -27,6 +31,11 @@ export function createMissionRuntime(o: { port: MissionPort; reset: (why: string
         const guarded = { ...s, clearAll: () => { if (g === gen) s.clearAll(); } };
         const r = await reconcileMissions({ port: o.port, supervisor: guarded, pending: o.pending, stops: o.stops, now: o.now });
         if (g === gen) for (const id of (await o.port.runningRuns().catch(() => null)) ?? []) o.watches.watch(id);
+        if (g === gen && r?.ok) await o.recover?.().catch(() => null);
+        if (g === gen && r?.ok) for (const id of (await o.port.openRuns().catch(() => null)) ?? []) {
+          const st = await o.port.runState(id).catch(() => null);
+          if (st === 'approved' || st === 'running') o.drive?.(id);
+        }
         return r;
       });
       booting = run.catch(() => null);
@@ -57,7 +66,7 @@ export function createMissionRuntime(o: { port: MissionPort; reset: (why: string
     async resume(runId: string, approval: { approvalId: string; grantDigest: string }) {
       if (!sup) return { ok: false as const, code: 'unprovisioned' };
       const before = await o.port.runState(runId).catch(() => null);
-      try { return await resumeMissionRun({ port: o.port, supervisor: sup, runId, approval, watches: o.watches }); }
+      try { const r = await resumeMissionRun({ port: o.port, supervisor: sup, runId, approval, watches: o.watches }); if (r.ok) o.drive?.(runId); return r; }
       catch (e) { // review L7 / code review 1: only a timed-out resume of a paused run with no stop mark, now running, opens the gate
         const code = e instanceof Error ? e.message : 'failed';
         if (code !== 'timeout' || before !== 'paused' || o.stops.all().includes(runId)) return { ok: false as const, code };

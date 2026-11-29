@@ -8,6 +8,8 @@ import { PRESETS, type Admission, type Policy } from './policy.ts';
 import type { ApprovalFacts, Approvals } from './approval.ts';
 import type { Intakes } from './intakes.ts';
 import { createViews } from './views.ts';
+import { createDispatch } from './dispatch.ts';
+import type { createWorktreeEngine } from '../worktrees/engine.ts';
 
 type Exit = { code: number | null; signal: string | null };
 type LeaseStop = { leaseId: string; runId: string; stopped: boolean; survivors: string[]; elapsedMs?: number; code?: string };
@@ -18,11 +20,16 @@ type S = MissionStore;
  *  identity, grant limits and family from its own rows. */
 export function createInProcessPort(o: { store: MissionStore; admission: Admission | (() => Admission); global: () => Policy | null; denied?: string[] | null; verify: (runId: string) => { ok: true } | { ok: false; code: string }; now: () => number; reconcileWorktrees?: () => Promise<number>;
   /** XAIBO-PROD-648 (V1M-T15c): run approval (absent: refused) and Settings -> Autonomy (absent: unavailable). */
-  approvals?: Approvals; intakes?: Intakes; settings?: { get: () => Policy | null; set: (x: unknown) => { ok: true } | { ok: false; problems: { code: string; at?: string }[] } } }) {
+  approvals?: Approvals; intakes?: Intakes; settings?: { get: () => Policy | null; set: (x: unknown) => { ok: true } | { ok: false; problems: { code: string; at?: string }[] } };
+  /** XAIBO-PROD-652 (V1M-T15g): the run loop's service side (absent: unavailable); the engine is built per call, deniedNow gives the current
+   *  denied roots for the stored template. */
+  engine?: () => ReturnType<typeof createWorktreeEngine>; deniedNow?: () => string[] | null }) {
   const views = createViews({ store: o.store });
   const none = { ok: false as const, code: 'unavailable' };
   // V1M-T15b review M3: admission is read at every check (main may send a new one at any time)
   const admission = () => (typeof o.admission === 'function' ? o.admission() : o.admission);
+  const dispatch = o.engine ? createDispatch({ store: o.store, engine: o.engine, global: o.global, admission, now: o.now, verify: o.verify,
+    denied: () => (o.deniedNow ? o.deniedNow() : o.denied ?? null), authorize: (runId, action) => authorize({ ...base(runId), action }) }) : null;
   const base = (runId: string) => ({ store: o.store, runId, now: o.now(), admission: admission(), global: o.global(), ...(o.denied !== undefined ? { denied: o.denied } : {}), verify: () => o.verify(runId) });
   return {
     authorize: async (c: { runId: string; action: Action; attemptId?: string; live?: { usd: number; tokens: number } }): Promise<Authorized> =>
@@ -77,6 +84,15 @@ export function createInProcessPort(o: { store: MissionStore; admission: Admissi
     intakeDefault: async (c: { intakeId: string; questionId: string }) => (o.intakes ? o.intakes.acceptDefault(c) : none),
     intakeApprove: async (id: string) => (o.intakes ? o.intakes.approve(id) : none),
     intakeClose: async (id: string) => (o.intakes ? o.intakes.close(id) : none),
+    // XAIBO-PROD-652 (V1M-T15g): main's run loop (parent channel only); each op validates its own arguments
+    startRun: async (runId: string) => (dispatch ? dispatch.startRun(runId) : none),
+    checkPlan: async (runId: string) => (dispatch ? dispatch.checkPlan(runId) : none),
+    nextAttempt: async (c: { runId: string; principal: string }) => (dispatch ? dispatch.nextAttempt(c) : none),
+    taskLaunched: async (attemptId: string) => (dispatch ? dispatch.taskLaunched(attemptId) : none),
+    verifyInputs: async (c: { attemptId: string; cursor: number }) => (dispatch ? dispatch.verifyInputs(c) : none),
+    recordCheckEvidence: async (c: { attemptId: string; digest: string; body: string }) => (dispatch ? dispatch.recordCheckEvidence(c) : none),
+    checked: async (attemptId: string) => (dispatch ? dispatch.checked(attemptId) : none),
+    verifyFailed: async (c: { attemptId: string; reason: string }) => (dispatch ? dispatch.verifyFailed(c) : none),
   };
 }
 export type MissionPort = ReturnType<typeof createInProcessPort>;
