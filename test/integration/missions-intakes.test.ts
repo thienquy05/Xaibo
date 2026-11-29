@@ -176,3 +176,24 @@ test('code review 6: approving an owner-written intake never writes into the rep
   ok(w.intakes.approve(intakeId));
   assert.deepEqual(readdirSync(r.root).sort(), ['plan.md', 'prd.md', 'tasks.json'], 'no decisions.md or report.md written');
 });
+
+test('EC-121: a malformed tasks.json, a task with no checks and a dependency cycle each lock approval end to end: review shows the lock, approve refuses, no draft run', async () => {
+  const doc = (tasks: unknown[]) => JSON.stringify({ schemaVersion: 1, acceptance: [{ id: 'AC-1', text: 'Nav works' }], questions: [], tasks });
+  const cases: [string, string][] = [
+    ['json', '{"schemaVersion": 1, "tasks": ['],
+    ['check-missing', doc([{ ...task('T1'), checks: [] }])],
+    ['cycle', doc([{ ...task('T1'), deps: ['T2'] }, { ...task('T2'), deps: ['T1'] }])],
+  ];
+  for (const [want, body] of cases) {
+    const w = await world({ questions: [] });
+    const r = w.repo();
+    writeFileSync(join(r.root, 'tasks.json'), body);
+    const { intakeId } = ok(w.intakes.open({ worktree: r.wt, slug: 'nav' }), want);
+    const rv = ok(w.intakes.review(intakeId), want);
+    assert.ok(rv.locks.some((l: { code: string }) => l.code === want), want + ': ' + JSON.stringify(rv.locks));
+    const a = w.intakes.approve(intakeId) as { code?: string; locks?: { code: string }[] };
+    assert.equal(a.code, 'locked', want);
+    assert.ok(a.locks?.some((l) => l.code === want), want + ': the refusal carries the reason');
+    assert.deepEqual(w.m.runIds(['draft']), [], want + ': no draft run');
+  }
+});

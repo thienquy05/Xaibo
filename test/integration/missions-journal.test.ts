@@ -456,3 +456,27 @@ test('code review L9: at most 64 evidence ids per verification', async () => {
   const many = Array.from({ length: 65 }, (_, i) => `ev-${i}`);
   assert.equal(code(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'verified', actor: 'service', evidence: many })), 'invalid');
 });
+
+test('EC-122: two store instances on one database claim overlapping keys: exactly one wins, the loser is refused then gets conflict, no partial claim rows', async () => {
+  const a = await setup();
+  const b = await setup({ file: a.file });
+  const r1 = runningRun(a.m);
+  const r2 = runningRun(a.m);
+  ok(a.m.transitionTask({ commandId: cmd(), runId: r1, taskId: 't1', to: 'ready', actor: 'service' }));
+  ok(b.m.transitionTask({ commandId: cmd(), runId: r2, taskId: 't1', to: 'ready', actor: 'service' }), 'the second instance sees the run');
+  const rows = (runId: string) => (a.db.prepare('SELECT count(*) AS n FROM mission_claims WHERE run_id = ?').get(runId) as { n: number }).n;
+  b.db.exec('PRAGMA busy_timeout = 0');
+  let inside: string | undefined;
+  // B claims while A's claim transaction is open (after its rows, before COMMIT)
+  a.ctl.fault = (stage) => { if (stage === 'commit' && inside === undefined) inside = code(b.m.claim({ commandId: cmd(), runId: r2, taskId: 't1', paths: ['src/b.ts', 'src/'] })); };
+  ok(a.m.claim({ commandId: cmd(), runId: r1, taskId: 't1', paths: ['src/shared.ts', 'src/a.ts'] }), 'A wins');
+  a.ctl.fault = null;
+  assert.ok(inside !== undefined && inside !== 'ok', 'the overlapping claim inside A\'s transaction is refused: ' + inside);
+  assert.equal(b.m.halted, null, 'a busy loser never halts the other missions');
+  assert.equal(rows(r2), 0, 'no partial claim rows');
+  assert.equal(code(b.m.claim({ commandId: cmd(), runId: r2, taskId: 't1', paths: ['src/b.ts', 'src/'] })), 'conflict', 'after A commits the loser gets the conflict');
+  assert.equal(code(b.m.claim({ commandId: cmd(), runId: r2, taskId: 't1', paths: ['SRC/b.ts', 'src/shared.ts'] })), 'conflict', 'the same key');
+  assert.deepEqual([rows(r1), rows(r2)], [2, 0]);
+  assert.equal(b.m.task(r2, 't1')?.state, 'ready', 'all or nothing');
+  assert.equal(a.m.task(r1, 't1')?.state, 'claimed');
+});

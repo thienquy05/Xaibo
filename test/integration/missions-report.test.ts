@@ -1,10 +1,12 @@
 // XAIBO-PROD-645 (V1M-T14; design .handoff/v1m-t14-design.md v2 and its security review): the morning report from journal facts
 // only, rendered sanitized; atomic checkpoints with persisted ownership, a private recoverable copy and explicit failures; 45-day
 // retention that purges private evidence, never restores verification and never touches repo docs, worktrees or refs. Synthetic only.
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { openStore } from '../../src/service/store/db.ts';
 import { Writer } from '../../src/service/store/writer.ts';
@@ -177,4 +179,85 @@ test('retention: 45 days after the run ended, private evidence is purged, reads 
   assert.equal(x.m.recordEvidence({ commandId: cmd(), attemptId: a, kind: 'check', digest: G, body: '{"snapshotDigest":"' + '2'.repeat(64) + '"}' }).ok, false, 'no new evidence for an expired run');
   assert.equal(readFileSync(join(x.repo, 'docs', 'm1', 'report.md'), 'utf8'), reportBefore, 'repo docs untouched');
   assert.equal((await x.reporter().retry({ runId: x.runId })).ok, false, 'no retry after expiry');
+});
+
+/** Fault seam: an fs call that throws errno for matching arguments; node:fs named imports follow after syncBuiltinESMExports. */
+function failFs(name: 'openSync' | 'renameSync', when: (args: unknown[]) => boolean, errno: string): () => void {
+  const orig = fs[name] as (...a: unknown[]) => unknown;
+  mock.method(fs, name, (...a: unknown[]) => { if (when(a)) throw Object.assign(new Error(errno), { code: errno }); return orig.apply(fs, a); });
+  syncBuiltinESMExports();
+  return () => { mock.restoreAll(); syncBuiltinESMExports(); };
+}
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+const temps = (d: string) => readdirSync(d).filter((n) => n.endsWith('.tmp'));
+
+test('EC-132: ENOSPC during the report write is a visible failure; the private copy is kept and the previous report.md is untouched', { skip }, async () => {
+  const x = await setup();
+  const docs = join(x.repo, 'docs', 'm1');
+  x.attempt('T1');
+  const rep = x.reporter();
+  ok(await rep.checkpoint({ runId: x.runId, slug: 'm1' }));
+  const before = readFileSync(join(docs, 'report.md'), 'utf8');
+  x.attempt('T2');
+  const restore = failFs('openSync', (a) => typeof a[0] === 'string' && a[0].startsWith(docs + '/') && a[0].endsWith('.tmp'), 'ENOSPC');
+  let r;
+  try { r = await rep.checkpoint({ runId: x.runId, slug: 'm1' }); } finally { restore(); }
+  assert.deepEqual([r.ok, r.code], [false, 'write-failed']);
+  assert.deepEqual(rep.failure(x.runId), { digest: r.digest, code: 'write-failed' }, 'the failure is visible');
+  assert.equal(x.m.artifactWrites(x.runId, 'report.md').at(-1)?.outcome, 'failed', 'and recorded');
+  assert.equal(readFileSync(join(docs, 'report.md'), 'utf8'), before, 'the previous report is untouched');
+  assert.equal(sha256(readFileSync(r.private!, 'utf8')), r.digest, 'the private copy holds the new report');
+  assert.deepEqual(temps(docs), []);
+  assert.deepEqual([(await rep.retry({ runId: x.runId })).code, rep.failure(x.runId)], ['written', null], 'a retry after space returns writes it');
+});
+
+test('EC-132: a failed rename of the report is a visible failure; the private copy is kept and the previous report.md is untouched', { skip }, async () => {
+  const x = await setup();
+  const docs = join(x.repo, 'docs', 'm1');
+  x.attempt('T1');
+  const rep = x.reporter();
+  ok(await rep.checkpoint({ runId: x.runId, slug: 'm1' }));
+  const before = readFileSync(join(docs, 'report.md'), 'utf8');
+  x.attempt('T2');
+  const restore = failFs('renameSync', (a) => a[1] === join(docs, 'report.md'), 'EIO');
+  let r;
+  try { r = await rep.checkpoint({ runId: x.runId, slug: 'm1' }); } finally { restore(); }
+  assert.deepEqual([r.ok, r.code], [false, 'write-failed']);
+  assert.deepEqual(rep.failure(x.runId), { digest: r.digest, code: 'write-failed' });
+  assert.equal(readFileSync(join(docs, 'report.md'), 'utf8'), before);
+  assert.equal(sha256(readFileSync(r.private!, 'utf8')), r.digest);
+  assert.deepEqual(temps(docs), [], 'the temp file of the failed rename is removed');
+});
+
+test('EC-132: a temp file left by an interrupted checkpoint does not break the next checkpoint, which leaves no temp of its own', { skip }, async () => {
+  const x = await setup();
+  const docs = join(x.repo, 'docs', 'm1');
+  x.attempt('T1');
+  const leftover = '.report.md.00000000-0000-4000-8000-000000000001.tmp';
+  writeFileSync(join(docs, leftover), '# Report\n\nhalf written');
+  const r = await x.reporter().checkpoint({ runId: x.runId, slug: 'm1' });
+  assert.deepEqual([r.ok, r.code], [true, 'written']);
+  assert.equal(sha256(readFileSync(join(docs, 'report.md'), 'utf8')), r.digest);
+  assert.deepEqual(temps(docs).filter((n) => n !== leftover), [], 'no new temp file');
+  assert.deepEqual(temps(join(x.data, 'missions', 'reports', x.runId)), []);
+});
+
+test('EC-133: unavailable spend reads unavailable, never zero; a parked task and an awaiting task are stated explicitly', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  x.attempt('T2');
+  ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T2', to: 'parked', actor: 'service' }));
+  const f = reportFacts(x.m, x.runId, { decisions: [] });
+  assert.ok(!('unavailable' in f));
+  assert.equal(f.spend.usd, null, 'launches without recorded usage: spend unavailable');
+  const md = renderReport(f, { slug: 'm1', now: x.clock.t });
+  assert.match(md, /Estimated cost: unavailable of/);
+  assert.ok(!/~\$0\.00/.test(md), 'never a zero amount');
+  assert.match(md, /Tokens: at least /, 'tokens are a lower bound, not a total');
+  const needs = md.slice(md.indexOf('## Needs you'), md.indexOf('## Outcome'));
+  assert.match(needs, /\x60 T2 \x60 parked/);
+  const tasks = md.slice(md.indexOf('## Tasks'), md.indexOf('## Spend'));
+  assert.match(tasks, /\x60 T1 \x60: awaiting-evidence/);
+  assert.match(tasks, /\x60 T2 \x60: parked/);
+  assert.match(md, /Complete: no; merge eligible: no/);
 });

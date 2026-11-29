@@ -18,6 +18,7 @@ import { createLiveSpend, createStopMarks, createWatchdog, createPendingEnds, lo
 import { launchAttempt } from '../../src/main/missions/launch.ts';
 import type { LaunchUsage } from '../../src/service/missions/ingestion.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { canaries } from '../helpers/canary.ts';
 
 let seq = 0;
 const cmd = () => 'am-' + (++seq);
@@ -351,4 +352,27 @@ test('code review R3: Quit finishes even when the service hangs inside loseAutho
   sup.held[0]!.runId = 'R';
   await quitMissions({ port: port as never, supervisor: sup, now: () => 1, timeoutMs: 30 });
   assert.ok(sup.calls.includes('stopAll:quit'));
+});
+
+test('EC-131: an author result text carrying canary credentials reaches the port, the journal and pending ends as question categories and lengths only', async () => {
+  const w = await world();
+  const sup = fakeSupervisor();
+  sup.held[0]!.runId = w.runId;
+  const pending = createPendingEnds(join(w.data, 'missions'));
+  const planted = Object.values(canaries());
+  const seen: unknown[] = [];
+  const port = new Proxy(w.port, { get: (t, k) => { const v = Reflect.get(t, k); return typeof v === 'function' ? (...a: unknown[]) => { seen.push([k, a]); return v.apply(t, a); } : v; } });
+  type End = { exit: { code: number | null; signal: string | null }; usage: LaunchUsage; result?: Record<string, unknown> | null };
+  let onEnd = null as ((e: End) => void) | null;
+  const start = (o: { onEnd: (e: End) => void }) => { onEnd = o.onEnd; return { ok: true as const, value: { held: { pid: 4321, write: () => true, end: () => {} } } }; };
+  const a = w.intent('T1');
+  const S = '00000000-0000-4000-8000-0000000009e1';
+  ok(await launchAttempt({ port, supervisor: sup, runId: w.runId, leaseId: 'L1', attemptId: a, session: S, pending, now: () => w.clock.t, start, startOptions: bindOf(a, S), live: createLiveSpend() }));
+  const text = 'done\n' + planted.join('\n') + '\nXAIBO-QUESTION secrets: may I use ' + planted[0] + '?\nXAIBO-QUESTION: ' + planted[1];
+  onEnd!({ exit: { code: 0, signal: null }, usage: USAGE, result: { type: 'result', result: text } });
+  await settle(30);
+  assert.equal(w.m.attempt(a)?.state, 'ended');
+  assert.ok(w.m.escalations(w.runId).some((e) => e.kind === 'question' && e.category === 'secrets'), 'the question still parks the task');
+  const recorded = JSON.stringify({ seen, journal: w.m.journal(w.runId), escalations: w.m.escalations(w.runId), pending: pending.all() });
+  for (const c of planted) assert.ok(!recorded.includes(c), 'a canary was recorded');
 });

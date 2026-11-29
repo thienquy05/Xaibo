@@ -6,8 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { openStore } from '../../src/service/store/db.ts';
 import { Writer } from '../../src/service/store/writer.ts';
 import { createMissionStore, type MissionStore } from '../../src/service/missions/journal.ts';
@@ -277,4 +277,78 @@ test('removal: owner approval, refuses dirty, foreign, gitlinked or filter-rigge
   assert.equal(existsSync(r.path), false);
   assert.equal(s.g(s.repo, 'rev-parse', 'mission/m1/T1'), s.base, 'the branch is kept');
   assert.deepEqual(rows(s.m, runId).map((x) => x.state), ['removed']);
+});
+
+
+test('EC-111: credential helpers and ssh/askpass commands in the repository config are refused before anything is written; the command never runs', { skip }, async () => {
+  for (const k of ['credential.helper', 'credential.https://example.invalid.helper', 'core.sshCommand', 'core.askPass']) {
+    const s = await setup();
+    const marker = join(s.dir, 'command-ran');
+    s.g(s.repo, 'config', k, (k.startsWith('credential.') ? '!' : '') + 'touch ' + marker);
+    const runId = runningRun(s.m);
+    assert.equal(code(await s.engine.create({ commandId: cmd(), runId, taskId: 'T1', template: s.template })), 'config', k);
+    assert.equal(existsSync(marker), false, k);
+    assert.deepEqual(rows(s.m, runId), [], k + ': refused before the manifest');
+    assert.equal(s.g(s.repo, 'branch', '--list', 'mission/*'), '', k);
+  }
+});
+
+test('EC-111: remote, transport, pager, editor, driver and hooksPath config that names a command never runs it during creation', { skip }, async () => {
+  const s = await setup();
+  const marker = join(s.dir, 'command-ran');
+  const hooks = join(s.dir, 'repo-hooks');
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, 'post-checkout'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
+  for (const [k, v] of [['remote.origin.url', `ext::sh -c touch% ${marker}`], ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
+    [`url.ext::sh -c touch% ${marker}.insteadOf`, 'https://example.invalid/'], ['protocol.ext.allow', 'always'], ['uploadpack.packObjectsHook', `touch ${marker}`],
+    ['core.alternateRefsCommand', `touch ${marker}`], ['core.pager', `touch ${marker}`], ['core.editor', `touch ${marker}`], ['diff.external', `touch ${marker}`],
+    ['gpg.program', `touch ${marker}`], ['merge.x.driver', `touch ${marker}`], ['alias.worktree', `!touch ${marker}`], ['core.hooksPath', hooks]]) s.g(s.repo, 'config', k, v);
+  const runId = runningRun(s.m);
+  assert.equal(code(await s.engine.create({ commandId: cmd(), runId, taskId: 'T1', template: s.template })), 'ok');
+  assert.equal(existsSync(marker), false, 'no configured command ran');
+});
+
+test('EC-111: a setup script in the repository is checked out but never run', { skip }, async () => {
+  const s = await setup();
+  const marker = join(s.dir, 'setup-ran');
+  const sh = `#!/bin/sh\ntouch ${marker}\n`;
+  mkdirSync(join(s.repo, '.xaibo'));
+  mkdirSync(join(s.repo, 'script'));
+  mkdirSync(join(s.repo, '.husky'));
+  mkdirSync(join(s.repo, '.devcontainer'));
+  writeFileSync(join(s.repo, 'package.json'), JSON.stringify({ name: 'fixture', scripts: { postinstall: `touch ${marker}`, prepare: `touch ${marker}`, postcheckout: `touch ${marker}` } }));
+  writeFileSync(join(s.repo, '.devcontainer', 'devcontainer.json'), JSON.stringify({ postCreateCommand: `touch ${marker}` }));
+  for (const f of ['.xaibo/setup', 'script/setup', 'script/bootstrap', '.husky/post-checkout', 'setup.sh']) writeFileSync(join(s.repo, f), sh, { mode: 0o755 });
+  s.g(s.repo, 'add', '.');
+  s.g(s.repo, 'commit', '-qm', 'setup scripts');
+  const template = { ...s.template, base: s.g(s.repo, 'rev-parse', 'HEAD') };
+  const runId = runningRun(s.m);
+  const r = await s.engine.create({ commandId: cmd(), runId, taskId: 'T1', template });
+  assert.equal(code(r), 'ok', JSON.stringify(r));
+  const { path } = r as { path: string };
+  assert.ok(existsSync(join(path, '.xaibo', 'setup')) && existsSync(join(path, 'package.json')), 'the scripts are checked out as files');
+  assert.equal(existsSync(marker), false, 'no setup script ran');
+});
+
+test('EC-111: a successful creation writes nothing outside the worktree root, the git metadata of its branch and worktree, and the engine private dirs', { skip }, async () => {
+  const s = await setup();
+  const walk = (d: string, out: string[] = []) => { for (const n of readdirSync(d)) { const p = join(d, n); out.push(p); if (lstatSync(p).isDirectory()) walk(p, out); } return out; };
+  const before = walk(s.dir);
+  const runId = runningRun(s.m);
+  const r = await s.engine.create({ commandId: cmd(), runId, taskId: 'T1', template: s.template });
+  assert.equal(code(r), 'ok');
+  const { path } = r as { path: string };
+  const after = walk(s.dir);
+  assert.deepEqual(before.filter((p) => !after.includes(p)), [], 'nothing removed');
+  const name = relative(s.root, path);
+  const allowed = [(p: string) => p === path || p.startsWith(path + '/'), (p: string) => p.startsWith(join(s.repo, '.git', 'worktrees')),
+    (p: string) => [join(s.repo, '.git', 'refs', 'heads', 'mission'), join(s.repo, '.git', 'logs', 'refs', 'heads', 'mission')].some((d) => p === d || p.startsWith(d + '/')),
+    (p: string) => [join(s.data, 'missions'), join(s.data, 'missions', 'git-home'), join(s.data, 'missions', 'no-hooks')].includes(p)];
+  const added = after.filter((p) => !before.includes(p));
+  assert.deepEqual(added.filter((p) => !allowed.some((f) => f(p))).map((p) => relative(s.dir, p)), [], 'nothing written outside');
+  assert.deepEqual(readdirSync(s.root), [name], 'only the new worktree in the root');
+  assert.ok(added.filter((p) => p.startsWith(join(s.repo, '.git', 'worktrees') + '/')).every((p) => p.startsWith(join(s.repo, '.git', 'worktrees', name))), 'only its own admin dir');
+  assert.deepEqual(readdirSync(join(s.data, 'missions', 'git-home')), [], 'the isolated git home stays empty');
+  assert.deepEqual(readdirSync(join(s.data, 'missions', 'no-hooks')), []);
+  assert.deepEqual(readdirSync(join(s.dir, 'home')), [], 'the user home is untouched');
 });

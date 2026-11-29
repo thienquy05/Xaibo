@@ -482,3 +482,17 @@ test('T15j security review H1: while a candidate is pending, no step moves the c
   assert.equal((await s.integ.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T2' }) as { code?: string }).code, 'busy');
   assert.equal((await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } }) as { ok: boolean }).ok, true, 'a re-prepare replaces the pending one');
 });
+
+test('EC-124: an untracked file and an ignored file added after a passed check each invalidate the evidence; integration refuses as stale', { skip }, async () => {
+  for (const [what, extra] of [['untracked', 'notes.txt'], ['ignored', 'build.log']] as const) {
+    // the worktree ignores build.log through its own .gitignore, part of the checked bytes
+    const s = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n', '.gitignore': 'build.log\n' } }] });
+    const t1 = s.verified(s.tasks[0]!);
+    writeFileSync(join(t1.wt, extra), 'added after the check\n');
+    const b = ok(await s.integ.begin({ runId: s.runId })).value;
+    assert.deepEqual(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }), { ok: false, code: 'stale-evidence' }, what);
+    assert.equal(s.m.evidenceValidity(t1.attemptId, 'check'), 'invalidated', what);
+    assert.equal(s.integ.integratedBase(s.runId, ['T1']), null, what + ': nothing integrated');
+    noForbidden(s);
+  }
+});

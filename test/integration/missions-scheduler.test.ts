@@ -16,6 +16,7 @@ import { createWorktreeEngine, resolveGit } from '../../src/service/worktrees/en
 import { createScheduler } from '../../src/service/missions/scheduler.ts';
 import type { Task, TasksDoc } from '../../src/service/missions/tasks.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { canaries } from '../helpers/canary.ts';
 import { approveWithGrant, bindFirst } from '../helpers/mission-grant.ts';
 let sessSeq = 0; // V1M-T10 L7: attempt sessions are unique
 
@@ -394,4 +395,24 @@ test('V1M-T08: engine.readBlob returns a base blob through the isolated git, bou
   assert.equal(r.bytes.toString('utf8'), 'src/a.ts\n');
   assert.deepEqual(await s.engine.readBlob({ template: s.template, oid, maxBytes: 3 }), { ok: false, code: 'too-large' });
   assert.deepEqual(await s.engine.readBlob({ template: s.template, oid: 'not-an-oid', maxBytes: 1024 }), { ok: false, code: 'invalid' });
+});
+
+test('EC-131: canary credentials planted in repository file contents never reach the brief or the scope', { skip }, async () => {
+  const s = await setup();
+  const planted = canaries();
+  writeFileSync(join(s.repo, 'src', 'a.ts'), Object.values(planted).join('\n') + '\n');
+  writeFileSync(join(s.repo, 'src', 'sub', 'c.ts'), 'export const key = ' + JSON.stringify(planted['secret-aws']) + ';\n');
+  writeFileSync(join(s.repo, 'lib', 'x.ts'), Object.values(planted).join('\n') + '\n');
+  s.g(s.repo, 'commit', '-qam', 'planted');
+  s.template.base = s.g(s.repo, 'rev-parse', 'HEAD');
+  const d = doc([task('T1')]);
+  const runId = startRun(s, d);
+  const sc = sched(s, runId, d);
+  ok(sc.promote(cmd()));
+  const p = ok(await sc.prepare({ prefix: cmd() }));
+  assert.deepEqual(p.writePaths, ['src/a.ts', 'src/b.ts', 'src/sub/c.ts']);
+  for (const [id, c] of Object.entries(planted)) {
+    assert.ok(!p.brief.includes(c), id + ' in the brief');
+    assert.ok(!p.scope.includes(c), id + ' in the scope');
+  }
 });
