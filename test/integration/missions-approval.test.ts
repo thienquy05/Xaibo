@@ -49,7 +49,7 @@ async function world(o: { slug?: string; tasks?: string; global?: Policy | null;
   const { runId } = ok(intake.approve({ reviewedDigest: rv.reviewedDigest, commandId: cmd() }), 'inputs');
   const env = { global: (o.global === undefined ? GLOBAL : o.global) as Policy | null, admission: { ...ADMISSION }, base: BASE as string | null, pinned: [] as unknown[], hold: null as Promise<void> | null };
   const facts: ApprovalFacts = { principals: { author: ['xaibo-author-1'], reviewer: ['xaibo-reviewer-1'], check: ['xaibo-check-1'] },
-    contracts: { author: '1'.repeat(64), reviewer: '2'.repeat(64), check: '3'.repeat(64) }, managed: 'none', root: mroot };
+    contracts: { author: '1'.repeat(64), reviewer: '2'.repeat(64), check: '3'.repeat(64) }, managed: 'none', root: mroot, caps: { author: 1, reviewer: 0.5 } };
   const approvals = createApprovals({ store: m, global: () => env.global, admission: () => env.admission, denied: () => (o.denyRepo ? [...denied, wt] : denied), now: () => clock.t,
     pin: async (c) => { env.pinned.push(c); const h = env.hold; env.hold = null; if (h) await h; return env.base ? { ok: true, base: env.base } : { ok: false, lock: 'target-missing' }; } });
   return { dir, wt, m, runId, clock, env, facts, approvals, slug, mroot };
@@ -70,7 +70,7 @@ test('offer: a draft with configured Autonomy, admission and facts yields a dige
   const keys = sm.policy.map((p: { key: string }) => p.key);
   assert.equal(sm.policy.find((p: { key: string }) => p.key === 'merge')?.changed, true, 'code review 3: a value narrowed from the preset is marked');
   assert.equal(sm.policy.find((p: { key: string }) => p.key === 'workers')?.changed, false);
-  assert.equal(sm.limits.launchCapUsd, 2.5);
+  assert.equal(sm.limits.launchCapUsd, 1, 'V1M-T15e: the enforced contract cap (max of author and reviewer), not a share of the threshold');
   assert.equal(sm.managed, 'none');
   assert.deepEqual(sm.principals, { author: 1, reviewer: 1, check: 1 });
   for (const k of Object.keys(GLOBAL)) assert.ok(keys.includes(k), 'review 1: policy key shown: ' + k);
@@ -90,7 +90,7 @@ test('offer locks with named reasons: no Autonomy, nothing admitted, target miss
   const c = await world();
   c.env.base = null;
   assert.ok(locks(await c.approvals.offer({ runId: c.runId, facts: c.facts })).includes('target-missing'));
-  const d = await world({ global: { ...GLOBAL, costUsd: 0.03 } as Policy });
+  const d = await world({ global: { ...GLOBAL, costUsd: 1 } as Policy }); // V1M-T15e: a threshold at or under the $1 launch cap
   assert.ok(locks(await d.approvals.offer({ runId: d.runId, facts: d.facts })).includes('threshold-too-low'));
   const e = await world({ slug: 'a'.repeat(59) });
   assert.ok(locks(await e.approvals.offer({ runId: e.runId, facts: e.facts })).includes('slug-too-long'), 'review 6');
@@ -98,7 +98,7 @@ test('offer locks with named reasons: no Autonomy, nothing admitted, target miss
   writeFileSync(join(f.wt, 'docs', 'missions', 'm1', 'plan.md'), '# Plan\n\nchanged\n');
   assert.ok(locks(await f.approvals.offer({ runId: f.runId, facts: f.facts })).includes('inputs-changed'));
   const g = await world();
-  for (const bad of [{ ...g.facts, managed: 'x' }, { ...g.facts, contracts: { ...g.facts.contracts, author: 'nothex' } }, { ...g.facts, principals: { ...g.facts.principals, author: ['root'] } }, { ...g.facts, root: 'relative' }])
+  for (const bad of [{ ...g.facts, managed: 'x' }, { ...g.facts, contracts: { ...g.facts.contracts, author: 'nothex' } }, { ...g.facts, principals: { ...g.facts.principals, author: ['root'] } }, { ...g.facts, root: 'relative' }, { ...g.facts, caps: undefined }, { ...g.facts, caps: { author: 0, reviewer: 0.5 } }])
     assert.equal((await g.approvals.offer({ runId: g.runId, facts: bad as ApprovalFacts }) as { code?: string }).code, 'unprovisioned');
   assert.equal((await g.approvals.offer({ runId: 'missing-run', facts: g.facts }) as { code?: string }).code, 'unavailable');
 });

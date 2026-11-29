@@ -4,8 +4,9 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, MessageChannelMain, Notification, powerMonitor, shell, utilityProcess } from 'electron';
 import type { MessagePortMain, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
-import { release } from 'node:os';
+import { appendFileSync, lstatSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { release, userInfo } from 'node:os';
 import path from 'node:path';
 import { installCrashPolicy } from '../shared/crash.ts';
 import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type StartupReply } from '../shared/ipc.ts';
@@ -28,6 +29,12 @@ import { hideWindow, showWindow } from './window.ts';
 import { createRemotePort } from './missions/remote-port.ts';
 import { createMissionRuntime } from './missions/runtime.ts';
 import { createApprovalFlow } from './missions/approve.ts';
+import { createProvision, setupPlan } from './missions/provision.ts';
+import { admit, parseProbe, serviceLabels, systemDeps } from './missions/admission.ts';
+import { createSupervisor } from './missions/supervisor.ts';
+import { managedState, readContract } from './missions/claude.ts';
+import { CONFIG_PATH, LAUNCHER_PATH } from './missions/setup.ts';
+import { hold } from '../service/spawn.ts';
 import { createLiveSpend, createPendingEnds, createStopMarks } from './missions/authority.ts';
 
 const SERVICE_QUIT_MS = 2_000;
@@ -99,14 +106,15 @@ function start(dataDir: string) {
   const ackWaits = new Map<string, (ok: boolean) => void>(); // G7-3: a provisional row is registered (acknowledged) before Terminal opens
   const externalStub = trusted.XAIBO_EXTERNAL_STUB === '1' ? path.join(app.getPath('logs'), 'external-stub.jsonl') : null;
   const launchStub = trusted.XAIBO_LAUNCH_STUB === '1' ? path.join(app.getPath('logs'), 'launch-stub.jsonl') : null;
+  const launchInfo = (): Promise<LaunchAgentInfo[] | null> => new Promise((resolve) => {
+    const id = ++infoId;
+    const timer = setTimeout(() => { infoWaits.delete(id); resolve(null); }, 10_000);
+    infoWaits.set(id, (agents) => { clearTimeout(timer); infoWaits.delete(id); resolve(agents); });
+    supervisor.send({ v: IPC_VERSION, type: 'launchInfo', id });
+  });
   const launches = launchFlow({
     dataDir: dataDir!,
-    info: () => new Promise((resolve) => {
-      const id = ++infoId;
-      const timer = setTimeout(() => { infoWaits.delete(id); resolve(null); }, 10_000);
-      infoWaits.set(id, (agents) => { clearTimeout(timer); infoWaits.delete(id); resolve(agents); });
-      supervisor.send({ v: IPC_VERSION, type: 'launchInfo', id });
-    }),
+    info: launchInfo,
     uuid: randomUUID, now: Date.now, mono: () => performance.now(),
     confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
     spawner: launchStub ? { open: async (file) => { appendQuiet(launchStub, `${JSON.stringify({ script: readFileSync(file, 'utf8') })}\n`); unlinkSync(file); return true; } } : terminalSpawner,
@@ -132,11 +140,56 @@ function start(dataDir: string) {
   const remoteMissions = createRemotePort({ send: (c) => supervisor.send(c) });
   const missions = createMissionRuntime({ port: remoteMissions.port, reset: (why) => remoteMissions.reset(why), supervisor: null, pending: createPendingEnds(missionDir),
     stops: createStopMarks(missionDir), live: createLiveSpend(), watches: { watch: () => {}, unwatch: () => {}, watching: () => [] }, now: Date.now });
-  const NO_ADMISSION = { authorSlots: 0, reviewerPrincipal: false, checkPrincipal: false, verified: [] as string[] };
   // XAIBO-PROD-648 (V1M-T15c): main owns the run approval and resume consent (approve.ts); the dialog is a sheet on our window.
-  // ponytail: no approval facts until T15d builds them from the admitted principals and the root-owned contract config, so every
-  // approval refuses 'unprovisioned' meanwhile.
-  const missionApprovals = createApprovalFlow({ port: remoteMissions.port, facts: () => null,
+  // Facts come from provisioning (V1M-T15e): null until admitted with every contract, so approvals refuse 'unprovisioned' meanwhile.
+  // XAIBO-PROD-650 (V1M-T15e; design .handoff/v1m-t15e-design.md v2, D-M-16): provisioning. Xaibo only drafts the config and shows the
+  // commands; the owner installs them. The account name and paths stay in the local UI and are never logged.
+  const readBytes = (p: string) => { try { return readFileSync(p); } catch { return null; } };
+  // code review 5: the Claude binary is large; hashed once per file identity, not on every ready
+  const inspected = new Map<string, { key: string; v: { sha: string; macho: boolean; rootOwned: boolean } }>();
+  const inspect = (p: string) => {
+    try {
+      const st = statSync(p);
+      const key = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`; // re-review 4: ctime cannot be set from user space
+      const hit = inspected.get(p);
+      if (hit?.key === key) return hit.v;
+      const b = readFileSync(p);
+      const l = lstatSync(p);
+      const v = { sha: createHash('sha256').update(b).digest('hex'), macho: b.length >= 4 && [0xcffaedfe, 0xcafebabe, 0xfeedfacf, 0xbebafeca].includes(b.readUInt32BE(0)),
+        rootOwned: l.isFile() && l.uid === 0 && (l.mode & 0o022) === 0 };
+      if (inspected.size > 8) inspected.clear();
+      inspected.set(p, { key, v });
+      return v;
+    } catch { return null; }
+  };
+  const provision = createProvision({
+    dataDir: dataDir!, ownerUid: process.getuid?.() ?? -1,
+    plan: async () => { const me = userInfo(); const c = (await launchInfo())?.find((a) => a.agent === 'claude-code');
+      return setupPlan({ home: me.homedir, dataDir: dataDir!, resources: process.resourcesPath, owner: me.username, claude: c ? { executable: c.executable, version: c.version } : null, read: readBytes, inspect, realpath: (p) => realpathSync.native(p) }); },
+    launcherPresent: () => { try { lstatSync(LAUNCHER_PATH); return true; } catch { return false; } },
+    readConfig: () => { try { return readFileSync(CONFIG_PATH, 'utf8'); } catch { return null; } },
+    inspect,
+    admit: (s) => admit(s, systemDeps()),
+    probeLabels: async (p) => {
+      const all: string[] = [];
+      for (const u of [...p.author, ...p.reviewer, ...p.check]) {
+        const r = await systemDeps().run('/usr/bin/sudo', ['-n', '-u', u, LAUNCHER_PATH, 'probe']);
+        const pr = r && r.code === 0 ? parseProbe(r.stdout) : null;
+        const labels = pr ? serviceLabels(pr) : null;
+        if (!labels) return null;
+        all.push(...labels);
+      }
+      return all;
+    },
+    makeSupervisor: ({ principals, services }) => createSupervisor({ dataDir: dataDir!, launcher: LAUNCHER_PATH, principals, services, hold, run: systemDeps().run }),
+    runtime: missions,
+    send: (admission) => supervisor.send({ v: IPC_VERSION, type: 'missionAdmission', admission }),
+    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    now: () => performance.now(),
+    readContract: (id) => readContract(CONFIG_PATH, id),
+    managed: () => managedState(),
+  });
+  const missionApprovals = createApprovalFlow({ port: remoteMissions.port, facts: () => provision.facts(),
     confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
     now: () => performance.now(), uuid: randomUUID, runtime: missions });
   const supervisor = new Supervisor<MessagePortMain>({
@@ -147,7 +200,7 @@ function start(dataDir: string) {
     onHealth: (h) => {
       win?.webContents.send('health', h);
       // review M3: the admission reaches the service before boot reconciles (the parent channel keeps order)
-      if (h.state === 'running') { supervisor.send({ v: IPC_VERSION, type: 'missionAdmission', admission: NO_ADMISSION }); void missions.boot().catch(() => null); }
+      if (h.state === 'running') void provision.ready().catch(() => null); // V1M-T15e: NO_ADMISSION first (synchronously), then reconcile and admit
     },
     onMission: (m) => remoteMissions.receive(m),
     onExit: () => { void missions.serviceExit(); }, // review H1 (T11): a service exit stops every lease before any respawn
@@ -302,6 +355,9 @@ function start(dataDir: string) {
       case 'audit': return read(port.missionAudit({ runId: ask.runId, after: ask.after, limit: ask.limit }));
       case 'artifact': return read(port.missionArtifact({ runId: ask.runId, name: ask.name, offset: ask.offset }));
       case 'autonomy': return read(port.autonomy());
+      case 'missionSetup': return { status: 'ok', value: await provision.status() };
+      case 'missionSetupRecheck': await provision.recheck(); return { status: 'ok', value: await provision.status() };
+      case 'missionSetupBaseline': out = await provision.baseline(); break;
       case 'setAutonomy': { // code review 4: the rejected fields reach Settings (codes and field names only, capped)
         const r = await port.setAutonomy(ask.policy).catch(() => null) as { ok?: unknown; problems?: unknown } | null;
         const problems = Array.isArray(r?.problems) ? (r.problems as { code?: unknown; at?: unknown }[]).slice(0, 32)

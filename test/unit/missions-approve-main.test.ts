@@ -147,3 +147,10 @@ test('parseMissionAsk intake ops (V1M-T15d): a slug only for open (no path field
     { op: 'intakeQuestions', intakeId: I, cursor: -1 }, { op: 'intakeClose', intakeId: I, extra: true }];
   for (const b of bad) assert.equal(parseMissionAsk(b), null, JSON.stringify(b));
 });
+
+test('parseMissionAsk setup ops (V1M-T15e): no arguments, nothing else accepted', () => {
+  for (const op of ['missionSetup', 'missionSetupBaseline', 'missionSetupRecheck'] as const) {
+    assert.deepEqual(parseMissionAsk({ op }), { op });
+    assert.equal(parseMissionAsk({ op, labels: ['com.apple.x'] }), null);
+  }
+});

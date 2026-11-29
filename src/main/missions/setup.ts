@@ -31,7 +31,7 @@ export function sudoersRule(o: string, p: Principals): string {
   return owner(o) + ' ALL=(' + users(p).join(',') + ') NOPASSWD: ' + LAUNCHER_PATH.replaceAll(' ', '\\ ');
 }
 
-export function setupCommands(o: { owner: string; principals: Principals; resources: string; configDraft: string }): { setup: string[]; removal: string[] } {
+export function setupCommands(o: { owner: string; principals: Principals; resources: string; configDraft: string; claude?: { source: string; target: string } }): { setup: string[]; removal: string[] } {
   const all = users(o.principals);
   const rule = sudoersRule(o.owner, o.principals);
   const setup: string[] = [];
@@ -64,6 +64,8 @@ export function setupCommands(o: { owner: string; principals: Principals; resour
     'sudo mkdir -p ' + q(XAIBO_SUPPORT),
     'sudo install -o root -g wheel -m 0755 ' + q(o.resources + '/bin/mission-exec') + ' ' + q(LAUNCHER_PATH),
     'sudo install -o root -g wheel -m 0644 ' + q(o.configDraft) + ' ' + q(CONFIG_PATH),
+    // XAIBO-PROD-650 (V1M-T15e review 1): the launcher runs only root-owned executables, so the pinned Claude binary is installed too
+    ...(o.claude ? ['sudo mkdir -p ' + q(path.dirname(o.claude.target)), 'sudo install -o root -g wheel -m 0755 ' + q(o.claude.source) + ' ' + q(o.claude.target)] : []),
     'sudo mkdir -m 0700 ' + q(MISSION_ROOT) + ' && sudo chown ' + owner(o.owner) + ' ' + q(MISSION_ROOT),
     // written to a name sudo ignores (it has a dot), checked, then moved into place (review L12)
     "printf '%s\\n' '" + rule + "' | sudo tee " + SUDOERS_FILE + '.tmp >/dev/null',

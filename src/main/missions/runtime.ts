@@ -8,20 +8,23 @@ import { onServiceExit, quitMissions, reconcileMissions, resumeMissionRun, stopM
 
 export function createMissionRuntime(o: { port: MissionPort; reset: (why: string) => void; supervisor: AuthoritySupervisor | null; pending: PendingEnds; stops: StopMarks;
   live: LiveSpend; watches: RunWatches; now: () => number }) {
-  const sup = o.supervisor;
+  // XAIBO-PROD-650 (V1M-T15e review 8): set once by provisioning (never replaced or cleared); every method reads it when called
+  let sup = o.supervisor;
   let exiting: Promise<unknown> = Promise.resolve();
   let gen = 0; // code review 2: bumped by every service exit; a boot from an older generation never clears the gates
   let booting: Promise<unknown> = Promise.resolve();
   const stopping = new Set<string>(); // re-review: an owner Stop in flight always wins over a resume fallback
   return {
-    provisioned: sup !== null,
+    get provisioned() { return sup !== null; },
+    setSupervisor(s: AuthoritySupervisor) { if (sup) throw new Error('mission supervisor already set'); sup = s; },
     live: o.live,
     boot() {
-      if (!sup) return Promise.resolve(null);
+      const s = sup;
+      if (!s) return Promise.resolve(null);
       const run = booting.then(async () => { // code review 2: boots run one at a time
         const g = gen;
         await exiting.catch(() => undefined); // review L8: never reconcile while an exit stop is still sweeping
-        const guarded = { ...sup, clearAll: () => { if (g === gen) sup.clearAll(); } };
+        const guarded = { ...s, clearAll: () => { if (g === gen) s.clearAll(); } };
         const r = await reconcileMissions({ port: o.port, supervisor: guarded, pending: o.pending, stops: o.stops, now: o.now });
         if (g === gen) for (const id of (await o.port.runningRuns().catch(() => null)) ?? []) o.watches.watch(id);
         return r;

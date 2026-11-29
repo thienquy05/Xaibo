@@ -14,7 +14,8 @@ import { CAPABILITIES, PRESETS, canon, effective, effectiveChecks, policyBytes, 
 import type { Check } from './tasks.ts';
 import { parseTemplate, type Template } from '../worktrees/engine.ts';
 
-export interface ApprovalFacts { principals: { author: string[]; reviewer: string[]; check: string[] }; contracts: { author: string; reviewer: string; check: string }; managed: string; root: string }
+/** caps (V1M-T15e, D-M-16): the per-launch budgets the root-owned contracts enforce; the grant reserves the larger. */
+export interface ApprovalFacts { principals: { author: string[]; reviewer: string[]; check: string[] }; contracts: { author: string; reviewer: string; check: string }; managed: string; root: string; caps: { author: number; reviewer: number } }
 export type Pin = (c: { repoTop: string; repoKey: string; target: string; prefix: string }) => Promise<{ ok: true; base: string } | { ok: false; lock: string }>;
 export interface ApprovalSummary {
   slug: string; repoKey: string; tasks: number; may: string[]; wont: string[];
@@ -36,7 +37,8 @@ const enc = (x: unknown) => new TextEncoder().encode(JSON.stringify(canon(x)));
 const exact = (x: unknown, keys: string[]): x is Record<string, unknown> => isObj(x) && Object.keys(x).length === keys.length && keys.every((k) => Object.hasOwn(x, k));
 
 export function factsOk(f: unknown): f is ApprovalFacts {
-  if (!exact(f, ['principals', 'contracts', 'managed', 'root']) || !exact(f.principals, ['author', 'reviewer', 'check']) || !exact(f.contracts, ['author', 'reviewer', 'check'])) return false;
+  if (!exact(f, ['principals', 'contracts', 'managed', 'root', 'caps']) || !exact(f.principals, ['author', 'reviewer', 'check']) || !exact(f.contracts, ['author', 'reviewer', 'check'])
+    || !exact(f.caps, ['author', 'reviewer']) || !Object.values(f.caps).every((c) => typeof c === 'number' && Number.isFinite(c) && c > 0 && c <= 9999.99)) return false;
   const p = f.principals as Record<keyof typeof ROLE, unknown>, c = f.contracts as Record<string, unknown>;
   return (Object.keys(ROLE) as (keyof typeof ROLE)[]).every((r) => Array.isArray(p[r]) && (p[r] as unknown[]).length > 0 && (p[r] as unknown[]).length <= 8
       && new Set(p[r] as unknown[]).size === (p[r] as unknown[]).length && (p[r] as unknown[]).every((u) => typeof u === 'string' && ROLE[r].test(u)))
@@ -82,7 +84,7 @@ export function createApprovals(o: { store: MissionStore; global: () => Policy |
     if (!eff.ok) locks.push(...eff.problems.map((x) => x.code));
     else {
       if (!eff.dispatch.allowed) locks.push(...eff.dispatch.reasons);
-      if (eff.policy.costUsd < 0.04) locks.push('threshold-too-low');
+      if (eff.policy.costUsd <= Math.max(facts.caps.author, facts.caps.reviewer)) locks.push('threshold-too-low'); // one launch can never be the whole limit
     }
     let template: Template | null = null;
     if (p.pinned?.ok) {
@@ -94,9 +96,9 @@ export function createApprovals(o: { store: MissionStore; global: () => Policy |
     const policyDigest = sha(policyBytes(pol));
     const grant: Grant = { schema: 1, runId, repoKey: p.inp.repoKey, inputsDigest: run.inputsDigest!, policyDigest, principals: facts.principals, contracts: facts.contracts,
       template: sha(enc(template)), actions: [...ACTIONS], target: p.target, remote: 'disabled', issuedAt, expiresAt: issuedAt + GRANT_TTL_MS,
-      // ponytail: the per-launch cap is a quarter of the threshold until Settings -> Autonomy has its own field
+      // V1M-T15e (D-M-16): the cap the launcher's contracts enforce, never a guess
       limits: { wallMinutes: pol.wallMinutes, tokens: pol.tokens, costUsd: pol.costUsd, graceSec: pol.graceSec, workers: pol.workers, attempt: { ...pol.attempt },
-        retries: pol.retries, rounds: pol.rounds, launchCapUsd: Math.floor(pol.costUsd * 100 / 4) / 100 }, managed: facts.managed };
+        retries: pol.retries, rounds: pol.rounds, launchCapUsd: Math.max(facts.caps.author, facts.caps.reviewer) }, managed: facts.managed };
     if (!validateGrant(grant, pol).ok) return { ok: false, locks: ['grant-invalid'] };
     const checks = new Map<string, Check>();
     for (const t of p.inp.doc.tasks) for (const k of effectiveChecks(t, pol)) checks.set(JSON.stringify(k), k);

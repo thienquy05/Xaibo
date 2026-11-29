@@ -79,7 +79,9 @@ export type MissionAsk = { op: 'list'; cursor: number | null; limit: number } | 
   // XAIBO-PROD-649 (V1M-T15d): a slug only for open (main picks the folder natively); intake ids are the service's uuids; no digest
   | { op: 'intakeOpen'; slug: string } | { op: 'intakeReview' | 'intakeApprove' | 'intakeClose'; intakeId: string } | { op: 'intakeQuestions'; intakeId: string; cursor: number }
   | { op: 'intakeText'; intakeId: string; name: 'prd' | 'plan' | 'tasks'; offset: number } | { op: 'intakeAnswer'; intakeId: string; questionId: string; text: string }
-  | { op: 'intakeDefault'; intakeId: string; questionId: string };
+  | { op: 'intakeDefault'; intakeId: string; questionId: string }
+  // XAIBO-PROD-650 (V1M-T15e): provisioning status, the owner-confirmed baseline and a recheck; no arguments
+  | { op: 'missionSetup' | 'missionSetupBaseline' | 'missionSetupRecheck' };
 export type MissionReply = { status: 'ok'; value: unknown } | { status: 'refused'; code: string } | { status: 'locked'; locks: string[] } | { status: 'cancelled' }
   | { status: 'approved' } | { status: 'resumed' } | { status: 'unknown' } | { status: 'invalid'; problems: { code: string; at?: string }[] };
 const RUN_ID = /^[\x21-\x7e]{1,128}$/;
@@ -96,6 +98,7 @@ export function parseMissionAsk(x: unknown): MissionAsk | null {
     case 'audit': return keys('runId', 'after', 'limit') && id && (m.after === null || n(m.after, 0, Number.MAX_SAFE_INTEGER)) && n(m.limit, 1, 50) ? { op: 'audit', runId: m.runId as string, after: m.after as number | null, limit: m.limit as number } : null;
     case 'artifact': return keys('runId', 'name', 'offset') && id && (m.name === 'prd' || m.name === 'plan' || m.name === 'tasks') && n(m.offset, 0, 1 << 20) ? { op: 'artifact', runId: m.runId as string, name: m.name, offset: m.offset as number } : null;
     case 'autonomy': return keys() ? { op: 'autonomy' } : null;
+    case 'missionSetup': case 'missionSetupBaseline': case 'missionSetupRecheck': return keys() ? { op: m.op } : null;
     case 'intakeOpen': return keys('slug') && typeof m.slug === 'string' && /^[a-z0-9][a-z0-9-]{0,57}$/.test(m.slug) ? { op: 'intakeOpen', slug: m.slug } : null;
     case 'intakeReview': case 'intakeApprove': case 'intakeClose': return keys('intakeId') && uuid(m.intakeId) ? { op: m.op, intakeId: m.intakeId as string } : null;
     case 'intakeQuestions': return keys('intakeId', 'cursor') && uuid(m.intakeId) && n(m.cursor, 0, 1000) ? { op: 'intakeQuestions', intakeId: m.intakeId as string, cursor: m.cursor as number } : null;
