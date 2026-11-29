@@ -293,6 +293,9 @@ interface LaunchSupervisor {
 export function startAuthor(o: BindOptions & { supervisor: LaunchSupervisor; intentDigest: string; expectContract?: string; apiKeySource?: string; agents?: string[]; skills?: string[]; table: ModelList;
   /** V1M-T11 review L4: per-launch turn and time limits from the observed stream (service limits.ts createLimitGuard). */
   guard?: { line(l: string): string | null; tick(): string | null };
+  /** XAIBO-PROD-663 (V1M-T17a3): the R1-R5 detector and the store decision for a finding (a stop reason, or null for no stop). */
+  findings?: { line(l: string): string | null; tick(): string | null };
+  onFinding?: (rule: string) => Promise<string | null>;
   onStop: (why: string) => void;
   onEnd: (e: { terminal: string; native: string | null; hints: number; stopped: boolean; stopReason: string | null; result: Record<string, unknown> | null; exit: { code: number | null; signal: string | null }; usage: LaunchUsage }) => void }) {
   const b = bindLaunch(o);
@@ -306,14 +309,23 @@ export function startAuthor(o: BindOptions & { supervisor: LaunchSupervisor; int
   const accountant = createAccountant({ session: o.binding.session, cwd: o.cwd, table: o.table });
   let stopped = false, stopReason: string | null = null;
   let ticker: NodeJS.Timeout | null = null;
-  const stop = (why: string) => { if (stopped) return; stopped = true; stopReason = why; o.onStop(why); void o.supervisor.stop(o.binding.leaseId, why); };
+  let exited = false;
+  // XAIBO-PROD-663 (review H1): a later stop replaces 'finding-retry' (reported again, the supervisor is not stopped twice), so a
+  // denial, a write outside the claim or an ambiguous count is never hidden behind a quiet retry
+  const stop = (why: string) => {
+    // code review N7: lines from the dying process (a last turn, a line after the result, an unreadable line) can replace it too: errs to stopping
+    if (stopped) { if (stopReason === 'finding-retry' && why !== 'finding-retry' && !exited) { stopReason = why; o.onStop(why); } return; }
+    stopped = true; stopReason = why; o.onStop(why); void o.supervisor.stop(o.binding.leaseId, why);
+  };
+  // review L6: no detector input once stopped; a decision that arrives after exit is ignored
+  const found = (rule: string | null) => { if (!rule || stopped || exited || !o.onFinding) return; void o.onFinding(rule).then((why) => { if (why && !exited) stop(why); }, () => {}); };
   const r = o.supervisor.launch(o.binding.leaseId, { contract: o.contract, cwd: o.cwd, session: o.binding.session, paths: o.paths,
-    onLine: (l) => { accountant.line(l); const g = o.guard?.line(l); if (g) stop(g); const v = monitor.line(l); if (v) stop(v.stop); },
+    onLine: (l) => { accountant.line(l); const g = o.guard?.line(l); if (g) stop(g); const v = monitor.line(l); if (v) stop(v.stop); if (!stopped && o.findings) found(o.findings.line(l)); },
     onOverflow: () => { accountant.overflow(); stop(monitor.overflow().stop); },
     onPartial: () => accountant.partial(),
-    onExit: (code, signal) => { if (ticker) clearInterval(ticker); o.onEnd({ ...monitor.end({ code, signal }), hints: monitor.hints, stopped, stopReason, result: monitor.result(), exit: { code, signal }, usage: accountant.finish() }); } }); // V1M-T08 review H2
+    onExit: (code, signal) => { exited = true; if (ticker) clearInterval(ticker); o.onEnd({ ...monitor.end({ code, signal }), hints: monitor.hints, stopped, stopReason, result: monitor.result(), exit: { code, signal }, usage: accountant.finish() }); } }); // V1M-T08 review H2
   if (!r.ok) return r;
-  if (o.guard) ticker = setInterval(() => { const t = o.guard!.tick(); if (t) stop(t); }, 1_000);
+  if (o.guard || o.findings) ticker = setInterval(() => { const t = o.guard?.tick(); if (t) stop(t); if (!stopped && o.findings) found(o.findings.tick()); }, 1_000);
   if (!r.value.held.write(o.prompt)) stop('prompt');
   r.value.held.end();
   return { ok: true as const, value: { held: r.value.held, live: () => accountant.peek() } };

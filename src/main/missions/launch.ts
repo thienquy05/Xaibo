@@ -5,6 +5,7 @@
 // launch parks its task; a refusal that pauses loses authority.
 import type { LaunchUsage } from '../../service/missions/ingestion.ts';
 import { createLimitGuard } from '../../service/missions/limits.ts';
+import { createFindingDetector, type Rule } from '../../service/missions/findings.ts';
 import { createHash } from 'node:crypto';
 import { parseQuestions } from '../../service/missions/escalation.ts';
 import type { MissionPort } from '../../service/missions/port.ts';
@@ -14,7 +15,7 @@ type Exit = { code: number | null; signal: string | null };
 const RESTART_USAGE: LaunchUsage = { tokens: { uncachedInput: null, cacheRead: null, cacheWrite: null, output: null }, tokenCoverage: 'unavailable', amountUsd: null,
   basis: 'token_table', coverage: 'unavailable', gaps: ['restart'], messages: 0 };
 type StartResult = { ok: true; value: { held: { pid?: number }; live?: () => { usd: number; tokens: number } | null } } | { ok: false; code: string };
-type StartFn = (o: Record<string, unknown> & { supervisor: unknown; onStop: (why: string) => void; onEnd: (e: { exit: Exit; usage: LaunchUsage; result?: Record<string, unknown> | null }) => void }) => StartResult;
+type StartFn = (o: Record<string, unknown> & { supervisor: unknown; onStop: (why: string) => void; onEnd: (e: { exit: Exit; usage: LaunchUsage; result?: Record<string, unknown> | null; hints?: number }) => void }) => StartResult;
 type LaunchSupervisor = Pick<AuthoritySupervisor, 'blockRun' | 'inflight' | 'stopRun' | 'blocked' | 'leases'> & {
   launch?: (id: string, c: Record<string, unknown>) => unknown; stop?: (id: string, reason: string) => Promise<unknown>;
 };
@@ -54,12 +55,17 @@ export async function launchAttempt(o: {
   // review N2: the supervisor marks the spawn in flight; the wrapper only adds what the spawn is for
   const supervisor = { ...o.supervisor, launch: (id: string, c: Record<string, unknown>) => o.supervisor.launch?.(id, { ...c, launch: flight }) };
   let stopReason: string | undefined;
+  let ended = false;
   let recorded: Promise<boolean> = Promise.resolve(false);
   const lose = (reason: string) => loseAuthority({ port: o.port, supervisor: o.supervisor, runId: o.runId, reason, detectedAt: o.now(), now: o.now });
-  const finish = async (e: { exit: Exit; usage: LaunchUsage; result?: Record<string, unknown> | null }) => {
+  const finish = async (e: { exit: Exit; usage: LaunchUsage; result?: Record<string, unknown> | null; hints?: number }) => {
     try { await finishOnce(e); } finally { o.onFinished?.(); }
   };
-  const finishOnce = async (e: { exit: Exit; usage: LaunchUsage; result?: Record<string, unknown> | null }) => {
+  const finishOnce = async (e: { exit: Exit; usage: LaunchUsage; result?: Record<string, unknown> | null; hints?: number }) => {
+    ended = true; // code review L3: no finding is sent again after the end
+    // XAIBO-PROD-663 (review H1): a finding retry with permission-denied hints is a denial, never a quiet retry (code review N8: hints
+    // count over the whole attempt, so one earlier denial-like tool error is enough: conservative)
+    if (stopReason === 'finding-retry' && (e.hints ?? 0) > 0) stopReason = 'denied-hint';
     if (!(await recorded)) return; // code review L1/H2: an end only for a launch the store recorded
     const key = 'end:attempt:' + o.attemptId;
     // V1M-T15a review M6: questions in the author's result travel with the end (categories and lengths only) and park in its transaction
@@ -74,8 +80,26 @@ export async function launchAttempt(o: {
   };
   // code review M3: the grant's per-launch limits always apply
   const guard = createLimitGuard({ session: o.session, turns: auth.limits.attempt.turns, minutes: auth.limits.attempt.minutes, now: o.now });
+  // XAIBO-PROD-663 (V1M-T17a3, design v2): R1-R5 on this attempt; the store decides (Q38) and every reachable decision stops the launch.
+  // A timeout or busy answer resends the same command id (the store replays its decision); otherwise it stops as finding-unavailable (review M2)
+  // ponytail (code review N9): the PRD default rule thresholds, not the owner's Settings values the status engine reads; pass them in
+  // when the Settings rule screen covers missions
+  const findings = createFindingDetector({ session: o.session, now: o.now });
+  const STOP = { pause: 'finding-pause', retry: 'finding-retry', escalate: 'finding-escalate' } as const;
+  const onFinding = async (rule: string): Promise<string | null> => {
+    for (let i = 0; i < 3; i++) {
+      if (ended) return null;
+      if (i) await new Promise((r) => setTimeout(r, 100 * i)); // security review N6: a short backoff under a busy port
+      if (ended) return null;
+      const f = await o.port.recordFinding({ commandId: 'finding:' + o.attemptId + ':' + rule, runId: o.runId, taskId: a.taskId, rule: rule as Rule, session: o.session }).catch(() => null);
+      if (f?.ok) return STOP[f.value.action];
+      if (f && !['busy', 'unavailable'].includes(f.code)) break;
+    }
+    return 'finding-unavailable';
+  };
   // review L6: the granted contract comes from the attempt row and is set after the caller's options
-  const r = o.start({ ...o.startOptions, binding: bound, supervisor, guard, intentDigest: a.bindingDigest, expectContract: a.contractDigest, onStop: (why) => { stopReason ??= why; }, onEnd: (e) => { void finish(e); } });
+  const r = o.start({ ...o.startOptions, binding: bound, supervisor, guard, findings, onFinding, intentDigest: a.bindingDigest, expectContract: a.contractDigest,
+    onStop: (why) => { if (stopReason === undefined || (stopReason === 'finding-retry' && why !== 'finding-retry')) stopReason = why; }, onEnd: (e) => { void finish(e); } }); // review H1: a later stop replaces finding-retry
   const pid = r.ok ? r.value.held.pid : undefined;
   if (!r.ok || !pid) { // review L1: a spawn that never started is abandoned, never launched, and has no usage
     await o.port.abandonAttempt(o.attemptId);

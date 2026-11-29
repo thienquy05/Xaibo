@@ -392,3 +392,57 @@ test('V1M-T15b (D-M-12): startAuthor refuses unless the freshly read contract li
   assert.ok(startAuthor({ ...k.base, supervisor: sup, intentDigest: b.digest, expectContract: contractLineDigest(line), table: TABLE, onStop: () => {}, onEnd: () => {} }).ok);
   assert.deepEqual(calls, ['launch']);
 });
+
+test('V1M-T17a3 (review H1/L6): startAuthor feeds and ticks the detector; a finding stop is replaced by a later stop (onStop again, one supervisor stop); nothing after exit', async () => {
+  const { createFindingDetector } = await import('../../src/service/missions/findings.ts');
+  const k = launchKit();
+  const b = bindLaunch(k.base);
+  assert.ok(b.ok);
+  type Cb = { onLine: (l: string) => void; onExit: (c: number | null, s: NodeJS.Signals | null) => void };
+  let cb: Cb | null = null;
+  const sup: string[] = [], reasons: string[] = [], asked: string[] = [];
+  const supervisor = { launch: (_id: string, c: Cb) => { cb = c; return { ok: true as const, value: { held: { write: () => true, end: () => {} } } }; },
+    stop: async (_id: string, why: string) => { sup.push(why); return { ok: true as const, value: { stopped: true, elapsedMs: 1, survivors: [] } }; } };
+  const findings = createFindingDetector({ session: S, now: () => 0 });
+  const r = startAuthor({ ...k.base, supervisor, intentDigest: b.digest, table: TABLE, findings, onFinding: async (rule: string) => { asked.push(rule); return 'finding-retry'; }, onStop: (w: string) => reasons.push(w), onEnd: () => {} } as never);
+  assert.ok(r.ok);
+  const c = cb as unknown as Cb;
+  c.onLine(init({ cwd: k.wt })); c.onLine(hook());
+  for (let i = 0; i < 4; i++) {
+    const id = 'tu' + i;
+    c.onLine(JSON.stringify({ type: 'assistant', session_id: S, parent_tool_use_id: null, message: { id: 'm' + i, content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: k.wt + '/src/a.ts' } }] } }));
+    c.onLine(JSON.stringify({ type: 'user', session_id: S, parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: false, content: 'same' }] } }));
+  }
+  await new Promise((res) => setTimeout(res, 10));
+  assert.deepEqual(asked, ['R2']);
+  assert.deepEqual([reasons, sup], [['finding-retry'], ['finding-retry']]);
+  c.onLine(use('Edit', { file_path: k.wt + '/src/other.ts' }));
+  assert.deepEqual([reasons, sup], [['finding-retry', 'unclaimed-write'], ['finding-retry']], 'the later reason replaces it; the supervisor is stopped once');
+  c.onExit(0, null);
+});
+
+test('V1M-T17a3 (code review L2, security N5): the detector is ticked; a decision that resolves after exit is ignored', async () => {
+  const { createFindingDetector } = await import('../../src/service/missions/findings.ts');
+  const k = launchKit();
+  const b = bindLaunch(k.base);
+  assert.ok(b.ok);
+  type Cb = { onLine: (l: string) => void; onExit: (c: number | null, s: NodeJS.Signals | null) => void };
+  let cb: Cb | null = null;
+  const sup: string[] = [], reasons: string[] = [], asked: string[] = [];
+  let release!: (v: string | null) => void;
+  const supervisor = { launch: (_id: string, c: Cb) => { cb = c; return { ok: true as const, value: { held: { write: () => true, end: () => {} } } }; },
+    stop: async (_id: string, why: string) => { sup.push(why); return { ok: true as const, value: { stopped: true, elapsedMs: 1, survivors: [] } }; } };
+  const clock = { t: 0 };
+  const findings = createFindingDetector({ session: S, now: () => clock.t });
+  const r = startAuthor({ ...k.base, supervisor, intentDigest: b.digest, table: TABLE, findings, onFinding: (rule: string) => { asked.push(rule); return new Promise<string | null>((res) => { release = res; }); }, onStop: (w: string) => reasons.push(w), onEnd: () => {} } as never);
+  assert.ok(r.ok);
+  const c = cb as unknown as Cb;
+  c.onLine(init({ cwd: k.wt })); c.onLine(hook());
+  clock.t = 300_000;
+  await new Promise((res) => setTimeout(res, 1_150));
+  assert.deepEqual(asked, ['R1'], 'the 1 s ticker asked the detector');
+  c.onExit(0, null);
+  release('finding-pause');
+  await new Promise((res) => setTimeout(res, 10));
+  assert.deepEqual([reasons, sup], [[], []], 'nothing after exit');
+});

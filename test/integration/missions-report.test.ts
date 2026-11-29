@@ -554,3 +554,17 @@ test('M22 (re-review LOW 1): a reconcile that leaves the pause reason unchanged 
   ok(m2.reconcileLaunches({ commandId: cmd(), confirmedRuns: [], leasesUnavailable: true, activePrincipals: [] }));
   assert.equal(reasons(), before, 'unknown-ownership again: no new row');
 });
+
+test('EC-130 (V1M-T17a3): a finding escalation is listed under Needs you with its fixed heuristic label, never stored text', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  const f = reportFacts(x.m, x.runId, { decisions: [] });
+  assert.ok(!('unavailable' in f));
+  f.escalations.push({ kind: 'finding', category: 'R2', taskId: 'T1' }, { kind: 'finding', category: 'R9 <b>x</b>', taskId: 'T2' }, { kind: 'finding', category: 'constructor', taskId: 'T1' });
+  const md = renderReport(f, { slug: 'm1', now: 0 });
+  const needs = md.slice(md.indexOf('## Needs you'), md.indexOf('## Outcome'));
+  assert.match(needs, /- finding R2 repeated tool \(heuristic\) on \x60 T1 \x60/);
+  assert.match(needs, /- finding other \(heuristic\) on \x60 T2 \x60/);
+  assert.ok(!md.includes('<b>'));
+  assert.ok(!md.includes('function'), 'security review N4: never a prototype member');
+});

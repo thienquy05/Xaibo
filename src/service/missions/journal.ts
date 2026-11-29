@@ -246,17 +246,30 @@ export function createMissionStore(o: MissionStoreOptions) {
 
   /** V1M-T15a (design D, review M5): the stored grant's review limits and reviewer identity, read here (grant.ts imports this module);
    *  the bytes are re-hashed; anything missing or malformed is null and the caller refuses. */
-  const grantOf = (d: DatabaseSync, run: RunRow): { rounds: number; retries: number; reviewers: string[]; reviewerContract: string } | null => {
+  const grantOf = (d: DatabaseSync, run: RunRow): { rounds: number; retries: number; reviewers: string[]; reviewerContract: string; actions: string[] } | null => {
     if (!run.grant_digest) return null;
     const r = d.prepare('SELECT content FROM mission_snapshots WHERE digest = ?').get(run.grant_digest) as { content: Uint8Array } | undefined;
     if (!r || sha(r.content) !== run.grant_digest) return null;
     try {
-      const g = JSON.parse(new TextDecoder().decode(r.content)) as { runId?: unknown; limits?: { rounds?: unknown; retries?: unknown }; principals?: { reviewer?: unknown }; contracts?: { reviewer?: unknown } };
+      const g = JSON.parse(new TextDecoder().decode(r.content)) as { runId?: unknown; limits?: { rounds?: unknown; retries?: unknown }; principals?: { reviewer?: unknown }; contracts?: { reviewer?: unknown }; actions?: unknown };
       const rounds = g.limits?.rounds, retries = g.limits?.retries, reviewers = g.principals?.reviewer, contract = g.contracts?.reviewer;
       if (g.runId !== run.id || !Number.isSafeInteger(rounds) || (rounds as number) < 1 || !Number.isSafeInteger(retries) || (retries as number) < 0
         || !Array.isArray(reviewers) || !reviewers.every((x) => typeof x === 'string') || typeof contract !== 'string' || !HEX64.test(contract)) return null;
-      return { rounds: rounds as number, retries: retries as number, reviewers: reviewers as string[], reviewerContract: contract };
+      return { rounds: rounds as number, retries: retries as number, reviewers: reviewers as string[], reviewerContract: contract, actions: Array.isArray(g.actions) ? g.actions.filter((x): x is string => typeof x === 'string') : [] };
     } catch { return null; }
+  };
+  /** XAIBO-PROD-663: the retry conditions endAttempt checks (store record, grant, n, one per task). */
+  const retryAllowed = (d: DatabaseSync, run: RunRow, taskId: string, attemptId: string): boolean => {
+    if (loadTask(d, run.id, taskId) !== 'running') return false;
+    const g = grantOf(d, run);
+    const n = (d.prepare('SELECT n FROM mission_attempts WHERE id = ?').get(attemptId) as { n: number } | undefined)?.n;
+    if (!g || !g.actions.includes('retry') || n === undefined || n > g.retries) return false;
+    const rows = (d.prepare("SELECT command_id AS id, detail FROM mission_journal WHERE run_id = ? AND kind = 'finding' AND subject = ?").all(run.id, taskId) as { id: string; detail: string | null }[])
+      .filter((r) => { try { return (JSON.parse(r.detail ?? '{}') as { action?: unknown }).action === 'retry'; } catch { return false; } });
+    // code review L4: several findings of this attempt may all have recorded 'retry'; it still gets its one retry, but never when an
+    // earlier attempt already had one
+    const mine = (id: string) => id.startsWith('finding:' + attemptId + ':') && /:R[234]$/.test(id);
+    return rows.some((r) => mine(r.id)) && rows.every((r) => mine(r.id));
   };
   /** A session any attempt or review (task or candidate) already used. */
   const sessionUsed = (d: DatabaseSync, s: string) => !!(d.prepare('SELECT 1 FROM mission_attempts WHERE session = ?').get(s) || d.prepare('SELECT 1 FROM mission_reviews WHERE session = ?').get(s)
@@ -998,7 +1011,17 @@ export function createMissionStore(o: MissionStoreOptions) {
         insertUsage(d, c.attemptId, run.id, 'attempt', c.exit, c.usage);
         // V1M-T15a review M6: questions from the author's result park the task in this same transaction (category and length only)
         for (const [n, q] of (c.questions ?? []).entries()) escalate(d, run.id, a.task_id, 'question', MANDATORY_QUESTIONS.includes(q.category) ? q.category : 'runtime', { category: q.category, length: q.length }, c.commandId + ':q' + n);
-        const reason = c.stopReason ?? (run.state !== 'running' || latched.has(run.id) ? 'authority' : undefined);
+        const halted = run.state !== 'running' || latched.has(run.id);
+        // XAIBO-PROD-663 (V1M-T17a3, review M3-M5/L8): a finding retry returns a still-running task to ready only with the store's own
+        // retry decision for this attempt, the grant's retry action, n within the retries and no earlier finding retry for the task; it
+        // never refuses (anything else parks, as authority when the run is not running or stop-latched)
+        const retry = c.stopReason === 'finding-retry' && !halted && retryAllowed(d, run, a.task_id, c.attemptId);
+        const reason = retry ? undefined : c.stopReason === 'finding-retry' && halted ? 'authority' : c.stopReason ?? (halted ? 'authority' : undefined);
+        if (retry) {
+          setTask(d, run.id, a.task_id, 'ready');
+          releaseClaims(d, run.id, a.task_id);
+          journalRow(d, c.commandId + ':retry', { runId: run.id, kind: 'task', subject: a.task_id, from: 'running', to: 'ready', detail: JSON.stringify({ reason: 'finding-retry' }) });
+        }
         if (reason) parkTask(d, run, a.task_id, reason, c.commandId + ':park');
         // code review L9: as transitionAttempt: a parked or failed task, or a run that ended, releases claims once nothing is live
         if (!liveAttempts(d, run.id, a.task_id) && ['parked', 'failed'].includes(loadTask(d, run.id, a.task_id))) releaseClaims(d, run.id, a.task_id);

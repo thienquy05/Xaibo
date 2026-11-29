@@ -62,7 +62,7 @@ export type ServiceEvent =
 
 /** XAIBO-PROD-647 (V1M-T15b; design v2 B, review L9): exactly the mission port operations main may call. The parent channel is the
  *  authentication: only main holds process.parentPort, and no renderer request type exists for these. */
-export const MISSION_OPS = ['authorize', 'cheapCheck', 'attempt', 'bindAttempt', 'launched', 'unrecordedSpawn', 'unrecordedReviewSpawn', 'abandonAttempt', 'endAttempt',
+export const MISSION_OPS = ['authorize', 'cheapCheck', 'attempt', 'bindAttempt', 'launched', 'unrecordedSpawn', 'unrecordedReviewSpawn', 'abandonAttempt', 'endAttempt', 'recordFinding',
   'recordReviewIntent', 'transitionReview', 'completeReview', 'decideRound', 'reviewFamily', 'recordCandidateReviewIntent', 'transitionCandidateReview', 'recordCandidateReview',
   'runState', 'endReview', 'loseAuthority', 'recordAuthorityLost', 'reconcileLaunches', 'requestStop', 'resume', 'runningRuns', 'openRuns', 'reconcileWorktrees',
   // XAIBO-PROD-648 (V1M-T15c): approval, resume offer, bounded reads and Settings -> Autonomy; main builds every one from parsed ids

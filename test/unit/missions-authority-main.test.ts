@@ -33,7 +33,7 @@ const SCOPE_SHA = createHash('sha256').update(SCOPE).digest('hex');
 const bindOf = (attemptId: string, session: string) => ({ intentDigest: B, binding: { leaseId: 'L1', attemptId, session, principal: 'xaibo-author-1', scopeSha: SCOPE_SHA } }) as never;
 const USAGE: LaunchUsage = { tokens: { uncachedInput: 10, cacheRead: 0, cacheWrite: 0, output: 5 }, tokenCoverage: 'full', amountUsd: 0.01, basis: 'agent_reported', coverage: 'full', gaps: [], messages: 1 };
 
-async function world() {
+async function world(wo: { actions?: Grant['actions']; retries?: number } = {}) {
   const data = tempDir('xam-');
   mkdirSync(join(data, 'b'), { recursive: true });
   const s = await openStore({ file: join(data, 'xaibo.db'), backupDir: join(data, 'b') });
@@ -46,9 +46,9 @@ async function world() {
   const { runId } = ok(m.createRun({ commandId: cmd(), repoKey: 'repo:synthetic', root: 'docs/m1', taskIds: ['T1', 'T2'], inputsDigest })).value;
   const p = eff.policy;
   const grant: Grant = { schema: 1, runId, repoKey: 'repo:synthetic', inputsDigest, policyDigest, principals: { author: ['xaibo-author-1', 'xaibo-author-2'], reviewer: ['xaibo-reviewer-1'], check: ['xaibo-check-1'] },
-    contracts: { author: G, reviewer: 'e'.repeat(64), check: 'f'.repeat(64) }, template: 'a'.repeat(64), actions: ['dispatch', 'retry', 'check', 'review', 'integrate-local'],
+    contracts: { author: G, reviewer: 'e'.repeat(64), check: 'f'.repeat(64) }, template: 'a'.repeat(64), actions: wo.actions ?? ['dispatch', 'retry', 'check', 'review', 'integrate-local'],
     target: 'mission/m1', remote: 'disabled', managed: 'none', issuedAt: clock.t, expiresAt: clock.t + 8 * 3600_000,
-    limits: { wallMinutes: p.wallMinutes, tokens: p.tokens, costUsd: p.costUsd, graceSec: p.graceSec, workers: p.workers, attempt: { ...p.attempt }, retries: p.retries, rounds: p.rounds, launchCapUsd: 2 } };
+    limits: { wallMinutes: p.wallMinutes, tokens: p.tokens, costUsd: p.costUsd, graceSec: p.graceSec, workers: p.workers, attempt: { ...p.attempt }, retries: wo.retries ?? p.retries, rounds: p.rounds, launchCapUsd: 2 } };
   const grantDigest = ok(m.putSnapshot({ commandId: cmd(), kind: 'policy', content: grantBytes(grant) })).value;
   ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest, inputsDigest } }));
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
@@ -375,4 +375,137 @@ test('EC-131: an author result text carrying canary credentials reaches the port
   assert.ok(w.m.escalations(w.runId).some((e) => e.kind === 'question' && e.category === 'secrets'), 'the question still parks the task');
   const recorded = JSON.stringify({ seen, journal: w.m.journal(w.runId), escalations: w.m.escalations(w.runId), pending: pending.all() });
   for (const c of planted) assert.ok(!recorded.includes(c), 'a canary was recorded');
+});
+
+// XAIBO-PROD-663 (V1M-T17a3; design .handoff/v1m-t17a3-design.md v2): R1-R5 findings recorded through the store; one retry, then park
+const sessionN = () => '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
+const runningAttempt = (w: Awaited<ReturnType<typeof world>>, taskId = 'T1') => {
+  const a = w.intent(taskId);
+  ok(w.m.transitionTask({ commandId: cmd(), runId: w.runId, taskId, to: 'running', actor: 'service' }));
+  const session = sessionN();
+  ok(w.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session }));
+  return { a, session };
+};
+const blockedOf = (w: Awaited<ReturnType<typeof world>>, taskId = 'T1') => w.m.taskFacts(w.runId).find((t) => t.taskId === taskId)?.blocked;
+const END = { exit: { code: null, signal: 'SIGTERM' }, usage: USAGE };
+
+test('V1M-T17a3: a store-recorded R2 retry returns the running task to ready with its claims released; the next attempt is n 2', async () => {
+  const w = await world();
+  const { a, session } = runningAttempt(w);
+  assert.equal(ok(w.m.recordFinding({ commandId: 'finding:' + a + ':R2', runId: w.runId, taskId: 'T1', rule: 'R2', session })).value.action, 'retry');
+  ok(w.m.endAttempt({ commandId: cmd(), attemptId: a, ...END, stopReason: 'finding-retry' }));
+  assert.equal(w.m.task(w.runId, 'T1')?.state, 'ready');
+  assert.deepEqual(w.m.activeClaims(w.runId, 'T1'), [], 'code review L6: the claims are released');
+  const a2 = w.intent('T1');
+  assert.equal(w.m.attempt(a2)?.n, 2, 'the claim was released and a fresh attempt follows');
+});
+
+test('V1M-T17a3 (review M5): finding-retry without the store\'s own retry row parks; so does a second retry for the task (review L8)', async () => {
+  const w = await world();
+  const { a } = runningAttempt(w);
+  ok(w.m.endAttempt({ commandId: cmd(), attemptId: a, ...END, stopReason: 'finding-retry' }));
+  assert.deepEqual([w.m.task(w.runId, 'T1')?.state, blockedOf(w)], ['parked', 'finding-retry']);
+  const y = await world();
+  const first = runningAttempt(y);
+  ok(y.m.recordFinding({ commandId: 'finding:' + first.a + ':R2', runId: y.runId, taskId: 'T1', rule: 'R2', session: first.session }));
+  ok(y.m.endAttempt({ commandId: cmd(), attemptId: first.a, ...END, stopReason: 'finding-retry' }));
+  const second = runningAttempt(y);
+  assert.equal(ok(y.m.recordFinding({ commandId: 'finding:' + second.a + ':R3', runId: y.runId, taskId: 'T1', rule: 'R3', session: second.session })).value.action, 'retry', 'R3 counts on its own');
+  ok(y.m.endAttempt({ commandId: cmd(), attemptId: second.a, ...END, stopReason: 'finding-retry' }));
+  assert.deepEqual([y.m.task(y.runId, 'T1')?.state, blockedOf(y)], ['parked', 'finding-retry'], 'one retry per task, any rule');
+});
+
+test('V1M-T17a3 (review M3/M4): a retry during Stop parks as authority; a task already parked by an escalation keeps its park and the end is recorded', async () => {
+  const w = await world();
+  const { a, session } = runningAttempt(w);
+  ok(w.m.recordFinding({ commandId: 'finding:' + a + ':R2', runId: w.runId, taskId: 'T1', rule: 'R2', session }));
+  w.m.requestStop(w.runId, 'owner');
+  ok(w.m.endAttempt({ commandId: cmd(), attemptId: a, ...END, stopReason: 'finding-retry' }));
+  assert.deepEqual([w.m.task(w.runId, 'T1')?.state, blockedOf(w)], ['parked', 'authority']);
+  const y = await world();
+  const b = runningAttempt(y);
+  ok(y.m.recordFinding({ commandId: 'finding:' + b.a + ':R2', runId: y.runId, taskId: 'T1', rule: 'R2', session: b.session }));
+  assert.equal(ok(y.m.recordFinding({ commandId: cmd(), runId: y.runId, taskId: 'T1', rule: 'R1', session: b.session })).value.action, 'pause');
+  ok(y.m.endAttempt({ commandId: cmd(), attemptId: b.a, ...END, stopReason: 'finding-retry' }));
+  assert.equal(y.m.task(y.runId, 'T1')?.state, 'parked');
+  assert.equal(y.m.attempt(b.a)?.state, 'ended');
+});
+
+async function findingLaunch(o: { port?: (p: Awaited<ReturnType<typeof world>>['port']) => Awaited<ReturnType<typeof world>>['port'] } = {}) {
+  const w = await world();
+  const sup = fakeSupervisor();
+  sup.held[0]!.runId = w.runId;
+  const a = w.intent('T1');
+  const session = sessionN();
+  let got = null as CbX | null;
+  const start = (x: CbX) => { got = x; return { ok: true as const, value: { held: held(5) } }; };
+  const port = o.port ? o.port(w.port) : w.port;
+  ok(await launchAttempt({ port, supervisor: sup, runId: w.runId, leaseId: 'L1', attemptId: a, session, pending: createPendingEnds(join(w.data, 'missions')), now: () => w.clock.t, start, startOptions: bindOf(a, session), live: createLiveSpend() }));
+  ok(w.m.transitionTask({ commandId: cmd(), runId: w.runId, taskId: 'T1', to: 'running', actor: 'service' }));
+  return { w, a, g: got as unknown as CbX & { findings?: { line: unknown; tick: unknown }; onFinding: (rule: string) => Promise<string | null> } };
+}
+
+test('V1M-T17a3: launchAttempt wires the detector; a finding resolves through the store to a mapped stop; the retry end returns the task to ready', async () => {
+  const { w, g } = await findingLaunch();
+  assert.equal(typeof g.findings?.line, 'function');
+  assert.equal(await g.onFinding('R2'), 'finding-retry');
+  g.onStop('finding-retry');
+  g.onEnd({ ...END, hints: 0 } as never);
+  await settle(40);
+  assert.equal(w.m.task(w.runId, 'T1')?.state, 'ready');
+  const p = await findingLaunch();
+  assert.equal(await p.g.onFinding('R5'), 'finding-pause');
+});
+
+test('V1M-T17a3 (review H1): a retry with permission hints parks as denied-hint; a later stop replaces finding-retry', async () => {
+  const { w, g } = await findingLaunch();
+  assert.equal(await g.onFinding('R3'), 'finding-retry');
+  g.onStop('finding-retry');
+  g.onEnd({ ...END, hints: 2 } as never);
+  await settle(40);
+  assert.deepEqual([w.m.task(w.runId, 'T1')?.state, blockedOf(w)], ['parked', 'denied-hint']);
+  const y = await findingLaunch();
+  assert.equal(await y.g.onFinding('R2'), 'finding-retry');
+  y.g.onStop('finding-retry');
+  y.g.onStop('ambiguous');
+  y.g.onEnd({ ...END, hints: 0 } as never);
+  await settle(40);
+  const run = y.w.m.run(y.w.runId);
+  assert.deepEqual(run !== 'unavailable' && [run?.state, run?.pauseReason], ['paused', 'coverage'], 'the later reason decides');
+});
+
+test('V1M-T17a3 (review M2): a recordFinding that committed but timed out is replayed; one that never answers stops as finding-unavailable', async () => {
+  let tries = 0;
+  const { g } = await findingLaunch({ port: (p) => ({ ...p, recordFinding: async (c: never) => { const r = await p.recordFinding(c); if (tries++ === 0) throw new Error('timeout'); return r; } }) as never });
+  assert.equal(await g.onFinding('R2'), 'finding-retry');
+  const y = await findingLaunch({ port: (p) => ({ ...p, recordFinding: async () => { throw new Error('unavailable'); } }) as never });
+  assert.equal(await y.g.onFinding('R2'), 'finding-unavailable');
+});
+
+test('V1M-T17a3 (code review M1, security L1): a grant without the retry action, or with no retries, parks a finding retry', async () => {
+  for (const wo of [{ actions: ['dispatch', 'check', 'review', 'integrate-local'] as Grant['actions'] }, { retries: 0 }]) {
+    const w = await world(wo);
+    const { a, session } = runningAttempt(w);
+    ok(w.m.recordFinding({ commandId: 'finding:' + a + ':R2', runId: w.runId, taskId: 'T1', rule: 'R2', session }));
+    ok(w.m.endAttempt({ commandId: cmd(), attemptId: a, ...END, stopReason: 'finding-retry' }));
+    assert.deepEqual([w.m.task(w.runId, 'T1')?.state, blockedOf(w)], ['parked', 'finding-retry'], JSON.stringify(wo));
+  }
+});
+
+test('V1M-T17a3 (code review L4, security L3): two findings recorded in one attempt still give its one retry', async () => {
+  const w = await world();
+  const { a, session } = runningAttempt(w);
+  ok(w.m.recordFinding({ commandId: 'finding:' + a + ':R3', runId: w.runId, taskId: 'T1', rule: 'R3', session }));
+  ok(w.m.recordFinding({ commandId: 'finding:' + a + ':R2', runId: w.runId, taskId: 'T1', rule: 'R2', session }));
+  ok(w.m.endAttempt({ commandId: cmd(), attemptId: a, ...END, stopReason: 'finding-retry' }));
+  assert.equal(w.m.task(w.runId, 'T1')?.state, 'ready');
+});
+
+test('V1M-T17a3 (code review L3): once the launch has ended, a failing finding is not sent again', async () => {
+  let calls = 0;
+  const { g } = await findingLaunch({ port: (p) => ({ ...p, recordFinding: async () => { calls++; await settle(20); throw new Error('timeout'); } }) as never });
+  const pending = g.onFinding('R2');
+  g.onEnd({ ...END, hints: 0 } as never);
+  assert.equal(await pending, null, 'no decision after the end');
+  assert.equal(calls, 1);
 });

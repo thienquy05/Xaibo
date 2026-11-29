@@ -93,6 +93,7 @@ export function renderReport(f: Facts, o: { slug: string; commentary?: string; n
   const needs = [
     ...parked.map((t) => '- ' + field(t.id) + ' parked: ' + enumOf(t.blocked)),
     ...f.escalations.filter((e) => ['conflict', 'question', 'large-resolution', 'containment'].includes(e.kind)).map((e) => '- escalation ' + enumOf(e.kind) + (e.category ? ' (' + enumOf(e.category) + ')' : '') + (e.taskId ? ' on ' + field(e.taskId) : '')),
+    ...f.escalations.filter((e) => e.kind === 'finding').map((e) => '- finding ' + (Object.hasOwn(FINDING_LABEL, e.category ?? '') ? FINDING_LABEL[e.category!] : 'other') + ' (heuristic)' + (e.taskId ? ' on ' + field(e.taskId) : '')),
     ...f.latency.filter((l) => l.survivors > 0).map(() => '- a stop could not be confirmed: check the run'),
     ...f.defaults.filter((d) => !d.approved).map((d) => '- default ' + field(d.questionId) + ' is not in the approved inputs'),
     ...(f.packages ?? []).map((p) => '- unresolved package for ' + field(p.taskId) + ' (checked snapshot ' + (/^[0-9a-f]{12}$/.test(p.snapshot) ? p.snapshot : 'unavailable') + ')'),
@@ -128,6 +129,8 @@ type Code = 'written' | 'edited' | 'removed' | 'path' | 'text' | 'write-failed' 
 /** XAIBO-PROD-661 (design v2, review H1/M3): a stopping or ended run settles even with a row still live (a survivor is the report's
  *  "stop could not be confirmed" line); a paused run only with nothing busy; draft, approved and running runs never. */
 const SETTLED = new Set(['stopping', 'stopped', 'completed', 'failed']);
+/** XAIBO-PROD-663 (EC-130): fixed finding labels, always marked heuristic; never stored text. */
+const FINDING_LABEL: Record<string, string> = { R1: 'R1 possibly inactive', R2: 'R2 repeated tool', R3: 'R3 repeated error', R4: 'R4 possible loop', R5: 'R5 long-running tool' };
 /** Code review M2: a run paused for unknown ownership keeps its open rows until the owner acts; it settles like a stopped one. */
 const settles = (e: { state: string; pauseReason: string | null; busy: boolean }) => SETTLED.has(e.state) || (e.state === 'paused' && (!e.busy || e.pauseReason === 'unknown-ownership'));
 /** Code review M-1: worktree, root and decisions come only from the run's approved inputs snapshot. */
