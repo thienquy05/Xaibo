@@ -172,8 +172,9 @@ export function createFinish(o: { store: MissionStore; git: () => string | null;
       if (typeof runId !== 'string' || !ID.test(runId)) return fail('invalid');
       const c = ctx(runId);
       if (!c) return fail('unavailable');
-      const rep = await createReporter({ store: s, dataDir: o.dataDir, denied: o.denied() ?? [], now: o.now }).checkpoint({ runId, slug: c.st.slug });
+      // XAIBO-PROD-661 (V1M-T17a1): complete first, so the final report says completed (EC-133: report and journal agree)
       const done = c.st.doc.tasks.every((t) => s.task(runId, t.id)?.state === 'verified') ? s.transitionRun({ commandId: 'complete:' + runId, runId, to: 'completed', actor: 'service' }) : null;
+      const rep = await createReporter({ store: s, dataDir: o.dataDir, denied: o.denied(), now: o.now }).checkpoint({ runId, slug: c.st.slug }); // security review N5: null fails closed
       const run = s.run(runId);
       return { ok: true as const, report: rep.code, state: done?.ok ? 'completed' : run && run !== 'unavailable' ? run.state : 'unavailable' };
     },

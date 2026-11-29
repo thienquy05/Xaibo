@@ -33,6 +33,7 @@ import { autonomyOf } from './missions/policy.ts';
 import { verifyInputs } from './missions/artifacts.ts';
 import { createApprovals } from './missions/approval.ts';
 import { createIntakes } from './missions/intakes.ts';
+import { createReporter, createReportScan, createReportTicker, REPORT_TICK_MS } from './missions/report.ts';
 import { createWorktreeEngine, resolveGit } from './worktrees/engine.ts';
 import type { MissionAdmission } from '../shared/ipc.ts';
 
@@ -376,6 +377,10 @@ async function main(dataDir: string, log: Logger) {
     onRemoved: removed, // XAIBO-PROD-542 G5b2-2: a retention run or manual purge removed sessions, Trash or usage history
   });
   resolveBooted(svc);
+  // XAIBO-PROD-661 (V1M-T17a1): a report checkpoint for every quiescent run outcome within M22's 5 s; denied roots read per settle
+  const reportScan = createReportScan({ store: svc.missions, reporter: () => createReporter({ store: svc!.missions, dataDir: dataDir!, denied: svc!.missionDenied(), now: Date.now }) });
+  const reportTick = createReportTicker({ settleDue: () => reportScan.settleDue(), onError: (e) => log.log('mission_report_failed', { error: errorCode(e) }) });
+  setInterval(() => void reportTick.tick(), REPORT_TICK_MS);
   setInterval(() => { for (const k of svc?.ticking() ?? []) changed(k); }, TICK_MS);
   setInterval(coverage, COVERAGE_MS);
   // P4-T10c2: content-free metrics for main's diagnostics bundle, at the coverage cadence (peaks cover the interval).

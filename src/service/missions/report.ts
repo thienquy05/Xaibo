@@ -10,13 +10,16 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { atomicWrite, fsyncDir, privateDir } from '../fs-private.ts';
 import { PATTERNS } from '../../shared/secret-patterns.ts';
-import { renderDecisions, rewriteAt } from './artifacts.ts';
+import { renderDecisions, rewriteAt, sweepTemps } from './artifacts.ts';
 import { storedGrant } from './grant.ts';
 import type { MissionStore } from './journal.ts';
 import { clean, code } from './pr.ts';
 
 export const MAX_REPORT = 64 * 1024;
 export const RETENTION_MS = 45 * 86_400_000;
+/** XAIBO-PROD-661 (V1M-T17a1): the report scan cadence and per-tick bound; quiescence to checkpoint stays under M22's 5 s. */
+export const REPORT_TICK_MS = 2000;
+export const REPORT_PER_TICK = 4;
 const PLACEHOLDER = '# Report\n\nNot started. Xaibo writes this report during the run.\n';
 const ID = /^[\x21-\x7e]{1,128}$/;
 const PAUSE = new Set(['restart', 'quit', 'threshold', 'coverage', 'expired', 'wall-time', 'policy-changed', 'inputs-changed', 'inputs-unavailable', 'unknown-ownership', 'unavailable', 'clock', 'grant-mismatch']);
@@ -24,6 +27,8 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
 export interface Facts {
   slug?: string; runState: string; pauseReason: string | null; recovered: boolean; expired: boolean; keptUntil: number | null;
+  /** XAIBO-PROD-661: the newest fact's time (the reporter's own rows excluded), so the same facts render the same bytes. */
+  asOf: number;
   tasks: { id: string; state: string; blocked: string | null; checked: boolean; reviewed: boolean }[];
   escalations: { kind: string; category: string | null; taskId: string | null }[];
   defaults: { questionId: string; text: string | null; approved: boolean }[];
@@ -63,6 +68,8 @@ export function reportFacts(store: MissionStore, runId: string, inputs: { decisi
   const approved = new Map(inputs.decisions.filter((d) => d.kind === 'default').map((d) => [d.id, d.text ?? null]));
   const c = store.runCompletion(runId);
   return {
+    // security review N7: createRun always journals, so asOf is never 0 for a real run
+    asOf: journal.reduce((m, e) => (e.kind === 'checkpoint' || e.kind === 'artifact' ? m : Math.max(m, e.at)), 0),
     runState: run.state, pauseReason: run.pauseReason === null ? null : PAUSE.has(run.pauseReason) ? run.pauseReason : 'other',
     // code review L-3: recovered = paused for a restart and later running again
     recovered: journal.some((e, i) => e.kind === 'run' && e.to_state === 'paused' && /"reason":"restart"/.test(e.detail ?? '') && journal.slice(i + 1).some((n) => n.kind === 'run' && n.to_state === 'running')), expired, keptUntil: ended === null ? null : ended + RETENTION_MS,
@@ -111,13 +118,18 @@ export function renderReport(f: Facts, o: { slug: string; commentary?: string; n
     const fence = '\x60'.repeat(run + 1);
     lines.push('## Owner note (not a fact)', fence, t, fence, '');
   }
-  lines.push('Checkpoint as of ' + new Date(o.now).toISOString() + (f.keptUntil ? '; private evidence kept until ' + new Date(f.keptUntil).toISOString().slice(0, 10) : '') + '.');
+  lines.push('Checkpoint as of ' + new Date(f.asOf).toISOString() + (f.keptUntil ? '; private evidence kept until ' + new Date(f.keptUntil).toISOString().slice(0, 10) : '') + '.');
   let out = '';
   for (const l of lines) { if (Buffer.byteLength(out + l + '\n') > MAX_REPORT - 64) { out += '- more in the app\n'; break; } out += l + '\n'; } // review L3
   return out;
 }
 
 type Code = 'written' | 'edited' | 'removed' | 'path' | 'text' | 'write-failed' | 'unavailable' | 'expired' | 'stale';
+/** XAIBO-PROD-661 (design v2, review H1/M3): a stopping or ended run settles even with a row still live (a survivor is the report's
+ *  "stop could not be confirmed" line); a paused run only with nothing busy; draft, approved and running runs never. */
+const SETTLED = new Set(['stopping', 'stopped', 'completed', 'failed']);
+/** Code review M2: a run paused for unknown ownership keeps its open rows until the owner acts; it settles like a stopped one. */
+const settles = (e: { state: string; pauseReason: string | null; busy: boolean }) => SETTLED.has(e.state) || (e.state === 'paused' && (!e.busy || e.pauseReason === 'unknown-ownership'));
 /** Code review M-1: worktree, root and decisions come only from the run's approved inputs snapshot. */
 function inputsOf(store: MissionStore, runId: string): { worktree: string; root: string; slug: string | null; decisions: { id: string; kind: string; text?: string }[] } | null {
   const run = store.run(runId);
@@ -131,7 +143,53 @@ function inputsOf(store: MissionStore, runId: string): { worktree: string; root:
   } catch { return null; }
 }
 
-export function createReporter(o: { store: MissionStore; dataDir: string; denied: string[]; now: () => number }) {
+/** XAIBO-PROD-661 (V1M-T17a1, design v2 review M1/M2/M4): which runs to settle. A journal watermark feeds a pending map (oldest
+ *  first); each run is decided once per new row: gone, expired, without inputs or of a newer schema -> dropped; paused with live work ->
+ *  kept without using a slot; draft/approved/running -> dropped until a later row; otherwise settled and dropped whatever the outcome
+ *  (never retried in a loop). Only stale runs are considered (a fact newer than the last checkpoint, or a last write that failed or
+ *  only recorded intent), so a new scan at boot retries a failed write once and never rewrites a settled run (code review H1,
+ *  security review L4). A path/text failure that will recur is retried once per boot until expiry (re-review LOW 2, accepted). */
+export function createReportScan(o: { store: Pick<MissionStore, 'halted' | 'reportTouched' | 'reportEligibility'>; reporter: () => { settle(runId: string): Promise<{ code: string }> } }) {
+  let w = 0;
+  const pending = new Map<string, true>();
+  return {
+    async settleDue(): Promise<{ runId: string; code: string }[]> {
+      if (o.store.halted) return [];
+      const t = o.store.reportTouched(w);
+      w = t.seq;
+      for (const id of t.runs) pending.set(id, true);
+      const out: { runId: string; code: string }[] = [];
+      for (const id of [...pending.keys()]) {
+        if (out.length >= REPORT_PER_TICK || o.store.halted) break;
+        let code = 'unavailable';
+        try { // code review L6: one bad run never blocks the others; it is dropped until a later row
+          const e = o.store.reportEligibility(id);
+          if (!e || e.expired || !e.inputs || !e.schemaOk || !e.stale) { pending.delete(id); continue; } // security L4: no rewrite of a settled run
+          if (e.state === 'paused' && !settles(e)) continue; // kept without a slot (review M2)
+          if (!settles(e)) { pending.delete(id); continue; }
+          pending.delete(id);
+          code = (await o.reporter().settle(id)).code;
+        } catch { pending.delete(id); }
+        out.push({ runId: id, code });
+      }
+      return out;
+    },
+  };
+}
+
+/** Review L11: one scan at a time (a tick while one runs is skipped); a failure is reported, never thrown. */
+export function createReportTicker(o: { settleDue: () => Promise<unknown>; onError: (e: unknown) => void }) {
+  let busy = false;
+  return {
+    async tick(): Promise<void> {
+      if (busy) return;
+      busy = true;
+      try { await o.settleDue(); } catch (e) { o.onError(e); } finally { busy = false; }
+    },
+  };
+}
+
+export function createReporter(o: { store: MissionStore; dataDir: string; denied: string[] | null; now: () => number }) {
   const privateDirOf = (runId: string) => { // review L5
     if (!ID.test(runId) || runId.includes('/') || runId.startsWith('.')) return null;
     const dir = path.join(o.dataDir, 'missions', 'reports');
@@ -174,6 +232,7 @@ export function createReporter(o: { store: MissionStore; dataDir: string; denied
       const digest = sha(data);
       if (!dir) return note(c.runId, finish(c.runId, digest, 'write-failed', null));
       const priv = path.join(dir, 'report.md');
+      sweepTemps(dir, 'report.md'); // XAIBO-PROD-661 (review L10)
       try { atomicWrite(priv, data, 0o600); fsyncDir(dir); } catch { return note(c.runId, finish(c.runId, digest, 'write-failed', null)); } // code review M-3
       return note(c.runId, finish(c.runId, digest, writeRepo(c.runId, inputs!, data, digest), priv));
     },
@@ -191,6 +250,23 @@ export function createReporter(o: { store: MissionStore; dataDir: string; denied
       return note(c.runId, finish(c.runId, w.digest, writeRepo(c.runId, inputs, data, w.digest), priv));
     },
     failure: (runId: string) => failures.get(runId) ?? null,
+    /** XAIBO-PROD-661 (V1M-T17a1, design v2): the automatic checkpoint. Synchronous from the eligibility read to the last row (review
+     *  L7: checkpoint never awaits inside); never after expiry (H2); nothing written when the facts render the latest checkpoint's bytes. */
+    async settle(runId: string): Promise<{ code: Code | 'busy' | 'unchanged' }> {
+      const e = o.store.reportEligibility(runId);
+      if (!e) return { code: 'unavailable' };
+      if (e.expired) return { code: 'expired' };
+      if (!settles(e)) return { code: 'busy' };
+      const inputs = inputsOf(o.store, runId);
+      const slug = inputs ? inputs.slug ?? path.basename(inputs.root) : runId;
+      if (inputs) {
+        const facts = reportFacts(o.store, runId, { decisions: inputs.decisions });
+        // code review H1: unchanged only when the last write landed or the owner's edit/removal is final; a failed write is retried
+        const final = e.lastWrite === 'written' || e.lastWrite === 'edited' || e.lastWrite === 'removed';
+        if (final && !('unavailable' in facts) && sha(renderReport(facts, { slug, now: o.now() })) === o.store.latestCheckpoint(runId)) return { code: 'unchanged' };
+      }
+      return { code: (await this.checkpoint({ runId, slug })).code };
+    },
 
     /** V1M-T15a (D-M-10 carry, review L10): decisions.md from the owner's approved text, the defaults taken and the parked question
      *  categories (question text is never stored); ownership starts at what approval wrote (renderDecisions of the approved decisions)
@@ -213,6 +289,7 @@ export function createReporter(o: { store: MissionStore; dataDir: string; denied
       const record = (outcome: 'intent' | 'written' | 'failed' | 'edited' | 'removed') => o.store.recordArtifactWrite({ commandId: 'decisions-' + outcome + ':' + c.runId + ':' + digest.slice(0, 16) + ':' + o.now(), runId: c.runId, artifact: 'decisions.md', digest, outcome });
       if (!dir) { record('failed'); return { ok: false, code: 'write-failed' as Code, digest, private: null }; }
       const priv = path.join(dir, 'decisions.md');
+      sweepTemps(dir, 'decisions.md'); // XAIBO-PROD-661 (security review L1)
       try { atomicWrite(priv, data, 0o600); fsyncDir(dir); } catch { record('failed'); return { ok: false, code: 'write-failed' as Code, digest, private: null }; }
       const code: Code = rewriteAt({ worktree: inputs.worktree, root: inputs.root, denied: o.denied, name: 'decisions.md', data, accept: accepted(c.runId, 'decisions.md', sha(renderDecisions(slug, approved))),
         beforeWrite: () => record('intent').ok });

@@ -4,7 +4,7 @@
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import fs, { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
@@ -13,7 +13,7 @@ import { Writer } from '../../src/service/store/writer.ts';
 import { createMissionStore } from '../../src/service/missions/journal.ts';
 import { resolveRepository } from '../../src/service/history/repository.ts';
 import { resolveGit } from '../../src/service/worktrees/engine.ts';
-import { createReporter, renderReport, reportFacts, retainMissions } from '../../src/service/missions/report.ts';
+import { createReporter, renderReport, reportFacts, retainMissions, createReportScan, createReportTicker, REPORT_PER_TICK, REPORT_TICK_MS } from '../../src/service/missions/report.ts';
 import { acceptDefault } from '../../src/service/missions/escalation.ts';
 import { renderDecisions } from '../../src/service/missions/artifacts.ts';
 import { tempDir } from '../helpers/tmp.ts';
@@ -260,4 +260,297 @@ test('EC-133: unavailable spend reads unavailable, never zero; a parked task and
   assert.match(tasks, /\x60 T1 \x60: awaiting-evidence/);
   assert.match(tasks, /\x60 T2 \x60: parked/);
   assert.match(md, /Complete: no; merge eligible: no/);
+});
+
+// XAIBO-PROD-661 (V1M-T17a1; design .handoff/v1m-t17a1-design.md v2): a checkpoint for every outcome within 5 s of quiescence (M22, EC-133)
+const scanOf = (x: Awaited<ReturnType<typeof setup>>, m = x.m) => createReportScan({ store: m, reporter: () => x.reporter(m) });
+const reportText = (x: Awaited<ReturnType<typeof setup>>) => readFileSync(join(x.repo, 'docs', 'm1', 'report.md'), 'utf8');
+const launchedAttempt = (x: Awaited<ReturnType<typeof setup>>, taskId: string) => {
+  ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId, to: 'ready', actor: 'service' }));
+  ok(x.m.claim({ commandId: cmd(), runId: x.runId, taskId, paths: ['src/' + taskId + '.ts'] }));
+  const a = ok(x.m.recordIntent({ commandId: cmd(), runId: x.runId, taskId, principal: 'xaibo-author-1', worktree: '/opt/fixture-home/wt', contractDigest: G })).value.attemptId;
+  ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId, to: 'running', actor: 'service' }));
+  ok(x.m.transitionAttempt({ ...bindFirst(x.m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0') }));
+  return a;
+};
+
+test('M22: the report text depends only on journal facts, never on the wall clock', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  const f = reportFacts(x.m, x.runId, { decisions: [] });
+  assert.ok(!('unavailable' in f));
+  assert.equal(typeof (f as { asOf?: unknown }).asOf, 'number');
+  assert.equal(renderReport(f, { slug: 'm1', now: x.clock.t }), renderReport(f, { slug: 'm1', now: x.clock.t + 3_600_000 }));
+});
+
+test('M22: a stopped run gets its report at the next scan; the next scan writes nothing', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  x.m.requestStop(x.runId, 'owner');
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'stopped', actor: 'service' }));
+  x.clock.t += 1000;
+  const scan = scanOf(x);
+  assert.deepEqual((await scan.settleDue()).map((e) => [e.runId, e.code]), [[x.runId, 'written']]);
+  assert.match(reportText(x), /- Run: stopped/);
+  const rows = x.m.artifactWrites(x.runId, 'report.md').length;
+  x.clock.t += 5000;
+  assert.deepEqual(await scan.settleDue(), [], 'no new row: nothing due');
+  assert.equal((await x.reporter().settle(x.runId)).code, 'unchanged', 'same facts, same digest');
+  assert.equal(x.m.artifactWrites(x.runId, 'report.md').length, rows);
+});
+
+test('M22 (review H1): a killed run settles while stopping, even with an attempt row still launched', { skip }, async () => {
+  const x = await setup();
+  launchedAttempt(x, 'T1');
+  x.m.requestStop(x.runId, 'owner');
+  assert.equal((x.m.run(x.runId) as { state: string }).state, 'stopping');
+  assert.deepEqual((await scanOf(x).settleDue()).map((e) => e.code), ['written']);
+  assert.match(reportText(x), /- Run: stopping/);
+});
+
+test('M22 (review M3): a running run never settles; a paused run with live work is busy until it ends', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  const scan = scanOf(x);
+  assert.deepEqual(await scan.settleDue(), [], 'running');
+  const a = launchedAttempt(x, 'T2');
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'paused', actor: 'service', reason: 'threshold' }));
+  assert.equal((await x.reporter().settle(x.runId)).code, 'busy');
+  assert.deepEqual(await scan.settleDue(), [], 'busy: kept pending');
+  assert.equal(reportText(x), PLACEHOLDER);
+  ok(x.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'ended', actor: 'supervisor' }));
+  assert.deepEqual((await scan.settleDue()).map((e) => e.code), ['written']);
+  assert.match(reportText(x), /- Run: paused, paused: threshold/);
+});
+
+test('M22: a failed run and a restart-paused run each get their report', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'failed', actor: 'service' }));
+  assert.deepEqual((await scanOf(x).settleDue()).map((e) => e.code), ['written']);
+  assert.match(reportText(x), /- Run: failed/);
+  const y = await setup();
+  y.attempt('T1');
+  const m2 = y.mk();
+  m2.reconcileOnStart();
+  y.clock.t += 1000;
+  assert.deepEqual((await scanOf(y, m2).settleDue()).map((e) => [e.runId, e.code]), [[y.runId, 'written']]);
+  assert.match(reportText(y), /- Run: paused, paused: restart/);
+});
+
+test('M22 (review M1): a failed write and an unavailable report are each tried once, not on every scan', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'failed', actor: 'service' }));
+  const docs = join(x.repo, 'docs', 'm1');
+  chmodSync(docs, 0o500);
+  const scan = scanOf(x);
+  let r;
+  try { r = await scan.settleDue(); } finally { chmodSync(docs, 0o700); }
+  assert.deepEqual(r.map((e) => e.code), ['write-failed']);
+  const rows = x.m.artifactWrites(x.runId, 'report.md').length;
+  assert.deepEqual(await scan.settleDue(), []);
+  assert.equal(x.m.artifactWrites(x.runId, 'report.md').length, rows);
+  assert.equal((await x.reporter().retry({ runId: x.runId })).code, 'written', 'the owner retry is the retry path');
+  const y = await setup();
+  y.attempt('T1');
+  ok(y.m.transitionRun({ commandId: cmd(), runId: y.runId, to: 'failed', actor: 'service' }));
+  let calls = 0;
+  const fake = createReportScan({ store: y.m, reporter: () => ({ settle: async () => { calls++; return { code: 'unavailable' as const }; } }) as never });
+  await fake.settleDue();
+  await fake.settleDue();
+  assert.equal(calls, 1);
+});
+
+test('M22 (review M2): busy runs never starve settleable runs; at most REPORT_PER_TICK settles per scan', { skip }, async () => {
+  const x = await setup();
+  launchedAttempt(x, 'T1');
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'paused', actor: 'service', reason: 'threshold' }));
+  const inputsDigest = (x.m.run(x.runId) as { inputsDigest: string }).inputsDigest;
+  const stopped: string[] = [];
+  for (let i = 0; i < 5; i++) {
+    const { runId } = ok(x.m.createRun({ commandId: cmd(), repoKey: 'k' + i, root: 'docs/x' + i, taskIds: ['T1'], inputsDigest })).value;
+    ok(x.m.transitionRun({ commandId: cmd(), runId, to: 'stopped', actor: 'service' }));
+    stopped.push(runId);
+  }
+  const settled: string[] = [];
+  const fake = createReportScan({ store: x.m, reporter: () => ({ settle: async (id: string) => { settled.push(id); return { code: 'written' as const }; } }) as never });
+  await fake.settleDue();
+  assert.equal(settled.length, REPORT_PER_TICK, 'the oldest (busy) run does not take a slot');
+  await fake.settleDue();
+  assert.deepEqual(settled.sort(), stopped.sort(), 'every stopped run settled once; the busy run never');
+  assert.ok(REPORT_PER_TICK >= 1 && REPORT_PER_TICK < 5);
+  assert.ok(REPORT_TICK_MS > 0 && REPORT_TICK_MS <= 2000, 'scan cadence fits the 5 s target');
+});
+
+test('M22 (review H2): an expired run is never written again and its private copy is not recreated', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  x.m.requestStop(x.runId, 'owner');
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'stopped', actor: 'service' }));
+  const scan = scanOf(x);
+  assert.deepEqual((await scan.settleDue()).map((e) => e.code), ['written']);
+  const before = reportText(x);
+  x.clock.t += 46 * DAY;
+  assert.deepEqual(retainMissions({ store: x.m, dataDir: x.data, now: x.clock.t }).expired, [x.runId]);
+  assert.deepEqual(await scan.settleDue(), []);
+  assert.equal((await x.reporter().settle(x.runId)).code, 'expired');
+  assert.equal(reportText(x), before);
+  assert.equal(existsSync(join(x.data, 'missions', 'reports', x.runId, 'report.md')), false, 'the purged private copy stays purged');
+});
+
+test('M22 (review L9): an owner edit and an owner removal survive repeated scans', { skip }, async () => {
+  const x = await setup();
+  const a = launchedAttempt(x, 'T1');
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'paused', actor: 'service', reason: 'threshold' }));
+  const scan = scanOf(x);
+  assert.deepEqual(await scan.settleDue(), [], 'busy');
+  writeFileSync(join(x.repo, 'docs', 'm1', 'report.md'), 'owner text\n');
+  x.m.requestStop(x.runId, 'owner');
+  assert.deepEqual((await scan.settleDue()).map((e) => e.code), ['edited']);
+  x.clock.t += 1000; // a new fact time, so the report would change
+  ok(x.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'ended', actor: 'supervisor' }));
+  assert.deepEqual((await scan.settleDue()).map((e) => e.code), ['edited']);
+  assert.equal(reportText(x), 'owner text\n', 'byte-identical across scans');
+  rmSync(join(x.repo, 'docs', 'm1', 'report.md'));
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'stopped', actor: 'service' }));
+  assert.deepEqual((await scan.settleDue()).map((e) => e.code), ['removed']);
+  assert.equal(existsSync(join(x.repo, 'docs', 'm1', 'report.md')), false, 'a removal is never recreated');
+});
+
+test('M22 (review L11): the report ticker serializes scans and never throws', async () => {
+  let release!: () => void;
+  let calls = 0;
+  const errors: unknown[] = [];
+  const t = createReportTicker({ settleDue: () => { calls++; return calls === 1 ? new Promise<void>((r) => { release = r; }) : Promise.reject(new Error('boom')); }, onError: (e) => errors.push(e) });
+  const first = t.tick();
+  await t.tick();
+  assert.equal(calls, 1, 'a tick while one runs is skipped');
+  release();
+  await first;
+  await t.tick();
+  assert.equal(calls, 2);
+  assert.equal(errors.length, 1);
+});
+
+test('EC-132 (review L10): temps our interrupted writes left are removed by the next checkpoint, in the repo and the private folder; other files never', { skip }, async () => {
+  const x = await setup();
+  const docs = join(x.repo, 'docs', 'm1');
+  x.attempt('T1');
+  ok(await x.reporter().checkpoint({ runId: x.runId, slug: 'm1' }));
+  const priv = join(x.data, 'missions', 'reports', x.runId);
+  const leftover = '.report.md.00000000-0000-4000-8000-000000000001.tmp';
+  writeFileSync(join(docs, leftover), '# Report\n\nhalf written');
+  writeFileSync(join(priv, leftover), '# Report\n\nhalf written');
+  writeFileSync(join(docs, '.notes.tmp'), 'owner file');
+  writeFileSync(join(docs, '.report.md.not-a-uuid.tmp'), 'owner file');
+  x.attempt('T2');
+  const r = await x.reporter().checkpoint({ runId: x.runId, slug: 'm1' });
+  assert.deepEqual([r.ok, r.code], [true, 'written']);
+  assert.deepEqual(temps(docs).sort(), ['.notes.tmp', '.report.md.not-a-uuid.tmp']);
+  assert.deepEqual(temps(priv), []);
+});
+
+// XAIBO-PROD-661 review fixes (code review H1, M2, M3, L5, L6, L8, N12; security review L1, L2, L4)
+test('M22 (code review H1, security L4): a failed write is retried once by the next boot scan; a written run is not rewritten at boot', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'failed', actor: 'service' }));
+  const docs = join(x.repo, 'docs', 'm1');
+  chmodSync(docs, 0o500);
+  let r;
+  try { r = await scanOf(x).settleDue(); } finally { chmodSync(docs, 0o700); }
+  assert.deepEqual(r.map((e) => e.code), ['write-failed']);
+  assert.deepEqual((await scanOf(x).settleDue()).map((e) => e.code), ['written'], 'a new scan (boot) retries the failed write once');
+  assert.match(reportText(x), /- Run: failed/);
+  assert.deepEqual(await scanOf(x).settleDue(), [], 'a written run with no newer fact is not even rendered at boot');
+});
+
+test('M22 (code review M2): a run paused for unknown ownership at restart gets its report although rows stay open', { skip }, async () => {
+  const x = await setup();
+  launchedAttempt(x, 'T1');
+  const m2 = x.mk();
+  m2.reconcileOnStart();
+  ok(m2.reconcileLaunches({ commandId: cmd(), confirmedRuns: [], leasesUnavailable: true, activePrincipals: [] }));
+  x.clock.t += 1000;
+  assert.deepEqual((await scanOf(x, m2).settleDue()).map((e) => e.code), ['written']);
+  assert.match(reportText(x), /paused: unknown-ownership/);
+});
+
+test('M22 (code review M3): a stopping run that reconcile moves to stopped gets a new report saying stopped', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  x.m.requestStop(x.runId, 'owner');
+  const scan = scanOf(x);
+  assert.deepEqual((await scan.settleDue()).map((e) => e.code), ['written']);
+  assert.match(reportText(x), /- Run: stopping/);
+  x.clock.t += 1000;
+  ok(x.m.reconcileLaunches({ commandId: cmd(), confirmedRuns: [x.runId], leasesUnavailable: false, activePrincipals: [] }));
+  assert.equal((x.m.run(x.runId) as { state: string }).state, 'stopped');
+  assert.deepEqual((await scan.settleDue()).map((e) => e.code), ['written']);
+  assert.match(reportText(x), /- Run: stopped/);
+});
+
+test('M22 (code review L5, L6): a halted store does nothing; a run whose read throws is skipped without blocking the others', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'failed', actor: 'service' }));
+  const inputsDigest = (x.m.run(x.runId) as { inputsDigest: string }).inputsDigest;
+  const { runId: other } = ok(x.m.createRun({ commandId: cmd(), repoKey: 'k9', root: 'docs/x9', taskIds: ['T1'], inputsDigest })).value;
+  ok(x.m.transitionRun({ commandId: cmd(), runId: other, to: 'stopped', actor: 'service' }));
+  const settled: string[] = [];
+  const store = Object.assign(Object.create(x.m) as typeof x.m, { reportEligibility: (id: string) => { if (id === x.runId) throw new Error('bad row'); return x.m.reportEligibility(id); } });
+  const fake = createReportScan({ store, reporter: () => ({ settle: async (id: string) => { settled.push(id); return { code: 'written' as const }; } }) as never });
+  const r = await fake.settleDue();
+  assert.deepEqual(settled, [other], 'the throwing run did not block the next one');
+  assert.deepEqual(r.find((e) => e.runId === x.runId)?.code, 'unavailable');
+  const y = await setup();
+  y.attempt('T1');
+  ok(y.m.transitionRun({ commandId: cmd(), runId: y.runId, to: 'failed', actor: 'service' }));
+  y.m.halt('stopped');
+  assert.deepEqual(await scanOf(y).settleDue(), []);
+  assert.equal(reportText(y), PLACEHOLDER);
+});
+
+test('EC-132 (code review L8, security L1/L2): the sweep never touches a matching symlink or directory; the private decisions.md is swept too', { skip }, async () => {
+  const x = await setup();
+  const docs = join(x.repo, 'docs', 'm1');
+  x.attempt('T1');
+  ok(await x.reporter().checkpoint({ runId: x.runId, slug: 'm1' }));
+  const outside = join(x.dir, 'outside.txt');
+  writeFileSync(outside, 'keep');
+  const link = '.report.md.00000000-0000-4000-8000-000000000002.tmp';
+  const dirName = '.report.md.00000000-0000-4000-8000-000000000003.tmp';
+  symlinkSync(outside, join(docs, link));
+  mkdirSync(join(docs, dirName));
+  x.attempt('T2');
+  ok(await x.reporter().checkpoint({ runId: x.runId, slug: 'm1' }));
+  assert.ok(lstatSync(join(docs, link)).isSymbolicLink(), 'the symlink survives');
+  assert.ok(statSync(join(docs, dirName)).isDirectory(), 'the directory survives');
+  assert.equal(readFileSync(outside, 'utf8'), 'keep');
+  const priv = join(x.data, 'missions', 'reports', x.runId);
+  const dleft = '.decisions.md.00000000-0000-4000-8000-000000000004.tmp';
+  writeFileSync(join(priv, dleft), 'half');
+  await x.reporter().checkpointDecisions({ runId: x.runId, slug: 'm1' });
+  assert.equal(existsSync(join(priv, dleft)), false, 'the private decisions temp is swept');
+});
+
+test('M22 (code review N12): a tick after a rejected scan runs again', async () => {
+  let calls = 0;
+  const t = createReportTicker({ settleDue: () => { calls++; return calls === 1 ? Promise.reject(new Error('boom')) : Promise.resolve(); }, onError: () => {} });
+  await t.tick();
+  await t.tick();
+  assert.equal(calls, 2);
+});
+
+test('M22 (re-review LOW 1): a reconcile that leaves the pause reason unchanged journals nothing for it, so the report is not rewritten', { skip }, async () => {
+  const x = await setup();
+  launchedAttempt(x, 'T1');
+  const m2 = x.mk();
+  m2.reconcileOnStart();
+  ok(m2.reconcileLaunches({ commandId: cmd(), confirmedRuns: [], leasesUnavailable: true, activePrincipals: [] }));
+  const reasons = () => m2.journal(x.runId).filter((e) => e.kind === 'pause-reason' || e.kind === 'run').length;
+  const before = reasons();
+  ok(m2.reconcileLaunches({ commandId: cmd(), confirmedRuns: [], leasesUnavailable: true, activePrincipals: [] }));
+  assert.equal(reasons(), before, 'unknown-ownership again: no new row');
 });

@@ -929,9 +929,29 @@ export function createMissionStore(o: MissionStoreOptions) {
     journalPage: (runId: string, after: number | null, limit: number) => read(() => db.prepare('SELECT seq, at, kind, subject, from_state, to_state, actor FROM mission_journal WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?').all(runId, after ?? -1, limit) as
       { seq: number; at: number; kind: string; subject: string; from_state: string | null; to_state: string | null; actor: string }[], []),
     journal(runId: string) {
-      return read(() => db.prepare('SELECT seq, command_id, kind, subject, from_state, to_state, actor, detail FROM mission_journal WHERE run_id = ? ORDER BY seq').all(runId) as
-        { seq: number; command_id: string; kind: string; subject: string; from_state: string | null; to_state: string | null; actor: Actor; detail: string | null }[], []);
+      return read(() => db.prepare('SELECT seq, at, command_id, kind, subject, from_state, to_state, actor, detail FROM mission_journal WHERE run_id = ? ORDER BY seq').all(runId) as
+        { seq: number; at: number; command_id: string; kind: string; subject: string; from_state: string | null; to_state: string | null; actor: Actor; detail: string | null }[], []);
     },
+    /** XAIBO-PROD-661 (V1M-T17a1, review M1/M4/M6): runs with journal rows after the watermark, oldest first; the reporter's own rows
+     *  (checkpoint, artifact) never make a run due. A primary-key range, so a scan reads only what was written since the last one. */
+    reportTouched: (after: number) => read(() => {
+      const runs = db.prepare("SELECT run_id AS runId FROM mission_journal WHERE seq > ? AND run_id IS NOT NULL AND kind NOT IN ('checkpoint', 'artifact') GROUP BY run_id ORDER BY min(seq)").all(after) as { runId: string }[];
+      const top = (db.prepare('SELECT max(seq) AS s FROM mission_journal').get() as { s: number | null }).s ?? after;
+      return { seq: Math.max(top, after), runs: runs.map((r) => r.runId) };
+    }, { seq: after, runs: [] as string[] }),
+    /** Review H1/H2/M3: what the report scan decides a run on; busy = live attempts or review launches (as resumeRun). */
+    reportEligibility: (runId: string) => read(() => {
+      const r = db.prepare('SELECT state, pause_reason AS pauseReason, schema_version AS v, inputs_digest AS inputs, expired_at AS expired FROM mission_runs WHERE id = ?').get(runId) as { state: string; pauseReason: string | null; v: number; inputs: string | null; expired: number | null } | undefined;
+      if (!r) return null;
+      const busy = liveAttempts(db, runId) > 0 || !!db.prepare("SELECT 1 FROM mission_review_launches WHERE run_id = ? AND state IN ('intent', 'launched')").get(runId);
+      // code review H1, security L4: stale = a fact newer than the last checkpoint, or the last report write did not land
+      const seqOf = (sql: string) => (db.prepare(sql).get(runId) as { s: number | null }).s ?? 0;
+      const facts = seqOf("SELECT max(seq) AS s FROM mission_journal WHERE run_id = ? AND kind NOT IN ('checkpoint', 'artifact')");
+      const ckpt = seqOf("SELECT max(seq) AS s FROM mission_journal WHERE run_id = ? AND kind = 'checkpoint'");
+      const last = (db.prepare("SELECT to_state AS o FROM mission_journal WHERE run_id = ? AND kind = 'artifact' AND subject = 'report.md' ORDER BY seq DESC LIMIT 1").get(runId) as { o: string | null } | undefined)?.o ?? null;
+      return { state: r.state, pauseReason: r.pauseReason, expired: r.expired !== null, inputs: r.inputs !== null, schemaOk: r.v <= MISSION_SCHEMA, busy, stale: facts > ckpt || last === 'failed' || last === 'intent', lastWrite: last };
+    }, null),
+    latestCheckpoint: (runId: string): string | null => read(() => (db.prepare('SELECT digest FROM mission_checkpoints WHERE run_id = ? ORDER BY seq DESC LIMIT 1').get(runId) as { digest: string } | undefined)?.digest ?? null, null),
 
     /** V1M-T10 (review H2, M1, M9, L5): one write-once usage row per launch that really launched, recorded after it exited (the
      *  observed exit is required); run and kind come from the launch row; usage after a Stop is still recorded. */
@@ -1084,8 +1104,9 @@ export function createMissionStore(o: MissionStoreOptions) {
           const open = intents.length + live.length + rIntents.length + rLive.length > 0;
           if (!confirmed.has(id)) {
             if (open || c.leasesUnavailable) {
-              if (run.state === 'running' || run.state === 'approved') setRun(d, id, 'paused', 'unknown-ownership');
-              else if (run.state === 'paused') d.prepare("UPDATE mission_runs SET pause_reason = 'unknown-ownership', updated_at = ? WHERE id = ?").run(now(), id);
+              // XAIBO-PROD-661 (V1M-T17a1 code review M3): every run state or pause-reason change journals a row with its run id
+              if (run.state === 'running' || run.state === 'approved') { setRun(d, id, 'paused', 'unknown-ownership'); journalRow(d, c.commandId + ':paused:' + id, { runId: id, kind: 'run', subject: id, from: run.state, to: 'paused', detail: JSON.stringify({ reason: 'unknown-ownership' }) }); }
+              else if (run.state === 'paused' && run.pause_reason !== 'unknown-ownership') { d.prepare("UPDATE mission_runs SET pause_reason = 'unknown-ownership', updated_at = ? WHERE id = ?").run(now(), id); journalRow(d, c.commandId + ':pause-reason:' + id, { runId: id, kind: 'pause-reason', subject: id, detail: JSON.stringify({ reason: 'unknown-ownership' }) }); }
               unknown.push(id);
             }
             continue;
@@ -1121,9 +1142,11 @@ export function createMissionStore(o: MissionStoreOptions) {
           }
           if (run.state === 'stopping') {
             setRun(d, id, 'stopped', null);
+            journalRow(d, key('stopped', id), { runId: id, kind: 'run', subject: id, from: 'stopping', to: 'stopped' }); // code review M3
             d.prepare('UPDATE mission_claims SET released_at = ? WHERE run_id = ? AND released_at IS NULL').run(now(), id);
           } else if (run.state === 'paused' && run.pause_reason === 'unknown-ownership') {
             d.prepare("UPDATE mission_runs SET pause_reason = 'restart', updated_at = ? WHERE id = ?").run(now(), id);
+            journalRow(d, key('pause-reason', id), { runId: id, kind: 'pause-reason', subject: id, detail: JSON.stringify({ reason: 'restart' }) }); // code review M3
           }
           reconciled.push(id);
         }

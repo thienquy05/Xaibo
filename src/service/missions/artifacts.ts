@@ -10,7 +10,7 @@
 // puts same-user processes outside the guarantee); the realpath recheck after writing reports changed. A crash between link and
 // unlink can leave a .<name>.<uuid>.tmp file behind.
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { PATTERNS } from '../../shared/secret-patterns.ts';
 import { atomicWrite, fsyncDir, writeExclusive } from '../fs-private.ts';
@@ -349,6 +349,21 @@ export function approvedInputs(o: { store: MissionStore; runId: string }): (Snap
   } catch { return 'unavailable'; }
 }
 
+/** XAIBO-PROD-661 (V1M-T17a1, EC-132, review L10): removes the temps atomicWrite leaves when a process dies between its write and
+ *  rename: exactly `.<name>.<uuid v4>.tmp`, a regular file (lstat, never a link) owned by us. Writes are synchronous in one process, so
+ *  any match found before a write is orphaned. Best effort; never any other file. */
+const UUID4 = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+export function sweepTemps(dir: string, name: string): void {
+  const re = new RegExp('^\\.' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\.' + UUID4 + '\\.tmp$'); // security review N6
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return; }
+  for (const n of names) {
+    if (!re.test(n)) continue;
+    const p = path.join(dir, n);
+    try { const st = lstatSync(p); if (st.isFile() && st.uid === process.getuid?.()) unlinkSync(p); } catch { /* gone or not ours */ }
+  }
+}
+
 /** V1M-T14 code review M-2: the one hardened rewrite of a mission-owned file (report): locate (resolved root, denied stores, no
  *  symlinked components), readSafe (no links, FIFOs or hard links), textProblem on the whole text, the file must hash to an accepted
  *  digest, beforeWrite records intent, and the target is re-hashed just before the rename (an owner edit in between is never overwritten). */
@@ -357,6 +372,7 @@ export function rewriteAt(o: { worktree: string; root: string; denied: string[] 
   const l = locate(o.worktree, o.root, o.denied);
   if ('ok' in l) return 'path';
   if (textProblem(o.data)) return 'text';
+  sweepTemps(l.abs, o.name); // XAIBO-PROD-661 (EC-132, review L10): our own orphaned temps only
   const target = path.join(l.abs, o.name);
   let cur: string;
   try { cur = sha(readSafe(target)); } catch (e) { return errno(e) === 'ENOENT' ? 'removed' : 'write-failed'; }
