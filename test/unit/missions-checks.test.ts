@@ -100,6 +100,13 @@ test('secureChain: a root-owned chain with no links and nothing group/world writ
   assert.equal(secureChain('/node', lstat, root), false, 'the folder is /');
   assert.equal(secureChain(root + '/w/node', () => st({ dir: false }), root), false, 'under the mission root');
   assert.equal(secureChain('/nope/x', lstat, root), false);
+  // XAIBO-PROD-654 (V1M-T15i, D-M-18): an allow ACL on the file or any folder of its chain refuses (the launcher refuses them)
+  const fresh: Record<string, ReturnType<typeof st>> = { '/usr/local/bin/node': st({ dir: false }), '/usr/local/bin': st(), '/usr/local': st(), '/usr': st(), '/': st() };
+  const lstatOk = (p: string) => fresh[p] ?? null;
+  const acl = (on: string) => (p: string) => p === on;
+  assert.equal(secureChain('/usr/local/bin/node', lstatOk, root, acl('none')), true);
+  assert.equal(secureChain('/usr/local/bin/node', lstatOk, root, acl('/usr/local/bin/node')), false, 'an ACL on the file');
+  assert.equal(secureChain('/usr/local/bin/node', lstatOk, root, acl('/usr/local')), false, 'an ACL on a folder above');
 });
 
 test('readContainment: a record of the exact shape or null (absent, malformed, extra keys)', () => {

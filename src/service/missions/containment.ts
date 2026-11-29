@@ -26,10 +26,14 @@ export const PROFILE = [
   '(allow sysctl-read)',
   '(allow process-info* (target self))',
   '(allow signal (target self))',
+  // XAIBO-PROD-654 (V1M-T15i review H2): pinned tools put /usr/bin and /bin in EXECDIR, which hold setuid/setgid binaries (sudo, su, login,
+  // crontab, at, newgrp, write, top); no setuid or setgid exec at all. Last, so it wins over the exec allowance above. Defense in depth:
+  // on this macOS a sandboxed process cannot exec a setuid binary even under (allow default) (observed 2026-11-29).
+  '(deny process-exec* (file-mode #o4000) (file-mode #o2000))',
 ].join('\n');
 
 /** The adversarial controls every containment record must show denied, each with its inverse allowed (design H3, test list). */
-export const CONTROLS = ['loopback-connect', 'write-outside-scratch', 'write-snapshot', 'read-outside', 'read-firmlink', 'mach-lookup', 'exec-planted', 'signal-other'] as const;
+export const CONTROLS = ['loopback-connect', 'write-outside-scratch', 'write-snapshot', 'read-outside', 'read-firmlink', 'mach-lookup', 'exec-planted', 'signal-other', 'exec-setuid'] as const;
 // Evidence run (2026-11-28): a dlopen of an ad-hoc-signed dylib planted in the snapshot is NOT stopped by the file-map-executable rule
 // on this macOS. Accepted deviation from review M3: native code in the snapshot runs under the same profile as the interpreted
 // repository code a check executes by design; the profile (network, mach, files, exec, signals), not the code type, is the boundary.

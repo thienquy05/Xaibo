@@ -12,6 +12,7 @@ import { checkIds, checkPair, infraDigest, runCheckDigest } from '../../src/serv
 import { CONTROLS } from '../../src/service/missions/containment.ts';
 import { gitBlobId } from '../../src/service/missions/snapshot.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { CHECK_PROFILE, SANDBOX_EXEC } from '../../src/main/missions/setup.ts';
 
 const CHECK = { executable: 'true', args: [], cwd: '.', timeoutSec: 60 };
 const ID = checkIds(CHECK).cmd;
@@ -19,7 +20,7 @@ const PAIR = checkPair(CHECK, '/usr/bin/true', '1'.repeat(64));
 const CUR = { profileSha: 'a'.repeat(64), sandboxExecSha: 'b'.repeat(64), launcherSha: 'd'.repeat(64), macosBuild: '27C55' };
 const REC = { ...CUR, at: 1, positive: true, controls: CONTROLS.map((name) => ({ name, denied: true, inverseAllowed: true })) };
 const CANARY_LINES = ['check-cmd\tcanary-run\tc-ls\t.\t.', 'check-cmd\tcanary-write\tc-mktemp\t.\t/private/tmp/xaibo-canary.XXXXXXXX', 'check-cmd\tcanary-read\tc-ls\t.\t/Users'];
-const CONFIG = ['sandbox-exec\t/usr/bin/sandbox-exec\t' + '2'.repeat(64), 'check-profile\t/x/check.sb\t' + '3'.repeat(64), ...CANARY_LINES, PAIR.exe, PAIR.cmd].join('\n');
+const CONFIG = ['sandbox-exec\t' + SANDBOX_EXEC + '\t' + 'b'.repeat(64), 'check-profile\t' + CHECK_PROFILE + '\t' + 'a'.repeat(64), ...CANARY_LINES, PAIR.exe, PAIR.cmd].join('\n');
 const DIGEST = runCheckDigest(infraDigest(CONFIG), [PAIR]);
 const BASE = 'a'.repeat(40);
 
@@ -98,6 +99,12 @@ test('M7 preflight: a valid record, the three canary lines and a matching run di
   assert.equal(verifierReady({ record: REC, current: null, config: CONFIG, plan }), 'containment');
   assert.equal(verifierReady({ record: REC, current: { ...CUR, macosBuild: 'X1' }, config: CONFIG, plan }), 'containment');
   assert.equal(verifierReady({ record: REC, current: CUR, config: null, plan }), 'config');
+  // T15i review M3: the config's sandbox-exec and check-profile lines name the pinned paths with the record's hashes
+  const other = CONFIG.replace('check-profile\t' + CHECK_PROFILE, 'check-profile\t/x/other.sb');
+  assert.equal(verifierReady({ record: REC, current: CUR, config: other, plan: { ids: [ID], checkDigest: runCheckDigest(infraDigest(other), [PAIR]) } }), 'containment');
+  // T15i security review L3: exactly one line per key (the launcher takes the last one); code review L5: a wrong sandbox-exec hash
+  for (const bad of [CONFIG + '\nsandbox-exec\t/other\t' + 'b'.repeat(64), CONFIG.replace('sandbox-exec\t' + SANDBOX_EXEC + '\t' + 'b'.repeat(64), 'sandbox-exec\t' + SANDBOX_EXEC + '\t' + '0'.repeat(64))])
+    assert.equal(verifierReady({ record: REC, current: CUR, config: bad, plan: { ids: [ID], checkDigest: runCheckDigest(infraDigest(bad), [PAIR]) } }), 'containment');
   assert.equal(verifierReady({ record: REC, current: CUR, config: CONFIG.replace(CANARY_LINES[1]!, ''), plan: { ids: [ID], checkDigest: runCheckDigest(infraDigest(CONFIG.replace(CANARY_LINES[1]!, '')), [PAIR]) } }), 'canaries');
   assert.equal(verifierReady({ record: REC, current: CUR, config: CONFIG, plan: { ids: [ID], checkDigest: '0'.repeat(64) } }), 'contract-changed');
   assert.equal(verifierReady({ record: REC, current: CUR, config: CONFIG, plan: { ids: ['m' + 'f'.repeat(16)], checkDigest: DIGEST } }), 'contract-changed');

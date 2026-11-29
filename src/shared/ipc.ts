@@ -86,7 +86,7 @@ export type MissionAsk = { op: 'list'; cursor: number | null; limit: number } | 
   | { op: 'intakeText'; intakeId: string; name: 'prd' | 'plan' | 'tasks'; offset: number } | { op: 'intakeAnswer'; intakeId: string; questionId: string; text: string }
   | { op: 'intakeDefault'; intakeId: string; questionId: string }
   // XAIBO-PROD-650 (V1M-T15e): provisioning status, the owner-confirmed baseline and a recheck; no arguments
-  | { op: 'missionSetup' | 'missionSetupBaseline' | 'missionSetupRecheck' }
+  | { op: 'missionSetup' | 'missionSetupBaseline' | 'missionSetupRecheck' | 'missionContainment' }
   // XAIBO-PROD-651 (V1M-T15f): the check lines a run still needs (a run id only; main computes the lines and the install command)
   | { op: 'missionChecks'; runId: string };
 export type MissionReply = { status: 'ok'; value: unknown } | { status: 'refused'; code: string } | { status: 'locked'; locks: string[] } | { status: 'cancelled' }
@@ -105,7 +105,7 @@ export function parseMissionAsk(x: unknown): MissionAsk | null {
     case 'audit': return keys('runId', 'after', 'limit') && id && (m.after === null || n(m.after, 0, Number.MAX_SAFE_INTEGER)) && n(m.limit, 1, 50) ? { op: 'audit', runId: m.runId as string, after: m.after as number | null, limit: m.limit as number } : null;
     case 'artifact': return keys('runId', 'name', 'offset') && id && (m.name === 'prd' || m.name === 'plan' || m.name === 'tasks') && n(m.offset, 0, 1 << 20) ? { op: 'artifact', runId: m.runId as string, name: m.name, offset: m.offset as number } : null;
     case 'autonomy': return keys() ? { op: 'autonomy' } : null;
-    case 'missionSetup': case 'missionSetupBaseline': case 'missionSetupRecheck': return keys() ? { op: m.op } : null;
+    case 'missionSetup': case 'missionSetupBaseline': case 'missionSetupRecheck': case 'missionContainment': return keys() ? { op: m.op } : null; // XAIBO-PROD-654: the evidence run
     case 'intakeOpen': return keys('slug') && typeof m.slug === 'string' && /^[a-z0-9][a-z0-9-]{0,57}$/.test(m.slug) ? { op: 'intakeOpen', slug: m.slug } : null;
     case 'intakeReview': case 'intakeApprove': case 'intakeClose': return keys('intakeId') && uuid(m.intakeId) ? { op: m.op, intakeId: m.intakeId as string } : null;
     case 'intakeQuestions': return keys('intakeId', 'cursor') && uuid(m.intakeId) && n(m.cursor, 0, 1000) ? { op: 'intakeQuestions', intakeId: m.intakeId as string, cursor: m.cursor as number } : null;

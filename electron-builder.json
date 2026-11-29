@@ -10,7 +10,8 @@
     { "from": ".cache/sea/xaibo-statusline", "to": "bin/xaibo-statusline" },
     { "from": "src/forwarder/xaibo-hook", "to": "bin/xaibo-hook" },
     { "from": "src/forwarder/xaibo-report", "to": "bin/xaibo-report" },
-    { "from": ".cache/mission-exec/mission-exec", "to": "bin/mission-exec" }
+    { "from": ".cache/mission-exec/mission-exec", "to": "bin/mission-exec" },
+    { "from": ".cache/mission-exec/mission-probe", "to": "bin/mission-probe" }
   ],
   "npmRebuild": false,
   "electronFuses": { "runAsNode": false, "enableNodeOptionsEnvironmentVariable": false },

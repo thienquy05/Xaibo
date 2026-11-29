@@ -23,15 +23,15 @@ type St = { uid: number; mode: number; isSymbolicLink(): boolean; isFile(): bool
 /** Review L1: what the launcher's pinned() and EXECDIR checks require, so the owner sees the reason before a run: a root-owned regular
  *  file (not setuid/setgid) on a chain of root-owned folders with no links and nothing group/world writable; its folder is not "/",
  *  not the mission root or below it, and not above it. */
-export function secureChain(p: string, lstat: (p: string) => St | null, missionRoot: string): boolean {
+export function secureChain(p: string, lstat: (p: string) => St | null, missionRoot: string, acl?: (p: string) => boolean): boolean {
   if (!path.isAbsolute(p) || path.normalize(p) !== p) return false;
   const dir = path.dirname(p);
   if (dir === '/' || p.startsWith(missionRoot + '/') || missionRoot.startsWith(dir + '/')) return false;
   const f = lstat(p);
-  if (!f || f.isSymbolicLink() || !f.isFile() || f.uid !== 0 || (f.mode & 0o6022)) return false;
+  if (!f || f.isSymbolicLink() || !f.isFile() || f.uid !== 0 || (f.mode & 0o6022) || acl?.(p)) return false; // XAIBO-PROD-654: the launcher refuses allow ACLs
   for (let d = dir; ; d = path.dirname(d)) {
     const s = lstat(d);
-    if (!s || s.isSymbolicLink() || !s.isDirectory() || s.uid !== 0 || (s.mode & 0o022)) return false;
+    if (!s || s.isSymbolicLink() || !s.isDirectory() || s.uid !== 0 || (s.mode & 0o022) || acl?.(d)) return false;
     if (d === '/') return true;
   }
 }
@@ -88,6 +88,10 @@ export function verifierReady(o: { record: ContainmentRecord | null; current: Cu
   const s = splitConfig(o.config);
   if (s.problem) return 'config';
   const lines = o.config.split('\n');
+  // V1M-T15i review M3: the launcher runs what these lines name; they must be the pinned paths with the record's hashes
+  // T15i security review L3: exactly one line per key (the launcher takes the last one it reads)
+  const only = (key: string, want: string) => { const l = lines.filter((x) => x.split('\t')[0] === key); return l.length === 1 && l[0] === want; };
+  if (!only('sandbox-exec', 'sandbox-exec\t' + SANDBOX_EXEC + '\t' + o.record!.sandboxExecSha) || !only('check-profile', 'check-profile\t' + CHECK_PROFILE + '\t' + o.record!.profileSha)) return 'containment';
   if (!CANARIES.every((c) => lines.some((l) => l.startsWith('check-cmd\t' + c.id + '\t')))) return 'canaries';
   const pairs = o.plan.ids.map((id) => s.pairs.get(id));
   if (pairs.some((p) => !p) || runCheckDigest(infraDigest(o.config), pairs as NonNullable<typeof pairs[number]>[]) !== o.plan.checkDigest) return 'contract-changed';

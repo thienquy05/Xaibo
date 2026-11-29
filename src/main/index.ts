@@ -35,8 +35,9 @@ import type { Check } from '../service/missions/tasks.ts';
 import { admit, parseProbe, serviceLabels, systemDeps } from './missions/admission.ts';
 import { createSupervisor } from './missions/supervisor.ts';
 import { managedState, readContract } from './missions/claude.ts';
-import { CONFIG_PATH, LAUNCHER_PATH, MISSION_ROOT } from './missions/setup.ts';
-import { hold } from '../service/spawn.ts';
+import { CHECK_PROFILE, CONFIG_PATH, LAUNCHER_PATH, MISSION_ROOT, SANDBOX_EXEC } from './missions/setup.ts';
+import { runEvidence } from './missions/evidence.ts';
+import { hold, runSync } from '../service/spawn.ts';
 import { createLiveSpend, createPendingEnds, createRunWatches, createStopMarks, loseAuthority, type RunWatches } from './missions/authority.ts';
 import { cleanSnapshots, createMainReviewer, createMainVerifier, createRunLoop, type LoopSupervisor } from './missions/loop.ts';
 import { createAces } from './missions/aces.ts';
@@ -153,6 +154,19 @@ function start(dataDir: string) {
   let realWatches: RunWatches | null = null;
   const watches: RunWatches = { watch: (id) => realWatches?.watch(id), unwatch: (id) => realWatches?.unwatch(id), watching: () => realWatches?.watching() ?? [] };
   const readConfigText = () => { try { return readFileSync(CONFIG_PATH, 'utf8'); } catch { return null; } };
+  let evidenceBusy = false;
+  // XAIBO-PROD-654 (V1M-T15i review L9): an allow entry in the path's ACL (the launcher's acl_allows); an ls that fails counts as one
+  // ponytail: a 5 s per-path cache bounds the synchronous ls calls while a draft resolves (code review L4); names with spaces match (L9)
+  const aclSeen = new Map<string, { at: number; v: boolean }>();
+  const hasAllowAcl = (p: string) => {
+    const hit = aclSeen.get(p);
+    if (hit && Date.now() - hit.at < 5_000) return hit.v;
+    const b = runSync('/bin/ls', ['-led', '--', p], { timeoutMs: 2_000, maxBytes: 1 << 16, env: {} });
+    const v = !b || /^\s*\d+: .+ allow /m.test(b.toString('utf8'));
+    if (aclSeen.size > 256) aclSeen.clear();
+    aclSeen.set(p, { at: Date.now(), v });
+    return v;
+  };
   const currentContainment = () => containmentState({ read: (p) => { try { return readFileSync(p); } catch { return null; } }, run: systemDeps().run });
   const aces = createAces({ dataDir: dataDir!, run: systemDeps().run, owner: userInfo().username, ownerUid: process.getuid?.() ?? -1, missionRoot: MISSION_ROOT });
   const startClaude = ((s: Record<string, unknown>) => { try { modelTable ??= loadModels(); } catch { return { ok: false, code: 'models' }; } return startAuthor({ ...s, table: modelTable } as never); }) as never;
@@ -237,9 +251,9 @@ function start(dataDir: string) {
     now: () => performance.now(),
     readContract: (id) => readContract(CONFIG_PATH, id),
     managed: () => managedState(),
-    secure: (p) => secureChain(p, (x) => { try { return lstatSync(x); } catch { return null; } }, MISSION_ROOT), // XAIBO-PROD-651 review L1
+    secure: (p) => secureChain(p, (x) => { try { return lstatSync(x); } catch { return null; } }, MISSION_ROOT, hasAllowAcl), // XAIBO-PROD-651 review L1
     resolve: (name) => resolveTool(name, (x) => { try { lstatSync(x); return true; } catch { return false; } }, (x) => realpathSync.native(x),
-      (p) => secureChain(p, (x) => { try { return lstatSync(x); } catch { return null; } }, MISSION_ROOT)),
+      (p) => secureChain(p, (x) => { try { return lstatSync(x); } catch { return null; } }, MISSION_ROOT, hasAllowAcl)),
   });
   const missionApprovals = createApprovalFlow({ port: remoteMissions.port, facts: () => provision.facts(),
     confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
@@ -409,6 +423,21 @@ function start(dataDir: string) {
       case 'autonomy': return read(port.autonomy());
       case 'missionSetup': return { status: 'ok', value: await provision.status() };
       case 'missionSetupRecheck': await provision.recheck(); return { status: 'ok', value: await provision.status() };
+      case 'missionContainment': { // XAIBO-PROD-654 (V1M-T15i): the owner-started evidence run; one at a time; names and booleans only
+        if (evidenceBusy) { out = { status: 'refused', code: 'busy' }; break; }
+        evidenceBusy = true;
+        try {
+          // T15i security review M1: the run removes any old record first, so only a native owner confirmation starts it
+          const yes = win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'question', buttons: ['Cancel', 'Run check'], defaultId: 0, cancelId: 0,
+            message: 'Run the mission containment check?', detail: 'Xaibo runs each sandbox control on this Mac and records the result. Mission checks stay off until it passes.' })).response === 1 : false;
+          if (!yes) { out = { status: 'cancelled' }; break; }
+          const r = await runEvidence({ dataDir: dataDir!, profilePath: CHECK_PROFILE, sandboxExec: SANDBOX_EXEC, probe: path.join(process.resourcesPath, 'bin', 'mission-probe'),
+            read: (p) => { try { return readFileSync(p); } catch { return null; } }, run: systemDeps().run, current: currentContainment, now: Date.now });
+          log.log('mission_containment_' + (r.ok ? 'ok' : r.code ?? 'failed')); // code review N8: an enum, never paths
+          out = { status: 'ok', value: r };
+        } finally { evidenceBusy = false; }
+        break;
+      }
       case 'missionSetupBaseline': out = await provision.baseline(); break;
       case 'missionChecks': { // XAIBO-PROD-651 (V1M-T15f): the service names the run's checks; main computes the lines and the install command
         const r = await port.missionChecks(ask.runId).catch(() => null) as { ok?: unknown; checks?: unknown; code?: unknown } | null;

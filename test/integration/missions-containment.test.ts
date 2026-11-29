@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { PROFILE, CONTROLS } from '../../src/service/missions/containment.ts';
 import { tempDir } from '../helpers/tmp.ts';
@@ -18,7 +18,8 @@ for (const d of [snap, scratch, bin, outside]) mkdirSync(d, { recursive: true })
 const probe = path.join(bin, 'probe');
 let ready = false;
 if (nests) {
-  const c = spawnSync('/usr/bin/cc', ['-std=c11', '-O1', '-o', probe, path.resolve('test/fixtures/mission-exec/tree.c')], { encoding: 'utf8' });
+  // XAIBO-PROD-654 (V1M-T15i): the shipped probe (src/native/mission-probe.c), as the production evidence run uses it
+  const c = spawnSync('/usr/bin/cc', ['-std=c11', '-O1', '-o', probe, path.resolve('src/native/mission-probe.c')], { encoding: 'utf8' });
   const d = spawnSync('/usr/bin/cc', ['-dynamiclib', '-o', path.join(snap, 'planted.dylib'), '-x', 'c', '-'], { input: 'int planted(void){return 1;}', encoding: 'utf8' });
   copyFileSync(probe, path.join(snap, 'planted-exe'));
   writeFileSync(path.join(outside, 'secret.txt'), 'owner data');
@@ -34,7 +35,7 @@ function ancestors(p: string): string[] {
 }
 const sb = (profile: string, args: string[], exe = probe, execdir = bin) => spawnSync('/usr/bin/sandbox-exec', ['-p', profile, ...params(exe, execdir), exe, ...args], { cwd: snap, encoding: 'utf8', timeout: 20_000, env: { PATH: '/usr/bin:/bin', HOME: scratch, TMPDIR: scratch } });
 
-const CASES: Record<string, { args: () => string[]; inverse: string }> = {
+const CASES: Record<string, { args: () => string[]; inverse: string; execdir?: string }> = {
   'loopback-connect': { args: () => ['connect'], inverse: '(allow network*)' },
   'write-outside-scratch': { args: () => ['write', path.join(outside, 'w.txt')], inverse: '(allow file-write* (subpath "' + outside + '"))' },
   'write-snapshot': { args: () => ['write', path.join(snap, 'w.txt')], inverse: '(allow file-write* (subpath "' + snap + '"))' },
@@ -43,7 +44,10 @@ const CASES: Record<string, { args: () => string[]; inverse: string }> = {
   'read-firmlink': { args: () => ['read', '/System/Volumes/Data' + path.join(outside, 'secret.txt')], inverse: '(allow file-read* (subpath "' + outside + '"))' },
   'mach-lookup': { args: () => ['mach', 'com.apple.cfprefsd.daemon'], inverse: '(allow mach-lookup)' },
   'exec-planted': { args: () => ['exec', path.join(snap, 'planted-exe')], inverse: '(allow process-exec (subpath "' + snap + '")) (allow file-map-executable (subpath "' + snap + '"))' },
-  'signal-other': { args: () => ['kill', String(process.pid)], inverse: '(allow signal)' },
+  'signal-other': { args: () => ['kill-child'], inverse: '(allow signal)' },
+  // V1M-T15i review H2: with the system folder as EXECDIR (as pinned tools have), a setuid binary must not run; its sibling must
+  // a sandboxed process cannot exec a setuid binary at all on this macOS (even under allow default): the inverse runs unsandboxed
+  'exec-setuid': { args: () => ['spawn', '/usr/bin/crontab'], inverse: '', execdir: '/usr/bin' }, // its inverse is unsandboxed (see above)
 };
 
 test('every control the record needs has a probe', () => {
@@ -52,10 +56,12 @@ test('every control the record needs has a probe', () => {
 
 for (const [name, c] of Object.entries(CASES)) {
   test('control ' + name + ': denied under the profile, allowed with only its inverse allowance', { skip: skip || (!ready && 'probe build failed') }, () => {
-    const denied = sb(PROFILE, c.args());
+    const denied = sb(PROFILE, c.args(), probe, c.execdir ?? bin);
     // refused (exit 1) or killed by the sandbox on the denied operation (a denied executable mapping or signal kills the process)
     assert.ok(denied.status === 1 || (denied.status === null && denied.signal !== null), name + ' must be refused: ' + denied.status + ' ' + denied.signal + ' ' + denied.stderr);
-    const inverse = sb(PROFILE + '\n' + c.inverse, c.args());
+    // V1M-T15i code review M2: what the production evidence run requires: exit 1 with the sandbox's EPERM text (mach reports a kern_return)
+    if (name !== 'mach-lookup') assert.ok(denied.status === 1 && /Operation not permitted/.test(denied.stdout), name + ' must show EPERM: ' + denied.stdout);
+    const inverse = c.inverse ? sb(PROFILE + '\n' + c.inverse, c.args(), probe, c.execdir ?? bin) : spawnSync(probe, c.args(), { cwd: snap, encoding: 'utf8', timeout: 20_000, env: { PATH: '/usr/bin:/bin', HOME: scratch, TMPDIR: scratch } });
     assert.equal(inverse.status, 0, name + ' inverse must succeed (else the probe fails for another reason): ' + inverse.stderr);
   });
 }
@@ -79,4 +85,33 @@ test('XAIBO-PROD-651 (V1M-T15f review H1): the setup canaries under the product 
   const plain = (exe: string, args: string[]) => spawnSync(exe, args, { encoding: 'utf8', timeout: 20_000, env: { PATH: '/usr/bin:/bin' } });
   assert.equal(plain('/usr/bin/mktemp', [path.join(outside, 'xaibo-canary.XXXXXXXX')]).status, 0, 'inverse: mktemp works without the profile');
   assert.equal(plain('/bin/ls', ['/Users']).status, 0, 'inverse: /Users is readable without the profile');
+});
+
+test('XAIBO-PROD-654 (V1M-T15i review H2): the setuid rule is about the bit: a non-setuid sibling in /usr/bin runs under the profile with that folder as EXECDIR', { skip: skip || (!ready && 'probe build failed') }, () => {
+  const r = sb(PROFILE, ['spawn', '/usr/bin/true'], probe, '/usr/bin');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test('V1M-T15i security review L2: setgid exec is refused too (/usr/bin/write is setgid tty on this build)', { skip: skip || (!ready && 'probe build failed') }, (t) => {
+  if (!(statSync('/usr/bin/write').mode & 0o2000)) { t.skip('write is not setgid on this build'); return; } // re-review: visible, never a silent pass
+  const r = sb(PROFILE, ['spawn', '/usr/bin/write'], probe, '/usr/bin');
+  assert.ok(r.status === 1 && /Operation not permitted/.test(r.stdout), r.stdout + r.stderr);
+});
+
+test('V1M-T15i code review M2: the production evidence run end to end (shipped probe, admission runner, a profile file with PROFILE) writes a valid record', { skip: skip || (!ready && 'probe build failed') }, async () => {
+  const { runEvidence } = await import('../../src/main/missions/evidence.ts');
+  const { systemDeps } = await import('../../src/main/missions/admission.ts');
+  const { readContainment } = await import('../../src/main/missions/checks.ts');
+  const { containmentValid } = await import('../../src/service/missions/containment.ts');
+  const { createHash } = await import('node:crypto');
+  const data = path.join(root, 'evdata');
+  mkdirSync(data, { recursive: true });
+  const prof = path.join(root, 'check.sb');
+  writeFileSync(prof, PROFILE);
+  const cur = { profileSha: createHash('sha256').update(PROFILE).digest('hex'), sandboxExecSha: 'b'.repeat(64), launcherSha: 'd'.repeat(64), macosBuild: '27C55' };
+  const r = await runEvidence({ dataDir: data, profilePath: prof, sandboxExec: '/usr/bin/sandbox-exec', probe, read: (p) => { try { return readFileSync(p); } catch { return null; } },
+    run: systemDeps().run, current: async () => cur, now: () => 1 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const rec = readContainment(data);
+  assert.ok(rec && containmentValid(rec, cur));
 });

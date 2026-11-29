@@ -186,6 +186,11 @@ test('a running run is not started again and is watched before the lease; a bloc
   assert.equal(b.calls.some((x) => x.startsWith('acquire')), false);
 });
 
+test('XAIBO-PROD-654 (V1M-T15i): the renderer may start the containment evidence run with no arguments only', () => {
+  assert.deepEqual(parseMissionAsk({ op: 'missionContainment' }), { op: 'missionContainment' });
+  assert.equal(parseMissionAsk({ op: 'missionContainment', path: '/tmp/x' }), null);
+});
+
 test('IPC: the dispatch operations are parent-channel mission ops only; the renderer parser refuses them', () => {
   for (const op of ['startRun', 'checkPlan', 'nextAttempt', 'taskLaunched', 'verifyInputs', 'recordCheckEvidence', 'checked', 'verifyFailed']) {
     assert.ok((MISSION_OPS as readonly string[]).includes(op), op);
