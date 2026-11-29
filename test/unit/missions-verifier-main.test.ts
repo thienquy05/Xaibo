@@ -62,8 +62,12 @@ const go = (w: ReturnType<typeof world>) => w.verifier({ runId: 'r-1', attemptId
 
 test('clean path: inputs over two pages, the three canaries then the check, authority before each, evidence with the check lease user as principal', async () => {
   const w = world();
-  const r = await go(w);
-  assert.deepEqual(r, { ok: true, evidenceId: 'ev1' });
+  const r = await go(w) as { ok: boolean; evidenceId?: string; snapshot?: { dir: string }; baseTree?: unknown[]; checkInputsTouched?: string[] };
+  assert.equal(r.ok, true);
+  assert.equal(r.evidenceId, 'ev1');
+  assert.ok(r.snapshot?.dir.startsWith(join(w.root, 'snapshots')), 'T15h: the frozen snapshot travels to the review');
+  assert.equal(r.baseTree?.length, 2);
+  assert.deepEqual(r.checkInputsTouched, []);
   assert.deepEqual(w.calls.filter((c) => c.startsWith('check:')), ['check:canary-run', 'check:canary-write', 'check:canary-read', 'check:' + ID]);
   assert.ok(w.calls.includes('authorize'), 'M8: the full authority check gates the checks');
   const b = JSON.parse(w.recorded[0]!.body) as { canaries: string[]; principal: string; head: string; base: string };

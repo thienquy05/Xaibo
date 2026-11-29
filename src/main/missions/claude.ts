@@ -17,6 +17,8 @@ export const AUTHOR_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep'];
 /** Exactly the S18 environment (review L4). */
 export const AUTHOR_ENV = ['DISABLE_AUTOUPDATER=1', 'DISABLE_TELEMETRY=1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1'];
 export const MAX_CLAIMS = 512;
+/** XAIBO-PROD-653 (V1M-T15h): the contract ids in the root-owned config (provision.ts writes them; the loop binds and launches with them). */
+export const CONTRACT_IDS = { author: 'claude-author', reviewer: 'claude-reviewer' } as const;
 /** Code review F10: the whole managed folder (settings, settings.d, managed memory, managed MCP) and the managed preferences. */
 export const MANAGED = ['/Library/Application Support/ClaudeCode', '/Library/Managed Preferences/com.anthropic.claudecode.plist'];
 

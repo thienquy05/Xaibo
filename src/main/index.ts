@@ -38,10 +38,10 @@ import { managedState, readContract } from './missions/claude.ts';
 import { CONFIG_PATH, LAUNCHER_PATH, MISSION_ROOT } from './missions/setup.ts';
 import { hold } from '../service/spawn.ts';
 import { createLiveSpend, createPendingEnds, createRunWatches, createStopMarks, loseAuthority, type RunWatches } from './missions/authority.ts';
-import { createMainVerifier, createRunLoop, type LoopSupervisor } from './missions/loop.ts';
+import { cleanSnapshots, createMainReviewer, createMainVerifier, createRunLoop, type LoopSupervisor } from './missions/loop.ts';
 import { createAces } from './missions/aces.ts';
 import { containmentState, readContainment, verifierReady } from './missions/checks.ts';
-import { bindLaunch, startAuthor, type Binding } from './missions/claude.ts';
+import { CONTRACT_IDS, bindLaunch, contractLineDigest, startAuthor, type Binding } from './missions/claude.ts';
 import { loadModels } from '../service/usage/models.ts';
 
 const SERVICE_QUIT_MS = 2_000;
@@ -154,13 +154,22 @@ function start(dataDir: string) {
   const watches: RunWatches = { watch: (id) => realWatches?.watch(id), unwatch: (id) => realWatches?.unwatch(id), watching: () => realWatches?.watching() ?? [] };
   const readConfigText = () => { try { return readFileSync(CONFIG_PATH, 'utf8'); } catch { return null; } };
   const currentContainment = () => containmentState({ read: (p) => { try { return readFileSync(p); } catch { return null; } }, run: systemDeps().run });
-  const aces = createAces({ dataDir: dataDir!, run: systemDeps().run, owner: userInfo().username, ownerUid: process.getuid?.() ?? -1 });
+  const aces = createAces({ dataDir: dataDir!, run: systemDeps().run, owner: userInfo().username, ownerUid: process.getuid?.() ?? -1, missionRoot: MISSION_ROOT });
+  const startClaude = ((s: Record<string, unknown>) => { try { modelTable ??= loadModels(); } catch { return { ok: false, code: 'models' }; } return startAuthor({ ...s, table: modelTable } as never); }) as never;
+  // XAIBO-PROD-653 (V1M-T15h review M4): the installed author and reviewer contract lines must still be the granted ones
+  const contractsReady = (c?: { author: string; reviewer: string }) => !!c && ([['author', CONTRACT_IDS.author], ['reviewer', CONTRACT_IDS.reviewer]] as const)
+    .every(([k, id]) => { const l = readContract(CONFIG_PATH, id); return !!l && contractLineDigest(l.line) === c[k]; });
   let modelTable: ReturnType<typeof loadModels> | null = null; // ponytail: loaded on first launch; a missing table refuses the launch (T17 checks the packaged path)
   const loop = createRunLoop({
     port: remoteMissions.port, supervisor: () => missionSup as unknown as LoopSupervisor | null, aces, watches,
-    preflight: async (plan) => verifierReady({ record: readContainment(dataDir!), current: await currentContainment(), config: readConfigText(), plan }),
-    bind: (c) => bindLaunch({ configPath: CONFIG_PATH, launcherPath: LAUNCHER_PATH, approvedManaged: c.managed, contract: 'author', cwd: c.cwd, paths: c.paths, prompt: c.prompt, binding: c.binding as unknown as Binding }),
-    start: ((s: Record<string, unknown>) => { try { modelTable ??= loadModels(); } catch { return { ok: false, code: 'models' }; } return startAuthor({ ...s, table: modelTable } as never); }) as never,
+    preflight: async (plan) => (contractsReady(plan.contracts) ? verifierReady({ record: readContainment(dataDir!), current: await currentContainment(), config: readConfigText(), plan }) : 'contract-changed'),
+    bind: (c) => bindLaunch({ configPath: CONFIG_PATH, launcherPath: LAUNCHER_PATH, approvedManaged: c.managed, contract: CONTRACT_IDS.author, cwd: c.cwd, paths: c.paths, prompt: c.prompt, binding: c.binding as unknown as Binding }),
+    start: startClaude,
+    cleanSnapshots: () => cleanSnapshots(MISSION_ROOT),
+    reviewer: createMainReviewer({ port: remoteMissions.port, supervisor: () => missionSup as unknown as LoopSupervisor | null, aces, start: startClaude,
+      startOptions: () => ({ configPath: CONFIG_PATH, launcherPath: LAUNCHER_PATH }),
+      bind: (c) => bindLaunch({ configPath: CONFIG_PATH, launcherPath: LAUNCHER_PATH, approvedManaged: c.managed, contract: CONTRACT_IDS.reviewer, role: 'reviewer', cwd: c.cwd, paths: [], prompt: c.prompt, binding: c.binding as unknown as Binding }),
+      pending: missionPending, live: missionLive, now: Date.now, newSession: randomUUID }),
     startOptions: () => ({ configPath: CONFIG_PATH, launcherPath: LAUNCHER_PATH }),
     verifier: (c) => {
       const s = missionSup;

@@ -16,7 +16,7 @@ import type { ApprovalFacts } from '../../service/missions/approval.ts';
 import type { MissionAdmission } from '../../shared/ipc.ts';
 import type { AdmissionResult, AdmissionSetup, Principals } from './admission.ts';
 import type { AuthoritySupervisor } from './authority.ts';
-import { AUTHOR_ENV, CLAUDE_VERSION, authorArgs, contractLineDigest, reviewerArgs } from './claude.ts';
+import { AUTHOR_ENV, CLAUDE_VERSION, CONTRACT_IDS, authorArgs, contractLineDigest, reviewerArgs } from './claude.ts';
 import { q, type GrantDialog } from '../grants.ts';
 import { CANARY_CMDS, CHECK_LIMITS, CHECK_PROFILE, CHECK_TOOLS, CONFIG_PATH, DEFAULT_DAEMONS, LAUNCHER_PATH, MISSION_ROOT, SANDBOX_EXEC, XAIBO_SUPPORT, launcherConfig, setupCommands, type Contract } from './setup.ts';
 import { PROFILE } from '../../service/missions/containment.ts';
@@ -66,8 +66,8 @@ export function setupPlan(o: { home: string; dataDir: string; resources: string;
     const ownerPaths = [home, path.join(home, '.claude'), path.join(home, '.codex'), o.dataDir];
     // review 1: the launcher runs only root-owned executables, so the owner installs the pinned binary at CLAUDE_BIN
     const contracts: Contract[] = [
-      { id: 'claude-author', sha256: claudeSha256, exe: CLAUDE_BIN, args: authorArgs(CAPS.author.toFixed(2)), env: AUTHOR_ENV, user: 'xaibo-author-' },
-      { id: 'claude-reviewer', sha256: claudeSha256, exe: CLAUDE_BIN, args: reviewerArgs(CAPS.reviewer.toFixed(2)), env: AUTHOR_ENV, user: 'xaibo-reviewer-' },
+      { id: CONTRACT_IDS.author, sha256: claudeSha256, exe: CLAUDE_BIN, args: authorArgs(CAPS.author.toFixed(2)), env: AUTHOR_ENV, user: 'xaibo-author-' },
+      { id: CONTRACT_IDS.reviewer, sha256: claudeSha256, exe: CLAUDE_BIN, args: reviewerArgs(CAPS.reviewer.toFixed(2)), env: AUTHOR_ENV, user: 'xaibo-reviewer-' },
     ];
     // XAIBO-PROD-651 (V1M-T15f review H1): sandbox-exec and the canary tools pinned by hash; each a root-owned Mach-O binary
     const tool = (p: string) => { const i = o.inspect(p); return i && i.rootOwned && i.macho ? i.sha : null; };
@@ -195,7 +195,7 @@ export function createProvision(o: ProvisionDeps) {
   const enqueue = (fn: () => Promise<void>) => { const run = chain.then(fn, fn); chain = run.catch(() => undefined); return run; };
   // review 11: coalesced only while still queued; once a run starts, a new recheck queues its own (re-review 3)
   const recheck = () => (pending ??= enqueue(() => { pending = null; return admitNow(gen); }));
-  const contracts = () => ({ author: o.readContract('claude-author'), reviewer: o.readContract('claude-reviewer') });
+  const contracts = () => ({ author: o.readContract(CONTRACT_IDS.author), reviewer: o.readContract(CONTRACT_IDS.reviewer) });
   /** Review L1: an installed pair counts only while its executable is the pinned, root-owned, securely placed file. */
   const usable = (p: Pair) => { const e = parseExe(p.exe); const i = e ? o.inspect(e.path) : null; return !!e && !!i && i.rootOwned && i.sha === e.sha && o.secure(e.path); };
   const factsReason = (): string | null => {

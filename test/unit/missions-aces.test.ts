@@ -35,7 +35,7 @@ function world(o: { failChmod?: boolean; readback?: string; authorOn?: string } 
     if (file === '/bin/ls') return o.readback === 'null' ? null : { code: 0, stdout: Buffer.from(o.readback ?? '-rw-r--r--+ 1 owner1 staff 2 a.ts\n 0: user:owner1 allow read\n') };
     return { code: o.failChmod ? 1 : 0, stdout: Buffer.alloc(0) };
   };
-  const aces = createAces({ dataDir: data, run, owner: O, ownerUid: process.getuid!() });
+  const aces = createAces({ dataDir: data, run, owner: O, ownerUid: process.getuid!(), missionRoot: root });
   return { aces, calls, wt, root, record };
 }
 const added = (calls: { file: string; args: string[] }[], entry: string) => calls.filter((c) => c.file === '/bin/chmod' && c.args[1] === '+a' && c.args[2] === entry).flatMap((c) => c.args.slice(4));
@@ -54,6 +54,8 @@ test('grant: recorded before the first chmod; root search only; author read on e
   assert.deepEqual(added(w.calls, PARENT_WRITE).sort(), [join(w.wt, 'src'), join(w.wt, 'src', 'new')].sort());
   assert.deepEqual(added(w.calls, FILE_WRITE), [join(w.wt, 'src', 'a.ts')]);
   assert.ok(existsSync(join(w.wt, 'src', 'new')));
+  const { statSync } = await import('node:fs');
+  assert.equal(statSync(w.wt).mode & 0o777, 0o700, 'security review L3: the worktree folder is 0700, so the root search entry exposes no other worktree');
   assert.equal(w.aces.pending(), true);
   const rec = JSON.parse(readFileSync(w.record, 'utf8')) as { user: string };
   assert.equal(rec.user, U);
@@ -126,4 +128,30 @@ test('re-review M: a recorded path the author replaced (a link or a file it owns
   const calls2 = w2.calls.length;
   assert.equal(await w2.aces.revoke(), true);
   assert.equal(w2.calls.slice(calls2).filter((c) => c.file === '/bin/ls').some((c) => c.args.includes(r2)), false, 'the replaced path is not read back');
+});
+
+test('T15h grantRead: a reviewer on a frozen snapshot gets search on the mission root and snapshots folder and read entries on the snapshot tree only (no write, no inherit); recorded first; revoke after removal reads back the through folders', async () => {
+  const { rmSync, chmodSync } = await import('node:fs');
+  const w = world();
+  const R = 'xaibo-reviewer-1';
+  const snaps = join(w.root, 'snapshots');
+  const snap = join(snaps, 'b'.repeat(32));
+  mkdirSync(join(snap, 'src'), { recursive: true, mode: 0o700 });
+  chmodSync(snaps, 0o700);
+  writeFileSync(join(snap, 'src', 'a.ts'), 'a\n');
+  assert.equal((await w.aces.grantRead({ dir: join(w.root, 'elsewhere', 'b'.repeat(32)), user: R }) as { code?: string }).code, 'invalid');
+  assert.equal((await w.aces.grantRead({ dir: snap, user: U }) as { code?: string }).code, 'invalid', 'a reviewer name only');
+  assert.deepEqual(await w.aces.grantRead({ dir: snap, user: R }), { ok: true });
+  assert.ok(w.calls.every((c) => c.recorded));
+  const adds = w.calls.filter((c) => c.file === '/bin/chmod' && c.args[1] === '+a');
+  assert.ok(adds.every((c) => !/write|add_file|delete|inherit/.test(c.args[2]!)), 'read-only entries');
+  assert.deepEqual(adds.filter((c) => c.args[2] === 'user:' + R + ' allow search').flatMap((c) => c.args.slice(4)).sort(), [w.root, snaps].sort());
+  assert.ok(adds.some((c) => c.args.slice(4).includes(join(snap, 'src', 'a.ts'))));
+  assert.equal((await w.aces.grantRead({ dir: snap, user: R }) as { code?: string }).code, 'acl-unrevoked');
+  rmSync(snap, { recursive: true, force: true });
+  const n = w.calls.length;
+  assert.equal(await w.aces.revoke(), true);
+  const seen = w.calls.slice(n).filter((c) => c.file === '/bin/ls').flatMap((c) => c.args.slice(2));
+  assert.ok(seen.includes(w.root) && seen.includes(snaps));
+  assert.equal(w.aces.pending(), false);
 });

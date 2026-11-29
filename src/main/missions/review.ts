@@ -78,6 +78,8 @@ export async function launchReview(o: {
   start: ReviewStart; startOptions: Record<string, unknown>;
   /** bindLaunch for the reviewer contract over the prompt (binding attemptId: the task's attempt id, or the integration id). */
   bind: (prompt: string) => { ok: true; digest: string } | { ok: false; code: string };
+  /** XAIBO-PROD-653 (V1M-T15h review H1): called once after the end is fully settled (verdict, round and end attempted). */
+  onFinished?: () => void;
 }): Promise<{ ok: true; value: string } | { ok: false; code: string; pause?: string }> {
   const t = o.target;
   const lease = o.supervisor.leases().find((l) => l.id === o.leaseId);
@@ -141,6 +143,9 @@ export async function launchReview(o: {
     }
   };
   const finish = async (e: ReviewEnd) => {
+    try { await finishOnce(e); } finally { o.onFinished?.(); }
+  };
+  const finishOnce = async (e: ReviewEnd) => {
     if (!(await recorded)) return;
     await verdict(e).catch(() => undefined); // a verdict the store refuses is simply not recorded; the end still is
     const key = 'end:review:' + reviewId;

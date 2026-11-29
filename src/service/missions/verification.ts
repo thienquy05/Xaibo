@@ -35,7 +35,7 @@ export async function verify(o: {
   /** V1M-T11 review N2: authority before the canaries and before EACH check; a refusal is 'interrupted', never a check failure. */
   gate: () => boolean | Promise<boolean>; // V1M-T15a (D-M-07): required; a call without it fails closed. V1M-T15g review M8: may be async
   containment: { record: ContainmentRecord | null; current: { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string } };
-}): Promise<{ ok: boolean; reason: string; body: Record<string, unknown>; evidenceId?: string }> {
+}): Promise<{ ok: boolean; reason: string; body: Record<string, unknown>; evidenceId?: string; snapshot?: import('./snapshot.ts').Snapshot }> {
   const fail = (reason: string, extra: Record<string, unknown> = {}) => ({ ok: false, reason, body: { schema: 1, attemptId: o.attemptId, ok: false, reason, ...extra } });
   if (typeof o.gate !== 'function') return fail('no-gate');
   // review H1: nobody can still write the candidate
@@ -92,5 +92,5 @@ export async function verify(o: {
   if (Buffer.byteLength(text) > 8192) return failSnap('evidence-too-large');
   const rec = await o.store.recordEvidence({ commandId: 'verify:' + o.attemptId + ':' + snap.digest, attemptId: o.attemptId, kind: 'check', digest: sha(text), body: text });
   if (!rec.ok) return failSnap('journal');
-  return { ok: true, reason: 'passed', body, evidenceId: rec.value };
+  return { ok: true, reason: 'passed', body, evidenceId: rec.value, snapshot: snap }; // XAIBO-PROD-653: the frozen candidate goes to the review
 }

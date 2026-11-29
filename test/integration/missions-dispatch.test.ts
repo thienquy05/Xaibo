@@ -62,7 +62,7 @@ async function setup(o: { expired?: boolean } = {}) {
   const { grant } = approveWithGrant(m, { runId, inputsDigest, cmd, repoKey, now: o.expired ? clock.t - 9 * 3600_000 : clock.t,
     grant: { template: templateDigest, contracts: { author: AUTHOR, reviewer: 'd'.repeat(64), check: CHECKD } } });
   const port = createInProcessPort({ store: m, admission: ADMISSION, global: () => GLOBAL, verify: () => ({ ok: true }), now: () => clock.t, engine: () => engine, denied });
-  return { dir, repo, base, root, m, port, runId, grant, clock, engine };
+  return { dir, repo, base, root, m, port, runId, grant, clock, engine, g };
 }
 type S = Awaited<ReturnType<typeof setup>>;
 const ok = <T extends { ok: boolean }>(r: T, what = '') => { assert.equal(r.ok, true, what + ': ' + JSON.stringify(r)); return r as Extract<T, { ok: true }>; };
@@ -209,4 +209,85 @@ test('code review L7: a claimed task whose attempt launched and ended (taskLaunc
   assert.equal(s.m.task(s.runId, 'T1')?.state, 'parked');
   const j = JSON.stringify(s.m.journal(s.runId));
   assert.ok(j.includes('verify-restart') && !j.includes('launch-failed'), 'parked as unverified work');
+});
+
+async function checkedTask(s: S) {
+  ok(await s.port.startRun(s.runId) as { ok: boolean });
+  const n = await launched(s);
+  end(s, n.attemptId);
+  const good = body(s, n);
+  ok(await s.port.recordCheckEvidence({ attemptId: n.attemptId, digest: sha(good), body: good }) as { ok: boolean });
+  ok(await s.port.checked(n.attemptId) as { ok: boolean });
+  return n;
+}
+function approve(s: S, attemptId: string) {
+  const session = '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
+  const id = ok(s.m.recordReviewIntent({ commandId: cmd(), runId: s.runId, taskId: 'T1', attemptId, principal: 'xaibo-reviewer-1', session, contractDigest: 'd'.repeat(64),
+    snapshotDigest: 'e'.repeat(64), promptSha: 'a'.repeat(64), diffSha: 'b'.repeat(64), bindingDigest: 'c'.repeat(64) })).value;
+  ok(s.m.transitionReview({ commandId: cmd(), reviewId: id, to: 'launched' }));
+  const checkId = s.m.taskCheck(s.runId, 'T1')!.checkId;
+  const sameFamily = s.m.reviewFamily(id) ?? true;
+  ok(s.m.completeReview({ commandId: cmd(), reviewId: id, verdict: 'approve', findingsDigest: 'f'.repeat(64), body: JSON.stringify({ reviewId: id, verdict: 'approve', snapshotDigest: 'e'.repeat(64), checkEvidenceId: checkId, sameFamily, q39: false }) }));
+  return id;
+}
+
+test('T15h reviewInputs: only for an awaiting-evidence task with valid check evidence: the check evidence and its snapshot, live head, the task acceptance and checks, the reviewer contract, principals and managed state', { skip }, async () => {
+  const s = await setup();
+  ok(await s.port.startRun(s.runId) as { ok: boolean });
+  const n0 = await launched(s);
+  assert.equal(((await s.port.reviewInputs(n0.attemptId)) as { ok: boolean }).ok, false, 'running, not awaiting evidence');
+  end(s, n0.attemptId);
+  const good = body(s, n0);
+  ok(await s.port.recordCheckEvidence({ attemptId: n0.attemptId, digest: sha(good), body: good }) as { ok: boolean });
+  ok(await s.port.checked(n0.attemptId) as { ok: boolean });
+  const r = ok(await s.port.reviewInputs(n0.attemptId) as { ok: boolean } & Record<string, unknown>) as unknown as Record<string, unknown>;
+  assert.equal(r.checkEvidenceId, s.m.taskCheck(s.runId, 'T1')!.checkId);
+  assert.equal(r.snapshotDigest, 'e'.repeat(64));
+  assert.equal(r.taskId, 'T1');
+  assert.equal(r.head, s.base);
+  assert.deepEqual(r.acceptance, [{ id: 'AC-1', text: 'works' }]);
+  assert.deepEqual(r.checks, [{ id: checkIds(CHECK).cmd, exit: 0 }]);
+  assert.equal(r.contractDigest, 'd'.repeat(64));
+  assert.deepEqual(r.reviewerPrincipals, ['xaibo-reviewer-1', 'xaibo-reviewer-2']);
+  assert.equal(r.managed, 'none');
+});
+
+test('T15h readBase: only the base blob of a claimed path, base64, bounded; any other object is refused', { skip }, async () => {
+  const s = await setup();
+  const n = await checkedTask(s);
+  const claimed = s.g(s.repo, 'rev-parse', s.base + ':src/t1.ts');
+  const other = s.g(s.repo, 'rev-parse', s.base + ':README.md');
+  const r = ok(await s.port.readBase({ attemptId: n.attemptId, oid: claimed }) as { ok: true; base64: string } | { ok: false });
+  assert.equal(Buffer.from(r.base64!, 'base64').toString(), 'src/t1.ts\n');
+  assert.equal(((await s.port.readBase({ attemptId: n.attemptId, oid: other })) as { ok: boolean }).ok, false, 'not a claimed path');
+  assert.equal(((await s.port.readBase({ attemptId: n.attemptId, oid: s.base })) as { ok: boolean }).ok, false, 'a commit, not a blob of the tree');
+});
+
+test('T15h reviewed: approve evidence makes the task verified; no verdict parks it review-failed', { skip }, async () => {
+  const s = await setup();
+  const n = await checkedTask(s);
+  approve(s, n.attemptId);
+  const r = ok(await s.port.reviewed(n.attemptId) as { ok: true; state: string } | { ok: false });
+  assert.equal(r.state, 'verified');
+  assert.equal(s.m.task(s.runId, 'T1')?.state, 'verified');
+  const s2 = await setup();
+  const n2 = await checkedTask(s2);
+  const r2 = ok(await s2.port.reviewed(n2.attemptId) as { ok: true; state: string } | { ok: false });
+  assert.equal(r2.state, 'parked');
+  assert.ok(JSON.stringify(s2.m.journal(s2.runId)).includes('review-failed'));
+});
+
+test('T15h sweep: an awaiting-evidence task with check and review evidence becomes verified; without a review it parks review-restart; checkPlan carries the contracts', { skip }, async () => {
+  const s = await setup();
+  const n = await checkedTask(s);
+  approve(s, n.attemptId);
+  await s.port.nextAttempt({ runId: s.runId, principal: 'xaibo-author-1' });
+  assert.equal(s.m.task(s.runId, 'T1')?.state, 'verified');
+  const s2 = await setup();
+  await checkedTask(s2);
+  await s2.port.nextAttempt({ runId: s2.runId, principal: 'xaibo-author-1' });
+  assert.equal(s2.m.task(s2.runId, 'T1')?.state, 'parked');
+  assert.ok(JSON.stringify(s2.m.journal(s2.runId)).includes('review-restart'));
+  const p = ok(await s.port.checkPlan(s.runId) as { ok: boolean } & Record<string, unknown>) as unknown as { contracts: { author: string; reviewer: string } };
+  assert.deepEqual(p.contracts, { author: AUTHOR, reviewer: 'd'.repeat(64) });
 });

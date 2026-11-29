@@ -93,6 +93,10 @@ export function createInProcessPort(o: { store: MissionStore; admission: Admissi
     recordCheckEvidence: async (c: { attemptId: string; digest: string; body: string }) => (dispatch ? dispatch.recordCheckEvidence(c) : none),
     checked: async (attemptId: string) => (dispatch ? dispatch.checked(attemptId) : none),
     verifyFailed: async (c: { attemptId: string; reason: string }) => (dispatch ? dispatch.verifyFailed(c) : none),
+    // XAIBO-PROD-653 (V1M-T15h): the review leg
+    reviewInputs: async (attemptId: string) => (dispatch ? dispatch.reviewInputs(attemptId) : none),
+    readBase: async (c: { attemptId: string; oid: string }) => (dispatch ? dispatch.readBase(c) : none),
+    reviewed: async (attemptId: string) => (dispatch ? dispatch.reviewed(attemptId) : none),
   };
 }
 export type MissionPort = ReturnType<typeof createInProcessPort>;

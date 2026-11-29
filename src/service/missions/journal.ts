@@ -907,6 +907,11 @@ export function createMissionStore(o: MissionStoreOptions) {
       const rows = read(() => db.prepare('SELECT validity FROM mission_evidence WHERE attempt_id = ? AND kind = ?').all(attemptId, kind) as { validity: string }[], []);
       return rows.some((r) => r.validity === 'valid') ? 'valid' : rows.length ? 'invalidated' : 'unavailable';
     },
+    /** XAIBO-PROD-653 (V1M-T15h): the newest valid evidence id of a kind for an attempt (an expired run's evidence reads none). */
+    validEvidence(attemptId: string, kind: EvidenceKind): string | null {
+      if (read(() => !!db.prepare('SELECT 1 FROM mission_runs r JOIN mission_attempts a ON a.run_id = r.id WHERE a.id = ? AND r.expired_at IS NOT NULL').get(attemptId), true)) return null;
+      return read(() => (db.prepare("SELECT id FROM mission_evidence WHERE attempt_id = ? AND kind = ? AND validity = 'valid' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(attemptId, kind) as { id: string } | undefined)?.id ?? null, null);
+    },
     /** XAIBO-PROD-648 (V1M-T15c review 9): newest first by insertion, keyset on rowid; slug is the last segment of the mission root. */
     runList: (cursor: number | null, limit: number): { rowid: number; runId: string; state: RunState; root: string }[] => read(() => db.prepare(`SELECT r.rowid AS rowid, r.id AS runId, r.state AS state, m.root AS root FROM mission_runs r JOIN missions m ON m.id = r.mission_id
       WHERE r.rowid < ? ORDER BY r.rowid DESC LIMIT ?`).all(cursor ?? Number.MAX_SAFE_INTEGER, limit) as { rowid: number; runId: string; state: RunState; root: string }[], []),

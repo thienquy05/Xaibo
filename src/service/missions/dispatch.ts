@@ -62,6 +62,16 @@ export function createDispatch(o: { store: MissionStore; engine: () => Engine; a
     return a;
   };
   const failed = (x: unknown): x is Fail => isObj(x) && x.ok === false;
+  const treeOf = async (attemptId: string, template: Template, base: string): Promise<{ mode: string; oid: string; path: string }[] | Fail> => {
+    const hit = trees.get(attemptId);
+    if (hit) return hit;
+    const r = await o.engine().listFiles({ template, base, paths: ['.'], recursive: true, maxBytes: 64 << 20 });
+    if (!r.ok) return r;
+    if (r.entries.length > MAX_TREE) return { ok: false, code: 'too-large' };
+    if (trees.size >= 8) trees.delete(trees.keys().next().value!);
+    trees.set(attemptId, r.entries);
+    return r.entries;
+  };
 
   /** Review M5: nothing of the run is in flight here; a claimed task whose newest attempt never launched parks (its intent abandoned), a
    *  running task whose attempt ended moves on when it has valid check evidence (a lost 'checked') and parks otherwise. */
@@ -78,6 +88,15 @@ export function createDispatch(o: { store: MissionStore; engine: () => Engine; a
       if (now === 'claimed' && la?.state !== 'launched') {
         if (la?.state === 'intent') { const r = s.transitionAttempt({ commandId: 'sweep:abandon:' + la.id, attemptId: la.id, to: 'abandoned', actor: 'service' }); if (!r.ok) return r; }
         const r = s.transitionTask({ commandId: 'sweep:park:' + runId + ':' + t.id + ':' + s.taskSeq(runId, t.id), runId, taskId: t.id, to: 'parked', actor: 'service', reason: 'launch-failed' });
+        if (!r.ok) return r;
+        n++;
+      } else if (now === 'awaiting-evidence' && la?.state === 'ended') { // T15h: nothing in flight; the frozen snapshot is gone after a restart
+        const rev = s.validEvidence(la.id, 'review');
+        const tc = s.taskCheck(runId, t.id);
+        const ok = !!rev && tc?.attemptId === la.id;
+        // security review M1: the store's verifiable() is stricter; a refused verified parks instead of failing every dispatch
+        const v = ok ? s.transitionTask({ commandId: 'sweep:verified:' + la.id, runId, taskId: t.id, to: 'verified', actor: 'service', evidence: [tc!.checkId, rev!] }) : null;
+        const r = v?.ok ? v : s.transitionTask({ commandId: 'sweep:review:' + la.id, runId, taskId: t.id, to: 'parked', actor: 'service', reason: 'review-restart' });
         if (!r.ok) return r;
         n++;
       } else if (now === 'running' && la?.state === 'ended') {
@@ -110,12 +129,12 @@ export function createDispatch(o: { store: MissionStore; engine: () => Engine; a
     },
 
     /** Review H4: every task's effective check ids under the stored policy (exactly as approval composed the grant's check digest). */
-    checkPlan(runId: unknown): { ok: true; ids: string[]; checkDigest: string; managed: string } | Fail {
+    checkPlan(runId: unknown): { ok: true; ids: string[]; checkDigest: string; managed: string; contracts: { author: string; reviewer: string } } | Fail {
       if (typeof runId !== 'string' || !ID.test(runId)) return invalid;
       const st = stored(runId);
       if (!st) return unavailable;
       const ids = [...new Set(st.doc.tasks.flatMap((t) => effectiveChecks(t, st.policy).map((k) => checkIds(k).cmd)))].sort();
-      return { ok: true, ids, checkDigest: st.grant.contracts.check, managed: st.grant.managed };
+      return { ok: true, ids, checkDigest: st.grant.contracts.check, managed: st.grant.managed, contracts: { author: st.grant.contracts.author, reviewer: st.grant.contracts.reviewer } };
     },
 
     async nextAttempt(c: unknown): Promise<{ ok: true; attemptId: string; taskId: string; worktreeId: string; cwd: string; root: string; base: string; head: string; writePaths: string[]; scopeSha: string; prompt: string; managed: string }
@@ -167,15 +186,8 @@ export function createDispatch(o: { store: MissionStore; engine: () => Engine; a
       const checks = st ? taskChecks(st.policy, st.doc, a.taskId) : null;
       if (!st || !sc || !w || !checks) return unavailable;
       const engine = o.engine();
-      let tree = trees.get(c.attemptId as string);
-      if (!tree) {
-        const r = await engine.listFiles({ template: st.template, base: w.base, paths: ['.'], recursive: true, maxBytes: 64 << 20 });
-        if (!r.ok) return r;
-        if (r.entries.length > MAX_TREE) return { ok: false, code: 'too-large' };
-        tree = r.entries;
-        if (trees.size >= 8) trees.delete(trees.keys().next().value!);
-        trees.set(c.attemptId as string, tree);
-      }
+      const tree = await treeOf(c.attemptId as string, st.template, w.base);
+      if (!Array.isArray(tree)) return tree;
       const head = await engine.liveHead({ worktreeId: w.id });
       if (!head.ok) return head;
       const cursor = c.cursor as number;
@@ -221,6 +233,60 @@ export function createDispatch(o: { store: MissionStore; engine: () => Engine; a
       if (!z.ok) return z;
       if (a.state !== 'ended' || s.evidenceValidity(attemptId as string, 'check') !== 'valid') return { ok: false, code: 'evidence' };
       return s.transitionTask({ commandId: 'checked:' + attemptId, runId: a.runId, taskId: a.taskId, to: 'awaiting-evidence', actor: 'service' });
+    },
+
+    /** XAIBO-PROD-653 (V1M-T15h): what one fresh review of the task's newest attempt needs, from the store's own rows. */
+    async reviewInputs(attemptId: unknown) {
+      const a = current(attemptId, 'awaiting-evidence');
+      if (failed(a)) return a;
+      if (a.state !== 'ended') return { ok: false as const, code: 'not-ended' };
+      const st = stored(a.runId);
+      const sc = scopeOf(a);
+      const w = sc ? s.worktree(sc.worktreeId) : null;
+      const checks = st ? taskChecks(st.policy, st.doc, a.taskId) : null;
+      const task = st?.doc.tasks.find((t) => t.id === a.taskId);
+      const tc = s.taskCheck(a.runId, a.taskId);
+      if (!st || !sc || !w || !checks || !task) return unavailable;
+      if (!tc || tc.attemptId !== attemptId) return { ok: false as const, code: 'evidence' };
+      const head = await o.engine().liveHead({ worktreeId: w.id });
+      if (!head.ok) return head;
+      return { ok: true as const, taskId: a.taskId, checkEvidenceId: tc.checkId, snapshotDigest: tc.snapshotDigest, base: w.base, head: head.head, worktreeId: w.id, scopeSha: sha(a.scope ?? ''),
+        acceptance: st.doc.acceptance.filter((x) => task.acceptance.includes(x.id)).map((x) => ({ id: x.id, text: x.text })), checks: checks.map((k) => ({ id: k.id, exit: 0 })),
+        contractDigest: st.grant.contracts.reviewer, reviewerPrincipals: st.grant.principals.reviewer, managed: st.grant.managed };
+    },
+
+    /** T15h review L7: only the base blob of one of the attempt's claimed paths, at most 128 KiB, base64. */
+    async readBase(c: unknown) {
+      if (!isObj(c) || typeof c.oid !== 'string' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(c.oid)) return invalid;
+      const a = current(c.attemptId, 'awaiting-evidence');
+      if (failed(a)) return a;
+      const st = stored(a.runId);
+      const sc = scopeOf(a);
+      const w = sc ? s.worktree(sc.worktreeId) : null;
+      if (!st || !sc || !w) return unavailable;
+      const tree = await treeOf(c.attemptId as string, st.template, w.base);
+      if (!Array.isArray(tree)) return tree;
+      if (!tree.some((e) => e.oid === c.oid && sc.writePaths.includes(e.path) && (e.mode === '100644' || e.mode === '100755'))) return { ok: false as const, code: 'not-claimed' };
+      const r = await o.engine().readBlob({ template: st.template, oid: c.oid, maxBytes: 128 * 1024 });
+      return r.ok ? { ok: true as const, base64: r.bytes.toString('base64') } : r;
+    },
+
+    /** T15h: after the review launch settled. Approve evidence -> verified (the store checks both bind one snapshot); a decided round
+     *  already moved the task (its state is answered); anything else -> parked review-failed. */
+    reviewed(attemptId: unknown): { ok: true; state: string } | Fail {
+      if (typeof attemptId !== 'string' || !ID.test(attemptId)) return invalid;
+      const a = s.attempt(attemptId);
+      if (!a) return { ok: false, code: 'not-found' };
+      if (s.latestAttempt(a.runId, a.taskId)?.id !== attemptId) return { ok: false, code: 'conflict' };
+      const state = s.task(a.runId, a.taskId)?.state;
+      if (state !== 'awaiting-evidence') return state ? { ok: true, state } : unavailable;
+      const rev = s.validEvidence(attemptId, 'review');
+      const tc = s.taskCheck(a.runId, a.taskId);
+      const good = !!rev && tc?.attemptId === attemptId;
+      const v = good ? s.transitionTask({ commandId: 'reviewed:' + attemptId, runId: a.runId, taskId: a.taskId, to: 'verified', actor: 'service', evidence: [tc!.checkId, rev!] }) : null;
+      if (v?.ok) return { ok: true, state: 'verified' };
+      const r = s.transitionTask({ commandId: 'reviewed-park:' + attemptId, runId: a.runId, taskId: a.taskId, to: 'parked', actor: 'service', reason: 'review-failed' }); // security review M1
+      return r.ok ? { ok: true, state: 'parked' } : r;
     },
 
     /** The verifier could not record evidence (or the author hung, or its ACEs stayed): the running task parks verify-<reason>. */

@@ -17,7 +17,7 @@ const B = 'b'.repeat(64);
 const USAGE = { tokens: { uncachedInput: 1, cacheRead: 0, cacheWrite: 0, output: 1 }, tokenCoverage: 'full', amountUsd: 0.01, basis: 'agent_reported', coverage: 'full', gaps: [], messages: 1 };
 const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function world(o: { startCode?: string; preflightThrows?: boolean; tasks?: number; bindAttempt?: boolean; bind?: boolean; preflight?: string | null; acesPending?: boolean; revoke?: boolean[]; verifier?: { ok: boolean; reason?: string }; end?: boolean; state?: string } = {}) {
+function world(o: { reviewCode?: string; startCode?: string; preflightThrows?: boolean; tasks?: number; bindAttempt?: boolean; bind?: boolean; preflight?: string | null; acesPending?: boolean; revoke?: boolean[]; verifier?: { ok: boolean; reason?: string }; end?: boolean; state?: string } = {}) {
   const calls: string[] = [];
   let left = o.tasks ?? 1;
   let n = 0;
@@ -84,7 +84,8 @@ function world(o: { startCode?: string; preflightThrows?: boolean; tasks?: numbe
     preflight: async () => { calls.push('preflight'); if (o.preflightThrows) throw new Error('boom'); return o.preflight ?? null; },
     bind: (c: { binding: Record<string, unknown> }) => { calls.push('bind'); return o.bind === false ? { ok: false, code: 'contract-changed' } : { ok: true, digest: B }; },
     start: start as never, startOptions: () => ({ configPath: '/cfg' }),
-    verifier: (async (c: { attemptId: string }) => { calls.push('verifier:' + c.attemptId); return o.verifier ?? { ok: true, evidenceId: 'ev1' }; }) as never,
+    verifier: (async (c: { attemptId: string }) => { calls.push('verifier:' + c.attemptId); return o.verifier ?? { ok: true, evidenceId: 'ev1', snapshot: { dir: '/nonexistent/xaibo-snapshot', digest: 'f'.repeat(64), entries: [] }, baseTree: [], oidFormat: 'sha1' }; }) as never,
+    reviewer: (async (c: { attemptId: string }) => { calls.push('reviewer:' + c.attemptId); return { code: o.reviewCode ?? 'verified' }; }) as never,
     pending: createPendingEnds(tempDir('xlp-')), live: createLiveSpend(), now: Date.now,
     newSession: () => '00000000-0000-4000-8000-000000000001', endWaitMs: () => 200,
   });
@@ -98,14 +99,14 @@ test('order per task: preflight -> start -> watch -> author lease -> next -> ACE
   assert.equal(r.code, 'idle');
   const c = w.calls;
   for (const [a, b] of [['preflight', 'startRun'], ['startRun', 'watch:'], ['watch:', 'acquire:author'], ['acquire:author', 'nextAttempt'], ['nextAttempt', 'grant:'], ['grant:', 'bind'],
-    ['bind', 'bindAttempt'], ['bindAttempt', 'spawn'], ['spawn', 'taskLaunched'], ['endAttempt', 'stop:ended'], ['stop:ended', 'revoke'], ['revoke', 'verifier:'], ['verifier:', 'checked']] as const)
+    ['bind', 'bindAttempt'], ['bindAttempt', 'spawn'], ['spawn', 'taskLaunched'], ['endAttempt', 'stop:ended'], ['stop:ended', 'revoke'], ['revoke', 'verifier:'], ['verifier:', 'checked'], ['checked', 'reviewer:']] as const)
     assert.ok(at(c, a) >= 0 && at(c, a) < at(c, b), a + ' before ' + b + ': ' + c.join(' '));
   assert.ok(c.includes('grant:xaibo-author-1:/m:src/a.ts'), 'H3: the root is passed for the per-lease search entry');
   assert.equal(c.filter((x) => x === 'stop:idle').length, 1, 'the idle lease is stopped');
   const s = w.starts[0]!;
   assert.equal(s.intentDigest, B);
   assert.equal(s.approvedManaged, 'none');
-  assert.equal(s.contract, 'author');
+  assert.equal(s.contract, 'claude-author', 'T15h: the provisioned author contract id (T15g used "author")');
   assert.equal(s.cwd, '/m/wt-1');
   assert.deepEqual((s.binding as { scopeSha: string }).scopeSha, SCOPE_SHA);
   assert.equal(s.configPath, '/cfg');
@@ -217,4 +218,13 @@ test('re-review L: an environment-wide launch refusal (no model table) ends the 
   const w = world({ tasks: 5, startCode: 'models' });
   assert.equal((await w.loop.drive(RUN)).code, 'models');
   assert.equal(w.calls.filter((c) => c === 'spawn').length, 1);
+});
+
+test('T15h: the review outcome verified, ready or parked moves on; any other review code ends the drive', async () => {
+  const a = world({ tasks: 2, reviewCode: 'ready' });
+  await a.loop.drive(RUN);
+  assert.equal(a.calls.filter((c) => c.startsWith('reviewer:')).length, 2);
+  const b = world({ tasks: 2, reviewCode: 'contract-changed' });
+  assert.equal((await b.loop.drive(RUN)).code, 'contract-changed');
+  assert.equal(b.calls.filter((c) => c === 'spawn').length, 1);
 });

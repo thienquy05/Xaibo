@@ -217,4 +217,5 @@ test('XAIBO-PROD-652 (V1M-T15g review M8/L15): an async gate that refuses interr
   const ok = await verify(opts(s, { gate: async () => true }));
   assert.equal(ok.ok, true, JSON.stringify(ok));
   assert.equal(readdirSync(s.snaps).length, 1, 'a passed verification keeps its snapshot for the review');
+  assert.equal((ok as { snapshot?: { digest: string } }).snapshot?.digest, (ok.body as { snapshotDigest: string }).snapshotDigest, 'T15h: the snapshot travels to the review');
 });
