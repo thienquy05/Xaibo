@@ -130,12 +130,14 @@ CREATE TABLE mission_attempts (
   pid INTEGER,
   pid_start INTEGER,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL, scope TEXT CHECK (scope IS NULL OR length(scope) <= 65536), session TEXT CHECK (session IS NULL OR length(session) <= 64), agent TEXT CHECK (agent IS NULL OR length(agent) <= 64),
+  updated_at INTEGER NOT NULL, scope TEXT CHECK (scope IS NULL OR length(scope) <= 65536), session TEXT CHECK (session IS NULL OR length(session) <= 64), agent TEXT CHECK (agent IS NULL OR length(agent) <= 64), binding_digest TEXT CHECK (binding_digest IS NULL OR length(binding_digest) = 64),
   UNIQUE (run_id, task_id, n),
   FOREIGN KEY (run_id, task_id) REFERENCES mission_tasks(run_id, task_id)
 );
 CREATE TRIGGER mission_attempts_agent_once BEFORE UPDATE OF agent ON mission_attempts
   WHEN NEW.agent IS NOT OLD.agent BEGIN SELECT RAISE(ABORT, 'mission attempt agent is write-once'); END;
+CREATE TRIGGER mission_attempts_binding_once BEFORE UPDATE OF binding_digest ON mission_attempts
+  WHEN OLD.binding_digest IS NOT NULL OR OLD.state != 'intent' BEGIN SELECT RAISE(ABORT, 'an attempt binding is written once, before launch'); END;
 CREATE TRIGGER mission_attempts_identity_once BEFORE UPDATE OF id, run_id, task_id, n, principal, worktree, contract_digest, pid, pid_start ON mission_attempts
   WHEN NEW.id IS NOT OLD.id OR NEW.run_id IS NOT OLD.run_id OR NEW.task_id IS NOT OLD.task_id OR NEW.n IS NOT OLD.n
     OR NEW.principal IS NOT OLD.principal OR NEW.worktree IS NOT OLD.worktree OR NEW.contract_digest IS NOT OLD.contract_digest
@@ -169,10 +171,12 @@ CREATE TABLE mission_candidate_reviews (
   findings_digest TEXT CHECK (findings_digest IS NULL OR length(findings_digest) = 64),
   launched_at INTEGER,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, binding_digest TEXT CHECK (binding_digest IS NULL OR length(binding_digest) = 64),
   CHECK ((state = 'ended') = (verdict IS NOT NULL)),
   CHECK (state IN ('intent', 'abandoned') OR launched_at IS NOT NULL)
 );
+CREATE TRIGGER mission_candidate_reviews_binding_once BEFORE UPDATE OF binding_digest ON mission_candidate_reviews
+  WHEN NEW.binding_digest IS NOT OLD.binding_digest BEGIN SELECT RAISE(ABORT, 'a review binding is write-once'); END;
 CREATE TRIGGER mission_candidate_reviews_expired BEFORE INSERT ON mission_candidate_reviews
   WHEN (SELECT expired_at FROM mission_runs WHERE id = NEW.run_id) IS NOT NULL BEGIN SELECT RAISE(ABORT, 'an expired run takes no review'); END;
 CREATE TRIGGER mission_candidate_reviews_final BEFORE UPDATE ON mission_candidate_reviews
@@ -388,7 +392,9 @@ CREATE TABLE mission_reviews (
   findings_digest TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
-, agent TEXT CHECK (agent IS NULL OR length(agent) <= 64), launched_at INTEGER);
+, agent TEXT CHECK (agent IS NULL OR length(agent) <= 64), launched_at INTEGER, binding_digest TEXT CHECK (binding_digest IS NULL OR length(binding_digest) = 64));
+CREATE TRIGGER mission_reviews_binding_once BEFORE UPDATE OF binding_digest ON mission_reviews
+  WHEN NEW.binding_digest IS NOT OLD.binding_digest BEGIN SELECT RAISE(ABORT, 'a review binding is write-once'); END;
 CREATE TRIGGER mission_reviews_expired_run BEFORE INSERT ON mission_reviews
   WHEN EXISTS (SELECT 1 FROM mission_runs WHERE id = NEW.run_id AND expired_at IS NOT NULL) BEGIN SELECT RAISE(ABORT, 'the run has expired'); END;
 CREATE TRIGGER mission_reviews_final BEFORE UPDATE ON mission_reviews

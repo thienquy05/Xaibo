@@ -4,6 +4,7 @@
 // and current authority, records its launch and its end through the port, and parks on a limit. The port runs in-process here (the
 // authenticated IPC transport is T15). Synthetic data only.
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -26,7 +27,9 @@ const GLOBAL: Policy = { ...PRESETS.balanced, tokens: 1_000_000, costUsd: 10 } a
 const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ok = <T extends { ok: boolean }>(r: T) => { assert.ok(r.ok, JSON.stringify(r)); return r as Extract<T, { ok: true }>; };
 /** V1M-T15a R5: the binding a launch is bound with (lease L1 held by xaibo-author-1). */
-const bindOf = (attemptId: string, session: string) => ({ intentDigest: G, binding: { leaseId: 'L1', attemptId, session, principal: 'xaibo-author-1' } }) as never;
+const B = 'b'.repeat(64), SCOPE = JSON.stringify({ schema: 1, base: 'a'.repeat(40), worktreeId: 'w1', claimKeys: [], writePaths: [] });
+const SCOPE_SHA = createHash('sha256').update(SCOPE).digest('hex');
+const bindOf = (attemptId: string, session: string) => ({ intentDigest: B, binding: { leaseId: 'L1', attemptId, session, principal: 'xaibo-author-1', scopeSha: SCOPE_SHA } }) as never;
 const USAGE: LaunchUsage = { tokens: { uncachedInput: 10, cacheRead: 0, cacheWrite: 0, output: 5 }, tokenCoverage: 'full', amountUsd: 0.01, basis: 'agent_reported', coverage: 'full', gaps: [], messages: 1 };
 
 async function world() {
@@ -52,7 +55,9 @@ async function world() {
   const intent = (taskId = 'T1', principal = 'xaibo-author-1') => {
     if (m.task(runId, taskId)?.state !== 'ready') ok(m.transitionTask({ commandId: cmd(), runId, taskId, to: 'ready', actor: 'service' }));
     ok(m.claim({ commandId: cmd(), runId, taskId, paths: ['src/' + taskId + '.ts'] }));
-    return ok(m.recordIntent({ commandId: cmd(), runId, taskId, principal, worktree: 'w' + seq, contractDigest: G })).value.attemptId;
+    const id = ok(m.recordIntent({ commandId: cmd(), runId, taskId, principal, worktree: 'w' + seq, contractDigest: G, scope: SCOPE })).value.attemptId;
+    ok(m.bindAttempt({ commandId: cmd(), attemptId: id, bindingDigest: B }));
+    return id;
   };
   return { data, m, s, runId, grant, grantDigest, clock, port, intent };
 }
@@ -175,7 +180,7 @@ test('launchAttempt: only a fresh intent with current authority launches; the la
   const start = (o: { onStop: (w: string) => void; onEnd: (e: { exit: { code: number | null; signal: string | null }; usage: LaunchUsage }) => void }) => { cb = o; return { ok: true as const, value: { held: { pid: 4321, write: () => true, end: () => {} } } }; };
   sup.held[0]!.runId = w.runId; // V1M-T15a R5: an author lease of this run, held by the attempt principal
   const S = '00000000-0000-4000-8000-0000000009b1';
-  const bind = (attemptId: string) => ({ intentDigest: G, binding: { leaseId: 'L1', attemptId, session: S, principal: 'xaibo-author-1' } });
+  const bind = (attemptId: string) => ({ intentDigest: B, binding: { leaseId: 'L1', attemptId, session: S, principal: 'xaibo-author-1', scopeSha: SCOPE_SHA } });
   const base = { port: w.port, supervisor: sup, runId: w.runId, leaseId: 'L1', session: S, pending, now: () => w.clock.t, start, startOptions: {} as never, live: createLiveSpend() };
   ok(await launchAttempt({ ...base, attemptId: a, startOptions: bind(a) as never }));
   assert.equal(w.m.attempt(a)?.state, 'launched');

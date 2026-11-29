@@ -76,12 +76,12 @@ export async function launchReview(o: {
   snapshot: Snapshot; rehash: () => string | null; baseTree: { mode: string; oid: string; path: string }[]; readBase: (oid: string) => Buffer | null; oidFormat: OidFormat;
   base: string; head: string; acceptance: { id: string; text: string }[]; checks: { id: string; exit: number | null }[]; checkInputsTouched: string[];
   start: ReviewStart; startOptions: Record<string, unknown>;
+  /** bindLaunch for the reviewer contract over the prompt (binding attemptId: the task's attempt id, or the integration id). */
+  bind: (prompt: string) => { ok: true; digest: string } | { ok: false; code: string };
 }): Promise<{ ok: true; value: string } | { ok: false; code: string; pause?: string }> {
   const t = o.target;
   const lease = o.supervisor.leases().find((l) => l.id === o.leaseId);
   if (!lease || lease.state !== 'active' || lease.role !== 'reviewer' || lease.runId !== t.runId || lease.user !== o.principal) return { ok: false, code: 'binding' };
-  // code review 1: the contract that spawns is the one the store checks against the grant
-  if ((o.startOptions as { intentDigest?: unknown }).intentDigest !== o.contractDigest) return { ok: false, code: 'binding' };
   const auth = await o.port.authorize({ runId: t.runId, action: 'review' });
   if (!auth.ok) {
     if (auth.pause) await loseAuthority({ port: o.port, supervisor: o.supervisor, runId: t.runId, reason: auth.pause, detectedAt: o.now(), now: o.now });
@@ -104,12 +104,17 @@ export async function launchReview(o: {
   const prompt = buildReviewPrompt({ base: o.base, head: o.head, diff: d.diff, diffSha: d.diffSha, snapshotDigest: o.snapshot.digest, acceptance: o.acceptance, checks: o.checks,
     checkInputsTouched: o.checkInputsTouched, fence: randomBytes(16).toString('hex') });
   if (!prompt) return { ok: false, code: 'prompt' };
+  // V1M-T15b (D-M-12, review H1): the binding is computed over this exact prompt (bindLaunch role reviewer), recorded with the intent and
+  // required again at spawn; a binding that fails or is not 64 hex launches nothing
+  const bound = o.bind(prompt);
+  if (!bound.ok) return { ok: false, code: bound.code };
+  if (!/^[0-9a-f]{64}$/.test(bound.digest)) return { ok: false, code: 'binding' };
   const promptSha = sha256(prompt);
   const intent = t.kind === 'task'
     ? await o.port.recordReviewIntent({ commandId: 'review-intent:' + t.attemptId + ':' + o.session, runId: t.runId, taskId: t.taskId, attemptId: t.attemptId, principal: o.principal, session: o.session,
-      contractDigest: o.contractDigest, snapshotDigest: o.snapshot.digest, promptSha, diffSha: d.diffSha })
+      contractDigest: o.contractDigest, snapshotDigest: o.snapshot.digest, promptSha, diffSha: d.diffSha, bindingDigest: bound.digest })
     : await o.port.recordCandidateReviewIntent({ commandId: 'candidate-review-intent:' + t.integrationId + ':' + o.session, runId: t.runId, integrationId: t.integrationId, candidateHead: o.head,
-      snapshotDigest: o.snapshot.digest, checkId: t.checkId, principal: o.principal, session: o.session, contractDigest: o.contractDigest, promptSha, diffSha: d.diffSha });
+      snapshotDigest: o.snapshot.digest, checkId: t.checkId, principal: o.principal, session: o.session, contractDigest: o.contractDigest, promptSha, diffSha: d.diffSha, bindingDigest: bound.digest });
   if (!intent.ok) return { ok: false, code: intent.code };
   const reviewId = intent.value;
   const transition = (to: 'launched' | 'abandoned') => (t.kind === 'task'
@@ -143,7 +148,7 @@ export async function launchReview(o: {
     const res = await o.port.endReview({ commandId: key, reviewId, exit: e.exit, usage: e.usage }).catch(() => null);
     if (res?.ok) { o.pending.remove(key); o.live.remove(t.runId, reviewId); }
   };
-  const r = o.start({ ...o.startOptions, role: 'reviewer', prompt, supervisor, onStop: (why) => { stopReason ??= why; }, onEnd: (e) => { void finish(e); } });
+  const r = o.start({ ...o.startOptions, role: 'reviewer', prompt, intentDigest: bound.digest, expectContract: o.contractDigest, supervisor, onStop: (why) => { stopReason ??= why; }, onEnd: (e) => { void finish(e); } });
   const pid = r.ok ? r.value.held.pid : undefined;
   if (!r.ok || !pid) { await transition('abandoned'); return r.ok ? { ok: false, code: 'spawn' } : r; }
   o.live.add(t.runId, reviewId, r.value.live ?? (() => null), auth.limits.launchCapUsd);

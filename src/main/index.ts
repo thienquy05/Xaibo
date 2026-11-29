@@ -25,6 +25,9 @@ import { lockDown, registerAppScheme, webPreferences } from './security.ts';
 import { Supervisor } from './service-supervisor.ts';
 import { createTray } from './tray.ts';
 import { hideWindow, showWindow } from './window.ts';
+import { createRemotePort } from './missions/remote-port.ts';
+import { createMissionRuntime } from './missions/runtime.ts';
+import { createLiveSpend, createPendingEnds, createStopMarks } from './missions/authority.ts';
 
 const SERVICE_QUIT_MS = 2_000;
 const here = import.meta.dirname;
@@ -121,13 +124,27 @@ function start(dataDir: string) {
     openExternal: async (url) => { if (externalStub) appendQuiet(externalStub, `${JSON.stringify({ url })}\n`); else await shell.openExternal(url); },
   });
   const notifyStub = trusted.XAIBO_NOTIFY_STUB === '1' ? path.join(app.getPath('logs'), 'notify-stub.jsonl') : null;
+  // XAIBO-PROD-647 (V1M-T15b; design v2 D): the mission port to the service over the parent channel and main's mission lifecycle.
+  // ponytail: unprovisioned (no mission supervisor) until the owner's T05 provisioning is admitted; T15c/T16 build the supervisor and
+  // send the real admission. Nothing can launch meanwhile; Stop and Quit still journal through the service.
+  const missionDir = path.join(dataDir!, 'missions');
+  const remoteMissions = createRemotePort({ send: (c) => supervisor.send(c) });
+  const missions = createMissionRuntime({ port: remoteMissions.port, reset: (why) => remoteMissions.reset(why), supervisor: null, pending: createPendingEnds(missionDir),
+    stops: createStopMarks(missionDir), live: createLiveSpend(), watches: { watch: () => {}, unwatch: () => {}, watching: () => [] }, now: Date.now });
+  const NO_ADMISSION = { authorSlots: 0, reviewerPrincipal: false, checkPrincipal: false, verified: [] as string[] };
   const supervisor = new Supervisor<MessagePortMain>({
     fork: () => utilityProcess.fork(path.join(here, '..', 'service', 'index.js'), [], {
       serviceName: 'xaibo-service', env: serviceEnv(trusted, { dataDir, packaged: app.isPackaged, resourcesPath: process.resourcesPath }),
     }),
     channel: () => new MessageChannelMain(),
-    onHealth: (h) => win?.webContents.send('health', h),
-    onSpawn: () => { serviceMetrics = null; grants.reset(); applies.reset(); for (const w of [...infoWaits.values()]) w(null); for (const w of [...targetWaits.values()]) w(null); for (const w of [...ackWaits.values()]) w(false); sendPort(); }, // a new service process: no stale metrics (review L1), grant or apply flow
+    onHealth: (h) => {
+      win?.webContents.send('health', h);
+      // review M3: the admission reaches the service before boot reconciles (the parent channel keeps order)
+      if (h.state === 'running') { supervisor.send({ v: IPC_VERSION, type: 'missionAdmission', admission: NO_ADMISSION }); void missions.boot().catch(() => null); }
+    },
+    onMission: (m) => remoteMissions.receive(m),
+    onExit: () => { void missions.serviceExit(); }, // review H1 (T11): a service exit stops every lease before any respawn
+    onSpawn: () => { remoteMissions.reset('restart'); serviceMetrics = null; grants.reset(); applies.reset(); for (const w of [...infoWaits.values()]) w(null); for (const w of [...targetWaits.values()]) w(null); for (const w of [...ackWaits.values()]) w(false); sendPort(); }, // a new service process: no stale metrics (review L1), grant or apply flow
     onGrant: (g) => grants.receive(g),
     onApply: (a) => applies.receive(a),
     onLaunchInfo: (l) => infoWaits.get(l.id)?.(l.agents),
@@ -155,7 +172,8 @@ function start(dataDir: string) {
     e.preventDefault();
     if (quitting) return;
     quitting = true;
-    void supervisor.stop().then(() => { stopped = true; app.quit(); });
+    // V1M-T15b review H2: the mission stops always finish (bounded by the supervisor budget) before the service is stopped
+    void missions.quit().catch(() => null).then(() => supervisor.stop()).then(() => { stopped = true; app.quit(); });
   });
   process.on('SIGTERM', () => app.quit());
   // "Save diagnostics…" (P1-T13): sanitized bundle, 0600, to the file the user picks.

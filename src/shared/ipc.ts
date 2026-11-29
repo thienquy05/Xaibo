@@ -31,7 +31,11 @@ export type ServiceCommand = { v: 1; type: 'quit' | 'wake' | 'port' | 'reloadPri
   /** G7-3: main removes a row it registered for a launch that was then refused before Terminal opened. */
   | { v: 1; type: 'removeProvisional'; key: string }
   /** XAIBO-PROD-626 (P7-T05): main asks for one stored session's resume target (main only; correlated by id). */
-  | { v: 1; type: 'resumeTarget'; id: number; session: number };
+  | { v: 1; type: 'resumeTarget'; id: number; session: number }
+  /** XAIBO-PROD-647 (V1M-T15b): one mission port call on the parent channel (main only; never a renderer port); correlated by id. */
+  | { v: 1; type: 'mission'; id: number; op: MissionOp; args: unknown[] }
+  /** XAIBO-PROD-647: main's admission result (probed in main), used by the service's authority checks. */
+  | { v: 1; type: 'missionAdmission'; admission: MissionAdmission };
 /** service -> main; notify (P3-T11, EC-59) carries only the agent display name, the approved project label (null until
  *  one exists, FR-10) and the wait state. */
 export type NotifyState = 'waiting-for-permission' | 'needs-input';
@@ -52,7 +56,41 @@ export type ServiceEvent =
   /** XAIBO-PROD-626: the reply to main's resumeTarget; null when the session is not stored (never sent to a renderer port). */
   | { v: 1; type: 'resumeTarget'; id: number; target: ResumeTarget | null }
   /** G7-3: the service registered (or updated) main's provisional row; main opens Terminal only after this. */
-  | { v: 1; type: 'provisionalAck'; key: string };
+  | { v: 1; type: 'provisionalAck'; key: string }
+  /** XAIBO-PROD-647: the reply to one mission call (never sent to a renderer port). */
+  | { v: 1; type: 'mission'; id: number; ok: true; value: unknown } | { v: 1; type: 'mission'; id: number; ok: false; code: string };
+
+/** XAIBO-PROD-647 (V1M-T15b; design v2 B, review L9): exactly the mission port operations main may call. The parent channel is the
+ *  authentication: only main holds process.parentPort, and no renderer request type exists for these. */
+export const MISSION_OPS = ['authorize', 'cheapCheck', 'attempt', 'bindAttempt', 'launched', 'unrecordedSpawn', 'unrecordedReviewSpawn', 'abandonAttempt', 'endAttempt',
+  'recordReviewIntent', 'transitionReview', 'completeReview', 'decideRound', 'reviewFamily', 'recordCandidateReviewIntent', 'transitionCandidateReview', 'recordCandidateReview',
+  'runState', 'endReview', 'loseAuthority', 'recordAuthorityLost', 'reconcileLaunches', 'requestStop', 'resume', 'runningRuns', 'openRuns', 'reconcileWorktrees'] as const;
+export type MissionOp = (typeof MISSION_OPS)[number];
+export interface MissionAdmission { authorSlots: number; reviewerPrincipal: boolean; checkPrincipal: boolean; verified: string[] }
+export const MISSION_ARGS_MAX = 64 * 1024;
+export const MISSION_VALUE_MAX = 256 * 1024;
+const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+/** Plain JSON only (no prototype keys anywhere, bounded depth), within max serialized characters. */
+export function missionJson(x: unknown, max: number): boolean {
+  const walk = (v: unknown, depth: number): boolean => {
+    if (depth > 32) return false;
+    if (v === null || typeof v === 'boolean' || typeof v === 'string') return true;
+    if (typeof v === 'number') return Number.isFinite(v);
+    if (Array.isArray(v)) return v.every((e) => walk(e, depth + 1));
+    if (typeof v !== 'object' || Object.getPrototypeOf(v) !== Object.prototype && Object.getPrototypeOf(v) !== null) return false;
+    return Object.keys(v).every((k) => !BAD_KEYS.has(k) && walk((v as Record<string, unknown>)[k], depth + 1));
+  };
+  if (!walk(x, 0)) return false;
+  try { return JSON.stringify(x).length <= max; } catch { return false; }
+}
+const parseAdmission = (x: unknown): MissionAdmission | null => {
+  if (typeof x !== 'object' || x === null || Array.isArray(x)) return null;
+  const a = x as Record<string, unknown>;
+  if (Object.keys(a).sort().join() !== 'authorSlots,checkPrincipal,reviewerPrincipal,verified') return null;
+  if (!Number.isSafeInteger(a.authorSlots) || (a.authorSlots as number) < 0 || (a.authorSlots as number) > 8 || typeof a.reviewerPrincipal !== 'boolean' || typeof a.checkPrincipal !== 'boolean') return null;
+  if (!Array.isArray(a.verified) || a.verified.length > 8 || !a.verified.every((v) => typeof v === 'string' && AGENT_ID.test(v))) return null;
+  return { authorSlots: a.authorSlots as number, reviewerPrincipal: a.reviewerPrincipal, checkPrincipal: a.checkPrincipal, verified: [...a.verified as string[]] };
+};
 /** XAIBO-PROD-621 (P7-T04, design §6.7): one catalog agent for main's launch flow. executable: as found (absolute), null when
  *  not detected; names: the catalog's executable names; launch: the bundled template or the disabled reason. */
 export interface LaunchAgentInfo {
@@ -229,6 +267,11 @@ export function parseServiceCommand(x: unknown): ServiceCommand | null {
     return exactKeys(m, ['v', 'type', 'id', 'ask', 'binding']) && typeof m.binding === 'string' && BINDING.test(m.binding) ? { v: 1, type: 'applyConfirm', id: m.id, ask, binding: m.binding } : null;
   }
   if (m.type === 'launchInfo') return exactKeys(m, ['v', 'type', 'id']) && count(m.id) ? { v: 1, type: 'launchInfo', id: m.id } : null;
+  if (m.type === 'mission') { // XAIBO-PROD-647: shape and size only; the store validates content
+    return exactKeys(m, ['v', 'type', 'id', 'op', 'args']) && count(m.id) && oneOf(MISSION_OPS, m.op) && Array.isArray(m.args) && m.args.length <= 2 && missionJson(m.args, MISSION_ARGS_MAX)
+      ? { v: 1, type: 'mission', id: m.id, op: m.op, args: [...m.args as unknown[]] } : null;
+  }
+  if (m.type === 'missionAdmission') { const admission = parseAdmission(m.admission); return exactKeys(m, ['v', 'type', 'admission']) && admission ? { v: 1, type: 'missionAdmission', admission } : null; }
   if (m.type === 'resumeTarget') return exactKeys(m, ['v', 'type', 'id', 'session']) && count(m.id) && count(m.session) && (m.session as number) > 0 ? { v: 1, type: 'resumeTarget', id: m.id, session: m.session as number } : null;
   if (m.type === 'provisional') { const row = parseProvisionalRow(m.row); return exactKeys(m, ['v', 'type', 'row']) && row ? { v: 1, type: 'provisional', row } : null; }
   if (m.type === 'removeProvisional') return exactKeys(m, ['v', 'type', 'key']) && uuid(m.key) ? { v: 1, type: 'removeProvisional', key: m.key } : null;
@@ -253,6 +296,11 @@ export function parseServiceEvent(x: unknown): ServiceEvent | null {
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: 'apply', id: m.id, result } : null;
   }
   if (m?.type === 'provisionalAck') return exactKeys(m, ['v', 'type', 'key']) && uuid(m.key) ? { v: 1, type: 'provisionalAck', key: m.key } : null;
+  if (m?.type === 'mission') { // XAIBO-PROD-647
+    if (!count(m.id)) return null;
+    if (m.ok === true) return exactKeys(m, ['v', 'type', 'id', 'ok', 'value']) && missionJson(m.value, MISSION_VALUE_MAX) ? { v: 1, type: 'mission', id: m.id, ok: true, value: m.value } : null;
+    return m.ok === false && exactKeys(m, ['v', 'type', 'id', 'ok', 'code']) && typeof m.code === 'string' && /^[a-z-]{1,32}$/.test(m.code) ? { v: 1, type: 'mission', id: m.id, ok: false, code: m.code } : null;
+  }
   if (m?.type === 'resumeTarget') {
     const target = m.target === null ? null : parseResumeTarget(m.target);
     return exactKeys(m, ['v', 'type', 'id', 'target']) && count(m.id) && (m.target === null || target) ? { v: 1, type: 'resumeTarget', id: m.id, target } : null;

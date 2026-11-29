@@ -13,13 +13,16 @@ type Q = { category: string; length: number };
 type S = MissionStore;
 /** V1M-T15a (D-M-07): verify (the inputs re-hash gate) is required; review and round calls pass through to the store, which takes
  *  identity, grant limits and family from its own rows. */
-export function createInProcessPort(o: { store: MissionStore; admission: Admission; global: () => Policy | null; denied?: string[] | null; verify: () => { ok: true } | { ok: false; code: string }; now: () => number; reconcileWorktrees?: () => Promise<number> }) {
-  const base = (runId: string) => ({ store: o.store, runId, now: o.now(), admission: o.admission, global: o.global(), ...(o.denied !== undefined ? { denied: o.denied } : {}), verify: o.verify });
+export function createInProcessPort(o: { store: MissionStore; admission: Admission | (() => Admission); global: () => Policy | null; denied?: string[] | null; verify: (runId: string) => { ok: true } | { ok: false; code: string }; now: () => number; reconcileWorktrees?: () => Promise<number> }) {
+  // V1M-T15b review M3: admission is read at every check (main may send a new one at any time)
+  const admission = () => (typeof o.admission === 'function' ? o.admission() : o.admission);
+  const base = (runId: string) => ({ store: o.store, runId, now: o.now(), admission: admission(), global: o.global(), ...(o.denied !== undefined ? { denied: o.denied } : {}), verify: () => o.verify(runId) });
   return {
     authorize: async (c: { runId: string; action: Action; attemptId?: string; live?: { usd: number; tokens: number } }): Promise<Authorized> =>
       authorize({ ...base(c.runId), action: c.action, ...(c.attemptId !== undefined ? { attemptId: c.attemptId } : {}), ...(c.live ? { live: c.live } : {}) }),
     cheapCheck: async (c: { runId: string; live: { usd: number; tokens: number } }): Promise<Authorized> => authorize({ ...base(c.runId), action: 'check', cheap: true, live: c.live }),
     attempt: async (id: string) => o.store.attempt(id),
+    bindAttempt: async (c: { attemptId: string; bindingDigest: string }) => o.store.bindAttempt({ commandId: 'bind:attempt:' + c.attemptId, attemptId: c.attemptId, bindingDigest: c.bindingDigest }),
     launched: async (c: { attemptId: string; pid: number; pidStart: number; session: string }) =>
       o.store.transitionAttempt({ commandId: 'launched:attempt:' + c.attemptId, attemptId: c.attemptId, to: 'launched', actor: 'supervisor', pid: c.pid, pidStart: c.pidStart, session: c.session }),
     unrecordedSpawn: async (id: string) => o.store.unrecordedSpawn({ commandId: 'unrecorded:attempt:' + id, attemptId: id }),

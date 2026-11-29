@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { AUTHOR_ENV, AUTHOR_TOOLS, CLAUDE_VERSION, DENY, SETTINGS_TEMPLATE, authorArgs, bindLaunch, claimable, contractDigest, createMonitor, managedState, readContract, renderSettings, startAuthor, worktreeProblems, type DigestFields } from '../../src/main/missions/claude.ts';
+import { AUTHOR_ENV, AUTHOR_TOOLS, CLAUDE_VERSION, DENY, SETTINGS_TEMPLATE, authorArgs, bindLaunch, claimable, contractDigest, contractLineDigest, createMonitor, managedState, readContract, renderSettings, startAuthor, worktreeProblems, type DigestFields } from '../../src/main/missions/claude.ts';
 import { launcherConfig, MISSION_ROOT } from '../../src/main/missions/setup.ts';
 import type { ModelList } from '../../src/service/usage/models.ts';
 const TABLE: ModelList = { schemaVersion: 1, revision: 'fixture', currency: 'USD', prices_as_of: '2026-11-01', sources: [], models: [] };
@@ -377,4 +377,18 @@ test('V1M-T11 review L4/M7: a limit guard stops the launch through the stop path
   c.onLine(msg('m2'));
   assert.ok(stops.includes('turn-limit'), JSON.stringify(stops));
   c.onExit(0, null);
+});
+
+test('V1M-T15b (D-M-12): startAuthor refuses unless the freshly read contract line is the granted one (expectContract), before anything launches', () => {
+  const calls: string[] = [];
+  const sup = { launch: () => { calls.push('launch'); return { ok: true as const, value: { held: { write: () => true, end: () => {} } } }; }, stop: async () => ({ ok: true as const, value: { stopped: true, elapsedMs: 1, survivors: [] } }) };
+  const k = launchKit();
+  const b = bindLaunch(k.base);
+  assert.ok(b.ok);
+  const line = readContract(k.base.configPath, k.base.contract)!.line;
+  assert.deepEqual(startAuthor({ ...k.base, supervisor: sup, intentDigest: b.digest, expectContract: 'e'.repeat(64), table: TABLE, onStop: () => {}, onEnd: () => {} }), { ok: false, code: 'contract-changed' });
+  assert.equal(calls.length, 0, 'nothing launched');
+  assert.equal(contractLineDigest(line), createHash('sha256').update(line).digest('hex'));
+  assert.ok(startAuthor({ ...k.base, supervisor: sup, intentDigest: b.digest, expectContract: contractLineDigest(line), table: TABLE, onStop: () => {}, onEnd: () => {} }).ok);
+  assert.deepEqual(calls, ['launch']);
 });

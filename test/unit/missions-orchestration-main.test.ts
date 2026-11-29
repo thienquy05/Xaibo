@@ -5,6 +5,7 @@
 // and is marked when not journaled; a pending spawn end of a run still unconfirmed is kept for the next restart; a fresh review is
 // bound to the frozen snapshot before and after, its verdict validated and recorded by the store. Synthetic data only.
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -29,6 +30,9 @@ const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ok = <T extends { ok: boolean }>(r: T) => { assert.ok(r.ok, JSON.stringify(r)); return r as Extract<T, { ok: true }>; };
 const USAGE: LaunchUsage = { tokens: { uncachedInput: 10, cacheRead: 0, cacheWrite: 0, output: 5 }, tokenCoverage: 'full', amountUsd: 0.01, basis: 'agent_reported', coverage: 'full', gaps: [], messages: 1 };
 const EXIT0 = { code: 0, signal: null };
+const B = 'b'.repeat(64); // V1M-T15b D-M-12: the per-launch binding digest recorded by bindAttempt
+const SCOPE = JSON.stringify({ schema: 1, base: 'a'.repeat(40), worktreeId: 'w1', claimKeys: [], writePaths: [] });
+const SCOPE_SHA = createHash('sha256').update(SCOPE).digest('hex');
 
 async function world() {
   const data = tempDir('xom-');
@@ -41,10 +45,12 @@ async function world() {
   const { grant, grantDigest } = approveWithGrant(m, { runId, inputsDigest, cmd, now: clock.t });
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
   const port = createInProcessPort({ store: m, admission: ADMISSION, global: () => GLOBAL, verify: () => ({ ok: true }), now: () => clock.t });
-  const intent = (taskId = 'T1', principal = 'xaibo-author-1', agent?: string) => {
+  const intent = (taskId = 'T1', principal = 'xaibo-author-1', agent?: string, bind = true) => {
     if (m.task(runId, taskId)?.state !== 'ready') ok(m.transitionTask({ commandId: cmd(), runId, taskId, to: 'ready', actor: 'service' }));
     ok(m.claim({ commandId: cmd(), runId, taskId, paths: ['src/' + taskId + '.ts'] }));
-    return ok(m.recordIntent({ commandId: cmd(), runId, taskId, principal, worktree: 'w' + seq, contractDigest: G, ...(agent ? { agent } : {}) })).value.attemptId;
+    const id = ok(m.recordIntent({ commandId: cmd(), runId, taskId, principal, worktree: 'w' + seq, contractDigest: G, scope: SCOPE, ...(agent ? { agent } : {}) })).value.attemptId;
+    if (bind) ok(m.bindAttempt({ commandId: cmd(), attemptId: id, bindingDigest: B }));
+    return id;
   };
   return { data, m, s, runId, grant, grantDigest, clock, port, intent };
 }
@@ -104,19 +110,25 @@ test('launchAttempt R5: the lease must be active, an author lease of the same ru
   const { start } = fakeStart();
   const base = { port: w.port, supervisor: sup, runId: w.runId, leaseId: 'L1', session: S, pending, now: () => w.clock.t, start, live: createLiveSpend() };
   const a = w.intent('T1', 'xaibo-author-2');
-  assert.deepEqual(await launchAttempt({ ...base, attemptId: a, startOptions: { intentDigest: G, binding: { leaseId: 'L1', attemptId: a, session: S, principal: 'xaibo-author-2' } } }), { ok: false, code: 'binding' }, 'lease user is not the attempt principal');
+  assert.deepEqual(await launchAttempt({ ...base, attemptId: a, startOptions: { intentDigest: B, binding: { leaseId: 'L1', attemptId: a, session: S, principal: 'xaibo-author-2', scopeSha: SCOPE_SHA } } }), { ok: false, code: 'binding' }, 'lease user is not the attempt principal');
   assert.equal(w.m.attempt(a)?.state, 'abandoned');
   const b = w.intent('T2');
-  assert.deepEqual(await launchAttempt({ ...base, attemptId: b, startOptions: { intentDigest: G, binding: { leaseId: 'L1', attemptId: 'other', session: S, principal: 'xaibo-author-1' } } }), { ok: false, code: 'binding' }, 'binding names another attempt');
+  assert.deepEqual(await launchAttempt({ ...base, attemptId: b, startOptions: { intentDigest: B, binding: { leaseId: 'L1', attemptId: 'other', session: S, principal: 'xaibo-author-1', scopeSha: SCOPE_SHA } } }), { ok: false, code: 'binding' }, 'binding names another attempt');
   const w2 = await world();
   const sup2 = fakeSupervisor(w2.runId, { role: 'reviewer' });
   const c = w2.intent('T1');
-  assert.deepEqual(await launchAttempt({ ...base, port: w2.port, supervisor: sup2, runId: w2.runId, pending: createPendingEnds(join(w2.data, 'missions')), attemptId: c, startOptions: { intentDigest: G, binding: { leaseId: 'L1', attemptId: c, session: S, principal: 'xaibo-author-1' } } }), { ok: false, code: 'binding' }, 'a reviewer lease never runs an author');
+  assert.deepEqual(await launchAttempt({ ...base, port: w2.port, supervisor: sup2, runId: w2.runId, pending: createPendingEnds(join(w2.data, 'missions')), attemptId: c, startOptions: { intentDigest: B, binding: { leaseId: 'L1', attemptId: c, session: S, principal: 'xaibo-author-1', scopeSha: SCOPE_SHA } } }), { ok: false, code: 'binding' }, 'a reviewer lease never runs an author');
   const d = w2.intent('T2');
   const sup3 = fakeSupervisor(w2.runId);
-  assert.deepEqual(await launchAttempt({ ...base, port: w2.port, supervisor: sup3, runId: w2.runId, pending: createPendingEnds(join(w2.data, 'missions')), attemptId: d, startOptions: { intentDigest: 'd'.repeat(64), binding: { leaseId: 'L1', attemptId: d, session: S, principal: 'xaibo-author-1' } } }), { ok: false, code: 'binding' }, 'code review 1: the spawned contract must be the journaled one');
+  assert.deepEqual(await launchAttempt({ ...base, port: w2.port, supervisor: sup3, runId: w2.runId, pending: createPendingEnds(join(w2.data, 'missions')), attemptId: d, startOptions: { intentDigest: 'd'.repeat(64), binding: { leaseId: 'L1', attemptId: d, session: S, principal: 'xaibo-author-1', scopeSha: SCOPE_SHA } } }), { ok: false, code: 'binding' }, 'code review 1: the spawned binding must be the journaled one');
+  const u1 = w2.intent('T1', 'xaibo-author-1', undefined, false);
+  assert.deepEqual(await launchAttempt({ ...base, port: w2.port, supervisor: fakeSupervisor(w2.runId), runId: w2.runId, pending: createPendingEnds(join(w2.data, 'missions')), attemptId: u1, startOptions: { intentDigest: B, binding: { leaseId: 'L1', attemptId: u1, session: S, principal: 'xaibo-author-1', scopeSha: SCOPE_SHA } } }), { ok: false, code: 'binding' }, 'T15b review L5: an unbound attempt never launches');
+  const u2 = w2.intent('T1');
+  assert.deepEqual(await launchAttempt({ ...base, port: w2.port, supervisor: fakeSupervisor(w2.runId), runId: w2.runId, pending: createPendingEnds(join(w2.data, 'missions')), attemptId: u2, startOptions: { intentDigest: B, binding: { leaseId: 'L1', attemptId: u2, session: S, principal: 'xaibo-author-1', scopeSha: 'f'.repeat(64) } } }), { ok: false, code: 'binding' }, 'T15b review M4: the launch scope is the scheduler\'s persisted scope');
   const d2 = w2.intent('T2');
-  ok(await launchAttempt({ ...base, port: w2.port, supervisor: sup3, runId: w2.runId, pending: createPendingEnds(join(w2.data, 'missions')), attemptId: d2, startOptions: { intentDigest: G, binding: { leaseId: 'L1', attemptId: d2, session: S, principal: 'xaibo-author-1' } } }));
+  const f3 = fakeStart();
+  ok(await launchAttempt({ ...base, start: f3.start, port: w2.port, supervisor: sup3, runId: w2.runId, pending: createPendingEnds(join(w2.data, 'missions')), attemptId: d2, startOptions: { expectContract: 'e'.repeat(64), intentDigest: B, binding: { leaseId: 'L1', attemptId: d2, session: S, principal: 'xaibo-author-1', scopeSha: SCOPE_SHA } } }));
+  assert.equal(f3.box.opts?.expectContract, G, 'T15b review L6: the granted contract digest comes from the attempt row, never the caller');
   assert.equal(w2.m.attempt(d2)?.state, 'launched');
 });
 
@@ -128,7 +140,7 @@ test('questions from the author result park the task in the end transaction, tra
   const f = fakeStart();
   const a = w.intent('T1');
   ok(await launchAttempt({ port: w.port, supervisor: sup, runId: w.runId, leaseId: 'L1', session: S, pending, now: () => w.clock.t, start: f.start, attemptId: a, live: createLiveSpend(),
-    startOptions: { intentDigest: G, binding: { leaseId: 'L1', attemptId: a, session: S, principal: 'xaibo-author-1' } } }));
+    startOptions: { intentDigest: B, binding: { leaseId: 'L1', attemptId: a, session: S, principal: 'xaibo-author-1', scopeSha: SCOPE_SHA } } }));
   f.box.onEnd!({ exit: EXIT0, usage: USAGE, result: { result: 'done\nXAIBO-QUESTION secrets: may I read .env?' } });
   await settle(20);
   assert.equal(w.m.task(w.runId, 'T1')?.state, 'parked');
@@ -143,7 +155,7 @@ test('questions from the author result park the task in the end transaction, tra
   const g = fakeStart();
   const xa = x.intent('T1');
   ok(await launchAttempt({ port: down, supervisor: fakeSupervisor(x.runId), runId: x.runId, leaseId: 'L1', session: S2, pending: xp, now: () => x.clock.t, start: g.start, attemptId: xa, live: createLiveSpend(),
-    startOptions: { intentDigest: G, binding: { leaseId: 'L1', attemptId: xa, session: S2, principal: 'xaibo-author-1' } } }));
+    startOptions: { intentDigest: B, binding: { leaseId: 'L1', attemptId: xa, session: S2, principal: 'xaibo-author-1', scopeSha: SCOPE_SHA } } }));
   g.box.onEnd!({ exit: EXIT0, usage: USAGE, result: { result: 'XAIBO-QUESTION: which branch?' } });
   await settle(20);
   assert.deepEqual(xp.all()[0]?.questions, [{ category: 'unlabelled', length: 13 }]);
@@ -252,11 +264,11 @@ async function reviewWorld() {
   const check = ok(w.m.recordEvidence({ commandId: cmd(), attemptId: a, kind: 'check', digest: G, body: JSON.stringify({ snapshotDigest: snapshot.digest, ok: true }) })).value;
   const digest = { now: snapshot.digest as string | null };
   const HEAD = 'b'.repeat(40);
-  const review = (o: { session: string; sup?: ReturnType<typeof fakeSupervisor>; principal?: string; start: ReturnType<typeof fakeStart>['start']; live?: ReturnType<typeof createLiveSpend>; intentDigest?: string; port?: typeof w.port }) => launchReview({
+  const review = (o: { session: string; sup?: ReturnType<typeof fakeSupervisor>; principal?: string; start: ReturnType<typeof fakeStart>['start']; live?: ReturnType<typeof createLiveSpend>; startOptions?: Record<string, unknown>; port?: typeof w.port; bind?: (prompt: string) => { ok: true; digest: string } | { ok: false; code: string } }) => launchReview({
     port: o.port ?? w.port, supervisor: o.sup ?? fakeSupervisor(w.runId, { id: 'R1', user: 'xaibo-reviewer-1', role: 'reviewer' }), pending: createPendingEnds(join(w.data, 'missions')), live: o.live ?? createLiveSpend(), now: () => w.clock.t,
     target: { kind: 'task', runId: w.runId, taskId: 'T1', attemptId: a, checkEvidenceId: check }, leaseId: 'R1', session: o.session, principal: o.principal ?? 'xaibo-reviewer-1', contractDigest: G,
     snapshot, rehash: () => digest.now, baseTree, readBase: (oid) => (oid === baseTree[0]!.oid ? baseBlob : null), oidFormat: 'sha1',
-    base: 'a'.repeat(40), head: HEAD, acceptance: [{ id: 'A1', text: 'a2' }], checks: [{ id: 'unit', exit: 0 }], checkInputsTouched: [], start: o.start, startOptions: { intentDigest: o.intentDigest ?? G } });
+    base: 'a'.repeat(40), head: HEAD, acceptance: [{ id: 'A1', text: 'a2' }], checks: [{ id: 'unit', exit: 0 }], checkInputsTouched: [], start: o.start, startOptions: o.startOptions ?? {}, bind: o.bind ?? (() => ({ ok: true as const, digest: 'e'.repeat(64) })) });
   const verdict = (session: string, v: 'approve' | 'request_changes' = 'approve') => ({ stopped: false, stopReason: null, terminal: 'ended-unverified', native: 'success', hints: 0, exit: EXIT0, usage: USAGE,
     result: { type: 'result', subtype: 'success', is_error: false, session_id: session, structured_output: { head: HEAD, verdict: v, findings: [] } } });
   return { ...w, a, check, snapshot, digest, review, verdict };
@@ -267,7 +279,9 @@ test('launchReview (task): authority, lease, fresh fence, snapshot bound before 
   const S = sess();
   const f = fakeStart(() => ({ usd: 0.2, tokens: 9 }));
   const live = createLiveSpend();
-  const r = ok(await w.review({ session: S, start: f.start, live }));
+  const r = ok(await w.review({ session: S, start: f.start, live, startOptions: { intentDigest: 'f'.repeat(64), expectContract: 'f'.repeat(64), role: 'author' } }));
+  assert.deepEqual([f.box.opts?.intentDigest, f.box.opts?.expectContract, f.box.opts?.role], ['e'.repeat(64), G, 'reviewer'], 'T15b review L6: set after the caller options');
+  assert.equal((w.s.db.prepare('SELECT binding_digest AS b FROM mission_reviews WHERE id = ?').get(r.value) as { b: string }).b, 'e'.repeat(64), 'the intent records the binding');
   const prompt = String(f.box.opts?.prompt ?? '');
   assert.match(prompt, /fenced with the marker [0-9a-f]{32}/, 'a fresh fence per launch');
   assert.ok(live.sum(w.runId).usd >= 2, 'the running review is reserved at least at its cap');
@@ -279,7 +293,7 @@ test('launchReview (task): authority, lease, fresh fence, snapshot bound before 
   assert.equal(typeof r.value, 'string');
   const wrong = await reviewWorld();
   assert.deepEqual(await wrong.review({ session: sess(), start: fakeStart().start, principal: 'xaibo-reviewer-2' }), { ok: false, code: 'binding' }, 'lease user must be the intent principal');
-  assert.deepEqual(await wrong.review({ session: sess(), start: fakeStart().start, intentDigest: 'd'.repeat(64) }), { ok: false, code: 'binding' }, 'code review 1: the spawned contract must be the granted one');
+  assert.deepEqual(await wrong.review({ session: sess(), start: fakeStart().start, bind: () => ({ ok: false, code: 'contract-changed' }) }), { ok: false, code: 'contract-changed' }, 'T15b review H1: the review binding is computed over its real prompt, or nothing launches');
 });
 
 test('code review 2: a review that spawned but was never recorded is unknown spend, at once or at restart when its principal held a lease', async () => {
@@ -306,7 +320,7 @@ test('code review 5/7: a pending end the store already accounted for (the attemp
   const a = w.intent('T1');
   const down = { ...w.port, endAttempt: async () => { throw new Error('service down'); } };
   ok(await launchAttempt({ port: down, supervisor: fakeSupervisor(w.runId), runId: w.runId, leaseId: 'L1', session: S, pending, now: () => w.clock.t, start: f.start, attemptId: a, live: createLiveSpend(),
-    startOptions: { intentDigest: G, binding: { leaseId: 'L1', attemptId: a, session: S, principal: 'xaibo-author-1' } } }));
+    startOptions: { intentDigest: B, binding: { leaseId: 'L1', attemptId: a, session: S, principal: 'xaibo-author-1', scopeSha: SCOPE_SHA } } }));
   f.box.onEnd!({ exit: EXIT0, usage: USAGE, result: null });
   await settle(20);
   assert.equal(createPendingEnds(join(w.data, 'missions')).all().length, 1);
@@ -321,7 +335,7 @@ test('code review 5/7: a pending end the store already accounted for (the attemp
   const b = x.intent('T1');
   const refused = { ...x.port, launched: async () => ({ ok: false as const, code: 'stopped' as const }) };
   assert.equal((await launchAttempt({ port: refused, supervisor: fakeSupervisor(x.runId), runId: x.runId, leaseId: 'L1', session: S, pending: createPendingEnds(join(x.data, 'missions')), now: () => x.clock.t, start: fakeStart(() => ({ usd: 1, tokens: 1 })).start, attemptId: b, live,
-    startOptions: { intentDigest: G, binding: { leaseId: 'L1', attemptId: b, session: S, principal: 'xaibo-author-1' } } })).ok, false);
+    startOptions: { intentDigest: B, binding: { leaseId: 'L1', attemptId: b, session: S, principal: 'xaibo-author-1', scopeSha: SCOPE_SHA } } })).ok, false);
   assert.deepEqual(live.sum(x.runId), { usd: 0, tokens: 0 }, 'the unrecorded launch leaves the registry');
 });
 

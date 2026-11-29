@@ -5,6 +5,7 @@
 // launch parks its task; a refusal that pauses loses authority.
 import type { LaunchUsage } from '../../service/missions/ingestion.ts';
 import { createLimitGuard } from '../../service/missions/limits.ts';
+import { createHash } from 'node:crypto';
 import { parseQuestions } from '../../service/missions/escalation.ts';
 import type { MissionPort } from '../../service/missions/port.ts';
 import { loseAuthority, type AuthoritySupervisor, type LiveSpend, type PendingEnds } from './authority.ts';
@@ -32,10 +33,15 @@ export async function launchAttempt(o: {
   const b = (o.startOptions as { binding?: { leaseId?: unknown; attemptId?: unknown; session?: unknown; principal?: unknown } }).binding;
   if (!lease || lease.state !== 'active' || lease.role !== 'author' || lease.runId !== o.runId || lease.user !== a.principal
     || !b || b.leaseId !== o.leaseId || b.attemptId !== o.attemptId || b.session !== o.session || b.principal !== a.principal
-    || (o.startOptions as { intentDigest?: unknown }).intentDigest !== a.contractDigest) { // code review 1: the spawned contract is the journaled one
+    // V1M-T15b (D-M-12, review M4/L5): the spawned binding is the one journaled by bindAttempt (64 hex, never undefined = undefined), and
+    // the launch scope is the scheduler's persisted scope
+    || typeof a.bindingDigest !== 'string' || !/^[0-9a-f]{64}$/.test(a.bindingDigest) || (o.startOptions as { intentDigest?: unknown }).intentDigest !== a.bindingDigest
+    || typeof a.contractDigest !== 'string' || !/^[0-9a-f]{64}$/.test(a.contractDigest) // code review 4: never an undefined contract check
+    || typeof a.scope !== 'string' || (b as { scopeSha?: unknown }).scopeSha !== createHash('sha256').update(a.scope).digest('hex')) {
     await o.port.abandonAttempt(o.attemptId);
     return { ok: false, code: 'binding' };
   }
+  const bound = { ...b }; // code review 4: the binding checked here is the one spawned, whatever the caller does with its options later
   const auth = await o.port.authorize({ runId: o.runId, action: 'dispatch', attemptId: o.attemptId });
   if (!auth.ok) {
     if (auth.pause) await loseAuthority({ port: o.port, supervisor: o.supervisor, runId: o.runId, reason: auth.pause, detectedAt: o.now(), now: o.now });
@@ -63,7 +69,8 @@ export async function launchAttempt(o: {
   };
   // code review M3: the grant's per-launch limits always apply
   const guard = createLimitGuard({ session: o.session, turns: auth.limits.attempt.turns, minutes: auth.limits.attempt.minutes, now: o.now });
-  const r = o.start({ ...o.startOptions, supervisor, guard, onStop: (why) => { stopReason ??= why; }, onEnd: (e) => { void finish(e); } });
+  // review L6: the granted contract comes from the attempt row and is set after the caller's options
+  const r = o.start({ ...o.startOptions, binding: bound, supervisor, guard, intentDigest: a.bindingDigest, expectContract: a.contractDigest, onStop: (why) => { stopReason ??= why; }, onEnd: (e) => { void finish(e); } });
   const pid = r.ok ? r.value.held.pid : undefined;
   if (!r.ok || !pid) { // review L1: a spawn that never started is abandoned, never launched, and has no usage
     await o.port.abandonAttempt(o.attemptId);

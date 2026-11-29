@@ -166,6 +166,8 @@ export function readContract(configPath: string, id: string): { line: string; en
 }
 
 const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
+/** V1M-T15b (D-M-12): what the owner grants for a role: the digest of its contract line in the root-owned config. */
+export const contractLineDigest = (line: string): string => sha256(line);
 /** Re-review R2 (caller contract, T08): head comes from the worktree itself (rev-parse HEAD) and principal from the lease, never from the
  *  intent being checked; the rest from the attempt row and its persisted scope. */
 export interface Binding { worktreeId: string; base: string; head: string; principal: string; leaseId: string; attemptId: string; session: string; scopeSha: string }
@@ -286,7 +288,7 @@ interface LaunchSupervisor {
 /** Code review F1/F9 and review M6: bind first (nothing launches when the digest differs from the intent's), build the monitor from the
  *  same paths, launch, send the prompt once and close stdin; the first monitor stop stops the lease. ponytail: a write that fails
  *  after write() returned (EPIPE later) is not seen here; T10's transcript promptSha comparison is the backstop (code review F12). */
-export function startAuthor(o: BindOptions & { supervisor: LaunchSupervisor; intentDigest: string; apiKeySource?: string; agents?: string[]; skills?: string[]; table: ModelList;
+export function startAuthor(o: BindOptions & { supervisor: LaunchSupervisor; intentDigest: string; expectContract?: string; apiKeySource?: string; agents?: string[]; skills?: string[]; table: ModelList;
   /** V1M-T11 review L4: per-launch turn and time limits from the observed stream (service limits.ts createLimitGuard). */
   guard?: { line(l: string): string | null; tick(): string | null };
   onStop: (why: string) => void;
@@ -294,6 +296,8 @@ export function startAuthor(o: BindOptions & { supervisor: LaunchSupervisor; int
   const b = bindLaunch(o);
   if (!b.ok) return b;
   if (b.digest !== o.intentDigest) return { ok: false as const, code: 'contract-changed' };
+  // V1M-T15b (D-M-12): the contract line read now is the one the owner granted
+  if (o.expectContract !== undefined && contractLineDigest(b.fields.contractLine) !== o.expectContract) return { ok: false as const, code: 'contract-changed' };
   const monitor = createMonitor({ session: o.binding.session, cwd: o.cwd, writePaths: o.paths, ...(o.role === 'reviewer' ? { tools: REVIEWER_TOOLS } : {}), ...(o.apiKeySource ? { apiKeySource: o.apiKeySource } : {}),
     ...(o.agents ? { agents: o.agents } : {}), ...(o.skills ? { skills: o.skills } : {}) }); // re-review R6
   // V1M-T10 review M8: the accountant sees every line of the bound stream, including lines after a monitor stop and overflow events

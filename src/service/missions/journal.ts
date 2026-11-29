@@ -565,7 +565,8 @@ export function createMissionStore(o: MissionStoreOptions) {
 
     /** V1M-T08 (XAIBO-PROD-640, review H3/M3): a review launch is journaled behind the dispatch gate; the author's principal and session
      *  come from the attempt row (principal, native session set at launch); the reviewer may share neither; one per (attempt, snapshot). */
-    recordReviewIntent(c: { commandId: string; runId: string; taskId: string; attemptId: string; principal: string; session: string; contractDigest: string; snapshotDigest: string; promptSha: string; diffSha: string; retries?: number; agent?: string }): Result<string> {
+    recordReviewIntent(c: { commandId: string; runId: string; taskId: string; attemptId: string; principal: string; session: string; contractDigest: string; snapshotDigest: string; promptSha: string; diffSha: string; retries?: number; agent?: string; bindingDigest?: string }): Result<string> {
+      if (c.bindingDigest !== undefined && (typeof c.bindingDigest !== 'string' || !HEX64.test(c.bindingDigest))) return INVALID;
       if (!str(c.taskId) || !str(c.attemptId) || !text(c.principal, 128) || !text(c.session, 64) || ![c.contractDigest, c.snapshotDigest, c.promptSha, c.diffSha].every((x) => HEX64.test(x)) || (c.agent !== undefined && !AGENT.test(c.agent))) return INVALID;
       const res = act(c.commandId, { kind: 'review-intent', ...c, commandId: undefined }, (d) => {
         const run = loadRun(d, c.runId);
@@ -587,8 +588,8 @@ export function createMissionStore(o: MissionStoreOptions) {
         if (!Number.isSafeInteger(retries) || retries < 0) refuse('invalid'); // re-review: NaN would disable the ceiling
         if ((d.prepare("SELECT count(*) AS n FROM mission_reviews WHERE attempt_id = ? AND state = 'abandoned'").get(c.attemptId) as { n: number }).n > retries) refuse('busy');
         const id = newId(), t = now();
-        d.prepare(`INSERT INTO mission_reviews (id, run_id, task_id, attempt_id, principal, session, contract_digest, snapshot_digest, prompt_sha, diff_sha, state, agent, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'intent', ?, ?, ?)`).run(id, run.id, c.taskId, c.attemptId, c.principal, c.session, c.contractDigest, c.snapshotDigest, c.promptSha, c.diffSha, REVIEWER_AGENT, t, t);
+        d.prepare(`INSERT INTO mission_reviews (id, run_id, task_id, attempt_id, principal, session, contract_digest, snapshot_digest, prompt_sha, diff_sha, state, agent, binding_digest, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'intent', ?, ?, ?, ?)`).run(id, run.id, c.taskId, c.attemptId, c.principal, c.session, c.contractDigest, c.snapshotDigest, c.promptSha, c.diffSha, REVIEWER_AGENT, c.bindingDigest ?? null, t, t);
         return { value: id, runId: run.id, kind: 'review', subject: id, from: null, to: 'intent', actor: 'service' };
       });
       if (!res.ok && res.code === 'busy') parkReviewFailed(c.runId, c.taskId, c.attemptId);
@@ -598,7 +599,8 @@ export function createMissionStore(o: MissionStoreOptions) {
     /** V1M-T15a (D-M-08 blocker, review M5/L11): a candidate review is journaled before it launches, bound to the checked candidate (head,
      *  snapshot, check) and the reviewed diff; the reviewer is a grant principal under the grant's reviewer contract, none of the chain's
      *  authors, with a session never used before; abandon and relaunch are bounded by the grant's retries. */
-    recordCandidateReviewIntent(c: { commandId: string; runId: string; integrationId: string; candidateHead: string; snapshotDigest: string; checkId: string; principal: string; session: string; contractDigest: string; promptSha: string; diffSha: string; retries?: number }): Result<string> {
+    recordCandidateReviewIntent(c: { commandId: string; runId: string; integrationId: string; candidateHead: string; snapshotDigest: string; checkId: string; principal: string; session: string; contractDigest: string; promptSha: string; diffSha: string; retries?: number; bindingDigest?: string }): Result<string> {
+      if (c.bindingDigest !== undefined && (typeof c.bindingDigest !== 'string' || !HEX64.test(c.bindingDigest))) return INVALID;
       if (!str(c.integrationId) || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(c.candidateHead) || !str(c.checkId) || !text(c.principal, 128) || !text(c.session, 64) || ![c.snapshotDigest, c.contractDigest, c.promptSha, c.diffSha].every((x) => HEX64.test(x))
         || (c.retries !== undefined && (!Number.isSafeInteger(c.retries) || c.retries < 0))) return INVALID;
       return act(c.commandId, { kind: 'candidate-review-intent', ...c, commandId: undefined }, (d) => {
@@ -612,8 +614,8 @@ export function createMissionStore(o: MissionStoreOptions) {
         const tried = (d.prepare("SELECT count(*) AS n FROM mission_candidate_reviews WHERE integration_id = ? AND candidate_head = ? AND snapshot_digest = ? AND state = 'abandoned'").get(c.integrationId, c.candidateHead, c.snapshotDigest) as { n: number }).n;
         if (tried > Math.min(c.retries ?? g.retries, g.retries)) refuse('busy');
         const id = newId(), t = now();
-        d.prepare(`INSERT INTO mission_candidate_reviews (id, run_id, integration_id, candidate_head, snapshot_digest, check_id, diff_sha, prompt_sha, contract_digest, principal, session, agent, state, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'intent', ?, ?)`).run(id, run.id, c.integrationId, c.candidateHead, c.snapshotDigest, c.checkId, c.diffSha, c.promptSha, c.contractDigest, c.principal, c.session, REVIEWER_AGENT, t, t);
+        d.prepare(`INSERT INTO mission_candidate_reviews (id, run_id, integration_id, candidate_head, snapshot_digest, check_id, diff_sha, prompt_sha, contract_digest, principal, session, agent, state, binding_digest, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'intent', ?, ?, ?)`).run(id, run.id, c.integrationId, c.candidateHead, c.snapshotDigest, c.checkId, c.diffSha, c.promptSha, c.contractDigest, c.principal, c.session, REVIEWER_AGENT, c.bindingDigest ?? null, t, t);
         return { value: id, runId: run.id, kind: 'review', subject: id, from: null, to: 'intent', actor: 'service', detail: '{"candidate":true}' };
       });
     },
@@ -877,7 +879,21 @@ export function createMissionStore(o: MissionStoreOptions) {
       return read(() => (db.prepare('SELECT state, publication FROM mission_tasks WHERE run_id = ? AND task_id = ?').get(runId, taskId) as { state: TaskState; publication: string } | undefined) ?? null, null);
     },
     attempt(attemptId: string) {
-      return read(() => (db.prepare('SELECT state, n, task_id AS taskId, run_id AS runId, principal, contract_digest AS contractDigest, pid, pid_start AS pidStart FROM mission_attempts WHERE id = ?').get(attemptId) as { state: AttemptState; n: number; taskId: string; runId: string; principal: string; contractDigest: string } | undefined) ?? null, null);
+      // V1M-T15b review M4: the binding, worktree and persisted scope a launch must match
+      return read(() => (db.prepare('SELECT state, n, task_id AS taskId, run_id AS runId, principal, contract_digest AS contractDigest, binding_digest AS bindingDigest, worktree, scope, pid, pid_start AS pidStart FROM mission_attempts WHERE id = ?').get(attemptId) as
+        { state: AttemptState; n: number; taskId: string; runId: string; principal: string; contractDigest: string; bindingDigest: string | null; worktree: string; scope: string | null } | undefined) ?? null, null);
+    },
+    /** V1M-T15b (D-M-12, review H1): the per-launch binding digest main computed with bindLaunch, written once while the attempt is an intent. */
+    bindAttempt(c: { commandId: string; attemptId: string; bindingDigest: string }): Result<string> {
+      if (!str(c.attemptId) || typeof c.bindingDigest !== 'string' || !HEX64.test(c.bindingDigest)) return INVALID;
+      return act(c.commandId, { kind: 'bind', attemptId: c.attemptId, bindingDigest: c.bindingDigest }, (d) => {
+        const a = d.prepare('SELECT run_id, state, binding_digest FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string; state: string; binding_digest: string | null } | undefined ?? refuse('not-found');
+        if (a.state !== 'intent' || a.binding_digest !== null) refuse('invalid');
+        const run = loadRun(d, a.run_id);
+        if (latched.has(run.id)) refuse('stopped');
+        d.prepare('UPDATE mission_attempts SET binding_digest = ?, updated_at = ? WHERE id = ?').run(c.bindingDigest, now(), c.attemptId);
+        return { value: c.attemptId, runId: run.id, kind: 'attempt', subject: c.attemptId, actor: 'supervisor', detail: '{"bound":true}' };
+      });
     },
     /** Missing evidence is unavailable, never a pass. */
     evidenceValidity(attemptId: string, kind: EvidenceKind): 'valid' | 'invalidated' | 'unavailable' {
