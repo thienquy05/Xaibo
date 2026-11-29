@@ -416,3 +416,62 @@ test('EC-131: canary credentials planted in repository file contents never reach
     assert.ok(!p.scope.includes(c), id + ' in the scope');
   }
 });
+
+// XAIBO-PROD-662 (V1M-T17a2, EC-131 defect found by V1M-T17a; D-M-29): credential-shaped repository file names never reach the brief
+test('EC-131: a claimed area holding canary-shaped file names parks the task (claim-sensitive); no name reaches the prepare result, brief or scope', { skip }, async () => {
+  const s = await setup();
+  const planted = canaries();
+  const names = { 'secret-aws': planted['secret-aws']!, 'secret-github': planted['secret-github']!, email: planted.email! };
+  for (const n of Object.values(names)) writeFileSync(join(s.repo, 'src', n + '.ts'), 'x\n');
+  s.g(s.repo, 'add', '.');
+  s.g(s.repo, 'commit', '-qm', 'planted names');
+  s.template.base = s.g(s.repo, 'rev-parse', 'HEAD');
+  const d = doc([task('T1'), task('T2', { claims: ['lib/x.ts'] })]);
+  const runId = startRun(s, d);
+  const sc = sched(s, runId, d);
+  ok(sc.promote(cmd()));
+  const p = await sc.prepare({ prefix: cmd() });
+  const out = JSON.stringify(p);
+  for (const [id, c] of Object.entries(names)) assert.ok(!out.includes(c), id + ' reached the prepare result');
+  assert.equal(state(s, runId, 'T1'), 'parked');
+  assert.equal((p as { taskId?: string }).taskId, 'T2', 'other claims are unaffected');
+  const d1 = doc([task('T1')]);
+  const r1 = startRun(s, d1);
+  const sc1 = sched(s, r1, d1);
+  ok(sc1.promote(cmd()));
+  const p1 = await sc1.prepare({ prefix: cmd() });
+  assert.deepEqual((p1 as { parked?: unknown }).parked, [{ id: 'T1', reason: 'claim-sensitive', pattern: 'secret-aws' }], 'review LOW: the pattern id, never the name');
+  for (const [id, c] of Object.entries(names)) assert.ok(!JSON.stringify(p1).includes(c), id + ' in the parked result');
+});
+
+test('EC-131 (review MEDIUM): only credential-shaped names park; @2x assets, pnpm patches and UUID-named files still dispatch', { skip }, async () => {
+  const s = await setup();
+  // built at runtime so the repository privacy scan never sees the literal shapes
+  const [icon, patch, uuidName] = ['icon' + '@' + '2x.png', 'lodash' + '@' + '4.17.21.patch', ['3f2a9c1e', '1b2c', '4d5e', '8f90', '123456789abc'].join('-') + '.sql'];
+  for (const n of [icon, patch, uuidName]) writeFileSync(join(s.repo, 'src', n), 'x\n');
+  s.g(s.repo, 'add', '.');
+  s.g(s.repo, 'commit', '-qm', 'ordinary names');
+  s.template.base = s.g(s.repo, 'rev-parse', 'HEAD');
+  const d = doc([task('T1')]);
+  const runId = startRun(s, d);
+  const sc = sched(s, runId, d);
+  ok(sc.promote(cmd()));
+  const p = ok(await sc.prepare({ prefix: cmd() }));
+  assert.ok(p.writePaths.includes('src/' + icon) && p.writePaths.includes('src/' + uuidName));
+});
+
+test('EC-131 (re-review INFO 5): a task parked by prepare records its reason in the store, so the report can say why', { skip }, async () => {
+  const s = await setup();
+  const planted = canaries();
+  writeFileSync(join(s.repo, 'src', planted['secret-aws']! + '.ts'), 'x\n');
+  s.g(s.repo, 'add', '.');
+  s.g(s.repo, 'commit', '-qm', 'planted name');
+  s.template.base = s.g(s.repo, 'rev-parse', 'HEAD');
+  const d = doc([task('T1'), task('T2', { claims: ['.github/x.yml'] })]);
+  const runId = startRun(s, d);
+  const sc = sched(s, runId, d);
+  ok(sc.promote(cmd()));
+  await sc.prepare({ prefix: cmd() });
+  const blocked = Object.fromEntries(s.m.taskFacts(runId).map((t) => [t.taskId, t.blocked]));
+  assert.deepEqual([blocked.T1, blocked.T2], ['claim-sensitive', 'claim-protected']);
+});

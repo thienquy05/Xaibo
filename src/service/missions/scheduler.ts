@@ -6,9 +6,11 @@
 // authority; restart reconciliation that never abandons an attempt that may still run. No model, no network.
 import { claimConflict, claimKey, dispatchable, fold, inside, pathProblem, type Task, type TasksDoc } from './tasks.ts';
 import type { MissionStore, Result } from './journal.ts';
+import { PATTERNS } from '../../shared/secret-patterns.ts';
 import type { createWorktreeEngine, Template } from '../worktrees/engine.ts';
 
 export { claimKey, claimConflict as conflicts };
+const CREDENTIALS = PATTERNS.filter(([id]) => id.startsWith('secret-'));
 export const MAX_AREA_FILES = 200;
 export const MAX_WRITE_PATHS = 512;
 export const MAX_BRIEF = 32 * 1024;
@@ -69,7 +71,7 @@ export function buildBrief(o: { doc: TasksDoc; task: Task; writePaths: string[];
 type Engine = ReturnType<typeof createWorktreeEngine>;
 const REGULAR = new Set(['100644', '100755']);
 const ancestors = (p: string) => { const s = p.split('/'); return s.slice(0, -1).map((_, i) => s.slice(0, i + 1).join('/')); };
-type Expansion = { ok: true; keys: string[]; writePaths: string[] } | { ok: false; reason: string; fatal?: true };
+type Expansion = { ok: true; keys: string[]; writePaths: string[] } | { ok: false; reason: string; fatal?: true; pattern?: string };
 
 export function createScheduler(o: { store: MissionStore; engine: Engine; runId: string; doc: TasksDoc; template: Template; limits: { turns: number; minutes: number }; workers: number; integratedBase: (deps: string[]) => string | null }) {
   const { store, runId, doc, template } = o;
@@ -130,13 +132,20 @@ export function createScheduler(o: { store: MissionStore; engine: Engine; runId:
       writePaths.push(p);
     }
     if (writePaths.length > MAX_WRITE_PATHS) return { ok: false, reason: 'claim-unbounded' };
+    // XAIBO-PROD-662 (V1M-T17a2, EC-131): a credential-shaped repository file name never reaches the brief, the scope or the author;
+    // the task parks for the owner, like a protected path
+    // review MEDIUM (D-M-29): credential patterns only; identifier shapes (@2x assets, pnpm patches, UUID names) are ordinary file
+    // names the author can list in its own worktree anyway. The park names the pattern id, never the file (review LOW)
+    for (const p of writePaths) for (const [id, re] of CREDENTIALS) if (re.test(p)) return { ok: false, reason: 'claim-sensitive', pattern: id };
     return { ok: true, keys, writePaths };
   }
 
   const wtCount = (id: string) => store.worktrees(runId).filter((w) => w.task_id === id).length;
   /** Code review M-2: counters in the id, and the outcome re-read, so a reused prefix is never a silent duplicate. */
-  const park = (prefix: string, id: string): boolean => {
-    const r = store.transitionTask({ commandId: prefix + ':park:' + id + ':' + store.taskSeq(runId, id) + ':' + store.claimCount(runId, id) + ':' + wtCount(id), runId, taskId: id, to: 'parked', actor: 'service' });
+  // XAIBO-PROD-662 (re-review INFO 5): the reason is stored with the park so the report can say why; a reason outside the store's
+  // REASON shape (journal.ts) parks without one rather than failing the park
+  const park = (prefix: string, id: string, reason?: string): boolean => {
+    const r = store.transitionTask({ commandId: prefix + ':park:' + id + ':' + store.taskSeq(runId, id) + ':' + store.claimCount(runId, id) + ':' + wtCount(id), runId, taskId: id, to: 'parked', actor: 'service', ...(reason && /^[a-z-]{1,32}$/.test(reason) ? { reason } : {}) });
     return r.ok && stateOf(id) === 'parked';
   };
   const newest = (id: string) => store.worktrees(runId).filter((w) => w.task_id === id).at(-1);
@@ -151,7 +160,7 @@ export function createScheduler(o: { store: MissionStore; engine: Engine; runId:
         const t = byId.get(id)!;
         const st = stateOf(id);
         if (t.role === 'review' && st === 'pending') { // V1M-T08 review L2: v1-M reviews attach to code/test attempts, never a task of their own
-          if (!park(prefix, id)) return { ok: false, code: 'failed' };
+          if (!park(prefix, id, 'review-role')) return { ok: false, code: 'failed' };
           parked.push({ id, reason: 'review-role' });
           continue;
         }
@@ -161,7 +170,7 @@ export function createScheduler(o: { store: MissionStore; engine: Engine; runId:
         else if (t.deps.some((d) => stateOf(d) === 'parked' || stateOf(d) === 'failed')) why = 'dependency';
         else if (st === 'pending' && !buildBrief({ doc, task: t, writePaths: t.claims, limits: o.limits }).ok) why = 'brief-too-large'; // review L3
         if (why) {
-          if (!park(prefix, id)) return { ok: false, code: 'failed' };
+          if (!park(prefix, id, why)) return { ok: false, code: 'failed' };
           parked.push({ id, reason: why });
           continue;
         }
@@ -176,9 +185,9 @@ export function createScheduler(o: { store: MissionStore; engine: Engine; runId:
 
     /** The first ready task that can be expanded and claimed gets a fresh worktree and a scope; blocked tasks are parked. */
     async prepare(c: { prefix: string }): Promise<{ ok: true; taskId: string; worktreeId: string; path: string; branch: string; base: string; writePaths: string[]; scope: string; brief: string }
-      | { ok: false; code: string; parked: { id: string; reason: string }[] }> {
-      const parked: { id: string; reason: string }[] = [];
-      const block = (id: string, reason: string): boolean => { parked.push({ id, reason }); return park(c.prefix, id); };
+      | { ok: false; code: string; parked: { id: string; reason: string; pattern?: string }[] }> {
+      const parked: { id: string; reason: string; pattern?: string }[] = [];
+      const block = (id: string, reason: string, pattern?: string): boolean => { parked.push({ id, reason, ...(pattern ? { pattern } : {}) }); return park(c.prefix, id, reason); };
       for (const id of order) {
         const t = byId.get(id)!;
         if (!schedulable(t) || stateOf(id) !== 'ready') continue;
@@ -186,7 +195,7 @@ export function createScheduler(o: { store: MissionStore; engine: Engine; runId:
         if (!depsDone(t) || !base) continue; // review M7: rechecked here, never trusted from the ready state
         const x = await expand(t, base);
         if (!x.ok && x.fatal) return { ok: false, code: x.reason, parked }; // code review L-3: not the task's fault; nothing parked
-        if (!x.ok) { if (!block(id, x.reason)) return { ok: false, code: 'failed', parked }; continue; }
+        if (!x.ok) { if (!block(id, x.reason, x.pattern)) return { ok: false, code: 'failed', parked }; continue; }
         // code review N-1: sizes before any claim or worktree
         const pre = buildBrief({ doc, task: t, writePaths: x.writePaths, limits: o.limits });
         const est = Buffer.byteLength(JSON.stringify({ schema: 1, base, worktreeId: 'x'.repeat(64), claimKeys: x.keys, writePaths: x.writePaths }));
