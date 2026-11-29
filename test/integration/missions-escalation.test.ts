@@ -19,7 +19,7 @@ import { acceptDefault, hasMarkers, resolutionTier, unresolvedPackage } from '..
 import { PRESETS, type Policy } from '../../src/service/missions/policy.ts';
 import type { TasksDoc } from '../../src/service/missions/tasks.ts';
 import { tempDir } from '../helpers/tmp.ts';
-import { approveWithGrant } from '../helpers/mission-grant.ts';
+import { approveWithGrant, bindFirst } from '../helpers/mission-grant.ts';
 
 const GIT = resolveGit();
 const skip = !GIT && 'no git on this machine';
@@ -77,7 +77,7 @@ async function setup(tasks: T[], o: { decisions?: { id: string; kind: string; qD
     const session = '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0');
     const a = ok(m.recordIntent({ commandId: cmd(), runId, taskId: t.id, principal: 'xaibo-author-1', worktree: wt, contractDigest: G, agent: 'codex', scope })).value.attemptId;
     ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'running', actor: 'service' }));
-    ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session }));
+    ok(m.transitionAttempt({ ...bindFirst(m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session }));
     ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'ended', actor: 'supervisor' }));
     ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'awaiting-evidence', actor: 'service' }));
     const check = ok(m.recordEvidence({ commandId: cmd(), attemptId: a, kind: 'check', digest: G, body: JSON.stringify({ snapshotDigest: fz.snapshot.digest }) })).value;
@@ -224,14 +224,14 @@ test('questions from agent output always park and name the launched work to stop
   const a = ok(x.m.recordIntent({ commandId: cmd(), runId: x.runId, taskId: 'T1', principal: 'xaibo-author-1', worktree: 'w', contractDigest: G })).value.attemptId;
   ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T1', to: 'running', actor: 'service' }));
   const session = '00000000-0000-4000-8000-0000000000e1';
-  ok(x.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session }));
+  ok(x.m.transitionAttempt({ ...bindFirst(x.m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session }));
   const q = ok(x.m.recordQuestion({ commandId: cmd(), runId: x.runId, taskId: 'T1', category: 'style', text: 'Use tabs?' })).value;
   assert.deepEqual(q.stop, [a], 'the caller stops this launch');
   ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T2', to: 'ready', actor: 'service' }));
   ok(x.m.claim({ commandId: cmd(), runId: x.runId, taskId: 'T2', paths: ['src/b.ts'] }));
   const pending = ok(x.m.recordIntent({ commandId: cmd(), runId: x.runId, taskId: 'T2', principal: 'xaibo-author-2', worktree: 'w2', contractDigest: G })).value.attemptId;
   assert.deepEqual(ok(x.m.recordQuestion({ commandId: cmd(), runId: x.runId, taskId: 'T2', category: 'secrets', text: 'Token?' })).value.stop, [pending], 'code review M2: a pending launch is stopped too');
-  assert.equal(x.m.transitionAttempt({ commandId: cmd(), attemptId: pending, to: 'launched', actor: 'supervisor', pid: 4243, pidStart: 1, session: '00000000-0000-4000-8000-0000000000e2' }).ok, false, 'a parked task never launches');
+  assert.equal((x.m.transitionAttempt({ ...bindFirst(x.m, pending), commandId: cmd(), attemptId: pending, to: 'launched', actor: 'supervisor', pid: 4243, pidStart: 1, session: '00000000-0000-4000-8000-0000000000e2' }) as { code?: string }).code, 'invalid', 'a parked task never launches');
   assert.equal(x.m.task(x.runId, 'T1')?.state, 'parked', 'a runtime question parks whatever its label');
   assert.equal(acceptDefault({ store: x.m, runId: x.runId, taskId: 'T2', questionId: 'q1', choice: 'tabs' }).ok, false, 'code review M6: only the approved inputs decide (none here)');
   const z = await setup([{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }], { decisions: [{ id: 'q1', kind: 'default', qDigest: 'd'.repeat(64), text: 'tabs' }] });

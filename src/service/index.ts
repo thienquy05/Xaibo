@@ -31,6 +31,8 @@ import { createInProcessPort, type MissionPort } from './missions/port.ts';
 import { answerMission } from './missions/port-ipc.ts';
 import { autonomyOf } from './missions/policy.ts';
 import { verifyInputs } from './missions/artifacts.ts';
+import { createApprovals } from './missions/approval.ts';
+import { createWorktreeEngine } from './worktrees/engine.ts';
 import type { MissionAdmission } from '../shared/ipc.ts';
 
 // P3-T10: 50 ms keeps one push per window while leaving most of M1's 250 ms hook-to-paint budget; the tick re-reads
@@ -114,9 +116,16 @@ const provisional = provisionalRows({
 // (nothing admitted until main sends one); the global ceiling is Settings -> Autonomy (absent: every authority check refuses).
 let missionAdmission: MissionAdmission = { authorSlots: 0, reviewerPrincipal: false, checkPrincipal: false, verified: [] };
 let missionPort: MissionPort | null = null;
-const missionPortOf = (s: Service): MissionPort => missionPort ??= createInProcessPort({ store: s.missions, admission: () => missionAdmission,
-  global: () => { try { return s.store.db.isOpen ? autonomyOf(s.store.db) : null; } catch { return null; } },
-  verify: (runId) => verifyInputs({ store: s.missions, runId, denied: null, pause: false }), now: Date.now });
+// XAIBO-PROD-648 (V1M-T15c review 2): approval pins the target through the worktree engine's hardened git; denied roots come from the
+// service (data folder + agent stores), never from main or the renderer.
+const missionPortOf = (s: Service): MissionPort => missionPort ??= (() => {
+  const global = () => { try { return s.store.db.isOpen ? autonomyOf(s.store.db) : null; } catch { return null; } };
+  const approvals = createApprovals({ store: s.missions, global, admission: () => missionAdmission, denied: () => s.missionDenied(), // code review 7: the engine is built per pin, so it always sees the current denied roots
+    pin: (c) => createWorktreeEngine({ store: s.missions, dataDir: dataDir!, denied: s.missionDenied() }).pinTarget(c), now: Date.now });
+  return createInProcessPort({ store: s.missions, admission: () => missionAdmission, global,
+    verify: (runId) => verifyInputs({ store: s.missions, runId, denied: s.missionDenied(), pause: false }), now: Date.now,
+    approvals, settings: { get: global, set: (x) => s.setAutonomy(x) } });
+})();
 
 const removed = () => { ledger?.invalidate(); if (hub.anyLive()) hub.sessions({ v: IPC_VERSION, type: 'resync' }); };
 

@@ -17,6 +17,7 @@ import { createWorktreeEngine, resolveGit } from '../../src/service/worktrees/en
 import { verify, type CheckRunner } from '../../src/service/missions/verification.ts';
 import { CONTROLS } from '../../src/service/missions/containment.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { bindFirst } from '../helpers/mission-grant.ts';
 
 const GIT = resolveGit();
 const skip = GIT === null ? 'no usable git on this machine' : false;
@@ -56,7 +57,7 @@ async function setup() {
   m.transitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', actor: 'service' });
   m.claim({ commandId: cmd(), runId, taskId: 'T1', paths: ['src/a.ts'] });
   const attemptId = (m.recordIntent({ commandId: cmd(), runId, taskId: 'T1', principal: 'xaibo-author-1', worktree: 'w1', contractDigest: G }) as { value: { attemptId: string } }).value.attemptId;
-  m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1 });
+  m.transitionAttempt({ ...bindFirst(m, attemptId), commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1 });
   const wt = join(dir, 'wt'); // the author's worktree as files (synthetic): the base content plus the author's edit
   mkdirSync(join(wt, 'src'), { recursive: true });
   writeFileSync(join(wt, '.git'), 'gitdir: /elsewhere\n');

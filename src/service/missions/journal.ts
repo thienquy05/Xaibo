@@ -28,7 +28,7 @@ const EVIDENCE_KINDS = ['check', 'review', 'snapshot', 'ingest'] as const;
 // SQLite primary codes that mean the store itself failed: READONLY, IOERR, CORRUPT, FULL, CANTOPEN, NOTADB (review M8).
 const STORAGE = new Set([8, 10, 11, 13, 14, 26]); // + READONLY (code review L7)
 
-export type Refusal = 'halted' | 'invalid' | 'not-found' | 'conflict' | 'unavailable' | 'not-running' | 'stopped' | 'busy' | 'evidence' | 'failed' | 'authority' | 'unknown-ownership' | 'blocked';
+export type Refusal = 'halted' | 'invalid' | 'not-found' | 'conflict' | 'unavailable' | 'not-running' | 'stopped' | 'busy' | 'evidence' | 'failed' | 'authority' | 'unknown-ownership' | 'blocked' | 'binding';
 export type Result<T> = { ok: true; value: T; duplicate?: true } | { ok: false; code: Refusal };
 export type HaltReason = 'read-only' | 'journal-failed' | 'stopped';
 export type EvidenceKind = typeof EVIDENCE_KINDS[number];
@@ -529,9 +529,10 @@ export function createMissionStore(o: MissionStoreOptions) {
       if (!isSys(c.actor) || !ATTEMPT_STATES.includes(c.to) || !str(c.attemptId) || (c.native !== undefined && !text(c.native, 64))
         || (c.to === 'launched' && !(pos(c.pid) && pos(c.pidStart))) || (c.session !== undefined && (c.to !== 'launched' || !text(c.session, 64)))) return INVALID;
       return act(c.commandId, { kind: 'attempt', attemptId: c.attemptId, to: c.to, actor: c.actor, pid: c.pid ?? null, pidStart: c.pidStart ?? null, native: c.native ?? null, session: c.session ?? null }, (d) => {
-        const a = d.prepare('SELECT run_id, task_id, state FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string; task_id: string; state: AttemptState } | undefined ?? refuse('not-found');
+        const a = d.prepare('SELECT run_id, task_id, state, binding_digest FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string; task_id: string; state: AttemptState; binding_digest: string | null } | undefined ?? refuse('not-found');
         const run = loadRun(d, a.run_id);
         allow('attempt', run, a.state, c.to, c.actor);
+        if (c.to === 'launched' && !(typeof a.binding_digest === 'string' && HEX64.test(a.binding_digest))) refuse('binding'); // XAIBO-PROD-648 (T15b code review 5): never launched unbound
         if (c.to === 'launched' && loadTask(d, a.run_id, a.task_id) === 'parked') refuse('invalid'); // V1M-T13 code review M2
         // V1M-T10 review L7: an attempt session is unique and never a reviewer session
         if (c.session !== undefined && sessionUsed(d, c.session)) refuse('conflict'); // V1M-T15a code review 6: candidate reviewer sessions too
@@ -902,6 +903,16 @@ export function createMissionStore(o: MissionStoreOptions) {
       const rows = read(() => db.prepare('SELECT validity FROM mission_evidence WHERE attempt_id = ? AND kind = ?').all(attemptId, kind) as { validity: string }[], []);
       return rows.some((r) => r.validity === 'valid') ? 'valid' : rows.length ? 'invalidated' : 'unavailable';
     },
+    /** XAIBO-PROD-648 (V1M-T15c review 9): newest first by insertion, keyset on rowid; slug is the last segment of the mission root. */
+    runList: (cursor: number | null, limit: number): { rowid: number; runId: string; state: RunState; root: string }[] => read(() => db.prepare(`SELECT r.rowid AS rowid, r.id AS runId, r.state AS state, m.root AS root FROM mission_runs r JOIN missions m ON m.id = r.mission_id
+      WHERE r.rowid < ? ORDER BY r.rowid DESC LIMIT ?`).all(cursor ?? Number.MAX_SAFE_INTEGER, limit) as { rowid: number; runId: string; state: RunState; root: string }[], []),
+    /** XAIBO-PROD-648 (V1M-T15c code review 2): counts for the views, without reading or parsing every row. */
+    escalationCount: (runId: string): number => read(() => (db.prepare('SELECT count(*) AS n FROM mission_escalations WHERE run_id = ?').get(runId) as { n: number }).n, 0),
+    packageCount: (runId: string): number => read(() => (db.prepare("SELECT count(*) AS n FROM mission_packages WHERE run_id = ? AND kind = 'unresolved'").get(runId) as { n: number }).n, 0),
+    runCount: (): number | null => read(() => (db.prepare('SELECT count(*) AS n FROM mission_runs').get() as { n: number }).n, null),
+    /** XAIBO-PROD-648: one bounded audit page after a sequence number; no detail (it can hold untrusted text). */
+    journalPage: (runId: string, after: number | null, limit: number) => read(() => db.prepare('SELECT seq, at, kind, subject, from_state, to_state, actor FROM mission_journal WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?').all(runId, after ?? -1, limit) as
+      { seq: number; at: number; kind: string; subject: string; from_state: string | null; to_state: string | null; actor: string }[], []),
     journal(runId: string) {
       return read(() => db.prepare('SELECT seq, command_id, kind, subject, from_state, to_state, actor, detail FROM mission_journal WHERE run_id = ? ORDER BY seq').all(runId) as
         { seq: number; command_id: string; kind: string; subject: string; from_state: string | null; to_state: string | null; actor: Actor; detail: string | null }[], []);

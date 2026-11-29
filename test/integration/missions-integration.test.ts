@@ -20,7 +20,7 @@ import type { TasksDoc } from '../../src/service/missions/tasks.ts';
 import { CONTROLS } from '../../src/service/missions/containment.ts';
 import { run as realRun } from '../../src/service/spawn.ts';
 import { tempDir } from '../helpers/tmp.ts';
-import { approveWithGrant } from '../helpers/mission-grant.ts';
+import { approveWithGrant, bindFirst } from '../helpers/mission-grant.ts';
 
 const GIT = resolveGit();
 const skip = !GIT && 'no git on this machine';
@@ -85,7 +85,7 @@ async function setup(o: { tasks?: { id: string; deps?: string[]; files: Record<s
     const scope = JSON.stringify({ schema: 1, base: onBase, worktreeId: 'w-' + t.id + '-' + seq, claimKeys: [], writePaths: Object.keys(t.files) });
     const a = ok(m.recordIntent({ commandId: cmd(), runId, taskId: t.id, principal: 'xaibo-author-1', worktree: wt, contractDigest: G, agent: 'codex', scope })).value.attemptId;
     ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'running', actor: 'service' }));
-    ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0') }));
+    ok(m.transitionAttempt({ ...bindFirst(m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0') }));
     ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'ended', actor: 'supervisor' }));
     ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'awaiting-evidence', actor: 'service' }));
     const check = ok(m.recordEvidence({ commandId: cmd(), attemptId: a, kind: 'check', digest: G, body: JSON.stringify({ snapshotDigest: fz.snapshot.digest }) })).value;
@@ -237,7 +237,7 @@ test('V1M-T15a candidate reviews are journaled launches: identity only from a la
   ok(s.m.claim({ commandId: cmd(), runId: s.runId, taskId: 'T9', paths: ['src/c.ts'] }));
   const t9 = ok(s.m.recordIntent({ commandId: cmd(), runId: s.runId, taskId: 'T9', principal: 'xaibo-author-2', worktree: 'w-t9', contractDigest: G })).value.attemptId;
   ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T9', to: 'running', actor: 'service' }));
-  assert.equal(s.m.transitionAttempt({ commandId: cmd(), attemptId: t9, to: 'launched', actor: 'supervisor', pid: 4243, pidStart: 1, session: '00000000-0000-4000-8000-00000000fa01' }).ok, false);
+  assert.equal((s.m.transitionAttempt({ ...bindFirst(s.m, t9), commandId: cmd(), attemptId: t9, to: 'launched', actor: 'supervisor', pid: 4243, pidStart: 1, session: '00000000-0000-4000-8000-00000000fa01' }) as { code?: string }).code, 'conflict');
   const verdict = (o: Record<string, unknown> = {}) => s.m.recordCandidateReview({ commandId: cmd(), reviewId: r, integrationId: b, candidateHead: head, snapshotDigest: chk.snapshotDigest, checkId: chk.checkId, diffSha: G, verdict: 'approve', findingsDigest: G, ...o });
   assert.equal(verdict().ok, false, 'a review that never launched has no verdict');
   ok(s.m.transitionCandidateReview({ commandId: cmd(), reviewId: r, to: 'launched' }));

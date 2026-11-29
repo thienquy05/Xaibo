@@ -11,7 +11,7 @@ import { Writer } from '../../src/service/store/writer.ts';
 import { createMissionStore } from '../../src/service/missions/journal.ts';
 import type { LaunchUsage } from '../../src/service/missions/ingestion.ts';
 import { tempDir } from '../helpers/tmp.ts';
-import { approveWithGrant } from '../helpers/mission-grant.ts';
+import { approveWithGrant, bindFirst } from '../helpers/mission-grant.ts';
 
 let seq = 0;
 const cmd = () => 'ac-' + (++seq);
@@ -38,7 +38,7 @@ async function setup(tasks = ['T1']) {
     ok(m.claim({ commandId: cmd(), runId, taskId, paths: ['src/' + taskId + '.ts'] }));
     const a = ok(m.recordIntent({ commandId: cmd(), runId, taskId, principal: 'xaibo-author-1', worktree: 'w' + seq, contractDigest: G, agent })).value.attemptId;
     ok(m.transitionTask({ commandId: cmd(), runId, taskId, to: 'running', actor: 'service' }));
-    ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: sess() }));
+    ok(m.transitionAttempt({ ...bindFirst(m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: sess() }));
     ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'ended', actor: 'supervisor' }));
     ok(m.transitionTask({ commandId: cmd(), runId, taskId, to: 'awaiting-evidence', actor: 'service' }));
     const check = ok(m.recordEvidence({ commandId: cmd(), attemptId: a, kind: 'check', digest: G, body: JSON.stringify({ snapshotDigest: X, ok: true }) })).value;
@@ -104,7 +104,7 @@ test('success, zero exit or a recorded result never make a task checked or verif
   ok(s.m.claim({ commandId: cmd(), runId: s.runId, taskId: 'T1', paths: ['src/T1.ts'] }));
   const a = ok(s.m.recordIntent({ commandId: cmd(), runId: s.runId, taskId: 'T1', principal: 'xaibo-author-1', worktree: 'w', contractDigest: G })).value.attemptId;
   ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T1', to: 'running', actor: 'service' }));
-  ok(s.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: sess() }));
+  ok(s.m.transitionAttempt({ ...bindFirst(s.m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: sess() }));
   ok(s.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'ended', actor: 'supervisor' }));
   ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T1', to: 'awaiting-evidence', actor: 'service' }));
   ok(s.m.recordUsage({ commandId: cmd(), kind: 'attempt', launchId: a, exit: EXIT, usage: usage(0.01) }));
@@ -169,7 +169,7 @@ test('an attempt session is unique and never a reviewer session (review L7)', as
   s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T2', to: 'ready', actor: 'service' });
   ok(s.m.claim({ commandId: cmd(), runId: s.runId, taskId: 'T2', paths: ['src/T2.ts'] }));
   const b = ok(s.m.recordIntent({ commandId: cmd(), runId: s.runId, taskId: 'T2', principal: 'xaibo-author-1', worktree: 'w2', contractDigest: G })).value.attemptId;
-  assert.equal(s.m.transitionAttempt({ commandId: cmd(), attemptId: b, to: 'launched', actor: 'supervisor', pid: 4243, pidStart: 1, session: rs }).ok, false);
+  assert.equal((s.m.transitionAttempt({ ...bindFirst(s.m, b), commandId: cmd(), attemptId: b, to: 'launched', actor: 'supervisor', pid: 4243, pidStart: 1, session: rs }) as { code?: string }).code, 'conflict');
 });
 
 test('code review: usage rows can be neither changed nor deleted; agent, launched_at, verdict and ended reviews are fixed by the store (M-1, migration 034)', async () => {
@@ -193,7 +193,7 @@ test('code review: unknown spend is counted for the cap (M-2); a still-launched 
   ok(s.m.claim({ commandId: cmd(), runId: s.runId, taskId: 'T1', paths: ['src/T1.ts'] }));
   const a = ok(s.m.recordIntent({ commandId: cmd(), runId: s.runId, taskId: 'T1', principal: 'xaibo-author-1', worktree: 'w', contractDigest: G })).value.attemptId;
   ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T1', to: 'running', actor: 'service' }));
-  ok(s.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: sess() }));
+  ok(s.m.transitionAttempt({ ...bindFirst(s.m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: sess() }));
   assert.equal(s.m.recordUsage({ commandId: cmd(), kind: 'attempt', launchId: a, exit: EXIT, usage: usage(0.01) }).ok, false, 'still launched');
   let sp = s.m.runSpend(s.runId);
   assert.deepEqual([sp.running, sp.unpriced, sp.gaps, sp.amountUsd], [1, 1, ['launch-running'], null]);
@@ -236,7 +236,7 @@ test('code review L-2: a reviewer session is never an attempt session of another
   ok(s.m.claim({ commandId: cmd(), runId: r2, taskId: 'U1', paths: ['src/U1.ts'] }));
   const b = ok(s.m.recordIntent({ commandId: cmd(), runId: r2, taskId: 'U1', principal: 'xaibo-author-2', worktree: 'wu', contractDigest: G })).value.attemptId;
   ok(s.m.transitionTask({ commandId: cmd(), runId: r2, taskId: 'U1', to: 'running', actor: 'service' }));
-  ok(s.m.transitionAttempt({ commandId: cmd(), attemptId: b, to: 'launched', actor: 'supervisor', pid: 4244, pidStart: 1, session: sess() }));
+  ok(s.m.transitionAttempt({ ...bindFirst(s.m, b), commandId: cmd(), attemptId: b, to: 'launched', actor: 'supervisor', pid: 4244, pidStart: 1, session: sess() }));
   ok(s.m.transitionAttempt({ commandId: cmd(), attemptId: b, to: 'ended', actor: 'supervisor' }));
   ok(s.m.transitionTask({ commandId: cmd(), runId: r2, taskId: 'U1', to: 'awaiting-evidence', actor: 'service' }));
   assert.equal(s.m.recordReviewIntent({ commandId: cmd(), runId: r2, taskId: 'U1', attemptId: b, principal: 'xaibo-reviewer-1', session: authorSession, contractDigest: G, snapshotDigest: X, promptSha: G, diffSha: G }).ok, false);

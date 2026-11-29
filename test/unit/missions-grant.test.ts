@@ -14,7 +14,7 @@ const grant = (o: Partial<Grant> = {}): Grant => ({
   schema: 1, runId: 'run-1', repoKey: 'repo:synthetic', inputsDigest: H('a'), policyDigest: H('b'),
   principals: { author: ['xaibo-author-1'], reviewer: ['xaibo-reviewer-1'], check: ['xaibo-check-1'] },
   contracts: { author: H('c'), reviewer: H('d'), check: H('e') }, template: H('f'),
-  actions: ['dispatch', 'retry', 'check', 'review', 'integrate-local'], target: 'mission/m1', remote: 'disabled',
+  actions: ['dispatch', 'retry', 'check', 'review', 'integrate-local'], target: 'mission/m1', remote: 'disabled', managed: 'none',
   issuedAt: 1_000_000, expiresAt: 1_000_000 + 8 * 3600_000,
   limits: { wallMinutes: policy.wallMinutes, tokens: policy.tokens, costUsd: policy.costUsd, graceSec: policy.graceSec, workers: policy.workers,
     attempt: { ...policy.attempt }, retries: policy.retries, rounds: policy.rounds, launchCapUsd: 2 },

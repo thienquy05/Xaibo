@@ -9,6 +9,14 @@ export const ADMISSION = { authorSlots: 2, reviewerPrincipal: true, checkPrincip
 export const GLOBAL: Policy = { ...PRESETS.balanced, tokens: 1_000_000, costUsd: 10 } as Policy;
 const C = 'c'.repeat(64);
 
+/** XAIBO-PROD-648 (V1M-T15c): the store refuses a launch without a binding; fixtures bind first (a spread side effect, so it runs before the
+ *  transition it sits in). A repeat call with the same command id answers duplicate; a bind by another command fails the fixture. */
+export const bindFirst = (m: Pick<MissionStore, 'bindAttempt'>, attemptId: string) => {
+  const r = m.bindAttempt({ commandId: 'bind-first:' + attemptId, attemptId, bindingDigest: 'b'.repeat(64) });
+  assert.ok(r.ok, 'code review 6: the fixture bind itself succeeds: ' + JSON.stringify(r)); // a duplicate command id answers ok with duplicate
+  return {};
+};
+
 export function approveWithGrant(m: MissionStore, o: { runId: string; inputsDigest: string; cmd: () => string; now?: number; repoKey?: string; grant?: Partial<Grant> }) {
   const eff = effectiveNow({ approved: GLOBAL, global: GLOBAL, admission: ADMISSION });
   assert.ok(eff.ok);
@@ -19,7 +27,7 @@ export function approveWithGrant(m: MissionStore, o: { runId: string; inputsDige
   const grant: Grant = { schema: 1, runId: o.runId, repoKey: o.repoKey ?? 'repo:synthetic', inputsDigest: o.inputsDigest, policyDigest,
     principals: { author: ['xaibo-author-1', 'xaibo-author-2'], reviewer: ['xaibo-reviewer-1', 'xaibo-reviewer-2'], check: ['xaibo-check-1'] },
     contracts: { author: C, reviewer: C, check: 'f'.repeat(64) }, template: 'a'.repeat(64), actions: ['dispatch', 'retry', 'check', 'review', 'integrate-local'],
-    target: 'mission/m1', remote: 'disabled', issuedAt: t, expiresAt: t + 8 * 3600_000,
+    target: 'mission/m1', remote: 'disabled', issuedAt: t, expiresAt: t + 8 * 3600_000, managed: 'none',
     limits: { wallMinutes: p.wallMinutes, tokens: p.tokens, costUsd: p.costUsd, graceSec: p.graceSec, workers: p.workers, attempt: { ...p.attempt }, retries: p.retries, rounds: p.rounds, launchCapUsd: 2 },
     ...o.grant };
   const grantDigest = put(grantBytes(grant));

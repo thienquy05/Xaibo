@@ -13,7 +13,7 @@ import { loadMigrations, openStore, schemaSnapshot } from '../../src/service/sto
 import { Writer } from '../../src/service/store/writer.ts';
 import { createMissionStore, type MissionStore } from '../../src/service/missions/journal.ts';
 import { tempDir } from '../helpers/tmp.ts';
-import { approveWithGrant } from '../helpers/mission-grant.ts';
+import { approveWithGrant, bindFirst } from '../helpers/mission-grant.ts';
 
 const G = 'a'.repeat(64);
 const G2 = 'b'.repeat(64);
@@ -73,7 +73,7 @@ function intent(m: MissionStore, runId: string, taskId = 't1') {
 function ended(m: MissionStore, runId: string, taskId = 't1') {
   claimed(m, runId, taskId);
   const attemptId = intent(m, runId, taskId);
-  ok(m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 99, session: '00000000-0000-4000-8000-0000000003' + String(++reviewSeq).padStart(2, '0') }), 'launched'); // V1M-T10 L7: unique
+  ok(m.transitionAttempt({ ...bindFirst(m, attemptId), commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 99, session: '00000000-0000-4000-8000-0000000003' + String(++reviewSeq).padStart(2, '0') }), 'launched'); // V1M-T10 L7: unique
   ok(m.transitionTask({ commandId: cmd(), runId, taskId, to: 'running', actor: 'service' }), 'running');
   ok(m.transitionAttempt({ commandId: cmd(), attemptId, to: 'ended', actor: 'supervisor' }), 'ended');
   ok(m.transitionTask({ commandId: cmd(), runId, taskId, to: 'awaiting-evidence', actor: 'service' }), 'awaiting');
@@ -202,7 +202,7 @@ test('dispatch-direction changes need a running run; narrowing changes work in e
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'paused', actor: 'service' }));
   assert.equal(code(m.claim({ commandId: cmd(), runId, taskId: 't2', paths: ['src/t2.ts'] })), 'not-running');
   assert.equal(code(m.recordIntent({ commandId: cmd(), runId, taskId: 't1', principal: 'xaibo-author-1', worktree: '/tmp/xaibo-fixture/wt1', contractDigest: G })), 'not-running');
-  ok(m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 7, pidStart: 7 }), 'a spawn that already happened is always recorded (code review M4)');
+  ok(m.transitionAttempt({ ...bindFirst(m, attemptId), commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 7, pidStart: 7 }), 'a spawn that already happened is always recorded (code review M4)');
   ok(m.transitionAttempt({ commandId: cmd(), attemptId, to: 'ended', actor: 'supervisor' }), 'ended');
   assert.equal(code(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'running', actor: 'service' })), 'not-running');
   ok(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'parked', actor: 'service' }), 'park');
@@ -381,6 +381,7 @@ test('code review M4: a stop latched between spawn and its record still lets the
   const runId = runningRun(m);
   claimed(m, runId);
   const attemptId = intent(m, runId);
+  bindFirst(m, attemptId); // main binds before it spawns (V1M-T15b), so the binding predates the stop
   m.requestStop(runId, 'supervisor');
   ok(m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 99 }));
   assert.equal(m.attempt(attemptId)?.state, 'launched');

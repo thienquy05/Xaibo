@@ -46,7 +46,7 @@ async function world() {
   const p = eff.policy;
   const grant: Grant = { schema: 1, runId, repoKey: 'repo:synthetic', inputsDigest, policyDigest, principals: { author: ['xaibo-author-1', 'xaibo-author-2'], reviewer: ['xaibo-reviewer-1'], check: ['xaibo-check-1'] },
     contracts: { author: G, reviewer: 'e'.repeat(64), check: 'f'.repeat(64) }, template: 'a'.repeat(64), actions: ['dispatch', 'retry', 'check', 'review', 'integrate-local'],
-    target: 'mission/m1', remote: 'disabled', issuedAt: clock.t, expiresAt: clock.t + 8 * 3600_000,
+    target: 'mission/m1', remote: 'disabled', managed: 'none', issuedAt: clock.t, expiresAt: clock.t + 8 * 3600_000,
     limits: { wallMinutes: p.wallMinutes, tokens: p.tokens, costUsd: p.costUsd, graceSec: p.graceSec, workers: p.workers, attempt: { ...p.attempt }, retries: p.retries, rounds: p.rounds, launchCapUsd: 2 } };
   const grantDigest = ok(m.putSnapshot({ commandId: cmd(), kind: 'policy', content: grantBytes(grant) })).value;
   ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest, inputsDigest } }));

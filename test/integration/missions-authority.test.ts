@@ -14,6 +14,7 @@ import { authorize, grantBytes, type Grant } from '../../src/service/missions/gr
 import { PRESETS, effectiveNow, policyBytes, type Policy } from '../../src/service/missions/policy.ts';
 import type { LaunchUsage } from '../../src/service/missions/ingestion.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { bindFirst } from '../helpers/mission-grant.ts';
 
 let seq = 0;
 const cmd = () => 'au-' + (++seq);
@@ -42,7 +43,7 @@ async function setup(o: { tasks?: string[]; grant?: Partial<Grant>; data?: strin
   const { runId } = ok(m.createRun({ commandId: cmd(), repoKey: 'repo:synthetic', root: 'docs/m1', taskIds: o.tasks ?? ['T1'], inputsDigest })).value;
   const grant: Grant = { schema: 1, runId, repoKey: 'repo:synthetic', inputsDigest, policyDigest,
     principals: { author: ['xaibo-author-1', 'xaibo-author-2'], reviewer: ['xaibo-reviewer-1'], check: ['xaibo-check-1'] }, contracts: { author: G, reviewer: 'e'.repeat(64), check: 'f'.repeat(64) },
-    template: 'a'.repeat(64), actions: ['dispatch', 'retry', 'check', 'review', 'integrate-local'], target: 'mission/m1', remote: 'disabled', issuedAt: clock.t, expiresAt: clock.t + 8 * 3600_000,
+    template: 'a'.repeat(64), actions: ['dispatch', 'retry', 'check', 'review', 'integrate-local'], target: 'mission/m1', remote: 'disabled', managed: 'none', issuedAt: clock.t, expiresAt: clock.t + 8 * 3600_000,
     limits: { wallMinutes: approved.wallMinutes, tokens: approved.tokens, costUsd: approved.costUsd, graceSec: approved.graceSec, workers: approved.workers, attempt: { ...approved.attempt }, retries: approved.retries, rounds: approved.rounds, launchCapUsd: 2 },
     ...o.grant };
   const grantDigest = o.unstoredGrant ? '9'.repeat(64) : ok(m.putSnapshot({ commandId: cmd(), kind: 'policy', content: grantBytes(grant) })).value;
@@ -58,7 +59,7 @@ async function setup(o: { tasks?: string[]; grant?: Partial<Grant>; data?: strin
   const launched = (taskId = 'T1') => {
     const a = intent(taskId);
     ok(m.transitionTask({ commandId: cmd(), runId, taskId, to: 'running', actor: 'service' }));
-    ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: sess() }));
+    ok(m.transitionAttempt({ ...bindFirst(m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: sess() }));
     return a;
   };
   return { m, s, data, runId, grant, grantDigest, clock, auth, intent, launched };

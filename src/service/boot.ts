@@ -33,6 +33,7 @@ import { retentionScheduler, runRetention, type RetentionResult } from './retent
 import { loadInstallSecret } from '../shared/log.ts';
 import { openStore, type Store } from './store/db.ts';
 import { createMissionStore, type MissionStore } from './missions/journal.ts';
+import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
 import { Writer, type Batch } from './store/writer.ts';
 import { loadScopeSalt } from './usage/snapshots.ts';
@@ -80,6 +81,10 @@ export interface Service {
   setupAccess(agent: string): SetupAccess | null;
   /** The login-shell environment read at start; null until read or when it could not be read (no PATH). */
   loginEnv(): LoginEnv | null;
+  /** XAIBO-PROD-648 (V1M-T15c review 2): the roots no mission path may touch (the data folder and every agent store); null until known. */
+  missionDenied(): string[] | null;
+  /** XAIBO-PROD-648: Settings -> Autonomy through the writer; read-only refuses. */
+  setAutonomy(x: unknown): { ok: true; policy: Policy } | { ok: false; problems: PolicyProblem[] };
   /** Catalog session kinds for list badges (P2-T04); empty if the catalog failed to load. */
   kinds(): SessionKind[];
   /** XAIBO-PROD-560 (P6-T03 part 2b): the loaded catalog for Connect route selection; null if it failed to load. */
@@ -576,6 +581,8 @@ export async function boot(o: BootOptions): Promise<Service> {
     profiles: () => (synced ? profiles : null),
     setupAccess: (agent) => (bundled ? setupAccess(o.dataDir, bundled, agent, { home: o.home, allowed: o.allowedRoots ?? [], denied: deniedRootsFrom(env) }) : null),
     loginEnv: () => (env.PATH ? env : null),
+    missionDenied: () => { const d = env.PATH ? deniedRootsFrom(env) : null; return d ? [o.dataDir, ...d] : null; },
+    setAutonomy: (x) => (readOnly ? { ok: false, problems: [{ code: 'read-only' }] } : writeAutonomy(writer, x)),
     kinds: () => catalog?.sessionKinds ?? [],
     catalog: () => catalog ?? null,
     models: () => prices?.table.models ?? [],

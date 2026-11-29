@@ -1,0 +1,132 @@
+// XAIBO-PROD-648 (V1M-T15c; design .handoff/v1m-t15c-design.md v2 F and review 1/3/5/10): the renderer asks for mission operations by run
+// id only (parsed strictly in shared/ipc.ts); main owns the approve and resume confirmations: a native dialog that shows every bound
+// policy field, the checks, the repo and slug (escaped, never cut), Cancel first and default, early clicks and post-Cancel repeats refused,
+// one flow at a time, fresh facts at confirm, one retry for an unknown outcome. Synthetic data only.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseMissionAsk } from '../../src/shared/ipc.ts';
+import { approvalDialog, createApprovalFlow } from '../../src/main/missions/approve.ts';
+import { GLOBAL } from '../helpers/mission-grant.ts';
+
+const RUN = 'run-0001';
+const RLO = String.fromCodePoint(0x202e);
+const summary = (o: Record<string, unknown> = {}) => ({
+  slug: 'nav', repoKey: 'repo:synthetic', tasks: 2, may: ['Edit claimed files in task worktrees'], wont: ['Merge or publish anything'],
+  limits: { workers: 1, wallMinutes: 120, tokens: 1000000, costUsd: 10, target: 'mission/nav', launchCapUsd: 2.5 }, managed: 'none', principals: { author: 1, reviewer: 1, check: 1 },
+  checks: [{ executable: 'npm', args: ['test'], cwd: '.', timeoutSec: 600 }],
+  policy: Object.entries(GLOBAL).map(([key, v]) => ({ key, value: JSON.stringify(v), changed: key === 'merge' })),
+  questions: [{ id: 'q1', blocking: false, decision: 'default', text: 'use tabs' }],
+  contracts: [{ role: 'author', digest: '111111111111', agent: 'claude-code', pin: '2.1.332' }],
+  worktree: { root: '/opt/fixture/missions.noindex', base: 'a'.repeat(40), branchPrefix: 'mission/nav-tasks' },
+  claims: { paths: 2 }, inputsDigest: 'c'.repeat(64), policyDigest: 'd'.repeat(64), expiresAt: 1_800_086_400_000, narrowed: [], disabled: [], ...o,
+});
+
+test('parseMissionAsk: exact keys, known ops, id-shaped run ids, bounded numbers; prototype keys, extras and oversized policies refused', () => {
+  assert.deepEqual(parseMissionAsk({ op: 'view', runId: RUN }), { op: 'view', runId: RUN });
+  assert.deepEqual(parseMissionAsk({ op: 'list', cursor: null, limit: 50 }), { op: 'list', cursor: null, limit: 50 });
+  assert.deepEqual(parseMissionAsk({ op: 'tasks', runId: RUN, cursor: 0, limit: 10 }), { op: 'tasks', runId: RUN, cursor: 0, limit: 10 });
+  assert.deepEqual(parseMissionAsk({ op: 'audit', runId: RUN, after: 7, limit: 10 }), { op: 'audit', runId: RUN, after: 7, limit: 10 });
+  assert.deepEqual(parseMissionAsk({ op: 'artifact', runId: RUN, name: 'plan', offset: 0 }), { op: 'artifact', runId: RUN, name: 'plan', offset: 0 });
+  for (const op of ['approve', 'resume', 'stop'] as const) assert.deepEqual(parseMissionAsk({ op, runId: RUN }), { op, runId: RUN });
+  assert.deepEqual(parseMissionAsk({ op: 'autonomy' }), { op: 'autonomy' });
+  assert.deepEqual(parseMissionAsk({ op: 'setAutonomy', policy: { preset: 'balanced' } }), { op: 'setAutonomy', policy: { preset: 'balanced' } });
+  const bad: unknown[] = [null, 'view', [], { op: 'view' }, { op: 'view', runId: '' }, { op: 'view', runId: 'a b' }, { op: 'view', runId: 'x'.repeat(129) },
+    { op: 'approve', runId: RUN, digest: 'e'.repeat(64) }, { op: 'approve', runId: RUN, facts: {} }, { op: 'stop', runId: RUN, extra: 1 }, { op: 'nope', runId: RUN },
+    { op: 'list', cursor: -1, limit: 10 }, { op: 'list', cursor: null, limit: 0 }, { op: 'list', cursor: 1.5, limit: 10 }, { op: 'tasks', runId: RUN, cursor: 0, limit: 51 },
+    { op: 'artifact', runId: RUN, name: 'report', offset: 0 }, { op: 'artifact', runId: RUN, name: 'prd', offset: -1 },
+    JSON.parse('{"op":"view","runId":"run-1","__proto__":{"x":1}}'), { op: 'setAutonomy', policy: JSON.parse('{"__proto__":{"x":1}}') },
+    { op: 'setAutonomy', policy: { big: 'x'.repeat(17 * 1024) } }, { op: 'setAutonomy' }];
+  for (const b of bad) assert.equal(parseMissionAsk(b), null, JSON.stringify(b));
+});
+
+test('approvalDialog: Cancel first and default; repo, slug, limits, checks in the message; every policy key, questions, contracts and worktree in the detail; escaped; oversize refused, never cut (review 1, 5)', () => {
+  const d = approvalDialog(summary({ slug: 'nav' + RLO + 'evil' }) as never);
+  assert.ok(d);
+  assert.deepEqual([d.buttons[0], d.defaultId, d.cancelId, d.type, d.noLink], ['Cancel', 0, 0, 'warning', true]);
+  assert.equal(d.buttons[1], 'Approve run');
+  assert.ok(d.message.includes('repo:synthetic') && d.message.includes('mission/nav') && d.message.includes('npm') && d.message.includes('"test"'));
+  assert.ok(d.message.includes('\\u{202E}') && !d.message.includes(RLO), 'bidi controls shown as code points');
+  for (const k of Object.keys(GLOBAL)) assert.ok(d.detail.includes(k + ':'), 'every policy key: ' + k);
+  assert.ok(d.detail.includes('workers: 2') && !d.detail.includes('workers: "2"'), 'code review 3: escaped once, not re-quoted');
+  assert.ok(d.detail.includes('merge: "small-auto" (changed from the preset)'));
+  assert.ok(d.message.includes('~$2.5 per launch') && d.detail.includes('Managed settings: none') && d.detail.includes('Principals: 1 author, 1 reviewer, 1 check'));
+  assert.ok(d.detail.includes('q1') && d.detail.includes('use tabs') && d.detail.includes('111111111111') && d.detail.includes('mission/nav-tasks'));
+  assert.equal(approvalDialog(summary({ questions: Array.from({ length: 80 }, (_, i) => ({ id: 'q' + i, blocking: false, decision: 'answer', text: 'x'.repeat(200) })) }) as never), null);
+});
+
+function flowWorld(o: { offer?: unknown; approve?: unknown[]; confirm?: boolean | (() => Promise<boolean>); facts?: boolean; provisioned?: boolean; fast?: boolean } = {}) {
+  const calls: string[] = [];
+  let t = 0;
+  const approves = [...(o.approve ?? [{ ok: true, grantDigest: 'e'.repeat(64) }])];
+  const facts = { principals: { author: ['xaibo-author-1'], reviewer: ['xaibo-reviewer-1'], check: ['xaibo-check-1'] }, contracts: { author: '1'.repeat(64), reviewer: '2'.repeat(64), check: '3'.repeat(64) }, managed: 'none', root: '/opt/fixture/missions.noindex' };
+  let factsCalls = 0;
+  const flow = createApprovalFlow({
+    port: {
+      approvalOffer: async (c: unknown) => { calls.push('offer:' + JSON.stringify(c)); return (o.offer ?? { ok: true, digest: 'e'.repeat(64), issuedAt: 5, summary: summary() }) as never; },
+      approveRun: async (c: unknown) => { calls.push('approve:' + JSON.stringify(c)); const r = approves.shift(); if (r instanceof Error) throw r; return r as never; },
+      resumeOffer: async (runId: string) => { calls.push('resumeOffer:' + runId); return { ok: true, grantDigest: 'f'.repeat(64), pauseReason: 'threshold' } as never; },
+    },
+    facts: () => { factsCalls++; return o.facts === false ? null : { ...facts, managed: factsCalls > 1 ? 'd'.repeat(64) : 'none' }; },
+    confirm: async () => { calls.push('dialog'); t += o.fast ? 100 : 1000; return typeof o.confirm === 'function' ? o.confirm() : o.confirm ?? true; },
+    now: () => t,
+    uuid: () => 'uuid-1',
+    runtime: { provisioned: o.provisioned ?? true, resume: async (runId: string, a: unknown) => { calls.push('resume:' + runId + ':' + JSON.stringify(a)); return { ok: true, value: [] } as never; } },
+  } as never);
+  return { flow, calls, advance: (ms: number) => { t += ms; } };
+}
+
+test('approve: offer, dialog, then approveRun with the run id, the offered digest and issue time, and FRESH facts; locked and unprovisioned never open a dialog', async () => {
+  const w = flowWorld();
+  assert.deepEqual(await w.flow.approve(RUN), { status: 'approved' });
+  assert.equal(w.calls.length, 3);
+  assert.ok(w.calls[0]!.startsWith('offer:') && w.calls[1] === 'dialog');
+  const sent = JSON.parse(w.calls[2]!.slice('approve:'.length));
+  assert.deepEqual([sent.runId, sent.digest, sent.issuedAt, sent.facts.managed], [RUN, 'e'.repeat(64), 5, 'd'.repeat(64)]);
+  const l = flowWorld({ offer: { ok: false, locks: ['target-missing'] } });
+  assert.deepEqual(await l.flow.approve(RUN), { status: 'locked', locks: ['target-missing'] });
+  assert.ok(!l.calls.includes('dialog'));
+  const u = flowWorld({ facts: false });
+  assert.deepEqual(await u.flow.approve(RUN), { status: 'refused', code: 'unprovisioned' });
+  assert.deepEqual(u.calls, []);
+});
+
+test('approve: Cancel and an early click send nothing; a repeat for the same run within the cooldown is refused (review 10); one flow at a time', async () => {
+  const c = flowWorld({ confirm: false });
+  assert.deepEqual(await c.flow.approve(RUN), { status: 'cancelled' });
+  assert.ok(!c.calls.some((x) => x.startsWith('approve:')));
+  assert.deepEqual(await c.flow.approve(RUN), { status: 'refused', code: 'cooldown' });
+  c.advance(10_001);
+  assert.equal((await c.flow.approve(RUN)).status, 'cancelled');
+  const early = flowWorld({ fast: true });
+  assert.deepEqual(await early.flow.approve(RUN), { status: 'cancelled' }, 'a click within 750 ms counts as Cancel');
+  assert.ok(!early.calls.some((x) => x.startsWith('approve:')));
+  let release: (v: boolean) => void = () => {};
+  const busy = flowWorld({ confirm: () => new Promise<boolean>((r) => { release = r; }) });
+  const first = busy.flow.approve(RUN);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(await busy.flow.approve('run-0002'), { status: 'refused', code: 'busy' });
+  release(true);
+  assert.equal((await first).status, 'approved');
+});
+
+test('approve: an unknown outcome retries approveRun once (duplicate -> approved, changed -> refused); two timeouts -> unknown (review 3)', async () => {
+  const a = flowWorld({ approve: [new Error('timeout'), { ok: true, grantDigest: 'e'.repeat(64), duplicate: true }] });
+  assert.deepEqual(await a.flow.approve(RUN), { status: 'approved' });
+  assert.equal(a.calls.filter((x) => x.startsWith('approve:')).length, 2);
+  const b = flowWorld({ approve: [new Error('restart'), { ok: false, code: 'changed' }] });
+  assert.deepEqual(await b.flow.approve(RUN), { status: 'refused', code: 'changed' });
+  const c = flowWorld({ approve: [new Error('timeout'), new Error('timeout')] });
+  assert.deepEqual(await c.flow.approve(RUN), { status: 'unknown' });
+});
+
+test('resume: unprovisioned refuses before any dialog (review 10); otherwise a dialog, then the runtime resume with a fresh approval id bound to the grant digest', async () => {
+  const u = flowWorld({ provisioned: false });
+  assert.deepEqual(await u.flow.resume(RUN), { status: 'refused', code: 'unprovisioned' });
+  assert.deepEqual(u.calls, []);
+  const w = flowWorld();
+  assert.deepEqual(await w.flow.resume(RUN), { status: 'resumed' });
+  assert.deepEqual(w.calls, ['resumeOffer:' + RUN, 'dialog', 'resume:' + RUN + ':' + JSON.stringify({ approvalId: 'uuid-1', grantDigest: 'f'.repeat(64) })]);
+  const c = flowWorld({ confirm: false });
+  assert.deepEqual(await c.flow.resume(RUN), { status: 'cancelled' });
+  assert.ok(!c.calls.some((x) => x.startsWith('resume:')));
+});

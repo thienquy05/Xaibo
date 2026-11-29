@@ -1,0 +1,105 @@
+// XAIBO-PROD-648 (V1M-T15c; design .handoff/v1m-t15c-design.md v2 D and review 4/9): bounded read projections for the Missions UI.
+// Built from bounded store reads only (no full journal scan): every list has a hard page cap, totals come from the service, an unknown
+// run or a halted store is unavailable (never an empty answer), the audit carries no journal detail, and artifact text comes only from
+// the approved snapshot in slices that never split a surrogate pair. Strings are data for text nodes; nothing here is HTML or a URL.
+import { approvedInputs } from './artifacts.ts';
+import { storedGrant } from './grant.ts';
+import type { MissionStore } from './journal.ts';
+
+export const PAGE = 50;
+export const SLICE = 16 * 1024;
+const ID = /^[\x21-\x7e]{1,128}$/;
+const WORD = /^[a-z][a-z-]{0,39}$/;
+const NO = { ok: false as const, code: 'unavailable' };
+const BAD = { ok: false as const, code: 'invalid' };
+const clamp = (n: unknown) => (Number.isSafeInteger(n) ? Math.min(Math.max(n as number, 1), PAGE) : PAGE);
+const word = (s: string | null) => (s === null ? null : WORD.test(s) ? s : 'other');
+type Need = { kind: 'answer-question' | 'resolve-escalation' | 'review-pr' | 'restore-coverage'; taskId: string | null };
+
+export function createViews(o: { store: MissionStore }) {
+  const s = o.store;
+  const live = (runId: unknown) => { if (s.halted || typeof runId !== 'string' || !ID.test(runId)) return null; const r = s.run(runId); return r && r !== 'unavailable' ? r : null; };
+  const slugOf = (root: string | null) => (root ? root.split('/').filter(Boolean).at(-1) ?? null : null);
+  type Facts = ReturnType<MissionStore['taskFacts']>;
+  type Integrations = ReturnType<MissionStore['integrationsOf']>;
+  // code review 2: task facts and integrations are read once per run and passed down
+  const needs = (facts: Facts, ints: Integrations, pauseReason: string | null): Need[] => [
+    ...facts.filter((t) => t.state === 'parked').map((t): Need => ({ kind: t.blocked?.startsWith('question') ? 'answer-question' : 'resolve-escalation', taskId: t.taskId })),
+    ...ints.filter((i) => i.state === 'prepared').map((): Need => ({ kind: 'review-pr', taskId: null })),
+    ...(pauseReason === 'coverage' ? [{ kind: 'restore-coverage' as const, taskId: null }] : []),
+  ];
+  const spend = (runId: string) => {
+    const sp = s.runSpend(runId);
+    const g = storedGrant(s, runId);
+    return { usd: sp.amountUsd, coverage: sp.coverage, tokens: sp.tokensKnown, unpriced: sp.unpriced, limitUsd: g?.grant.limits.costUsd ?? null, limitTokens: g?.grant.limits.tokens ?? null };
+  };
+  return {
+    list(c: { cursor: number | null; limit: number }) {
+      if (s.halted) return NO;
+      const total = s.runCount();
+      if (total === null) return NO;
+      const limit = clamp(c?.limit);
+      const rows = s.runList(Number.isSafeInteger(c?.cursor) ? c.cursor : null, limit + 1);
+      const page = rows.slice(0, limit);
+      return { ok: true as const, total, next: rows.length > limit ? page.at(-1)!.rowid : null, items: page.map((r) => {
+        const run = s.run(r.runId);
+        const pause = run && run !== 'unavailable' ? run.pauseReason : null;
+        const sp = spend(r.runId), facts = s.taskFacts(r.runId), ints = s.integrationsOf(r.runId);
+        return { runId: r.runId, slug: slugOf(r.root), state: r.state, needsYou: needs(facts, ints, pause).length, tasks: facts.length,
+          prepared: ints.filter((i) => i.state === 'prepared').length, spend: { usd: sp.usd, coverage: sp.coverage, limitUsd: sp.limitUsd } };
+      }) };
+    },
+
+    view(runId: string) {
+      const run = live(runId);
+      if (!run) return NO;
+      const facts = s.taskFacts(runId), ints = s.integrationsOf(runId);
+      const all = needs(facts, ints, run.pauseReason);
+      return { ok: true as const, slug: slugOf(s.runRoot(runId)), state: run.state, pauseReason: word(run.pauseReason),
+        actions: { approve: run.state === 'draft', stop: ['draft', 'approved', 'running', 'paused'].includes(run.state), resume: run.state === 'paused' },
+        summary: { prepared: ints.filter((i) => i.state === 'prepared').length, needsYou: all.length,
+          blocked: facts.filter((t) => t.state === 'parked' || t.state === 'failed').length, spend: spend(runId) },
+        needs: all.slice(0, PAGE), needsTotal: all.length,
+        // completeness stays in the report (it re-reads every task's evidence); the view keeps cheap counts
+        details: { escalations: s.escalationCount(runId), packages: s.packageCount(runId) } };
+    },
+
+    tasks(c: { runId: string; cursor: number; limit: number }) {
+      if (!live(c?.runId)) return NO;
+      const inp = approvedInputs({ store: s, runId: c.runId });
+      if (inp === 'unavailable') return NO;
+      const cursor = Number.isSafeInteger(c.cursor) && c.cursor >= 0 ? c.cursor : 0;
+      const limit = clamp(c.limit);
+      const facts = new Map(s.taskFacts(c.runId).map((f) => [f.taskId, f]));
+      const total = inp.doc.tasks.length;
+      return { ok: true as const, total, next: cursor + limit < total ? cursor + limit : null, items: inp.doc.tasks.slice(cursor, cursor + limit).map((t) => {
+        const f = facts.get(t.id);
+        const evidence = !f ? 'unavailable' : f.invalidated ? 'invalidated' : f.checked && f.reviewed ? 'current' : f.endedUnverified || f.state === 'failed' ? 'failed' : 'unavailable';
+        return { id: t.id, role: t.role, tier: t.tier, state: f?.state ?? 'unavailable', deps: t.deps.slice(0, 32), evidence };
+      }) };
+    },
+
+    audit(c: { runId: string; after: number | null; limit: number }) {
+      if (!live(c?.runId)) return NO;
+      const limit = clamp(c.limit);
+      const rows = s.journalPage(c.runId, Number.isSafeInteger(c.after) ? c.after : null, limit + 1);
+      const page = rows.slice(0, limit);
+      return { ok: true as const, next: rows.length > limit ? page.at(-1)!.seq : null, items: page.map((e) => ({ seq: e.seq, at: e.at, kind: word(e.kind), subject: ID.test(e.subject) ? e.subject : 'other',
+        from: word(e.from_state), to: word(e.to_state), actor: word(e.actor) })) };
+    },
+
+    artifact(c: { runId: string; name: 'prd' | 'plan' | 'tasks'; offset: number }) {
+      if (!['prd', 'plan', 'tasks'].includes(c?.name) || !Number.isSafeInteger(c.offset) || c.offset < 0) return BAD;
+      if (!live(c.runId)) return NO;
+      const inp = approvedInputs({ store: s, runId: c.runId });
+      if (inp === 'unavailable') return NO;
+      const text = inp[c.name];
+      const lowAt = (i: number) => { const u = text.charCodeAt(i); return u >= 0xdc00 && u <= 0xdfff; };
+      if (c.offset > text.length || (c.offset > 0 && c.offset < text.length && lowAt(c.offset))) return BAD;
+      let end = Math.min(c.offset + SLICE, text.length);
+      if (end < text.length && lowAt(end)) end--; // never split a surrogate pair
+      return { ok: true as const, text: text.slice(c.offset, end), offset: c.offset, next: end < text.length ? end : null, total: text.length };
+    },
+  };
+}
+export type Views = ReturnType<typeof createViews>;

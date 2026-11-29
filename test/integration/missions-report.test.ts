@@ -15,6 +15,7 @@ import { createReporter, renderReport, reportFacts, retainMissions } from '../..
 import { acceptDefault } from '../../src/service/missions/escalation.ts';
 import { renderDecisions } from '../../src/service/missions/artifacts.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { bindFirst } from '../helpers/mission-grant.ts';
 
 const GIT = resolveGit();
 const skip = !GIT && 'no git on this machine';
@@ -55,7 +56,7 @@ async function setup(o: { decisions?: { id: string; kind: 'answer' | 'default'; 
     ok(m.claim({ commandId: cmd(), runId, taskId, paths: ['src/' + taskId + '.ts'] }));
     const a = ok(m.recordIntent({ commandId: cmd(), runId, taskId, principal, worktree: '/opt/fixture-home/secret-wt', contractDigest: G })).value.attemptId;
     ok(m.transitionTask({ commandId: cmd(), runId, taskId, to: 'running', actor: 'service' }));
-    ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0') }));
+    ok(m.transitionAttempt({ ...bindFirst(m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0') }));
     ok(m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'ended', actor: 'supervisor' }));
     ok(m.transitionTask({ commandId: cmd(), runId, taskId, to: 'awaiting-evidence', actor: 'service' }));
     return a;

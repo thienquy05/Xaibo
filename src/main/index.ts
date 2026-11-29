@@ -8,7 +8,7 @@ import { appendFileSync, readFileSync, realpathSync, unlinkSync } from 'node:fs'
 import { release } from 'node:os';
 import path from 'node:path';
 import { installCrashPolicy } from '../shared/crash.ts';
-import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type StartupReply } from '../shared/ipc.ts';
+import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type StartupReply } from '../shared/ipc.ts';
 import { launchFlow } from './launch/flow.ts';
 import { sweepLaunchScripts, terminalSpawner } from './launch/terminal.ts';
 import { grantFlow } from './grants.ts';
@@ -27,6 +27,7 @@ import { createTray } from './tray.ts';
 import { hideWindow, showWindow } from './window.ts';
 import { createRemotePort } from './missions/remote-port.ts';
 import { createMissionRuntime } from './missions/runtime.ts';
+import { createApprovalFlow } from './missions/approve.ts';
 import { createLiveSpend, createPendingEnds, createStopMarks } from './missions/authority.ts';
 
 const SERVICE_QUIT_MS = 2_000;
@@ -132,6 +133,12 @@ function start(dataDir: string) {
   const missions = createMissionRuntime({ port: remoteMissions.port, reset: (why) => remoteMissions.reset(why), supervisor: null, pending: createPendingEnds(missionDir),
     stops: createStopMarks(missionDir), live: createLiveSpend(), watches: { watch: () => {}, unwatch: () => {}, watching: () => [] }, now: Date.now });
   const NO_ADMISSION = { authorSlots: 0, reviewerPrincipal: false, checkPrincipal: false, verified: [] as string[] };
+  // XAIBO-PROD-648 (V1M-T15c): main owns the run approval and resume consent (approve.ts); the dialog is a sheet on our window.
+  // ponytail: no approval facts until T15d builds them from the admitted principals and the root-owned contract config, so every
+  // approval refuses 'unprovisioned' meanwhile.
+  const missionApprovals = createApprovalFlow({ port: remoteMissions.port, facts: () => null,
+    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    now: () => performance.now(), uuid: randomUUID, runtime: missions });
   const supervisor = new Supervisor<MessagePortMain>({
     fork: () => utilityProcess.fork(path.join(here, '..', 'service', 'index.js'), [], {
       serviceName: 'xaibo-service', env: serviceEnv(trusted, { dataDir, packaged: app.isPackaged, resourcesPath: process.resourcesPath }),
@@ -238,6 +245,38 @@ function start(dataDir: string) {
     if (ask.op === 'vscode') { const v = await launches.openVsCode(ask.session); log.log(`vscode_${v.status === 'refused' ? v.code : v.status}`); return v; }
     const out = await launches.launch(ask.previewId);
     log.log(`launch_${out.status === 'refused' ? out.code : out.status}`);
+    return out;
+  });
+  // XAIBO-PROD-648 (V1M-T15c): mission reads and operations. Our window's main frame only, parsed here; run ids only reach the service,
+  // inside commands main builds; approve and resume need main's native consent; Stop needs none (design §6.14.5). Mutations log op and outcome.
+  ipcMain.handle('mission', async (e, request: unknown): Promise<MissionReply> => {
+    const ask = parseMissionAsk(request);
+    if (!win || win.isDestroyed() || !fromOurWindow(e, win) || !ask) return { status: 'refused', code: 'invalid' };
+    const read = async (p: Promise<unknown>): Promise<MissionReply> => {
+      try { const v = await p as { ok?: unknown; code?: unknown }; return v && v.ok === false ? { status: 'refused', code: typeof v.code === 'string' ? v.code : 'failed' } : { status: 'ok', value: v }; }
+      catch (err) { return { status: 'refused', code: err instanceof Error && /^[a-z-]{1,32}$/.test(err.message) ? err.message : 'failed' }; }
+    };
+    const port = remoteMissions.port;
+    let out: MissionReply;
+    switch (ask.op) {
+      case 'list': return read(port.missionList({ cursor: ask.cursor, limit: ask.limit }));
+      case 'view': return read(port.missionView(ask.runId));
+      case 'tasks': return read(port.missionTasks({ runId: ask.runId, cursor: ask.cursor, limit: ask.limit }));
+      case 'audit': return read(port.missionAudit({ runId: ask.runId, after: ask.after, limit: ask.limit }));
+      case 'artifact': return read(port.missionArtifact({ runId: ask.runId, name: ask.name, offset: ask.offset }));
+      case 'autonomy': return read(port.autonomy());
+      case 'setAutonomy': { // code review 4: the rejected fields reach Settings (codes and field names only, capped)
+        const r = await port.setAutonomy(ask.policy).catch(() => null) as { ok?: unknown; problems?: unknown } | null;
+        const problems = Array.isArray(r?.problems) ? (r.problems as { code?: unknown; at?: unknown }[]).slice(0, 32)
+          .filter((x) => typeof x?.code === 'string' && /^[a-z-]{1,40}$/.test(x.code)).map((x) => ({ code: x.code as string, ...(typeof x.at === 'string' && /^[\w.[\]-]{1,80}$/.test(x.at) ? { at: x.at } : {}) })) : null;
+        out = r?.ok === true ? { status: 'ok', value: null } : problems ? { status: 'invalid', problems } : { status: 'refused', code: 'unavailable' };
+        break;
+      }
+      case 'stop': out = await read(missions.stop(ask.runId)); break;
+      case 'approve': out = await missionApprovals.approve(ask.runId); break;
+      case 'resume': out = await missionApprovals.resume(ask.runId); break;
+    }
+    log.log(`mission_${ask.op}_${out.status === 'refused' ? out.code : out.status}`);
     return out;
   });
   ipcMain.on('set-agent-path', (e, agent: unknown) => {

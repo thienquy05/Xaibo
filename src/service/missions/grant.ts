@@ -20,6 +20,9 @@ export interface Grant {
   schema: 1; runId: string; repoKey: string; inputsDigest: string; policyDigest: string;
   principals: { author: string[]; reviewer: string[]; check: string[] }; contracts: { author: string; reviewer: string; check: string };
   template: string; actions: Action[]; target: string; remote: 'disabled'; issuedAt: number; expiresAt: number; limits: GrantLimits;
+  /** XAIBO-PROD-648 (V1M-T15c; T15b design review L10): the Claude managed-settings state approved with the run ('none' or its digest);
+   *  bindLaunch's approvedManaged. */
+  managed: string;
 }
 export type Authorized = { ok: true; limits: GrantLimits } | { ok: false; code: string; pause?: string };
 
@@ -39,7 +42,8 @@ export const grantDigest = (g: Grant): string => sha(grantBytes(g));
 export function validateGrant(x: unknown, policy: Policy): { ok: true } | { ok: false; problems: string[] } {
   const p: string[] = [];
   const g = x as Grant;
-  if (!exact(x, ['schema', 'runId', 'repoKey', 'inputsDigest', 'policyDigest', 'principals', 'contracts', 'template', 'actions', 'target', 'remote', 'issuedAt', 'expiresAt', 'limits'])) return { ok: false, problems: ['shape'] };
+  if (!exact(x, ['schema', 'runId', 'repoKey', 'inputsDigest', 'policyDigest', 'principals', 'contracts', 'template', 'actions', 'target', 'remote', 'issuedAt', 'expiresAt', 'limits', 'managed'])) return { ok: false, problems: ['shape'] };
+  if (g.managed !== 'none' && !(typeof g.managed === 'string' && HEX64.test(g.managed))) p.push('managed');
   if (g.schema !== 1 || typeof g.runId !== 'string' || !ID.test(g.runId) || typeof g.repoKey !== 'string' || !ID.test(g.repoKey)) p.push('identity');
   if (![g.inputsDigest, g.policyDigest, g.template].every((d) => typeof d === 'string' && HEX64.test(d))) p.push('digest');
   if (!exact(g.contracts, ['author', 'reviewer', 'check']) || !Object.values(g.contracts).every((d) => typeof d === 'string' && HEX64.test(d))) p.push('contracts');

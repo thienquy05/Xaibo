@@ -4,7 +4,9 @@
 import { authorize, type Action, type Authorized } from './grant.ts';
 import type { LaunchUsage } from './ingestion.ts';
 import type { MissionStore } from './journal.ts';
-import type { Admission, Policy } from './policy.ts';
+import { PRESETS, type Admission, type Policy } from './policy.ts';
+import type { ApprovalFacts, Approvals } from './approval.ts';
+import { createViews } from './views.ts';
 
 type Exit = { code: number | null; signal: string | null };
 type LeaseStop = { leaseId: string; runId: string; stopped: boolean; survivors: string[]; elapsedMs?: number; code?: string };
@@ -13,7 +15,11 @@ type Q = { category: string; length: number };
 type S = MissionStore;
 /** V1M-T15a (D-M-07): verify (the inputs re-hash gate) is required; review and round calls pass through to the store, which takes
  *  identity, grant limits and family from its own rows. */
-export function createInProcessPort(o: { store: MissionStore; admission: Admission | (() => Admission); global: () => Policy | null; denied?: string[] | null; verify: (runId: string) => { ok: true } | { ok: false; code: string }; now: () => number; reconcileWorktrees?: () => Promise<number> }) {
+export function createInProcessPort(o: { store: MissionStore; admission: Admission | (() => Admission); global: () => Policy | null; denied?: string[] | null; verify: (runId: string) => { ok: true } | { ok: false; code: string }; now: () => number; reconcileWorktrees?: () => Promise<number>;
+  /** XAIBO-PROD-648 (V1M-T15c): run approval (absent: refused) and Settings -> Autonomy (absent: unavailable). */
+  approvals?: Approvals; settings?: { get: () => Policy | null; set: (x: unknown) => { ok: true } | { ok: false; problems: { code: string; at?: string }[] } } }) {
+  const views = createViews({ store: o.store });
+  const none = { ok: false as const, code: 'unavailable' };
   // V1M-T15b review M3: admission is read at every check (main may send a new one at any time)
   const admission = () => (typeof o.admission === 'function' ? o.admission() : o.admission);
   const base = (runId: string) => ({ store: o.store, runId, now: o.now(), admission: admission(), global: o.global(), ...(o.denied !== undefined ? { denied: o.denied } : {}), verify: () => o.verify(runId) });
@@ -49,6 +55,17 @@ export function createInProcessPort(o: { store: MissionStore; admission: Admissi
     runningRuns: async () => o.store.runIds(['running']),
     openRuns: async () => o.store.runIds(['approved', 'running', 'paused', 'stopping']),
     reconcileWorktrees: async () => (o.reconcileWorktrees ? o.reconcileWorktrees() : 0),
+    // XAIBO-PROD-648 (V1M-T15c): main calls these only with values it built from parsed renderer ids and its own facts
+    approvalOffer: async (c: { runId: string; facts: ApprovalFacts }) => (o.approvals ? o.approvals.offer(c) : none),
+    approveRun: async (c: { runId: string; digest: string; issuedAt: number; facts: ApprovalFacts }) => (o.approvals ? o.approvals.approve(c) : none),
+    resumeOffer: async (runId: string) => (o.approvals ? o.approvals.resumeOffer(runId) : none),
+    missionList: async (c: { cursor: number | null; limit: number }) => views.list(c),
+    missionView: async (runId: string) => views.view(runId),
+    missionTasks: async (c: { runId: string; cursor: number; limit: number }) => views.tasks(c),
+    missionAudit: async (c: { runId: string; after: number | null; limit: number }) => views.audit(c),
+    missionArtifact: async (c: { runId: string; name: 'prd' | 'plan' | 'tasks'; offset: number }) => views.artifact(c),
+    autonomy: async () => ({ ok: true as const, policy: o.settings?.get() ?? null, presets: PRESETS }),
+    setAutonomy: async (x: unknown) => (o.settings ? o.settings.set(x) : none),
   };
 }
 export type MissionPort = ReturnType<typeof createInProcessPort>;

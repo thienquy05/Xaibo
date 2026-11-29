@@ -154,8 +154,10 @@ test('bindAttempt: once, only while the attempt is an intent, a 64-hex digest; a
   ok(w.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'abandoned', actor: 'service' }));
   const b = w.intent('T2', false);
   ok(w.m.transitionTask({ commandId: cmd(), runId: w.runId, taskId: 'T2', to: 'running', actor: 'service' }));
+  assert.equal((w.m.transitionAttempt({ commandId: cmd(), attemptId: b, to: 'launched', actor: 'supervisor', pid: 1, pidStart: 1, session: sess() }) as { code?: string }).code, 'binding', 'never launched unbound (V1M-T15c)');
+  ok(w.m.bindAttempt({ commandId: cmd(), attemptId: b, bindingDigest: B }));
   ok(w.m.transitionAttempt({ commandId: cmd(), attemptId: b, to: 'launched', actor: 'supervisor', pid: 1, pidStart: 1, session: sess() }));
-  assert.equal(w.m.bindAttempt({ commandId: cmd(), attemptId: b, bindingDigest: B }).ok, false, 'never after launch');
+  assert.equal(w.m.bindAttempt({ commandId: cmd(), attemptId: b, bindingDigest: 'd'.repeat(64) }).ok, false, 'never after launch');
 });
 
 test('runtime: boot reconciles before it watches and waits for a service-exit stop; Quit stops before any port call and awaits the stops; unprovisioned launches nothing (review H2, L7, L8)', async () => {

@@ -16,7 +16,7 @@ import { createWorktreeEngine, resolveGit } from '../../src/service/worktrees/en
 import { createScheduler } from '../../src/service/missions/scheduler.ts';
 import type { Task, TasksDoc } from '../../src/service/missions/tasks.ts';
 import { tempDir } from '../helpers/tmp.ts';
-import { approveWithGrant } from '../helpers/mission-grant.ts';
+import { approveWithGrant, bindFirst } from '../helpers/mission-grant.ts';
 let sessSeq = 0; // V1M-T10 L7: attempt sessions are unique
 
 const GIT = resolveGit();
@@ -84,7 +84,7 @@ const state = (s: S, runId: string, t: string) => s.m.task(runId, t)?.state;
 const gd = (s: S, runId: string) => { const r = s.m.run(runId); return r && r !== 'unavailable' ? String(r.grantDigest) : ''; };
 function verify(s: S, runId: string, t: string, attemptId: string) {
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: t, to: 'running', actor: 'service' }));
-  ok(s.m.transitionAttempt({ commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-' + String(++sessSeq).padStart(12, '0') })); // V1M-T10 L7: unique
+  ok(s.m.transitionAttempt({ ...bindFirst(s.m, attemptId), commandId: cmd(), attemptId, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-' + String(++sessSeq).padStart(12, '0') })); // V1M-T10 L7: unique
   ok(s.m.transitionAttempt({ commandId: cmd(), attemptId, to: 'ended', actor: 'supervisor' }));
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: t, to: 'awaiting-evidence', actor: 'service' }));
   const snap = '1'.repeat(64);
@@ -278,6 +278,7 @@ test('reconcile never abandons an intent whose process may be alive; a duplicate
   assert.deepEqual(s.m.activeClaims(runId, 'T1'), ['src/a.ts'], 'a possibly running attempt keeps its claims');
   assert.equal(state(s, runId, 'T2'), 'ready');
   const ack = { commandId: cmd(), attemptId: a1, to: 'launched' as const, actor: 'supervisor' as const, pid: 5151, pidStart: 7 };
+  bindFirst(s.m, a1);
   ok(s.m.transitionAttempt(ack));
   assert.equal((s.m.transitionAttempt(ack) as { duplicate?: boolean }).duplicate, true);
   assert.equal(s.m.transitionAttempt({ ...ack, commandId: cmd(), pid: 5152 }).ok, false, 'a second, different acknowledgement is refused');
@@ -311,7 +312,7 @@ test('code review M-1: a task parked while its attempt runs releases its claims 
   const p = ok(await sc.prepare({ prefix: cmd() }));
   const a = ok(sc.commitIntent({ prefix: cmd(), taskId: 'T1', worktreeId: p.worktreeId, scope: p.scope, principal: 'xaibo-author-1', contractDigest: K })).value.attemptId;
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'running', actor: 'service' }));
-  ok(s.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1 }));
+  ok(s.m.transitionAttempt({ ...bindFirst(s.m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1 }));
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'parked', actor: 'service' }));
   assert.deepEqual(s.m.activeClaims(runId, 'T1'), ['src/a.ts'], 'held while the attempt is live');
   assert.equal(s.m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', approval: { approvalId: cmd(), grantDigest: gd(s, runId) } }).ok, false);
@@ -363,7 +364,7 @@ test('code review: the scope is write-once in the database; commitIntent refuses
   assert.throws(() => raw.prepare('UPDATE mission_attempts SET scope = ? WHERE id = ?').run('{}', a), /write-once/);
   raw.close();
   ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'running', actor: 'service' }));
-  ok(s.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1 }));
+  ok(s.m.transitionAttempt({ ...bindFirst(s.m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1 }));
   ok(s.m.transitionRun({ commandId: cmd(), runId, to: 'failed', actor: 'service' }));
   assert.deepEqual(s.m.activeClaims(runId, 'T1'), ['src/a.ts'], 'a failed run with a live attempt keeps that attempt\'s claims');
   ok(s.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'ended', actor: 'supervisor' }));

@@ -163,6 +163,25 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
   return {
     async available(): Promise<{ ok: true } | Fail> { return git ? { ok: true } : fail('no-git'); },
 
+    /** XAIBO-PROD-648 (V1M-T15c review 2, 6): pins a run's integration target at approval: the existing target branch head is the
+     *  template base; nothing at or under the task branch prefix may exist yet (git cannot hold both, and a later add -b would fail).
+     *  Same hardened runner and preflight as every other call; Xaibo never creates the target. */
+    async pinTarget(c: { repoTop: string; repoKey: string; target: string; prefix: string }): Promise<{ ok: true; base: string } | { ok: false; lock: string }> {
+      if (!git) return { ok: false, lock: 'no-git' };
+      if (!PREFIX.test(c.prefix) || !branchName(c.prefix, 'x') || !PREFIX.test(c.target)) return { ok: false, lock: 'template' };
+      const repo = resolveRepository(c.repoTop);
+      if (repo.kind !== 'repository' || repo.key !== c.repoKey) return { ok: false, lock: 'identity' };
+      const t = await safe(c.repoTop, ['rev-parse', '--verify', '-q', 'refs/heads/' + c.target + '^{commit}']);
+      if ('refused' in t) return { ok: false, lock: t.refused };
+      if (!succeeded(t.r)) return { ok: false, lock: t.r.code === 1 ? 'target-missing' : 'git-failed' };
+      const base = t.r.stdout.toString('utf8').trim();
+      if (!HEX.test(base)) return { ok: false, lock: 'git-failed' };
+      const used = await safe(c.repoTop, ['for-each-ref', '--count=1', '--format=%(refname)', 'refs/heads/' + c.prefix]);
+      if ('refused' in used) return { ok: false, lock: used.refused };
+      if (!succeeded(used.r)) return { ok: false, lock: 'git-failed' };
+      return used.r.stdout.toString('utf8').trim() ? { ok: false, lock: 'branch-prefix-in-use' } : { ok: true, base };
+    },
+
     /** V1M-T06 (XAIBO-PROD-637): label names the attempt ("<n>-<task>", review M2); base (default the template's) must be a commit
      *  that descends from the grant-bound template base (review M6). */
     async create(c: { commandId: string; runId: string; taskId: string; template: unknown; label?: string; base?: string }): Promise<{ ok: true; id: string; path: string; branch: string; head: string } | Fail> {
