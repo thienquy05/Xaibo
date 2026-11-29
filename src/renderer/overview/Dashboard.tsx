@@ -20,6 +20,8 @@ import { Icon, StatusLine } from '../status/StatusBadge.tsx';
 import { visible } from '../text.ts';
 import { blockName, consumptionLines, dayRange, historyBounds, shiftDay, usageBlocks, usageRefreshDue, usageView, usageWakeIn } from '../usage/presentation.ts';
 import { attentionQueue, attentionState, sinceText } from './queue.ts';
+import { MissionAttention } from '../missions/Missions.tsx';
+import type { MissionItem } from '../missions/model.ts';
 import { barGeometry, historyGeometry, quotaArc, tileSeries, type Datum } from './charts.ts';
 import { abbreviate, liveSetSummary, type Summary } from './totals.ts';
 
@@ -55,6 +57,8 @@ export function Dashboard(p: {
   view: View; onView: (v: View) => void;
   /** XAIBO-PROD-437 review M1: the record Return to Dashboard restores (its row stays mounted in the Live list). */
   focusId: number | null;
+  /** XAIBO-PROD-657 (DD3-01): mission runs from the strip's list read (stale = last known; more = older runs not read) and their Needs you link. */
+  missions?: { items: MissionItem[]; stale: boolean; more: boolean }; onOpenMission?: (runId: string, label: string) => void;
 }) {
   const { view, onView: setView } = p;
   const lastKnown = p.lastKnown ?? (p.live.loaded && p.liveFailed ? 'refresh unavailable' : null);
@@ -63,11 +67,16 @@ export function Dashboard(p: {
   const summary = liveSetSummary(p.live.rows, p.live.more);
   const queue = attentionQueue(p.live.rows);
   const waiting = queue.reduce((n, g) => n + g.rows.length, 0);
+  // XAIBO-PROD-657: one attention record per run that needs the owner; while the mission read is stale its count is unavailable
+  // code review 5: its own part of the label, independent of the live set; '+' when older runs were not read
+  const ms = p.missions, mNeed = ms ? ms.items.filter((i) => i.needsYou > 0).length : 0;
+  // a stale read qualifies only runs it knew; with none known there is nothing to call unavailable (the label stays as before missions)
+  const mText = !ms ? '' : ms.stale ? (ms.items.length ? ' · missions unavailable' : '') : mNeed || ms.more ? ` · missions ${mNeed}${ms.more ? '+' : ''}` : '';
   const name = (id: string) => visible(p.agents?.find((a) => a.agent === id)?.name ?? id);
   const series = tileSeries(p.live.rows, name);
   const label: Record<View, string> = {
     live: 'Live sessions',
-    attention: p.live.loaded ? `Needs attention ${waiting}${p.live.more ? '+' : ''}${lastKnown ? ` · last known ${lastKnown}` : ''}` : 'Needs attention · count unavailable',
+    attention: (p.live.loaded ? `Needs attention ${waiting}${p.live.more ? '+' : ''}${lastKnown ? ` · last known ${lastKnown}` : ''}` : 'Needs attention · count unavailable') + mText,
     usage: 'Usage and history',
   };
   const onKey = (e: KeyboardEvent, i: number) => rovingKey(e, i, VIEWS.length, buttons.current);
@@ -96,7 +105,7 @@ export function Dashboard(p: {
       <div className="x-dashboard-panels">
         <section id={`view-${view}`} aria-labelledby={`view-${view}-heading`} className="x-view-body">
           {view === 'live' ? <LiveView live={p.live} lastKnown={lastKnown} focusId={p.focusId} onOpen={p.onOpen} />
-            : view === 'attention' ? <AttentionView queue={queue} loaded={p.live.loaded} failed={p.liveFailed} lastKnown={lastKnown} name={name} onShowLive={showLive} onOpen={p.onOpen} />
+            : view === 'attention' ? <AttentionView queue={queue} loaded={p.live.loaded} failed={p.liveFailed} lastKnown={lastKnown} name={name} onShowLive={showLive} onOpen={p.onOpen} missions={ms} onOpenMission={p.onOpenMission} />
               : <>
                 <UsageView api={p.api} tick={p.tick} name={name} lastKnown={lastKnown} onOpenIntegration={p.onOpenIntegration} />
                 {/* P5-T17b (design §6.1.1): the ledger lives in this view below usage scopes, at the view's full width */}
@@ -200,10 +209,13 @@ function LiveView({ live, lastKnown, focusId, onOpen }: { live: LiveSetState; la
   );
 }
 
-function AttentionView({ queue, loaded, failed, lastKnown, name, onShowLive, onOpen }: { queue: ReturnType<typeof attentionQueue>; loaded: boolean; failed: boolean; lastKnown: string | null; name: (id: string) => string; onShowLive: () => void; onOpen?: (row: SessionRow) => void }) {
+function AttentionView({ queue, loaded, failed, lastKnown, name, onShowLive, onOpen, missions, onOpenMission }: { queue: ReturnType<typeof attentionQueue>; loaded: boolean; failed: boolean; lastKnown: string | null; name: (id: string) => string; onShowLive: () => void; onOpen?: (row: SessionRow) => void;
+  missions?: { items: MissionItem[]; stale: boolean }; onOpenMission?: (runId: string, label: string) => void }) {
   const now = useNow(1000);
   const labels = openNames(queue.flatMap((g) => g.rows), name);
-  const state = attentionState(loaded, failed, queue.length); // XAIBO-PROD-448: the summary's notice keeps the one Retry
+  const mission = missions && onOpenMission && missions.items.some((i) => i.needsYou > 0)
+    ? <MissionAttention items={missions.items} stale={missions.stale} onOpen={onOpenMission} /> : null;
+  const state = attentionState(loaded, failed, queue.length + (mission ? 1 : 0)); // XAIBO-PROD-448: the summary's notice keeps the one Retry
   return (
     <>
       <h2 id="view-attention-heading" tabIndex={-1}>{lastKnown ? `Last known needs attention · ${lastKnown}` : 'Needs attention'}</h2>
@@ -211,7 +223,7 @@ function AttentionView({ queue, loaded, failed, lastKnown, name, onShowLive, onO
         : state === 'failed' ? <p className="x-gap"><Icon id="finding" /><span>Couldn't load attention</span></p>
         : state === 'empty' ? (
         <p>Nothing needs attention. View Live sessions to continue monitoring. <button type="button" className="x-button" onClick={onShowLive}>Live sessions</button></p>
-      ) : queue.map((g) => (
+      ) : <>{queue.map((g) => (
         <section key={g.name} aria-labelledby={`queue-${g.name.replace(/ /g, '-')}`}>
           <h3 id={`queue-${g.name.replace(/ /g, '-')}`}>{g.name}</h3>
           <ul aria-label={g.name} className="x-queue">
@@ -228,7 +240,8 @@ function AttentionView({ queue, loaded, failed, lastKnown, name, onShowLive, onO
             ))}
           </ul>
         </section>
-      ))}
+      ))}</>}
+      {mission}
     </>
   );
 }

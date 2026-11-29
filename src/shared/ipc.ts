@@ -81,7 +81,8 @@ export type MissionOp = (typeof MISSION_OPS)[number];
  *  ever comes from the renderer; numbers are bounded safe integers; a settings policy is plain JSON (parsePolicy in the service decides). */
 export type MissionAsk = { op: 'list'; cursor: number | null; limit: number } | { op: 'view'; runId: string } | { op: 'tasks'; runId: string; cursor: number; limit: number }
   | { op: 'audit'; runId: string; after: number | null; limit: number } | { op: 'artifact'; runId: string; name: 'prd' | 'plan' | 'tasks'; offset: number }
-  | { op: 'approve' | 'resume' | 'stop'; runId: string } | { op: 'autonomy' } | { op: 'setAutonomy'; policy: unknown }
+  // XAIBO-PROD-657 (V1M-T16b): approvalPreview is read only (main's offer summary for the approval sheet; never a grant)
+  | { op: 'approve' | 'resume' | 'stop' | 'approvalPreview'; runId: string } | { op: 'autonomy' } | { op: 'setAutonomy'; policy: unknown }
   // XAIBO-PROD-649 (V1M-T15d): a slug only for open (main picks the folder natively); intake ids are the service's uuids; no digest
   | { op: 'intakeOpen'; slug: string } | { op: 'intakeReview' | 'intakeApprove' | 'intakeClose'; intakeId: string } | { op: 'intakeQuestions'; intakeId: string; cursor: number }
   | { op: 'intakeText'; intakeId: string; name: 'prd' | 'plan' | 'tasks'; offset: number } | { op: 'intakeAnswer'; intakeId: string; questionId: string; text: string }
@@ -101,7 +102,7 @@ export function parseMissionAsk(x: unknown): MissionAsk | null {
   const n = (v: unknown, min: number, max: number) => Number.isSafeInteger(v) && (v as number) >= min && (v as number) <= max;
   switch (m.op) {
     case 'list': return keys('cursor', 'limit') && (m.cursor === null || n(m.cursor, 0, Number.MAX_SAFE_INTEGER)) && n(m.limit, 1, 50) ? { op: 'list', cursor: m.cursor as number | null, limit: m.limit as number } : null;
-    case 'view': case 'approve': case 'resume': case 'stop': case 'missionChecks': return keys('runId') && id ? { op: m.op, runId: m.runId as string } : null;
+    case 'view': case 'approve': case 'resume': case 'stop': case 'missionChecks': case 'approvalPreview': return keys('runId') && id ? { op: m.op, runId: m.runId as string } : null;
     case 'tasks': return keys('runId', 'cursor', 'limit') && id && n(m.cursor, 0, 4096) && n(m.limit, 1, 50) ? { op: 'tasks', runId: m.runId as string, cursor: m.cursor as number, limit: m.limit as number } : null;
     case 'audit': return keys('runId', 'after', 'limit') && id && (m.after === null || n(m.after, 0, Number.MAX_SAFE_INTEGER)) && n(m.limit, 1, 50) ? { op: 'audit', runId: m.runId as string, after: m.after as number | null, limit: m.limit as number } : null;
     case 'artifact': return keys('runId', 'name', 'offset') && id && (m.name === 'prd' || m.name === 'plan' || m.name === 'tasks') && n(m.offset, 0, 1 << 20) ? { op: 'artifact', runId: m.runId as string, name: m.name, offset: m.offset as number } : null;

@@ -68,6 +68,20 @@ test('Missions: a draft run in the inventory and on its page; read-only views; l
     await shot(page, 'mission-page-light-1440');
   }
 
+  // XAIBO-PROD-657 (V1M-T16b): the approval sheet; no provisioning in E2E, so Approve run stays disabled with one reason line beside it
+  const review = page.getByRole('button', { name: 'Review approval' });
+  await review.click();
+  const sheet = page.getByRole('dialog', { name: 'Approve run · nav-polish' });
+  await expect(sheet.getByRole('heading', { name: 'Approve run · nav-polish' })).toBeFocused();
+  await expect(sheet.locator('#approve-reason')).not.toBeEmpty();
+  await expect(sheet.getByRole('button', { name: 'Approve run' })).toBeDisabled();
+  await shot(page, 'mission-approve-locked');
+  await page.keyboard.press('Enter'); // Enter elsewhere grants nothing
+  await expect(sheet.getByRole('button', { name: 'Approve run' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await expect(review).toBeFocused();
+
   const plan = page.getByRole('button', { name: 'Plan' });
   await plan.click();
   await expect(page.getByRole('heading', { level: 1, name: 'Plan · nav-polish' })).toBeFocused();
@@ -94,7 +108,8 @@ test('Missions: a draft run in the inventory and on its page; read-only views; l
   // the result stays on the strip (the run left the live states) until Dismiss; focus then returns to the page heading
   const strip = page.getByRole('region', { name: 'Running missions' });
   await expect(strip).toContainText('nav-polish');
-  await strip.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(strip.getByRole('button', { name: /^Stop / })).toHaveCount(0); // T16a re-review L: no Stop for a run kept only for its result
+  await strip.getByRole('button', { name: 'Dismiss Stop result for nav-polish' }).click();
   await expect(strip).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 1, name: 'nav-polish' })).toBeFocused();
 

@@ -32,7 +32,7 @@ import type { SessionChanges } from './workspace/view.ts';
 import type { WorkspaceApi } from './workspace/OpenSession.tsx';
 import { workspaceApiOf } from './workspace/workspace-api.ts';
 import { Missions, RunStrip } from './missions/Missions.tsx';
-import { parseList, STOPPING, stopText, stripRuns, type MissionItem } from './missions/model.ts';
+import { isLive, parseList, STOPPING, stopText, stripRuns, type MissionItem } from './missions/model.ts';
 import './styles/tokens.css';
 
 declare global { interface Window { xaibo?: { setAgentPath(agent: string): void; importCatalog?(): void; paintAck(delta: number): void; revealPriceOverride?(): Promise<unknown>; startup?(request: StartupRequest): Promise<unknown>; grant?(request: unknown): Promise<unknown>; confirmApply?(request: unknown): Promise<unknown>; launch?(request: unknown): Promise<unknown>; mission?(request: unknown): Promise<unknown> } } }
@@ -66,6 +66,9 @@ function App() {
   // stays reachable), the open mission and each run's Stop result
   const [missionItems, setMissionItems] = useState<MissionItem[]>([]);
   const [missionStale, setMissionStale] = useState(false);
+  const [missionMore, setMissionMore] = useState(false); // XAIBO-PROD-657: the attention count says '+' when older runs were not read
+  // XAIBO-PROD-657 (DD3-01): a mission opened from a Dashboard attention record: its Open button's name (Return to Dashboard) and the Needs you anchor
+  const [missionBack, setMissionBack] = useState<string | null>(null);
   const [missionRun, setMissionRun] = useState<string | null>(null);
   const [stopNotes, setStopNotes] = useState<Record<string, string>>({});
   useEffect(() => {
@@ -78,6 +81,7 @@ function App() {
       void call({ op: 'list', cursor: null, limit: 50 }).then((r) => {
         const l = parseList(r);
         setMissionStale(!l);
+        if (l) setMissionMore(l.next !== null);
         const key = l ? JSON.stringify(l.items) : last;
         if (l && key !== last) { last = key; setMissionItems(l.items); }
       }, () => setMissionStale(true)).finally(() => { busy = false; });
@@ -95,11 +99,27 @@ function App() {
     void (call ? call({ op: 'stop', runId }) : Promise.reject(new Error('no bridge'))).then((r) => stopText(r), () => stopText(null))
       .then((t) => { if (stopSeq.current[runId] === seq) setStopNotes((n) => ({ ...n, [runId]: t })); });
   };
-  const dismissStop = (runId: string) => { // code review M2: the result goes only when the owner says so; focus moves to the area heading
+  // XAIBO-PROD-657: Stop all stops each live run through the same path (latest result per run)
+  const stopAll = () => { for (const r of missionItems) if (isLive(r.state)) stopMission(r.runId); };
+  const dismissStop = (runId: string) => { // code review M2: the result goes only when the owner says so
+    // design review 8: focus moves to the next strip run, else the previous one, else the first visible heading (a read view hides the page)
+    const rows = [...document.querySelectorAll<HTMLElement>('.x-strip-run')];
+    const i = rows.findIndex((r) => r.dataset.run === runId);
+    const near = (rows[i + 1] ?? rows[i - 1])?.dataset.run;
     setStopNotes((n) => { const { [runId]: _gone, ...rest } = n; return rest; });
-    requestAnimationFrame(() => document.getElementById(area === 'missions' && missionRun !== null ? 'mission-heading' : HEADING[area])?.focus());
+    requestAnimationFrame(() => {
+      const row = near === undefined ? null : document.querySelector<HTMLElement>(`.x-strip-run[data-run="${CSS.escape(near)}"] a`);
+      (row ?? ['mission-view-heading', 'mission-heading', HEADING[area]].map((id) => document.getElementById(id)).find((el) => el?.checkVisibility()))?.focus();
+    });
   };
-  const openMission = (runId: string) => { setMissionRun(runId); setArea('missions'); };
+  const openMission = (runId: string) => { setMissionBack(null); setMissionRun(runId); setArea('missions'); };
+  const openMissionNeeds = (runId: string, label: string) => { clearReturn(); setMissionBack(label); setMissionRun(runId); setArea('missions'); };
+  const returnFromMission = () => {
+    const label = missionBack;
+    setMissionBack(null); setMissionRun(null); setDashView('attention'); setArea('dashboard');
+    requestAnimationFrame(() => requestAnimationFrame(() => ([...document.querySelectorAll<HTMLElement>('#view-attention button[aria-label]')].find((b) => b.getAttribute('aria-label') === label)
+      ?? document.getElementById('view-attention-heading'))?.focus()));
+  };
   const [tick, setTick] = useState(0); // session activity: the usage view refreshes on it (throttled there)
   const [collector, setCollector] = useState(emptyCollector); // the Last known qualifier (design §6.0)
   const [liveFailed, setLiveFailed] = useState(false); // the live set could not be loaded: Retry
@@ -339,7 +359,7 @@ function App() {
   const returnToLedger = () => { setPreset(null); setLedgerRestore(ledgerSaved.current); setDashView('usage'); setArea('dashboard'); };
   const go = (to: Area) => (e: MouseEvent) => {
     e.preventDefault();
-    clearReturn(); setPreset(null); setLedgerRestore(null);
+    clearReturn(); setPreset(null); setLedgerRestore(null); setMissionBack(null);
     if (to === 'map') setMapReturn(null); // Gate 5 G5d-2: the nav link keeps the map as left (refreshed on entry), no Return target
     setArea(to);
     requestAnimationFrame(() => document.getElementById(HEADING[to])?.focus());
@@ -397,8 +417,9 @@ function App() {
       </header>
       <div className="x-health"><HealthStatus health={health} banners={banners} /></div>
       <main id="main" className="x-main" tabIndex={-1}>
-        <RunStrip runs={stripRuns(missionItems, stopNotes)} notes={stopNotes} stale={missionStale} onOpen={openMission} onStop={stopMission} onDismiss={dismissStop} />
-        {area === 'missions' ? <Missions call={window.xaibo?.mission} openRun={missionRun} onOpenRun={setMissionRun} onStop={stopMission} notes={stopNotes} />
+        <RunStrip runs={stripRuns(missionItems, stopNotes)} peers={missionItems} notes={stopNotes} stale={missionStale} onOpen={openMission} onStop={stopMission} onDismiss={dismissStop} onStopAll={stopAll} />
+        {area === 'missions' ? <Missions call={window.xaibo?.mission} openRun={missionRun} onOpenRun={(id) => { setMissionBack(null); setMissionRun(id); }} onStop={stopMission} notes={stopNotes}
+            peers={missionItems} anchor={missionBack ? 'needs' : null} backTo={missionBack ? 'Dashboard' : null} onReturn={returnFromMission} />
           : area === 'settings' ? <Settings api={settingsApi} readOnly={!!health?.readOnly} signIn={{
             profiles: () => client.current?.usageAll().then((r) => r.profiles) ?? Promise.reject(new Error('no service connection')), api: mapApi.signIn,
             name: (a) => agents?.find((x) => x.agent === a)?.name ?? a, open: toIntegration, live: lastKnown === null }} />
@@ -407,7 +428,8 @@ function App() {
           : area === 'dashboard'
           ? <Dashboard live={liveSet} liveFailed={liveFailed} liveRetry={liveRetry} onRetryLive={retryLive} lastKnown={lastKnown} agents={agents} banners={banners} api={api} tick={tick}
             onSetPath={(agent) => window.xaibo?.setAgentPath(agent)} onOpen={openSession} view={dashView} onView={(v) => { setLedgerRestore(null); setDashView(v); }} focusId={focusId}
-            onMonthSessions={openMonth} ledgerRestore={ledgerRestore} onOpenIntegration={(key, invoker) => toIntegration(key, invoker)} />
+            onMonthSessions={openMonth} ledgerRestore={ledgerRestore} onOpenIntegration={(key, invoker) => toIntegration(key, invoker)}
+            missions={window.xaibo?.mission ? { items: missionItems, stale: missionStale, more: missionMore } : undefined} onOpenMission={openMissionNeeds} />
           : <Workspace list={list} changes={changes} browse={browseApi} agents={agents ?? []} live={{ rows: liveSet.rows, loaded: liveSet.loaded, failed: liveFailed, more: liveSet.more }} lastKnown={lastKnown !== null} api={workspaceApi} request={request} onRequestDone={clearRequest}
             returnFor={returnFor} onReturn={returnTo === 'Agent Map' ? returnToMap : returnToDashboard} returnTo={returnTo} onListOpen={clearReturn}
             preset={preset} onReturnList={preset ? returnToLedger : null}

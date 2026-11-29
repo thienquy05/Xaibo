@@ -866,6 +866,16 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
 .x-mtext { margin: 0 0 var(--x-space-2); padding: var(--x-space-3); max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--x-font-mono); font-size: var(--x-text-small); line-height: var(--x-leading-small); background: var(--x-inset); border-radius: var(--x-radius-control); }
 .x-audit { width: 100%; border-collapse: collapse; font-size: var(--x-text-small); line-height: var(--x-leading-small); font-variant-numeric: tabular-nums; }
 .x-audit th { text-align: left; font-weight: var(--x-weight-strong); color: var(--x-muted); padding: var(--x-space-1) var(--x-space-2); }
+/* XAIBO-PROD-657 (V1M-T16b; design §6.14.5): the approval sheet: binding dialog width, transparent backdrop (.x-dialog), no shadow; body scrolls, actions stay */
+.x-approve { width: min(640px, calc(100vw - 32px)); max-width: none; max-height: calc(100vh - 32px); overflow-y: auto; }
+.x-approve h3 { margin: var(--x-space-3) 0 var(--x-space-1); font-size: var(--x-text-body); }
+.x-approve ul { margin: 0; padding-left: var(--x-space-5); overflow-wrap: anywhere; }
+.x-approve .x-allowed { list-style: none; padding: 0; }
+.x-approve-details { padding-top: var(--x-space-1); }
+.x-approve .x-dialog-actions { align-items: center; position: sticky; bottom: calc(-1 * var(--x-space-5)); padding: var(--x-space-3) 0 var(--x-space-5); margin-bottom: calc(-1 * var(--x-space-5)); background: var(--x-surface); }
+.x-approve-reason { margin-right: auto; }
+.x-approve .x-facts { padding: 0; grid-template-columns: max-content minmax(0, 1fr); gap: 2px var(--x-space-4); align-items: baseline; }
+.x-approve .x-facts dd { margin: 0; }
 .x-audit td { padding: var(--x-space-1) var(--x-space-2); border-top: 1px solid var(--x-divider); overflow-wrap: anywhere; }
 @media (max-width: 799px) {
   .x-mrow { grid-template-columns: minmax(0, 1fr); }

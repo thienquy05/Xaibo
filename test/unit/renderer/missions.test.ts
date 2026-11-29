@@ -8,7 +8,7 @@ import { registerHooks } from 'node:module';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import { filterItems, liveRuns, needText, parseAudit, parseList, parseSlice, parseTasks, parseView, spendText, stateLabel, stopText } from '../../../src/renderer/missions/model.ts';
+import { approveOutcome, filterItems, liveRuns, lockText, needText, parseApproval, parseAudit, parseList, parseSlice, parseTasks, parseView, resumeText, runName, spendText, stateLabel, stopLabel, stopText } from '../../../src/renderer/missions/model.ts';
 
 const loader = registerHooks({ load(url, context, nextLoad) {
   if (!url.endsWith('.tsx')) return nextLoad(url, context);
@@ -16,9 +16,11 @@ const loader = registerHooks({ load(url, context, nextLoad) {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2024 },
   }).outputText };
 } });
-const { MissionList, MissionPage, RunStrip } = await import(new URL('../../../src/renderer/missions/Missions.tsx', import.meta.url).href);
+const { MissionAttention, MissionList, MissionPage, RunStrip } = await import(new URL('../../../src/renderer/missions/Missions.tsx', import.meta.url).href);
+const { ApprovalContent } = await import(new URL('../../../src/renderer/missions/Approval.tsx', import.meta.url).href);
 loader.deregister();
 
+const missionsSrc = readFileSync(new URL('../../../src/renderer/missions/Missions.tsx', import.meta.url), 'utf8');
 const ok = (value: unknown) => ({ status: 'ok', value });
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 type Cov = 'full' | 'partial' | 'unavailable';
@@ -165,4 +167,155 @@ test('RunStrip: one line per live run with a scoped Stop; nothing for no live ru
   assert.match(text(html), /Running · docs-cleanup/);
   assert.match(html, /aria-label="Stop docs-cleanup run"/);
   assert.equal(renderToStaticMarkup(createElement(RunStrip, { runs: [], notes: {}, onOpen: () => {}, onStop: () => {} })), '');
+});
+
+// XAIBO-PROD-657 (V1M-T16b; .handoff/v1m-t16b-design.md v2): approval sheet, Resume, Stop all, collision-proof Stop labels, visible bidi
+// controls, Dashboard attention records; T16a carried LOWs (no Stop on a finished kept run, named Dismiss).
+const preview = (o: Record<string, unknown> = {}) => ({
+  slug: 'nav-polish', repoKey: 'repo:synthetic', tasks: 2, may: ['Run the Claude author on claimed files in task worktrees'], wont: ['Merge, push or publish anything (local PR packages only)'],
+  limits: { workers: 1, wallMinutes: 120, tokens: 120000, costUsd: 30, target: 'mission/nav-polish', launchCapUsd: 2.5 }, managed: 'none', principals: { author: 1, reviewer: 1, check: 1 },
+  checks: [{ executable: 'npm', args: ['test'], cwd: '.', timeoutSec: 600 }], pins: [{ name: 'npm', path: '/opt/fixture/bin/npm', sha: 'e'.repeat(12) }],
+  policy: [{ key: 'workers', value: '1', changed: false }, { key: 'merge', value: '"pr-only"', changed: true }],
+  questions: [{ id: 'q1', blocking: false, decision: 'default', text: 'tabs' + String.fromCodePoint(0x202e) + 'x' }],
+  contracts: [{ role: 'author', digest: '111111111111', agent: 'claude-code', pin: '2.1.332' }],
+  worktree: { root: '/opt/fixture/missions.noindex', base: 'a'.repeat(40), branchPrefix: 'mission/nav-polish-tasks' },
+  claims: { paths: 2 }, inputsDigest: 'c'.repeat(64), policyDigest: 'd'.repeat(64), expiresAt: 1_800_086_400_000, narrowed: [], disabled: ['research: not qualified'], ...o });
+const noop = () => {};
+const sheet = (p: Record<string, unknown>) => renderToStaticMarkup(createElement(ApprovalContent, { name: 'nav-polish', phase: 'idle', note: '', onApprove: noop, onClose: noop, onRetry: noop, onCheck: noop, ...p }));
+
+test('XAIBO-PROD-657 runName/stopLabel: the name alone when unique; the run id added when another run shares it (T16a review L5)', () => {
+  const a = item({ runId: 'run-a', slug: 'docs' }), b = item({ runId: 'run-b', slug: 'docs' }), c = item({ runId: 'run-c', slug: 'nav' }), n1 = item({ runId: 'run-x', slug: null }), n2 = item({ runId: 'run-y', slug: null });
+  assert.equal(stopLabel(c, [a, b, c]), 'Stop nav run');
+  assert.equal(stopLabel(a, [a, b, c]), 'Stop docs (run-a) run');
+  assert.equal(runName(b, [a, b]), 'docs (run-b)');
+  assert.equal(runName(n1, [n1, n2]), 'Unnamed mission (run-x)');
+  assert.equal(runName(a, []), 'docs');
+});
+
+test('XAIBO-PROD-657 parseApproval: a valid summary, locks (filtered) and refusals parse; malformed or oversized is unavailable', () => {
+  const p = parseApproval(ok({ summary: preview() }));
+  assert.equal(p?.kind, 'ok');
+  assert.equal(p?.kind === 'ok' && p.s.limits.target, 'mission/nav-polish');
+  assert.deepEqual(parseApproval({ status: 'locked', locks: ['target-missing', 'BAD', 'widening:merge'] }), { kind: 'locked', locks: ['target-missing', 'widening:merge'] });
+  assert.deepEqual(parseApproval({ status: 'refused', code: 'unprovisioned' }), { kind: 'refused', code: 'unprovisioned' });
+  assert.equal(parseApproval(ok({ summary: preview({ may: Array.from({ length: 65 }, () => 'x') }) })), null);
+  assert.equal(parseApproval(ok({ summary: preview({ tasks: -1 }) })), null);
+  assert.equal(parseApproval(ok({ summary: preview({ repoKey: 'x'.repeat(6001) }) })), null);
+  assert.equal(parseApproval(ok({ summary: preview({ checks: [{ executable: 'npm', args: 'test', cwd: '.', timeoutSec: 1 }] }) })), null);
+  assert.equal(parseApproval({ status: 'locked', locks: 'x' }), null);
+  assert.equal(parseApproval('junk'), null);
+});
+
+test('XAIBO-PROD-657 lockText, approveOutcome, resumeText: words for locks and refusals; unknown and malformed outcomes never read as approved', () => {
+  assert.equal(lockText('unprovisioned'), 'Mission setup incomplete');
+  assert.equal(lockText('check-not-installed'), 'A check is not installed');
+  assert.equal(lockText('target-missing'), 'The target branch does not exist');
+  assert.equal(lockText('changed'), 'Details changed. Review again.');
+  assert.equal(lockText('widening:merge'), 'A mission override widens policy (merge)');
+  assert.equal(lockText('zzz'), 'Locked (zzz)');
+  assert.deepEqual(approveOutcome({ status: 'approved' }), { state: 'approved', note: 'Run approved.' });
+  assert.deepEqual(approveOutcome({ status: 'cancelled' }), { state: 'cancelled', note: '' });
+  assert.deepEqual(approveOutcome({ status: 'locked', locks: ['inputs-changed'] }), { state: 'locked', note: 'The mission documents changed since intake', locks: ['inputs-changed'] });
+  assert.deepEqual(approveOutcome({ status: 'refused', code: 'changed' }), { state: 'refused', note: 'Details changed. Review again.' });
+  const unknown = { state: 'unknown', note: 'Approval outcome unknown. Check the run before approving again.' };
+  assert.deepEqual(approveOutcome({ status: 'unknown' }), unknown);
+  assert.deepEqual(approveOutcome('junk'), unknown);
+  assert.equal(resumeText({ status: 'resumed' }), 'Resumed.');
+  assert.equal(resumeText({ status: 'cancelled' }), '');
+  assert.equal(resumeText({ status: 'refused', code: 'unprovisioned' }), 'Resume refused: Mission setup incomplete');
+  assert.equal(resumeText(null), 'Resume result unavailable.');
+});
+
+test('XAIBO-PROD-657 ApprovalContent: What, Allowed, Limits, the overshoot helper and one collapsed Details with Consequences; bidi shown; Approve run enabled', () => {
+  const p = parseApproval(ok({ summary: preview() }));
+  const html = sheet({ preview: p });
+  const t = text(html);
+  assert.match(html, /<h2[^>]*id="approve-heading"[^>]*>Approve run · nav-polish<\/h2>/);
+  for (const w of ['What', '2 tasks', 'Allowed', 'May', 'Run the Claude author', 'Won’t', 'Merge, push or publish anything', 'Limits', '1 worker', '120 min', '120,000 tokens', '~$30', 'mission/nav-polish',
+    'Thresholds may overshoot; worst-case spend unavailable.', 'Details', 'Binding', '24 h after approval', 'Questions', 'Data movement', 'Checks', 'npm', 'Remaining limits', 'changed from the preset', 'Disabled', 'research: not qualified', 'Consequences', 'Stop cannot undo']) assert.ok(t.includes(w), w);
+  assert.ok(t.includes('tabs' + String.fromCharCode(92) + 'u202Ex'), 'bidi in a question is visible, as text.ts visible() shows it everywhere (code review 1)');
+  assert.ok(html.includes('&quot;npm&quot; [&quot;test&quot;] in &quot;.&quot;'), 'check executable, arguments and cwd quoted as main quotes them (security review 4)');
+  assert.ok(!html.includes(String.fromCodePoint(0x202e)));
+  assert.match(html, /<details><summary>Details<\/summary>/);
+  assert.match(html, /<button type="button" class="x-btn x-btn-primary">Approve run<\/button>/);
+});
+
+test('XAIBO-PROD-657 ApprovalContent: locked or refused disables Approve run with ONE reason line beside it (aria-describedby); Blockers list all; submitting and unknown block a second submit', () => {
+  const locked = sheet({ preview: { kind: 'locked', locks: ['check-not-installed', 'target-missing'] } });
+  assert.match(locked, /<button type="button" class="x-btn x-btn-primary" disabled="" aria-describedby="approve-reason">Approve run<\/button>/);
+  assert.match(locked, /id="approve-reason"[^>]*>A check is not installed</);
+  const lt = text(locked);
+  assert.ok(lt.includes('Blockers') && lt.includes('The target branch does not exist'));
+  const refused = sheet({ preview: { kind: 'refused', code: 'unprovisioned' } });
+  assert.match(refused, /id="approve-reason"[^>]*>Mission setup incomplete</);
+  assert.match(refused, /disabled=""[^>]*>Approve run/);
+  const ok1 = parseApproval(ok({ summary: preview() }));
+  const busy = sheet({ preview: ok1, phase: 'submitting' });
+  assert.match(busy, /disabled=""[^>]*>Approve run/);
+  assert.ok(text(busy).includes('Waiting for your confirmation…'));
+  const unk = sheet({ preview: ok1, phase: 'unknown', note: 'Approval outcome unknown. Check the run before approving again.' });
+  assert.match(unk, /disabled=""[^>]*>Approve run/);
+  assert.match(unk, />Check run<\/button>/);
+  assert.match(text(sheet({ preview: { kind: 'loading' } })), /Loading approval…/);
+  const failed = sheet({ preview: { kind: 'failed' } });
+  assert.match(text(failed), /Approval details unavailable\./);
+  assert.match(failed, />Retry</);
+  assert.match(failed, /disabled=""[^>]*>Approve run/);
+});
+
+test('XAIBO-PROD-657 MissionPage: Review approval for a draft, Resume for a paused run, the Stop label given, Return to Dashboard, a Needs you heading id', () => {
+  const base = { tasks: { kind: 'loading' }, onBack: noop, onOpenView: noop, onStop: noop, stopNote: '', onMoreTasks: noop, onRetry: noop, onReview: noop, onResume: noop };
+  const draft = renderToStaticMarkup(createElement(MissionPage, { ...base, view: { kind: 'ok', view: parseView(ok(view({ state: 'draft', actions: { approve: true, stop: true, resume: false } }))) }, stopName: 'Stop nav-polish (run-1) run' }));
+  assert.match(draft, />Review approval<\/button>/);
+  assert.ok(!draft.includes('>Resume<'));
+  assert.match(draft, /aria-label="Stop nav-polish \(run-1\) run"/);
+  assert.match(draft, /<h2 id="mission-needs-heading" tabindex="-1">Needs you<\/h2>/);
+  const paused = renderToStaticMarkup(createElement(MissionPage, { ...base, view: { kind: 'ok', view: parseView(ok(view())) }, backTo: 'Dashboard', note: 'Resumed.' }));
+  assert.match(paused, />Resume<\/button>/);
+  assert.ok(!paused.includes('Review approval'));
+  assert.match(text(paused), /Return to Dashboard/);
+  assert.match(text(paused), /Resumed\./);
+  const busy = renderToStaticMarkup(createElement(MissionPage, { ...base, view: { kind: 'ok', view: parseView(ok(view())) }, busy: true }));
+  assert.match(busy, /disabled=""[^>]*>Resume</);
+});
+
+test('XAIBO-PROD-657 RunStrip: a finished run kept for its result has no Stop; Dismiss is named; Stop all only with two or more live runs; duplicate names get run ids', () => {
+  const kept = renderToStaticMarkup(createElement(RunStrip, { runs: [item({ state: 'stopped', slug: 'docs-cleanup' })], notes: { 'run-1': 'Stopped in 1.2 s.' }, stale: false, onOpen: noop, onStop: noop, onDismiss: noop }));
+  assert.ok(!kept.includes('aria-label="Stop docs-cleanup run"'), 'no Stop on a concluded run');
+  assert.match(kept, /aria-label="Dismiss Stop result for docs-cleanup"/);
+  const two = [item({ runId: 'run-a', slug: 'docs', state: 'running' }), item({ runId: 'run-b', slug: 'docs', state: 'paused' })];
+  const both = renderToStaticMarkup(createElement(RunStrip, { runs: two, peers: two, notes: {}, stale: false, onOpen: noop, onStop: noop, onDismiss: noop, onStopAll: noop }));
+  assert.match(both, /aria-label="Stop docs \(run-a\) run"/);
+  assert.match(both, /aria-label="Stop docs \(run-b\) run"/);
+  assert.match(both, />Stop all<\/button>/);
+  const one = renderToStaticMarkup(createElement(RunStrip, { runs: [two[0], item({ runId: 'run-c', state: 'completed' })], notes: { 'run-c': 'Stopped.' }, stale: false, onOpen: noop, onStop: noop, onDismiss: noop, onStopAll: noop }));
+  assert.ok(!one.includes('Stop all'), 'one live run: no Stop all');
+});
+
+test('XAIBO-PROD-657 MissionAttention: one record per run that needs you, an Open button named with the mission; Last known when stale; nothing when none', () => {
+  const items = [item({ runId: 'run-a', slug: 'nav-polish', needsYou: 3 }), item({ runId: 'run-b', slug: 'docs', needsYou: 0 })];
+  const html = renderToStaticMarkup(createElement(MissionAttention, { items, stale: false, onOpen: noop }));
+  const t = text(html);
+  assert.match(html, /<h3[^>]*>Mission decisions<\/h3>/);
+  assert.ok(t.includes('nav-polish · Needs you 3'));
+  assert.ok(!t.includes('docs'));
+  assert.match(html, /aria-label="Open Needs you for nav-polish"/);
+  assert.match(text(renderToStaticMarkup(createElement(MissionAttention, { items, stale: true, onOpen: noop }))), /Last known mission decisions/);
+  assert.equal(renderToStaticMarkup(createElement(MissionAttention, { items: [items[1]], stale: false, onOpen: noop })), '');
+});
+
+test('XAIBO-PROD-657 (security review 1, code review 2): service-sized strings parse; transient refusals read as unavailable (Retry), lasting ones keep their reason', () => {
+  const long = parseApproval(ok({ summary: preview({ questions: [{ id: 'q1', blocking: false, decision: 'default', text: 'x'.repeat(2000) }] }) }));
+  assert.equal(long?.kind, 'ok');
+  for (const code of ['busy', 'failed', 'unavailable', 'timeout', 'restart', 'exit']) assert.equal(parseApproval({ status: 'refused', code }), null, code);
+  assert.deepEqual(parseApproval({ status: 'refused', code: 'unprovisioned' }), { kind: 'refused', code: 'unprovisioned' });
+});
+
+test('XAIBO-PROD-657 (code review 1): Plan/PRD text uses visibleBlock (controls and bidi visible; newline and tab stay layout)', () => {
+  assert.ok(missionsSrc.includes("visibleBlock(parts.map((x) => x.text).join(''))"));
+});
+
+test('XAIBO-PROD-657 (re-review N1 regression): the strip decides a blur after the commit (a removed control is detached by then; a disabled one stays)', () => {
+  const blur = missionsSrc.slice(missionsSrc.indexOf('onBlur={(e) =>'), missionsSrc.indexOf('onBlur={(e) =>') + 400);
+  assert.ok(blur.includes('queueMicrotask'), blur);
 });

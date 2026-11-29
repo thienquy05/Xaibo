@@ -165,3 +165,108 @@ test('XAIBO-PROD-651 security review L2: approvalDialog shows each check executa
   const d = approvalDialog(summary() as never)!;
   assert.ok(d.detail.includes('Check executables:\n  "npm" -> "/usr/local/bin/npm" ' + 'e'.repeat(12)), d.detail);
 });
+
+// XAIBO-PROD-657 (V1M-T16b; .handoff/v1m-t16b-design.md v2): the read-only approval preview behind the approval sheet. A run id only;
+// never a dialog, a grant or a cooldown; the offer digest and issue time never leave main; one preview at a time (design review 1);
+// lock lists filtered and capped (review 6); pins cut to 12 (review 10); approve refuses 'changed' when the previewed offer moved (review 2).
+function previewWorld(o: { facts?: boolean; offer?: () => unknown } = {}) {
+  const calls: string[] = [];
+  let t = 0;
+  let current: unknown = { ok: true, digest: 'e'.repeat(64), issuedAt: 5, summary: summary() };
+  const flow = createApprovalFlow({
+    port: {
+      approvalOffer: async () => { calls.push('offer'); return (o.offer ? o.offer() : current) as never; },
+      approveRun: async () => { calls.push('approveRun'); return { ok: true, grantDigest: 'e'.repeat(64) } as never; },
+      resumeOffer: async () => { calls.push('resumeOffer'); return { ok: false, code: 'not-paused' } as never; },
+    },
+    facts: () => (o.facts === false ? null : { principals: { author: ['xaibo-author-1'], reviewer: ['xaibo-reviewer-1'], check: ['xaibo-check-1'] }, contracts: { author: '1'.repeat(64), reviewer: '2'.repeat(64), check: '3'.repeat(64) }, managed: 'none', root: '/opt/fixture/missions.noindex' }),
+    confirm: async () => { calls.push('dialog'); t += 1000; return true; },
+    now: () => t, uuid: () => 'uuid-1',
+    runtime: { provisioned: true, resume: async () => ({ ok: true }) as never },
+  } as never);
+  return { flow, calls, set: (x: unknown) => { current = x; } };
+}
+
+test('XAIBO-PROD-657: parseMissionAsk approvalPreview takes a run id only', () => {
+  assert.deepEqual(parseMissionAsk({ op: 'approvalPreview', runId: RUN }), { op: 'approvalPreview', runId: RUN });
+  for (const bad of [{ op: 'approvalPreview' }, { op: 'approvalPreview', runId: RUN, digest: 'e'.repeat(64) }, { op: 'approvalPreview', runId: 'a b' }]) assert.equal(parseMissionAsk(bad), null, JSON.stringify(bad));
+});
+
+test('XAIBO-PROD-657: preview returns the summary without the offer digest or issue time; never a dialog, approveRun or cooldown', async () => {
+  const w = previewWorld();
+  const r = await w.flow.preview(RUN) as { status: string; value: { summary: { pins: { sha: string }[]; slug: string } } };
+  assert.equal(r.status, 'ok');
+  assert.equal(r.value.summary.slug, 'nav');
+  const json = JSON.stringify(r);
+  assert.ok(!json.includes('issuedAt') && !json.includes('e'.repeat(64)), json);
+  assert.deepEqual(Object.keys(r.value), ['summary'], 'the offer digest never leaves main');
+  assert.equal(r.value.summary.pins[0]!.sha, 'e'.repeat(12));
+  assert.deepEqual(w.calls, ['offer']);
+  assert.equal((await w.flow.approve(RUN)).status, 'approved', 'a preview sets no cooldown and holds no lock');
+  const u = previewWorld({ facts: false });
+  assert.deepEqual(await u.flow.preview(RUN), { status: 'refused', code: 'unprovisioned' });
+  assert.deepEqual(u.calls, []);
+});
+
+test('XAIBO-PROD-657: preview locks are filtered and capped; refusals pass their code; oversize is refused like the native dialog', async () => {
+  const l = previewWorld({ offer: () => ({ ok: false, locks: ['target-missing', 'BAD LOCK', 7, 'widening:merge', ...Array.from({ length: 80 }, () => 'template')] }) });
+  const r = await l.flow.preview(RUN) as { status: string; locks: string[] };
+  assert.equal(r.status, 'locked');
+  assert.deepEqual(r.locks.slice(0, 2), ['target-missing', 'widening:merge']);
+  assert.ok(r.locks.length <= 64);
+  assert.deepEqual(await previewWorld({ offer: () => ({ ok: false, code: 'not-draft' }) }).flow.preview(RUN), { status: 'refused', code: 'not-draft' });
+  const big = summary({ questions: Array.from({ length: 80 }, (_, i) => ({ id: 'q' + i, blocking: false, decision: 'answer', text: 'x'.repeat(200) })) });
+  assert.deepEqual(await previewWorld({ offer: () => ({ ok: true, digest: 'e'.repeat(64), issuedAt: 5, summary: big }) }).flow.preview(RUN), { status: 'refused', code: 'oversize' });
+  const a = previewWorld({ offer: () => ({ ok: false, locks: ['ok-lock', 'BAD LOCK'] }) });
+  assert.deepEqual(await a.flow.approve(RUN), { status: 'locked', locks: ['ok-lock'] }, 'approve filters locks too');
+});
+
+test('XAIBO-PROD-657 (design review 1, security review 2/5): one preview at a time; the same run shares the pending preview, another run is busy; a reply is reused for 1 s', async () => {
+  let release: (v: unknown) => void = () => {};
+  let offers = 0;
+  const w = previewWorld({ offer: () => { offers++; return new Promise((r) => { release = r; }); } });
+  const first = w.flow.preview(RUN);
+  await new Promise((r) => setTimeout(r, 5));
+  const again = w.flow.preview(RUN);
+  assert.deepEqual(await w.flow.preview('run-0002'), { status: 'refused', code: 'busy' });
+  release({ ok: false, code: 'not-draft' });
+  assert.deepEqual(await first, { status: 'refused', code: 'not-draft' });
+  assert.deepEqual(await again, { status: 'refused', code: 'not-draft' }, 'the same run shares the pending preview');
+  assert.equal(offers, 1);
+  const c = previewWorld();
+  await c.flow.preview(RUN);
+  await c.flow.preview(RUN);
+  assert.deepEqual(c.calls, ['offer'], 'a reply under 1 s old is reused');
+});
+
+test('XAIBO-PROD-657 (security review 3): the preview reply carries no expiry (the issue time is derivable from it)', async () => {
+  const r = await previewWorld().flow.preview(RUN) as { value: { summary: Record<string, unknown> } };
+  assert.ok(!Object.hasOwn(r.value.summary, 'expiresAt'));
+});
+
+test('XAIBO-PROD-657 (design review 2): approve refuses changed, before any dialog, when the previewed offer moved; an equal offer (other expiry) proceeds', async () => {
+  const w = previewWorld();
+  assert.equal((await w.flow.preview(RUN)).status, 'ok');
+  w.set({ ok: true, digest: 'f'.repeat(64), issuedAt: 9, summary: summary({ tasks: 3 }) });
+  assert.deepEqual(await w.flow.approve(RUN), { status: 'refused', code: 'changed' });
+  assert.ok(!w.calls.includes('dialog') && !w.calls.includes('approveRun'));
+  const same = previewWorld();
+  assert.equal((await same.flow.preview(RUN)).status, 'ok');
+  same.set({ ok: true, digest: 'f'.repeat(64), issuedAt: 9, summary: summary({ expiresAt: 1_900_000_000_000 }) });
+  assert.deepEqual(await same.flow.approve(RUN), { status: 'approved' });
+});
+
+test('XAIBO-PROD-657 (re-review N3): only an ok preview is reused, and an approve refused changed drops it, so the sheet reloads fresh details', async () => {
+  let offers = 0;
+  const f = previewWorld({ offer: () => { offers++; return { ok: false, code: 'not-draft' }; } });
+  await f.flow.preview(RUN);
+  await f.flow.preview(RUN);
+  assert.equal(offers, 2, 'a refusal is not reused');
+  const w = previewWorld();
+  await w.flow.preview(RUN);
+  w.set({ ok: true, digest: 'f'.repeat(64), issuedAt: 9, summary: summary({ tasks: 3 }) });
+  assert.deepEqual(await w.flow.approve(RUN), { status: 'refused', code: 'changed' });
+  const again = await w.flow.preview(RUN) as { value: { summary: { tasks: number } } };
+  assert.equal(again.value.summary.tasks, 3, 'the reload reads the new offer');
+  assert.equal((await w.flow.approve(RUN)).status, 'approved', 'the reviewed offer now matches');
+});

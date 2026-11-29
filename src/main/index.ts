@@ -474,7 +474,10 @@ function start(dataDir: string) {
         break;
       }
       case 'stop': out = await read(missions.stop(ask.runId)); break;
-      case 'approve': out = await missionApprovals.approve(ask.runId); if (out.status === 'approved') void loop.drive(ask.runId).then((r) => log.log('mission_drive_' + r.code)); break; // XAIBO-PROD-652
+      case 'approvalPreview': return missionApprovals.preview(ask.runId); // XAIBO-PROD-657: read only, not logged (as the other reads)
+      // XAIBO-PROD-652; XAIBO-PROD-657 (design review 4): an unknown outcome may still have granted; drive refuses a draft ('not-running')
+      // ponytail: a grant landing after this one check is driven at the next boot or resume; a run-state watch if that gap matters
+      case 'approve': out = await missionApprovals.approve(ask.runId); if (out.status === 'approved' || out.status === 'unknown') void loop.drive(ask.runId).then((r) => log.log('mission_drive_' + r.code)); break;
       case 'resume': out = await missionApprovals.resume(ask.runId); break;
       default: return { status: 'refused', code: 'invalid' };
     }

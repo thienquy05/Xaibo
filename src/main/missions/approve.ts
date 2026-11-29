@@ -4,16 +4,25 @@
 // 750 ms as Cancel, refuses a repeat for the same run for 10 s after a Cancel, and only the approve button sends approveRun with the
 // offered digest and issue time and FRESH facts. One flow at a time. An unknown outcome (timeout, restart) retries approveRun once with
 // the same arguments: the service answers duplicate, changed or expired exactly, and never makes a second grant. No Electron import.
+// XAIBO-PROD-657 (V1M-T16b; .handoff/v1m-t16b-design.md v2): preview() serves the renderer's approval sheet from the same offer, read
+// only: one at a time, never a dialog, grant or cooldown; the offer digest and issue time stay here. main remembers a hash of the last
+// previewed summary per run (expiry excluded) and approve refuses 'changed' when the offer it would confirm differs (design review 2).
+import { createHash } from 'node:crypto';
 import type { ApprovalFacts, ApprovalSummary } from '../../service/missions/approval.ts';
 import type { MissionReply } from '../../shared/ipc.ts';
 import { esc, q, type GrantDialog } from '../grants.ts';
 
 const DETAIL_MAX = 6_000;
 const CLICK_MS = 750;
+const PREVIEW_REUSE_MS = 1_000;
 const COOLDOWN_MS = 10_000;
 const WARNING = 'Thresholds may overshoot; worst-case spend unavailable.'; // design §6.14.5: main's own text, not the service's
 const RETRY = new Set(['timeout', 'restart', 'exit', 'unavailable', 'busy']); // never answered: the same call is safe to repeat once
 const refused = (code: string): MissionReply => ({ status: 'refused', code });
+// design review 6: lock codes as the renderer may show them (a code, optionally ':' and a field), capped
+const LOCK = /^[a-z][a-z-]{0,39}(:[\w.[\]-]{1,80})?$/;
+const locksOf = (l: unknown) => (Array.isArray(l) ? l : []).filter((x): x is string => typeof x === 'string' && LOCK.test(x)).slice(0, 64);
+const hashOf = (s: ApprovalSummary) => createHash('sha256').update(JSON.stringify({ ...s, expiresAt: 0 })).digest('hex');
 const codeOf = (e: unknown) => (e instanceof Error && /^[a-z-]{1,32}$/.test(e.message) ? e.message : 'failed');
 
 /** The binding consent: What/Allowed/Limits/Checks in the message, every bound field in the detail; null when over the budget. */
@@ -66,7 +75,11 @@ export interface ApprovalDeps {
 
 export function createApprovalFlow(d: ApprovalDeps) {
   let busy = false;
+  // security review 2/5: one preview in flight (the same run shares it, another run is busy) and the last reply reused for 1 s
+  let pending: { runId: string; p: Promise<MissionReply> } | null = null;
+  let last: { runId: string; at: number; reply: MissionReply } | null = null;
   const cooldown = new Map<string, number>();
+  const previewed = new Map<string, string>(); // run id -> hash of the summary the sheet showed; bounded like cooldown
   const once = async (fn: () => Promise<MissionReply>): Promise<MissionReply> => {
     if (busy) return refused('busy'); // taken before any await
     busy = true;
@@ -83,11 +96,14 @@ export function createApprovalFlow(d: ApprovalDeps) {
   };
   return {
     approve: (runId: string) => once(async () => {
+      last = null; // re-review N3: after any approve the sheet's reload reads a fresh offer
       if (cooled(runId)) return refused('cooldown');
       const facts = d.facts();
       if (!facts) return refused('unprovisioned');
       const o = await d.port.approvalOffer({ runId, facts }).catch((e: unknown) => ({ ok: false, code: codeOf(e) })) as Offer;
-      if (!o.ok) return 'locks' in o ? { status: 'locked', locks: o.locks } : refused(o.code);
+      if (!o.ok) return 'locks' in o ? { status: 'locked', locks: locksOf(o.locks) } : refused(o.code);
+      const seen = previewed.get(runId);
+      if (seen !== undefined && seen !== hashOf(o.summary)) return refused('changed'); // the sheet reloads; never a dialog the owner did not review
       const dialog = approvalDialog(o.summary);
       if (!dialog) return refused('oversize');
       if (!(await asked(runId, dialog))) return { status: 'cancelled' };
@@ -97,10 +113,30 @@ export function createApprovalFlow(d: ApprovalDeps) {
       for (let i = 0; i < 2; i++) {
         let r: Approved;
         try { r = await d.port.approveRun(arg) as Approved; } catch (e) { const c = codeOf(e); if (RETRY.has(c)) continue; return refused(c); }
-        return r.ok ? { status: 'approved' } : 'locks' in r ? { status: 'locked', locks: r.locks } : refused(r.code);
+        return r.ok ? { status: 'approved' } : 'locks' in r ? { status: 'locked', locks: locksOf(r.locks) } : refused(r.code);
       }
       return { status: 'unknown' }; // review 3: the owner reconciles by reading the run; never a second grant
     }),
+    preview: (runId: string): Promise<MissionReply> => {
+      // design review 1: each offer reads and hashes the inputs and runs git in the repository
+      if (pending) return pending.runId === runId ? pending.p : Promise.resolve(refused('busy'));
+      if (last && last.runId === runId && d.now() - last.at < PREVIEW_REUSE_MS) return Promise.resolve(last.reply);
+      const p = (async (): Promise<MissionReply> => {
+        const facts = d.facts();
+        if (!facts) return refused('unprovisioned');
+        const o = await d.port.approvalOffer({ runId, facts }).catch((e: unknown) => ({ ok: false, code: codeOf(e) })) as Offer;
+        if (!o.ok) return 'locks' in o ? { status: 'locked', locks: locksOf(o.locks) } : refused(o.code);
+        if (!approvalDialog(o.summary)) return refused('oversize'); // the native consent's own budget
+        if (previewed.size >= 256) previewed.clear(); // a cleared entry only skips the changed check; the native consent still binds
+        previewed.set(runId, hashOf(o.summary));
+        const summary: Partial<ApprovalSummary> = { ...o.summary, pins: o.summary.pins.map((x) => ({ ...x, sha: x.sha.slice(0, 12) })) };
+        delete summary.expiresAt; // security review 3: the issue time is derivable from it
+        return { status: 'ok', value: { summary } };
+      })().catch(() => refused('failed'));
+      pending = { runId, p };
+      // re-review N3: only an ok reply is reused (a Retry after a refusal asks again)
+      return p.then((reply) => { pending = null; last = reply.status === 'ok' ? { runId, at: d.now(), reply } : null; return reply; });
+    },
     resume: (runId: string) => once(async () => {
       if (!d.runtime.provisioned) return refused('unprovisioned'); // review 10: never a dialog that cannot work
       if (cooled(runId)) return refused('cooldown');

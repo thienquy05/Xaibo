@@ -151,3 +151,96 @@ export const filterItems = (items: MissionItem[], query: string, state: string) 
   const q = query.trim().toLowerCase();
   return items.filter((i) => (state === 'all' || i.state === state) && (!q || nameOf(i).toLowerCase().includes(q)));
 };
+
+// XAIBO-PROD-657 (V1M-T16b; .handoff/v1m-t16b-design.md v2): approval preview, outcomes, run names. Repository text is shown with
+// text.ts visible()/visibleBlock() (controls and bidi visible, as everywhere else; code review 1).
+type Named = { runId: string; slug: string | null };
+/** T16a review L5: the name alone, or with the run id when another run shares it, so every Stop and Dismiss name is unique. */
+export const runName = (r: Named, peers: Named[]) => { const n = nameOf(r); return peers.some((p) => p.runId !== r.runId && nameOf(p) === n) ? `${n} (${r.runId})` : n; };
+export const stopLabel = (r: Named, peers: Named[]) => `Stop ${runName(r, peers)} run`;
+export const isLive = (state: string) => LIVE.has(state);
+
+export interface ApprovalPreview {
+  slug: string; repoKey: string; tasks: number; may: string[]; wont: string[];
+  limits: { workers: number; wallMinutes: number; tokens: number; costUsd: number; target: string; launchCapUsd: number };
+  managed: string; principals: { author: number; reviewer: number; check: number };
+  checks: { executable: string; args: string[]; cwd: string; timeoutSec: number }[]; pins: { name: string; path: string; sha: string }[];
+  policy: { key: string; value: string; changed: boolean }[]; questions: { id: string; blocking: boolean; decision: string; text: string | null }[];
+  contracts: { role: string; digest: string; agent: string; pin: string | null }[]; worktree: { root: string; base: string; branchPrefix: string };
+  claims: { paths: number }; inputsDigest: string; policyDigest: string; narrowed: string[]; disabled: string[];
+}
+export type Approval = { kind: 'ok'; s: ApprovalPreview } | { kind: 'locked'; locks: string[] } | { kind: 'refused'; code: string };
+const LOCK = /^[a-z][a-z-]{0,39}(:[\w.[\]-]{1,80})?$/;
+const TRANSIENT = new Set(['busy', 'failed', 'unavailable', 'timeout', 'restart', 'exit']);
+// security review 1: strings as long as main's dialog budget (DETAIL_MAX) admits; main refuses an oversize summary itself
+const str = (x: unknown): x is string => typeof x === 'string' && x.length <= 6000;
+const strOrNull = (x: unknown) => x === null || str(x);
+const list = (x: unknown, max: number, each: (e: unknown) => boolean): x is unknown[] => Array.isArray(x) && x.length <= max && x.every(each);
+const strs = (x: unknown): x is string[] => list(x, 64, str);
+const many = (x: unknown): x is string[] => list(x, 256, str);
+const num = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0;
+const has = (x: unknown, keys: string[], ok: (v: unknown) => boolean) => obj(x) && keys.every((k) => ok(x[k]));
+const summaryOk = (s: O): boolean => str(s.slug) && str(s.repoKey) && count(s.tasks) && strs(s.may) && strs(s.wont)
+  && has(s.limits, ['workers', 'wallMinutes', 'tokens'], count) && has(s.limits, ['costUsd', 'launchCapUsd'], num) && has(s.limits, ['target'], str)
+  && str(s.managed) && has(s.principals, ['author', 'reviewer', 'check'], count)
+  && list(s.checks, 256, (c) => has(c, ['executable', 'cwd'], str) && has(c, ['timeoutSec'], count) && obj(c) && many(c.args))
+  && list(s.pins, 256, (p) => has(p, ['name', 'path', 'sha'], str))
+  && list(s.policy, 256, (p) => has(p, ['key', 'value'], str) && has(p, ['changed'], (v) => typeof v === 'boolean'))
+  && list(s.questions, 256, (q) => has(q, ['id', 'decision'], str) && has(q, ['blocking'], (v) => typeof v === 'boolean') && has(q, ['text'], strOrNull))
+  && list(s.contracts, 8, (c) => has(c, ['role', 'digest', 'agent'], str) && has(c, ['pin'], strOrNull))
+  && has(s.worktree, ['root', 'base', 'branchPrefix'], str) && has(s.claims, ['paths'], count) && str(s.inputsDigest) && str(s.policyDigest) && many(s.narrowed) && many(s.disabled);
+/** main's approvalPreview reply, re-validated; only the fields the sheet shows are kept. Malformed or oversized is unavailable (null). */
+export function parseApproval(r: unknown): Approval | null {
+  if (!obj(r)) return null;
+  if (r.status === 'locked') return Array.isArray(r.locks) && r.locks.length <= 64 ? { kind: 'locked', locks: r.locks.filter((l): l is string => typeof l === 'string' && LOCK.test(l)) } : null;
+  // code review 2: a refusal that a retry can clear reads as unavailable (the sheet offers Retry); a lasting one keeps its reason
+  if (r.status === 'refused') return word(r.code) && !TRANSIENT.has(r.code) ? { kind: 'refused', code: r.code } : null;
+  const s = r.status === 'ok' && obj(r.value) && obj(r.value.summary) ? r.value.summary : null;
+  if (!s || !summaryOk(s)) return null;
+  const l = s.limits as O, w = s.worktree as O, p = s.principals as O;
+  return { kind: 'ok', s: {
+    slug: s.slug as string, repoKey: s.repoKey as string, tasks: s.tasks as number, may: [...s.may as string[]], wont: [...s.wont as string[]],
+    limits: { workers: l.workers as number, wallMinutes: l.wallMinutes as number, tokens: l.tokens as number, costUsd: l.costUsd as number, target: l.target as string, launchCapUsd: l.launchCapUsd as number },
+    managed: s.managed as string, principals: { author: p.author as number, reviewer: p.reviewer as number, check: p.check as number },
+    checks: (s.checks as O[]).map((c) => ({ executable: c.executable as string, args: [...c.args as string[]], cwd: c.cwd as string, timeoutSec: c.timeoutSec as number })),
+    pins: (s.pins as O[]).map((x) => ({ name: x.name as string, path: x.path as string, sha: x.sha as string })),
+    policy: (s.policy as O[]).map((x) => ({ key: x.key as string, value: x.value as string, changed: x.changed as boolean })),
+    questions: (s.questions as O[]).map((q) => ({ id: q.id as string, blocking: q.blocking as boolean, decision: q.decision as string, text: q.text as string | null })),
+    contracts: (s.contracts as O[]).map((c) => ({ role: c.role as string, digest: c.digest as string, agent: c.agent as string, pin: c.pin as string | null })),
+    worktree: { root: w.root as string, base: w.base as string, branchPrefix: w.branchPrefix as string }, claims: { paths: (s.claims as O).paths as number },
+    inputsDigest: s.inputsDigest as string, policyDigest: s.policyDigest as string, narrowed: [...s.narrowed as string[]], disabled: [...s.disabled as string[]] } };
+}
+
+const LOCK_TEXT: Record<string, string> = {
+  unprovisioned: 'Mission setup incomplete', 'check-not-installed': 'A check is not installed', 'target-missing': 'The target branch does not exist',
+  'inputs-changed': 'The mission documents changed since intake', 'inputs-unavailable': 'The mission documents cannot be read', 'threshold-too-low': 'The cost threshold is below one launch',
+  'slug-too-long': 'The mission name is too long for its branches', template: 'The worktree settings are not valid', identity: 'The repository is not the one reviewed at intake',
+  'branch-prefix-in-use': 'Task branches for this mission already exist', 'no-git': 'Git is unavailable', 'git-failed': 'Git could not read the repository', 'grant-invalid': 'The run limits are not valid',
+  'network-off': 'Provider access is off in Settings → Autonomy', 'no-author-slot': 'No author account is set up', 'no-reviewer-principal': 'No reviewer account is set up',
+  'no-check-principal': 'No check account is set up', 'no-author-agent': 'No author agent is allowed', 'no-reviewer-agent': 'No qualified reviewer agent is allowed',
+  'not-configured': 'Settings → Autonomy is not saved yet', widening: 'A mission override widens policy', 'limit-exceeded': 'A mission limit exceeds Settings → Autonomy',
+  'not-draft': 'This run is no longer awaiting approval', 'not-paused': 'This run is not paused', oversize: 'The approval details are too long to show', busy: 'Another approval is in progress',
+  cooldown: 'Wait a few seconds after Cancel', unavailable: 'The service is unavailable', changed: 'Details changed. Review again.', conflict: 'The run was already approved or changed',
+  expired: 'The review expired. Review again.', failed: 'The request failed', invalid: 'The request was not valid',
+};
+/** Words for a lock or refusal code (optionally ':' and the field); an unknown code stays visible as data. */
+export function lockText(l: string): string {
+  const i = l.indexOf(':'), code = i < 0 ? l : l.slice(0, i), at = i < 0 ? '' : l.slice(i + 1);
+  const words = Object.hasOwn(LOCK_TEXT, code) ? LOCK_TEXT[code]! : null;
+  return words ? (at ? `${words} (${at})` : words) : `Locked (${l})`;
+}
+const UNKNOWN = 'Approval outcome unknown. Check the run before approving again.';
+/** Design §6.14.5: an unknown or malformed submit outcome is never approved; the owner reconciles before a retry (never a second grant). */
+export function approveOutcome(r: unknown): { state: 'approved' | 'cancelled' | 'refused' | 'unknown'; note: string } | { state: 'locked'; note: string; locks: string[] } {
+  if (obj(r) && r.status === 'approved') return { state: 'approved', note: 'Run approved.' };
+  if (obj(r) && r.status === 'cancelled') return { state: 'cancelled', note: '' };
+  const a = parseApproval(r);
+  if (a?.kind === 'locked') return { state: 'locked', note: a.locks.length ? lockText(a.locks[0]!) : 'Locked', locks: a.locks };
+  if (a?.kind === 'refused') return { state: 'refused', note: lockText(a.code) };
+  return { state: 'unknown', note: UNKNOWN };
+}
+export function resumeText(r: unknown): string {
+  if (obj(r) && r.status === 'resumed') return 'Resumed.';
+  if (obj(r) && r.status === 'cancelled') return '';
+  return obj(r) && r.status === 'refused' && word(r.code) ? `Resume refused: ${lockText(r.code)}` : 'Resume result unavailable.';
+}
