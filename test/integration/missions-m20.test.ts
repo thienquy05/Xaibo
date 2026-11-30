@@ -274,7 +274,7 @@ test('M20 harness: a process the launcher cannot account for makes the stop a vi
   } finally { hidden = false; await sup.stopAll('test'); w.close(); spawnSync(exe, ['kill', 'cleanup'], { env, timeout: 15_000, killSignal: 'SIGKILL' }); }
 });
 
-test('M20 harness (design review M2): a hung service is detected fail-closed; the stop still completes and its time is reported, not claimed', { skip: skip(), timeout: 30_000 }, async (t) => {
+test('M20 harness (owner D-M-35): a hung service is detected fail-closed at the first failed check and every tree is confirmed stopped within 5 s', { skip: skip(), timeout: 30_000 }, async (t) => {
   const w = await world();
   const { sup } = supervisor(w.data);
   try {
@@ -285,10 +285,10 @@ test('M20 harness (design review M2): a hung service is detected fail-closed; th
     const hung = new Proxy(w.port, { get: (target, key) => (typeof (target as Record<string | symbol, unknown>)[key] === 'function'
       ? () => new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2_000)) : (target as Record<string | symbol, unknown>)[key]) }) as World['port'];
     const { r, ms, stopMs, left } = await lose(w, sup, { port: hung, fault: () => {} });
-    t.diagnostic('M20 hung service: confirmed stop ' + Math.round(stopMs ?? -1) + ' ms after the hang, loseAuthority done at ' + Math.round(ms) + ' ms (detection is two failed 2 s checks, then a 2 s run-state read)');
+    t.diagnostic('M20 hung service: confirmed stop ' + Math.round(stopMs ?? -1) + ' ms after the hang, loseAuthority done at ' + Math.round(ms) + ' ms (D-M-35: the first failed check, bounded at one tick)');
     assert.ok(r.results.every((x) => x.stopped), JSON.stringify(r.results));
     assert.deepEqual(left, []);
-    assert.ok(stopMs !== null && stopMs <= 15_000, 'bounded: ' + Math.round(stopMs ?? -1) + ' ms');
+    assert.ok(stopMs !== null && stopMs <= 5_000, 'M20: ' + Math.round(stopMs ?? -1) + ' ms from the hang to the confirmed stop');
     assert.equal(r.results.length, 1);
   } finally { await sup.stopAll('test'); w.close(); }
 });

@@ -36,21 +36,21 @@ export async function loseAuthority(o: { port: Pick<MissionPort, 'loseAuthority'
 }
 
 /** Review H3/N3: every tick a cheap authority check with the live spend of running launches; a refusal that pauses is reported once;
- *  two failed or timed-out checks in a row fail closed ('unavailable'); a blocked run is left to whoever blocked it. */
+ *  XAIBO-PROD-668 (owner D-M-35): the first failed or timed-out check fails closed ('unavailable'), bounded at one tick, so a hung service
+ *  is stopped within M20's 5 s (a merely slow service pauses the run; the owner resumes it); a blocked run is left to whoever blocked it. */
 export function createWatchdog(o: { port: Pick<MissionPort, 'cheapCheck'>; supervisor: Pick<AuthoritySupervisor, 'blocked'>; runId: string; tickMs?: number; live: () => { usd: number; tokens: number }; onLose: (reason: string) => void }) {
   const tickMs = o.tickMs ?? 1_000;
-  let fails = 0, busy = false, done = false;
+  let busy = false, done = false;
   const lose = (why: string) => { if (done) return; done = true; clearInterval(timer); o.onLose(why); };
   const timer = setInterval(() => {
     if (done || busy || o.supervisor.blocked(o.runId)) return;
     busy = true;
     let timeout: NodeJS.Timeout | undefined;
-    const bounded = Promise.race([o.port.cheapCheck({ runId: o.runId, live: o.live() }), new Promise<never>((_, rej) => { timeout = setTimeout(() => rej(new Error('timeout')), tickMs * 2); })]);
+    const bounded = Promise.race([o.port.cheapCheck({ runId: o.runId, live: o.live() }), new Promise<never>((_, rej) => { timeout = setTimeout(() => rej(new Error('timeout')), tickMs); })]);
     void bounded.then((r) => {
-      fails = 0;
       // code review H1: ANY refusal ends authority (a halted store, a clock jump, a run paused or stopped elsewhere)
       if (!r.ok) lose(r.pause ?? (r.code === 'stopped' || r.code === 'not-running' ? r.code : 'unavailable'));
-    }, () => { if (++fails >= 2) lose('unavailable'); }).finally(() => { clearTimeout(timeout); busy = false; });
+    }, () => { lose('unavailable'); }).finally(() => { clearTimeout(timeout); busy = false; });
   }, tickMs);
   return { stop: () => { done = true; clearInterval(timer); } };
 }
@@ -117,6 +117,7 @@ export function createRunWatches(o: { port: Pick<MissionPort, 'cheapCheck' | 'ru
       if (dogs.has(runId)) return;
       dogs.set(runId, createWatchdog({ port: o.port, supervisor: o.supervisor, runId, ...(o.tickMs !== undefined ? { tickMs: o.tickMs } : {}), live: () => o.live.sum(runId), onLose: (why) => {
         dogs.delete(runId);
+        if (why === 'unavailable') { o.onLose(runId, why); return; } // D-M-35: the service itself failed; never wait on it before stopping
         void (async () => {
           const state = await o.port.runState(runId).catch(() => null);
           if (state !== null && TERMINAL.has(state)) {

@@ -14,7 +14,7 @@ import { createMissionStore } from '../../src/service/missions/journal.ts';
 import { createInProcessPort } from '../../src/service/missions/port.ts';
 import { grantBytes, type Authorized, type Grant } from '../../src/service/missions/grant.ts';
 import { PRESETS, effectiveNow, policyBytes, type Policy } from '../../src/service/missions/policy.ts';
-import { createLiveSpend, createStopMarks, createWatchdog, createPendingEnds, loseAuthority, onServiceExit, quitMissions, reconcileMissions, resumeMissionRun, stopMissionRun } from '../../src/main/missions/authority.ts';
+import { createLiveSpend, createRunWatches, createStopMarks, createWatchdog, createPendingEnds, loseAuthority, onServiceExit, quitMissions, reconcileMissions, resumeMissionRun, stopMissionRun } from '../../src/main/missions/authority.ts';
 import { launchAttempt } from '../../src/main/missions/launch.ts';
 import type { LaunchUsage } from '../../src/service/missions/ingestion.ts';
 import { tempDir } from '../helpers/tmp.ts';
@@ -107,7 +107,7 @@ test('loseAuthority: the gate closes first, every stop starts before the journal
   assert.deepEqual([r2.dropped, r2.survivors], [null, ['/usr/local/xaibo/claude']], 'the stop still runs and survivors are reported');
 });
 
-test('watchdog: a threshold or an expired grant loses authority; two failed checks fail closed; a blocked run is left alone (review H3, N3)', async () => {
+test('watchdog: a threshold or an expired grant loses authority; the first failed check fails closed (D-M-35); a blocked run is left alone (review H3, N3)', async () => {
   const w = await world();
   const lost: string[] = [];
   const results: (() => Promise<Authorized>)[] = [
@@ -122,7 +122,7 @@ test('watchdog: a threshold or an expired grant loses authority; two failed chec
   const failing = { ...w.port, cheapCheck: async () => { throw new Error('timeout'); } };
   const dog2 = createWatchdog({ port: failing, supervisor: sup, runId: w.runId, tickMs: 5, live: () => ({ usd: 0, tokens: 0 }), onLose: (why) => { lost2.push(why); } });
   await settle(40); dog2.stop();
-  assert.deepEqual(lost2, ['unavailable'], 'fails closed after two failed ticks, once');
+  assert.deepEqual(lost2, ['unavailable'], 'fails closed at the first failed tick, once (D-M-35)');
   sup.blockRun(w.runId);
   const lost3: string[] = [];
   const dog3 = createWatchdog({ port, supervisor: sup, runId: w.runId, tickMs: 5, live: () => ({ usd: 0, tokens: 0 }), onLose: (why) => { lost3.push(why); } });
@@ -590,4 +590,33 @@ test('V1M-T17b2 (review MEDIUM): a Stop that could be neither journaled nor save
   assert.equal((b as { durable?: unknown }).durable, true, 'the stop mark is durable');
   const c = await stopMissionRun({ port: port(true), supervisor: sup as never, stops: failingStops, runId: 'r1' });
   assert.equal((c as { durable?: unknown }).durable, true, 'journaled');
+});
+
+// XAIBO-PROD-668 (V1M-T17b5, owner D-M-35): a hung service must not hold M20 past 5 s
+test('D-M-35: one failed authority check loses authority at once (a later success does not undo it); a hung check is bounded at one tick', async () => {
+  const w = await world();
+  const sup = fakeSupervisor();
+  let n = 0;
+  const once: string[] = [];
+  const flaky = { cheapCheck: async () => { if (n++ === 0) throw new Error('timeout'); return { ok: true as const, limits: w.grant.limits }; } };
+  const d1 = createWatchdog({ port: flaky as never, supervisor: sup, runId: w.runId, tickMs: 5, live: () => ({ usd: 0, tokens: 0 }), onLose: (x) => { once.push(x); } });
+  await settle(60); d1.stop();
+  assert.deepEqual(once, ['unavailable']);
+  const t0 = performance.now();
+  const at: number[] = [];
+  const d2 = createWatchdog({ port: { cheapCheck: () => new Promise<never>(() => {}) } as never, supervisor: sup, runId: w.runId, tickMs: 100, live: () => ({ usd: 0, tokens: 0 }), onLose: () => { at.push(performance.now() - t0); } });
+  await settle(700); d2.stop();
+  assert.equal(at.length, 1);
+  assert.ok(at[0]! < 400, Math.round(at[0]!) + ' ms: one tick plus a one-tick bound (the old two-failure rule took about 600 ms)');
+});
+
+test('D-M-35: a service failure reaches onLose at once, without waiting on the run-state read', async () => {
+  const w = await world();
+  const sup = fakeSupervisor();
+  const lost: string[] = [];
+  const watches = createRunWatches({ port: { cheapCheck: async () => { throw new Error('timeout'); }, runState: () => new Promise<never>(() => {}) } as never, supervisor: sup,
+    live: createLiveSpend(), tickMs: 5, onLose: (_runId, why) => { lost.push(why); } });
+  watches.watch(w.runId);
+  await settle(80); watches.unwatch(w.runId);
+  assert.deepEqual(lost, ['unavailable']);
 });
