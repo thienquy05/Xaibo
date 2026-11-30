@@ -4,6 +4,7 @@
 // the approved snapshot in slices that never split a surrogate pair. Strings are data for text nodes; nothing here is HTML or a URL.
 import { approvedInputs } from './artifacts.ts';
 import { storedGrant } from './grant.ts';
+import { leftoverBranches } from './report.ts';
 import type { MissionStore } from './journal.ts';
 
 export const PAGE = 50;
@@ -38,10 +39,20 @@ export function createViews(o: { store: MissionStore }) {
     ...ints.filter((i) => i.state === 'prepared').map((): Need => ({ kind: 'review-pr', taskId: null })),
     ...(pauseReason === 'coverage' ? [{ kind: 'restore-coverage' as const, taskId: null }] : []),
   ];
-  const spend = (runId: string) => {
+  // XAIBO-PROD-678 (code review 3): a list row reads its stored grant once, for spend and for endsAt
+  const spend = (runId: string, g = storedGrant(s, runId)) => {
     const sp = s.runSpend(runId);
-    const g = storedGrant(s, runId);
     return { usd: sp.amountUsd, coverage: sp.coverage, tokens: sp.tokensKnown, unpriced: sp.unpriced, limitUsd: g?.grant.limits.costUsd ?? null, limitTokens: g?.grant.limits.tokens ?? null };
+  };
+  /** XAIBO-PROD-678 (V1M-T17f6, design §6.14.3): when authority ends, as authorize enforces it: the grant expiry, or start + wall time if
+   *  earlier; null unless the run may hold authority and its grant is stored. */
+  const endsAt = (runId: string, state: string, g: ReturnType<typeof storedGrant>): number | null => {
+    if (!g) return null;
+    if (state === 'approved') return g.grant.expiresAt; // not started: the wall time has not begun
+    if (state !== 'running' && state !== 'paused') return null;
+    const started = s.runStartedAt(runId);
+    // code review 1: an unreadable start shows nothing rather than the longer grant expiry (authorize fails closed on it)
+    return started === null ? null : Math.min(g.grant.expiresAt, started + g.grant.limits.wallMinutes * 60_000);
   };
   return {
     list(c: { cursor: number | null; limit: number }) {
@@ -54,9 +65,9 @@ export function createViews(o: { store: MissionStore }) {
       return { ok: true as const, total, next: rows.length > limit ? page.at(-1)!.rowid : null, items: page.map((r) => {
         const run = s.run(r.runId);
         const pause = run && run !== 'unavailable' ? run.pauseReason : null;
-        const sp = spend(r.runId), facts = s.taskFacts(r.runId), ints = s.integrationsOf(r.runId);
+        const g = storedGrant(s, r.runId), sp = spend(r.runId, g), facts = s.taskFacts(r.runId), ints = s.integrationsOf(r.runId);
         return { runId: r.runId, slug: slugOf(r.root), state: r.state, needsYou: needs(facts, ints, pause).length, tasks: facts.length,
-          prepared: ints.filter((i) => i.state === 'prepared').length, spend: { usd: sp.usd, coverage: sp.coverage, limitUsd: sp.limitUsd } };
+          prepared: ints.filter((i) => i.state === 'prepared').length, spend: { usd: sp.usd, coverage: sp.coverage, limitUsd: sp.limitUsd }, endsAt: endsAt(r.runId, r.state, g) };
       }) };
     },
 
@@ -71,7 +82,7 @@ export function createViews(o: { store: MissionStore }) {
           blocked: facts.filter((t) => t.state === 'parked' || t.state === 'failed').length, spend: spend(runId) },
         needs: all.slice(0, PAGE), needsTotal: all.length,
         // completeness stays in the report (it re-reads every task's evidence); the view keeps cheap counts
-        details: { escalations: s.escalationCount(runId), packages: s.packageCount(runId) } };
+        details: { escalations: s.escalationCount(runId), packages: s.packageCount(runId), branches: leftoverBranches(s, runId).length } };
     },
 
     tasks(c: { runId: string; cursor: number; limit: number }) {

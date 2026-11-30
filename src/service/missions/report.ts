@@ -55,12 +55,7 @@ export function reportFacts(store: MissionStore, runId: string, inputs: { decisi
   const ended = store.runEndedAt(runId);
   const journal = store.journal(runId);
   const audited = journal.filter((e) => e.kind === 'evidence' || e.kind === 'integration');
-  // XAIBO-PROD-676 (V1M-T17f4b, code review 1): a branch was written by a step, and never offered when it held commits Xaibo did not write
-  // (ref-foreign) or its only step failed before the branch was written
-  const left = store.integrationsOf(runId).slice(0, -1).filter((i) => {
-    const n = store.integrationSteps(i.id).length;
-    return n > 0 && i.reason !== 'ref-foreign' && !(n === 1 && (i.reason === 'ref-checked-out' || i.reason === 'ref-update'));
-  }).map((i) => i.ref);
+  const left = leftoverBranches(store, runId);
   const tasks = store.taskFacts(runId).map((t) => (expired ? { id: t.taskId, state: 'expired', blocked: t.blocked, checked: false, reviewed: false } : { id: t.taskId, state: t.state, blocked: t.blocked, checked: t.checked, reviewed: t.reviewed }));
   const sp = store.runSpend(runId);
   const g = storedGrant(store, runId);
@@ -340,8 +335,19 @@ export function createReporter(o: { store: MissionStore; dataDir: string; denied
   };
 }
 
+/** XAIBO-PROD-676 (V1M-T17f4b, code review 1): the branches of the run's superseded integrations that a step wrote, in begin order; never
+ *  one that held commits Xaibo did not write (ref-foreign) or whose only step failed before the branch was written. Shared with the
+ *  mission view (V1M-T17f6). */
+export function leftoverBranches(store: Pick<MissionStore, 'integrationsOf' | 'integrationSteps'>, runId: string): string[] {
+  return store.integrationsOf(runId).slice(0, -1).filter((i) => {
+    const n = store.integrationSteps(i.id).length;
+    return n > 0 && i.reason !== 'ref-foreign' && !(n === 1 && (i.reason === 'ref-checked-out' || i.reason === 'ref-update'));
+  }).map((i) => i.ref);
+}
+
 /** Q41 / review M6: runs that ended more than 45 days ago expire (evidence bodies purged in the store, private copies removed).
- *  Clock guards: a clock behind the run's last journal time, or more than a day ahead of it at expiry time, never expires anything. */
+ *  Clock guards: a clock behind the run's last journal time never expires anything, and each run's retention age grows at most a day
+ *  per pass (V1M-T17f3), so a clock set ahead cannot purge early. */
 export function retainMissions(o: { store: MissionStore; dataDir: string; now: number }): { expired: string[]; failed: boolean } {
   // XAIBO-PROD-674 (V1M-T17f3): age the ended runs first (at most a day per pass); a pass whose ageing failed expires nothing (review M3)
   // and says so, so the caller logs it (code review 2)

@@ -16,6 +16,7 @@ import { resolveGit } from '../../src/service/worktrees/engine.ts';
 import { freeze } from '../../src/service/missions/snapshot.ts';
 import { createIntegration, INTEGRATION_GIT } from '../../src/service/missions/integration.ts';
 import { renderReport, reportFacts } from '../../src/service/missions/report.ts';
+import { createViews } from '../../src/service/missions/views.ts';
 import type { CheckRunner } from '../../src/service/missions/verification.ts';
 import type { TasksDoc } from '../../src/service/missions/tasks.ts';
 import { CONTROLS } from '../../src/service/missions/containment.ts';
@@ -156,6 +157,7 @@ test('V1M-T17f4b (owner: report only): a superseded integration branch that was 
   assert.ok(!('unavailable' in f));
   const g = f as Exclude<typeof f, { unavailable: true }>;
   assert.deepEqual(g.leftoverBranches, [ref1], 'only the superseded branch, never the latest');
+  assert.equal((createViews({ store: s.m }).view(s.runId) as { details: { branches: number } }).details.branches, 1, 'V1M-T17f6 code review 7: the mission page counts it');
   const md = renderReport(g, { slug: 'm1', now: 1 });
   const needs = md.slice(md.indexOf('## Needs you'), md.indexOf('## Outcome'));
   assert.ok(needs.includes('integration branch \x60 ' + ref1 + ' \x60 is no longer used by this run: check it, then delete it if you do not need it'), needs);

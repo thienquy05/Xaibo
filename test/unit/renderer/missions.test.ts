@@ -8,7 +8,8 @@ import { registerHooks } from 'node:module';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import { approveOutcome, filterItems, liveRuns, lockText, needText, parseApproval, parseAudit, parseList, parseSlice, parseTasks, parseView, resumeText, runName, spendText, stateLabel, stopLabel, stopText } from '../../../src/renderer/missions/model.ts';
+import { shortTime } from '../../../src/renderer/model.ts';
+import { approveOutcome, filterItems, leftText, liveRuns, lockText, needText, parseApproval, parseAudit, parseList, parseSlice, parseTasks, parseView, resumeText, runName, spendText, stateLabel, stopLabel, stopText, urgentStop } from '../../../src/renderer/missions/model.ts';
 
 const loader = registerHooks({ load(url, context, nextLoad) {
   if (!url.endsWith('.tsx')) return nextLoad(url, context);
@@ -25,7 +26,7 @@ const ok = (value: unknown) => ({ status: 'ok', value });
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 type Cov = 'full' | 'partial' | 'unavailable';
 const spend = (usd: number | null, coverage: Cov, limitUsd: number | null = 30) => ({ usd, coverage, limitUsd });
-const item = (o: Record<string, unknown> = {}) => ({ runId: 'run-1', slug: 'nav-polish', state: 'paused', needsYou: 3, tasks: 4, prepared: 1, spend: spend(18.4, 'partial'), ...o });
+const item = (o: Record<string, unknown> = {}) => ({ runId: 'run-1', slug: 'nav-polish', state: 'paused', needsYou: 3, tasks: 4, prepared: 1, spend: spend(18.4, 'partial'), endsAt: null, ...o });
 const view = (o: Record<string, unknown> = {}) => ({ ok: true, slug: 'nav-polish', state: 'paused', pauseReason: 'coverage', actions: { approve: false, stop: true, resume: true },
   summary: { prepared: 1, needsYou: 3, blocked: 1, spend: { usd: 18.4, coverage: 'partial', tokens: 72000, unpriced: 1, limitUsd: 30, limitTokens: 120000 } },
   needs: [{ kind: 'restore-coverage', taskId: null }, { kind: 'review-pr', taskId: null }, { kind: 'resolve-escalation', taskId: 'focus-trap' }], needsTotal: 3,
@@ -91,6 +92,57 @@ test('stopText: stopped, still running, not journaled and refused stay distinct;
   assert.equal(stopText(ok({ journaled: false, results: [] })), 'Stop requested. Result unavailable.');
   assert.equal(stopText({ status: 'refused', code: 'unavailable' }), 'Stop result unavailable (unavailable). Try Stop again.');
   assert.equal(stopText('junk'), 'Stop result unavailable. Try Stop again.');
+});
+
+test('V1M-T17f6 (D-M-32 item 1): a Stop main could neither journal nor save is unconfirmed and urgent, unless processes are still running', () => {
+  const lost = stopText(ok({ journaled: false, durable: false, results: [] }));
+  assert.equal(lost, 'Stop unconfirmed: not saved, so a restart of Xaibo would lose it. Try Stop again.');
+  assert.equal(stopText(ok({ journaled: false, durable: 'no', results: [] })), 'Stop result unavailable. Try Stop again.', 'code review 6: a malformed durable is unavailable');
+  assert.ok(urgentStop(lost));
+  assert.equal(stopText(ok({ journaled: false, durable: true, results: [] })), 'Stop requested. Result unavailable.', 'a saved stop mark survives a restart');
+  assert.equal(stopText(ok({ journaled: false, durable: false, results: [{ leaseId: 'l', runId: 'r', stopped: false, survivors: ['p'] }] })), 'Stop failed: 1 process still running.');
+});
+
+test('V1M-T17f6 (design §6.14.3): time left in whole minutes; under a minute; the limit reached', () => {
+  const now = 1_800_000_000_000;
+  assert.equal(leftText(now + 58 * 60_000 + 5_000, now), '58 min left');
+  assert.equal(leftText(now + 125 * 60_000, now), '2 h 5 min left');
+  assert.equal(leftText(now + 120 * 60_000, now), '2 h 0 min left', 'zero units after a leading one stay');
+  assert.equal(leftText(now + (26 * 60 + 5) * 60_000, now), '1 d 2 h 5 min left', 'code review 4: a day unit from 24 h');
+  assert.equal(leftText(now + 30_000, now), '<1 min left');
+  assert.equal(leftText(now, now), 'Time limit reached');
+});
+
+test('V1M-T17f6: list items take an end time or null (a wrong type is unavailable); the strip shows the time left, or the last known end when stale', () => {
+  const now = Date.now();
+  assert.equal(parseList(ok({ ok: true, total: 1, next: null, items: [item({ endsAt: now })] }))?.items[0]!.endsAt, now);
+  assert.equal(parseList(ok({ ok: true, total: 1, next: null, items: [item({ endsAt: null })] }))?.items[0]!.endsAt, null);
+  assert.equal(parseList(ok({ ok: true, total: 1, next: null, items: [item({ endsAt: 'soon' })] })), null);
+  const r = parseList(ok({ ok: true, total: 1, next: null, items: [item({ state: 'running', endsAt: now + 58 * 60_000 + 30_000 })] }))!.items[0]!;
+  const live = text(renderToStaticMarkup(createElement(RunStrip, { runs: [r], notes: {}, stale: false, onOpen: () => {}, onStop: () => {}, onDismiss: () => {} })));
+  assert.match(live, /Running · nav-polish · 58 min left/);
+  const hm = (t: number) => new Date(t).toTimeString().slice(0, 5);
+  const seen = now - 120_000;
+  const stale = text(renderToStaticMarkup(createElement(RunStrip, { runs: [r], notes: {}, stale: true, seenAt: seen, onOpen: () => {}, onStop: () => {}, onDismiss: () => {} })));
+  assert.ok(stale.includes('ends ' + shortTime(r.endsAt!, Date.now()) + ' (as of ' + shortTime(seen, Date.now()) + ')'), stale);
+  assert.equal(shortTime(now, now), hm(now), 'today: the time only');
+  assert.ok(!stale.includes('min left'), 'no countdown from stale data');
+  const bare = text(renderToStaticMarkup(createElement(RunStrip, { runs: [r], notes: {}, stale: true, onOpen: () => {}, onStop: () => {}, onDismiss: () => {} })));
+  assert.ok(bare.includes('ends ' + shortTime(r.endsAt!, Date.now())) && !bare.includes('as of'), 'code review 7: no read time known');
+  const far = parseList(ok({ ok: true, total: 1, next: null, items: [item({ state: 'running', endsAt: now + 30 * 3600_000 })] }))!.items[0]!;
+  const d = new Date(far.endsAt!), pad = (n: number) => String(n).padStart(2, '0');
+  const farText = text(renderToStaticMarkup(createElement(RunStrip, { runs: [far], notes: {}, stale: true, seenAt: now, onOpen: () => {}, onStop: () => {}, onDismiss: () => {} })));
+  assert.ok(farText.includes('ends ' + d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + hm(far.endsAt!)), 'code review 4: another day carries its date: ' + farText);
+});
+
+test('V1M-T17f6 (D-M-44): the mission page says how many integration branches the run no longer uses; not a Needs you item', () => {
+  const page = (branches?: number) => text(renderToStaticMarkup(createElement(MissionPage, { view: { kind: 'ok', view: parseView(ok(view({ details: { escalations: 1, packages: 0, ...(branches === undefined ? {} : { branches }) } })))! }, tasks: { kind: 'loading' },
+    onBack: () => {}, onOpenView: () => {}, onStop: () => {}, stopNote: '', onMoreTasks: () => {}, onRetry: () => {} })));
+  assert.match(page(2), /2 integration branches no longer used \(listed in the report\)/);
+  assert.match(page(1), /1 integration branch no longer used/);
+  assert.ok(!page(0).includes('integration branch'));
+  assert.ok(!page().includes('integration branch'), 'an older service without the count');
+  assert.equal(parseView(ok(view({ details: { escalations: 1, packages: 0, branches: -1 } }))), null);
 });
 
 test('stopText (review L1): malformed results are unavailable; survivors count whatever stopped says; a lease code is unconfirmed', () => {

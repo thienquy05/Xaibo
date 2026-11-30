@@ -13,6 +13,8 @@ import { createIntake } from '../../src/service/missions/artifacts.ts';
 import { createViews, PAGE, SLICE } from '../../src/service/missions/views.ts';
 import { MISSION_VALUE_MAX } from '../../src/shared/ipc.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { approveWithGrant } from '../helpers/mission-grant.ts';
+import { storedGrant } from '../../src/service/missions/grant.ts';
 
 let seq = 0;
 const cmd = () => 'vw-' + (++seq);
@@ -91,6 +93,32 @@ test('V1M-T17f4a (code review 4): a worst-case tasks page (a full page of tasks 
   assert.ok(bytes(page) < MISSION_VALUE_MAX, String(bytes(page)));
 });
 
+test('V1M-T17f6: list items carry endsAt (the earlier of the grant expiry and start + wall time) only while a run may hold authority; the view counts leftover branches', async () => {
+  const w = await world();
+  const runId = await drafted(w);
+  const endsAt = () => ok(w.views.list({ cursor: null, limit: 5 })).items.find((i: { runId: string }) => i.runId === runId)!.endsAt;
+  assert.equal(endsAt(), null, 'a draft has no grant');
+  const run = w.m.run(runId) as { inputsDigest: string };
+  approveWithGrant(w.m, { runId, inputsDigest: run.inputsDigest, cmd, now: 1_800_000_000_000 });
+  const g = storedGrant(w.m, runId)!.grant;
+  assert.equal(endsAt(), g.expiresAt, 'approved, not started: the grant expiry');
+  ok(w.m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
+  assert.equal(endsAt(), Math.min(g.expiresAt, w.m.runStartedAt(runId)! + g.limits.wallMinutes * 60_000), 'running: whichever ends first');
+  ok(w.m.transitionRun({ commandId: cmd(), runId, to: 'paused', actor: 'service', reason: 'restart' }));
+  assert.equal(endsAt(), Math.min(g.expiresAt, w.m.runStartedAt(runId)! + g.limits.wallMinutes * 60_000), 'code review 7: paused, the wall time keeps counting');
+  const blind = createViews({ store: Object.create(w.m, { runStartedAt: { value: () => null } }) as typeof w.m });
+  assert.equal(ok(blind.list({ cursor: null, limit: 5 })).items.find((i: { runId: string }) => i.runId === runId)!.endsAt, null, 'code review 1: an unreadable start never shows the longer grant expiry');
+  w.m.requestStop(runId, 'owner');
+  ok(w.m.transitionRun({ commandId: cmd(), runId, to: 'stopped', actor: 'service' }));
+  assert.equal(endsAt(), null, 'a stopped run holds no authority');
+  assert.equal(ok(w.views.view(runId)).details.branches, 0);
+  // code review 7: the grant expiry comes first
+  const r2 = await drafted(w);
+  approveWithGrant(w.m, { runId: r2, inputsDigest: (w.m.run(r2) as { inputsDigest: string }).inputsDigest, cmd, now: 1_800_000_000_000, grant: { expiresAt: 1_800_000_000_000 + 30 * 60_000 } });
+  ok(w.m.transitionRun({ commandId: cmd(), runId: r2, to: 'running', actor: 'service' }));
+  assert.equal(ok(w.views.list({ cursor: null, limit: 5 })).items.find((i: { runId: string }) => i.runId === r2)!.endsAt, 1_800_000_000_000 + 30 * 60_000);
+});
+
 test('audit: chronological pages after a sequence, no journal detail, a progressing cursor', async () => {
   const w = await world();
   const runId = await drafted(w);
@@ -128,7 +156,7 @@ test('a maximal run stays under the mission value bound: needs capped with a tot
   const v = ok(w.views.view(runId));
   assert.equal(v.needs.length, 50);
   assert.equal(v.needsTotal, 256);
-  assert.deepEqual(v.details, { escalations: 256, packages: 0 }, 're-review 1: counts come from count reads');
+  assert.deepEqual(v.details, { escalations: 256, packages: 0, branches: 0 }, 're-review 1: counts come from count reads');
   assert.equal(v.summary.needsYou, 256);
   assert.ok(bytes(v) < MISSION_VALUE_MAX, String(bytes(v)));
   const l = ok(w.views.list({ cursor: null, limit: 50 }));

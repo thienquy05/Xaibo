@@ -21,13 +21,13 @@ const LIVE = new Set(['approved', 'running', 'paused', 'stopping']);
 
 export type Coverage = 'full' | 'partial' | 'unavailable';
 export interface Spend { usd: number | null; coverage: Coverage; limitUsd: number | null }
-export interface MissionItem { runId: string; slug: string | null; state: string; needsYou: number; tasks: number; prepared: number; spend: Spend }
+export interface MissionItem { runId: string; slug: string | null; state: string; needsYou: number; tasks: number; prepared: number; spend: Spend; endsAt: number | null }
 export type NeedKind = 'answer-question' | 'resolve-escalation' | 'review-pr' | 'restore-coverage';
 export interface Need { kind: NeedKind; taskId: string | null }
 export interface MissionView {
   slug: string | null; state: string; pauseReason: string | null; actions: { approve: boolean; stop: boolean; resume: boolean };
   summary: { prepared: number; needsYou: number; blocked: number; spend: Spend & { tokens: number; unpriced: number; limitTokens: number | null } };
-  needs: Need[]; needsTotal: number; details: { escalations: number; packages: number };
+  needs: Need[]; needsTotal: number; details: { escalations: number; packages: number; branches: number };
 }
 export type Evidence = 'current' | 'failed' | 'invalidated' | 'unavailable';
 export interface TaskItem { id: string; role: string; tier: string; state: string; deps: string[]; evidence: Evidence }
@@ -55,8 +55,9 @@ const spendOf = (s: unknown): Spend | null => (obj(s) && money(s.usd) && cov(s.c
   ? { usd: s.usd as number | null, coverage: s.coverage, limitUsd: s.limitUsd as number | null } : null);
 const itemOf = (x: unknown): MissionItem | null => {
   if (!obj(x) || !id(x.runId) || !(x.slug === null || id(x.slug)) || !word(x.state) || !count(x.needsYou) || !count(x.tasks) || !count(x.prepared)) return null;
+  if (!(x.endsAt === undefined || x.endsAt === null || count(x.endsAt))) return null; // V1M-T17f6: absent from an older service
   const spend = spendOf(x.spend);
-  return spend ? { runId: x.runId, slug: x.slug as string | null, state: x.state, needsYou: x.needsYou, tasks: x.tasks, prepared: x.prepared, spend } : null;
+  return spend ? { runId: x.runId, slug: x.slug as string | null, state: x.state, needsYou: x.needsYou, tasks: x.tasks, prepared: x.prepared, spend, endsAt: (x.endsAt ?? null) as number | null } : null;
 };
 export function parseList(r: unknown): { total: number; next: number | null; items: MissionItem[] } | null {
   const v = value(r);
@@ -74,11 +75,11 @@ export function parseView(r: unknown): MissionView | null {
   const base = spendOf(sp);
   const needs = page({ items: v.needs }, needOf);
   if (!base || !sp || !needs || !count(sp.tokens) || !count(sp.unpriced) || !(sp.limitTokens === null || count(sp.limitTokens))
-    || !count(s.prepared) || !count(s.needsYou) || !count(s.blocked) || !count(d.escalations) || !count(d.packages)
+    || !count(s.prepared) || !count(s.needsYou) || !count(s.blocked) || !count(d.escalations) || !count(d.packages) || !(d.branches === undefined || count(d.branches))
     || typeof a.approve !== 'boolean' || typeof a.stop !== 'boolean' || typeof a.resume !== 'boolean') return null;
   return { slug: v.slug as string | null, state: v.state, pauseReason: v.pauseReason as string | null, actions: { approve: a.approve, stop: a.stop, resume: a.resume },
     summary: { prepared: s.prepared, needsYou: s.needsYou, blocked: s.blocked, spend: { ...base, tokens: sp.tokens as number, unpriced: sp.unpriced as number, limitTokens: sp.limitTokens as number | null } },
-    needs, needsTotal: v.needsTotal, details: { escalations: d.escalations, packages: d.packages } };
+    needs, needsTotal: v.needsTotal, details: { escalations: d.escalations, packages: d.packages, branches: (d.branches ?? 0) as number } };
 }
 
 const EVIDENCE: Evidence[] = ['current', 'failed', 'invalidated', 'unavailable'];
@@ -133,6 +134,9 @@ export function stopText(r: unknown): string {
   if (left) return `Stop failed: ${left} ${left === 1 ? 'process' : 'processes'} still running.`;
   const code = res.find((x) => x.stopped !== true)?.code;
   if (res.some((x) => x.stopped !== true)) return typeof code === 'string' && WORD.test(code) ? `Stop unconfirmed (${code}). Try Stop again.` : 'Stop unconfirmed. Try Stop again.';
+  // XAIBO-PROD-678 (V1M-T17f6, D-M-32 item 1): neither journaled nor saved as a stop mark, so a main restart would drive the run again
+  if (v.durable !== undefined && typeof v.durable !== 'boolean') return 'Stop result unavailable. Try Stop again.'; // code review 6
+  if (v.durable === false) return 'Stop unconfirmed: not saved, so a restart of Xaibo would lose it. Try Stop again.';
   if (!v.journaled) return 'Stop requested. Result unavailable.';
   if (!res.length) return 'Stopped. No mission processes were running.';
   const ms = Math.max(...res.map((x) => (count(x.elapsedMs) ? x.elapsedMs : 0)));
@@ -140,6 +144,15 @@ export function stopText(r: unknown): string {
 }
 
 export const nameOf = (m: { slug: string | null; runId?: string }) => m.slug ?? 'Unnamed mission';
+/** XAIBO-PROD-678 (V1M-T17f6, design §6.14.3): the strip's time left in whole minutes (authority pauses the run at its limit). */
+export function leftText(endsAt: number, now: number): string {
+  const ms = endsAt - now;
+  if (ms <= 0) return 'Time limit reached';
+  if (ms < 60_000) return '<1 min left';
+  const m = Math.floor(ms / 60_000), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  // design §7 durations: zero leading units omitted, later ones kept; a day unit from 24 h (code review 4)
+  return (d ? d + ' d ' + (h % 24) + ' h ' + (m % 60) + ' min' : h ? h + ' h ' + (m % 60) + ' min' : m + ' min') + ' left';
+}
 /** The run strip: runs that may still hold authority or processes (design §6.14.3). */
 export const liveRuns = (items: MissionItem[]) => items.filter((i) => LIVE.has(i.state));
 /** Code review M2: a run with a Stop result stays on the strip (its last known state) until the owner dismisses the result. */

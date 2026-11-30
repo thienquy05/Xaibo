@@ -66,6 +66,7 @@ function App() {
   // stays reachable), the open mission and each run's Stop result
   const [missionItems, setMissionItems] = useState<MissionItem[]>([]);
   const [missionStale, setMissionStale] = useState(false);
+  const missionSeen = useRef<number | undefined>(undefined); // XAIBO-PROD-678: when the last list read succeeded (the stale strip's "as of")
   const [missionMore, setMissionMore] = useState(false); // XAIBO-PROD-657: the attention count says '+' when older runs were not read
   // XAIBO-PROD-657 (DD3-01): a mission opened from a Dashboard attention record: its Open button's name (Return to Dashboard) and the Needs you anchor
   const [missionBack, setMissionBack] = useState<string | null>(null);
@@ -81,6 +82,7 @@ function App() {
       void call({ op: 'list', cursor: null, limit: 50 }).then((r) => {
         const l = parseList(r);
         setMissionStale(!l);
+        if (l) missionSeen.current = Date.now();
         if (l) setMissionMore(l.next !== null);
         const key = l ? JSON.stringify(l.items) : last;
         if (l && key !== last) { last = key; setMissionItems(l.items); }
@@ -417,7 +419,7 @@ function App() {
       </header>
       <div className="x-health"><HealthStatus health={health} banners={banners} /></div>
       <main id="main" className="x-main" tabIndex={-1}>
-        <RunStrip runs={stripRuns(missionItems, stopNotes)} peers={missionItems} notes={stopNotes} stale={missionStale} onOpen={openMission} onStop={stopMission} onDismiss={dismissStop} onStopAll={stopAll} />
+        <RunStrip runs={stripRuns(missionItems, stopNotes)} peers={missionItems} notes={stopNotes} stale={missionStale} seenAt={missionSeen.current} onOpen={openMission} onStop={stopMission} onDismiss={dismissStop} onStopAll={stopAll} />
         {area === 'missions' ? <Missions call={window.xaibo?.mission} openRun={missionRun} onOpenRun={(id) => { setMissionBack(null); setMissionRun(id); }} onStop={stopMission} notes={stopNotes}
             peers={missionItems} anchor={missionBack ? 'needs' : null} backTo={missionBack ? 'Dashboard' : null} onReturn={returnFromMission}
             onOpenSetup={() => { setArea('settings'); requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById('mission-setup-heading')?.focus())); }} />

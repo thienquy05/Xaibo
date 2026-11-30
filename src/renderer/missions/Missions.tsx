@@ -8,9 +8,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { ApprovalSheet } from './Approval.tsx';
 import { Intake } from './Intake.tsx';
 import { needsNotice, parseSetup } from '../settings/MissionSetup.tsx';
-import { formatTime } from '../model.ts';
+import { formatTime, shortTime } from '../model.ts';
 import { visibleBlock } from '../text.ts';
-import { evidenceText, filterItems, isLive, resumeText, runName, stopLabel, STOPPING, taskStateLabel, urgentStop, nameOf, needText, PAGE, parseAudit, parseList, parseSlice, parseTasks, parseView, spendText, stateLabel, STATES,
+import { evidenceText, filterItems, isLive, leftText, resumeText, runName, stopLabel, STOPPING, taskStateLabel, urgentStop, nameOf, needText, PAGE, parseAudit, parseList, parseSlice, parseTasks, parseView, spendText, stateLabel, STATES,
   type AuditItem, type MissionItem, type MissionView, type TaskItem } from './model.ts';
 
 export type MissionCall = (request: unknown) => Promise<unknown>;
@@ -119,7 +119,8 @@ export function MissionPage(p: { view: ViewState; tasks: TasksState; onBack(): v
           : <p className="x-hint">Nothing needs you.</p>}
         {v.needsTotal > v.needs.length && <p className="x-hint">{`${v.needsTotal - v.needs.length} more not shown`}</p>}
         <details><summary>Run details</summary>
-          <p className="x-hint">{`Escalations ${v.details.escalations} · unresolved PR packages ${v.details.packages}`}</p>
+          <p className="x-hint">{`Escalations ${v.details.escalations} · unresolved PR packages ${v.details.packages}`
+            + (v.details.branches ? ` · ${v.details.branches} integration ${v.details.branches === 1 ? 'branch' : 'branches'} no longer used (listed in the report)` : '')}</p>
         </details>
       </div>
       <div className="x-block"><h2>Tasks</h2><Tasks tasks={p.tasks} onMore={p.onMoreTasks} /></div>
@@ -182,7 +183,12 @@ function ReadView({ call, runId, name, mission, onClose }: { call: MissionCall; 
  *  in flight; a final result stays until Dismiss (the run may already have left the live states); urgent results mount a fresh alert. */
 /** XAIBO-PROD-657: Stop only for runs that may still hold authority (a run kept for its result shows the result and Dismiss); names from
  *  the same peer list as the page's Stop; Stop all with two or more live runs. */
-export function RunStrip(p: { runs: MissionItem[]; peers?: MissionItem[]; notes: Record<string, string>; stale: boolean; onOpen(runId: string): void; onStop(runId: string): void; onDismiss(runId: string): void; onStopAll?(): void }) {
+export function RunStrip(p: { runs: MissionItem[]; peers?: MissionItem[]; notes: Record<string, string>; stale: boolean; seenAt?: number; onOpen(runId: string): void; onStop(runId: string): void; onDismiss(runId: string): void; onStopAll?(): void }) {
+  // XAIBO-PROD-678 (V1M-T17f6, design §6.14.3): time left, re-rendered once a second while a fresh live run has an end; not a live region.
+  // Stale data shows the last known end and when it was read instead (no countdown from old data).
+  const [now, setNow] = useState(() => Date.now());
+  const timed = !p.stale && p.runs.some((r) => isLive(r.state) && r.endsAt !== null);
+  useEffect(() => { if (!timed) return undefined; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, [timed]);
   // code review 4: a Stop or Stop all that is disabled or removed under focus hands focus to its run's next control or name, else the
   // first run's name, else the area heading (design §6.14.5: restore focus to surviving mission status)
   const host = useRef<HTMLDivElement>(null);
@@ -215,6 +221,7 @@ export function RunStrip(p: { runs: MissionItem[]; peers?: MissionItem[]; notes:
           <span key={r.runId} className="x-strip-run" data-run={r.runId}>
             <span className="x-dot" aria-hidden="true" /><span>{stateLabel(r.state)} · </span>
             <a href={`#mission-${r.runId}`} onClick={(e) => { e.preventDefault(); p.onOpen(r.runId); }}>{nameOf(r)}</a>
+            {isLive(r.state) && r.endsAt !== null && <span>{p.stale ? ` · ends ${shortTime(r.endsAt, now)}${p.seenAt ? ` (as of ${shortTime(p.seenAt, now)})` : ''}` : ` · ${leftText(r.endsAt, now)}`}</span>}
             {isLive(r.state) && <button type="button" className="x-btn x-btn-stop" aria-label={stopLabel(r, peers)} disabled={note === STOPPING} onClick={() => p.onStop(r.runId)}>Stop</button>}
             {note && (urgentStop(note) ? <span key="alert" className="x-hint" role="alert">{note}</span> : <span key="note" className="x-hint">{note}</span>)}
             {note && note !== STOPPING && <button type="button" className="x-btn x-btn-quiet" aria-label={`Dismiss Stop result for ${runName(r, peers)}`} onClick={() => p.onDismiss(r.runId)}>Dismiss</button>}
