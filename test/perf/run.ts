@@ -45,6 +45,7 @@ const { values } = parseArgs({ allowNegative: true, options: {
   usage: { type: 'boolean', default: false }, 'disk-full': { type: 'boolean', default: true }, retention: { type: 'boolean', default: false }, // --no-disk-full: usage without the volume
   // D-P5-20 control (Codex plan): the data dir on the disk image, but the image is never filled
   'image-only': { type: 'boolean', default: false },
+  missions: { type: 'boolean', default: false }, // XAIBO-PROD-669 (V1M-T17c1): seed the declared mission load before launch (live, cold)
 } });
 const corpusRoot = path.join(REPO, '.cache', 'perf-corpus');
 const corpus = (name: string) => {
@@ -59,11 +60,11 @@ else if (values.tier === 'T1' && values.metric === 'm3-first-list') result = { t
 else if (values.tier === 'T1' && values['with-live-probes']) result = { tier: 'T1', seed: Number(values.seed), ...await importProbe(corpus('t1mix')) };
 else if (values.tier === 'T1' && values.metric === 'm3-full') result = { tier: 'T1', seed: Number(values.seed), ...await m3Full(corpus('t1mix'), Number(values.runs)) };
 else if (values.tier === 'T0' && values.only === 'notify') result = { tier: 'T0', ...await notifyProbe() };
-else if (values.tier === 'T0' && values.only === 'live') result = { tier: 'T0', ...await liveProbe() };
+else if (values.tier === 'T0' && values.only === 'live') result = { tier: 'T0', ...await liveProbe({ missions: values.missions }) };
 else if (values.tier === 'T0' && values.only === 'tee') result = { tier: 'T0', ...await teeWait(Number(values.runs), values.packaged) };
 else if (values.tier === 'T0' && values.only === 'm11-launch') result = { tier: 'T0', ...await m11Launch(Number(values.runs)) }; // XAIBO-PROD-624
 else if (values.tier === 'T0' && values.only === 'm16') result = { tier: 'T0', ...await m16Probe(Number(values.runs)) };
-else if (values.tier === 'T0' && values.only === 'cold') result = { seed: Number(values.seed), ...await coldStartProbe(corpus('ec15'), Number(values.runs)) };
+else if (values.tier === 'T0' && values.only === 'cold') result = { seed: Number(values.seed), ...await coldStartProbe(corpus('ec15'), Number(values.runs), { missions: values.missions }) };
 else if (values.tier === 'T0' && values.only === 'm4') result = { tier: 'T0', seed: Number(values.seed), ...await m4Probe(corpus('t1'), Number(values.seconds ?? '300')) };
 else if (values.tier === 'M5') result = { tier: 'M5', seed: Number(values.seed), ...await m4m5Probe(corpus('t1mix'), Number(values.seconds ?? '300')) };
 else if (values.tier === 'TP' && values.only === 'quota') result = { seed: Number(values.seed), ...await quotaProbe(corpus('tp')) };
