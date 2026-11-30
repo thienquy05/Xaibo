@@ -218,6 +218,20 @@ test('a dependant starts from its integrated base, which must descend from the g
   assert.equal((await s.engine.create({ commandId: cmd(), runId: r3, taskId: 'U1', template: s.template, label: '1-U1', base: stray }) as { code?: string }).code, 'base');
 });
 
+test('GM-EC121: overlapping claims inside one run serialize at prepare: the later task stays ready (never parked) and is prepared once the first one releases', { skip }, async () => {
+  const s = await setup();
+  const d = doc([task('T1', { claims: ['src/'] }), task('T2', { claims: ['src/a.ts'] })]);
+  const runId = startRun(s, d);
+  const sc = sched(s, runId, d);
+  ok(sc.promote(cmd()));
+  assert.equal(ok(await sc.prepare({ prefix: cmd() })).taskId, 'T1');
+  const r = await sc.prepare({ prefix: cmd() });
+  assert.ok(!r.ok || r.taskId !== 'T2', 'T2 overlaps T1: not prepared while T1 holds src/');
+  assert.equal(state(s, runId, 'T2'), 'ready', 'waiting, not parked');
+  ok(s.m.transitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'parked', actor: 'service' }));
+  assert.equal(ok(await sc.prepare({ prefix: cmd() })).taskId, 'T2', 'prepared once T1 released its claims');
+});
+
 test('the worker bound is enforced in the claim transaction (review M9)', { skip }, async () => {
   const s = await setup();
   const d = doc([task('T1', { claims: ['src/a.ts'] }), task('T2', { claims: ['src/b.ts'] })]);
