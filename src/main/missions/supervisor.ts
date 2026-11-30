@@ -204,10 +204,13 @@ export function createSupervisor(o: SupervisorOptions) {
     end(id);
     const seen = await finish(l, deadline, swept);
     const elapsedMs = clock() - t0;
-    const stopped = clean(seen) && elapsedMs <= budget;
+    const confirmed = clean(seen) && elapsedMs <= budget;
     const rest = leases.filter((x) => x.id !== id);
     // one write: an ended lease leaves the journal, a taken-over one stays out of the pool, anything unconfirmed quarantines
-    persist(stopped ? (after === 'takeover' ? [...rest, { ...l, state: 'takeover', at: now() }] : rest) : leases.map((x) => (x.id === id ? { ...x, state: 'failed' as const } : x)));
+    const saved = persist(confirmed ? (after === 'takeover' ? [...rest, { ...l, state: 'takeover', at: now() }] : rest) : leases.map((x) => (x.id === id ? { ...x, state: 'failed' as const } : x)));
+    // XAIBO-PROD-667 (V1M-T17b4, D-M-32 item 2): a stop the journal does not record is never 'stopped' (the lease stays active in memory,
+    // its user is not reused, the run reads unconfirmed); a later stop retries the write
+    const stopped = confirmed && saved;
     launches.delete(id);
     stopping.delete(id);
     return { ok: true, value: { stopped, elapsedMs, survivors: seen.survivors ?? [] } };

@@ -73,6 +73,7 @@ int main(int argc, char **argv) {
     char cwd[1024]; printf("cwd=%s\n", getcwd(cwd, sizeof cwd) ? cwd : "?");
     for (char **e = environ; *e; e++) printf("env=%s\n", *e);
     fflush(stdout); fprintf(stderr, "stderr=merged\n"); // V1M-T15f: the launcher merges the check's stderr into stdout
+    if (!strcmp(argv[argc - 1], "linger")) nap("30"); // argv[2] is the profile here, not a duration // XAIBO-PROD-667: a check that keeps running (the M20 harness)
     return 0;
   }
   // V1M-T09 containment probes: exit 0 when the operation was allowed, 1 when it was refused

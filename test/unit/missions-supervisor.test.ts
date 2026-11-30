@@ -7,7 +7,7 @@
 // reconciles journaled leases first. A fake user process table stands in for the launcher (the real one: mission-exec.test.ts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createSupervisor, type Held, type HoldOptions } from '../../src/main/missions/supervisor.ts';
@@ -374,5 +374,22 @@ test('XAIBO-PROD-651 (V1M-T15f): launchCheck runs only a check-role lease, as it
   assert.deepEqual(h.sup.launch(c.lease.id, { contract: 'claude-author', cwd: '/tmp', onLine: () => {}, onExit: () => {} }), { ok: false, code: 'role' });
   for (const bad of [{ op: 'check', cmd: 'npm test', snapshot: snap }, { op: 'check', cmd, snapshot: '../x' }, { op: 'check', cmd, snapshot: 'ABC' }, { op: 'other' }])
     assert.deepEqual(h.sup.launchCheck(c.lease.id, { ...bad, onLine: () => {}, onExit: () => {} } as never), { ok: false, code: 'invalid' }, JSON.stringify(bad));
+  await h.sup.stopAll('test');
+});
+
+test('XAIBO-PROD-667 (V1M-T17b4, D-M-32 item 2): a stop whose leases.json write fails is never reported stopped; the lease stays held and its user is not reused', async () => {
+  const h = harness();
+  ok(await h.sup.reconcile());
+  const a = ok(await h.sup.acquire({ runId: 'r1', slot: 0, role: 'author' }));
+  const file = path.join(h.dataDir, 'missions', 'leases.json');
+  rmSync(file);
+  mkdirSync(path.join(file, 'blocker'), { recursive: true }); // the atomic rename onto a non-empty directory fails
+  const r = ok(await h.sup.stop(a.lease.id, 'test'));
+  assert.equal(r.value.stopped, false, 'unconfirmed: the journal does not say the lease ended');
+  assert.ok(h.sup.leases().some((l) => l.id === a.lease.id && l.state === 'active'), 'still held in memory');
+  assert.deepEqual(await h.sup.acquire({ runId: 'r2', slot: 0, role: 'author' }), { ok: false, code: 'no-principal' }, 'the user is not reused');
+  rmSync(file, { recursive: true });
+  assert.equal(ok(await h.sup.stop(a.lease.id, 'again')).value.stopped, true, 'a later stop with a working journal ends it');
+  ok(await h.sup.acquire({ runId: 'r2', slot: 0, role: 'author' }));
   await h.sup.stopAll('test');
 });
