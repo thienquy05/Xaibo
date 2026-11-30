@@ -6,9 +6,10 @@
 // pause the owner resumes. Upgrade: feed powerMonitor suspend/resume intervals and use awake().
 import { RULE_DEFAULTS, freshPatterns, onCall, sig, type RuleSettings } from '../status/rules.ts';
 import { isObj } from '../../shared/ipc.ts';
+import { CEILINGS } from './ceilings.ts';
 
 export type Rule = 'R1' | 'R2' | 'R3' | 'R4' | 'R5';
-const MAX_PENDING = 64;
+const MAX_PENDING = CEILINGS.findingsPending.max;
 const blocks = (e: Record<string, unknown>) => (isObj(e.message) && Array.isArray(e.message.content) ? e.message.content.filter(isObj) : []);
 
 export function createFindingDetector(o: { session: string; rules?: RuleSettings; now: () => number }) {
@@ -27,7 +28,8 @@ export function createFindingDetector(o: { session: string; rules?: RuleSettings
       let found: Rule | null = null;
       if (e.type === 'assistant') {
         for (const b of blocks(e)) {
-          if (b.type !== 'tool_use' || typeof b.id !== 'string' || pending.size >= MAX_PENDING) continue;
+          if (b.type !== 'tool_use' || typeof b.id !== 'string') continue;
+          if (pending.size >= MAX_PENDING) { found ??= report('R5'); continue; } // XAIBO-PROD-666: a call it cannot time is never dropped silently
           pending.set(b.id, { name: String(b.name), args: sig(b.input ?? null), at: last });
         }
       } else if (e.type === 'user') {

@@ -37,7 +37,7 @@ test('attempt labels put the attempt number first, so no task id can collide (re
   assert.equal(attemptLabel(2, 't1-r2'), '2-t1-r2');
 });
 
-test('the brief is bounded data: the task, its own acceptance texts, exact write paths, deps, limits and fixed self-checks; no suggestions (review L4)', () => {
+test('the brief is bounded data: the task, its own acceptance texts, exact write paths, deps, limits and fixed self-checks; no suggestions (review L4; ceiling briefBytes)', () => {
   const d = doc([task('T0'), task('T1', { deps: ['T0'], acceptance: ['A1'] })]);
   const r = buildBrief({ doc: d, task: d.tasks[1]!, writePaths: ['src/T1.ts'], limits: { turns: 30, minutes: 30 } });
   assert.ok(r.ok);

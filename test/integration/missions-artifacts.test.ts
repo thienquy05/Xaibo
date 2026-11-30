@@ -342,3 +342,14 @@ test('reads never block on a FIFO and never follow a hard link out of the root',
   linkSync(join(s.outside, 'x.md'), plan);
   assert.equal(code(s.intake.review()), 'not-regular');
 });
+
+test('XAIBO-PROD-666 ceiling artifactBytes, ceiling inputBytes: an artifact over 256 KiB, or inputs over 256 KiB together, are refused before any write', () => {
+  const r = repo();
+  const p = ok(previewRoot({ worktree: r.wt, slug: 'm1', denied: r.denied })).preview;
+  const base = { 'prd.md': 'a\n', 'plan.md': 'b\n', 'tasks.json': tasksJson(), 'decisions.md': 'd\n', 'report.md': 'r\n' };
+  const big = { ...base, 'decisions.md': 'x'.repeat(256 * 1024 + 1) };
+  assert.equal(code(writeArtifacts({ preview: p, consent: consentDigest(p, big), contents: big, denied: r.denied })), 'too-large', 'one artifact');
+  const together = { ...base, 'prd.md': 'x'.repeat(130 * 1024), 'plan.md': 'y'.repeat(130 * 1024) };
+  assert.equal(code(writeArtifacts({ preview: p, consent: consentDigest(p, together), contents: together, denied: r.denied })), 'too-large', 'the inputs together');
+  assert.equal(existsSync(join(r.wt, 'docs')), false, 'nothing written');
+});

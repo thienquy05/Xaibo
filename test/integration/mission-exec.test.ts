@@ -392,3 +392,22 @@ test('watch: a missing heartbeat (main hung or the pipe stalled) sweeps the user
   assert.deepEqual(ours(), []);
   w.stdin.destroy();
 });
+
+test('XAIBO-PROD-666 ceiling launcherPids: a process list past MAX_PIDS is reported as overflow by probe and sweep, never dropped (test build -DMAX_PIDS=4)', { skip: skip() }, async () => {
+  const small = path.join(root, 'mission-exec-small');
+  const c = spawnSync('/usr/bin/cc', ['-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-DXAIBO_TEST', '-DMAX_PIDS=4', '-o', small, SRC], { encoding: 'utf8' });
+  assert.equal(c.status, 0, c.stderr);
+  const ds = Array.from({ length: 6 }, () => spawn(daemonish, ['ignore-term', '30'], { stdio: 'ignore', detached: true })); // excused: never killed by the sweep
+  try {
+    assert.ok(await until(() => ours().filter((l) => l.includes(daemonish)).length >= 6), 'the excused processes run');
+    const run = (args: string[]) => spawnSync(small, args, { encoding: 'utf8', env, cwd: root, timeout: 15_000, killSignal: 'SIGKILL' });
+    const p = run(['probe']);
+    assert.equal(p.status, 0, p.stderr);
+    assert.ok(p.stdout.split('\n').includes('proc\t0\tforeign\toverflow'), p.stdout);
+    const s = run(['kill', 'cleanup']);
+    assert.ok(s.stdout.split('\n').includes('survivor\t0\toverflow'), s.stdout);
+    assert.match(s.stdout, /^swept\t[1-9]\d*\tkill$/m);
+    const normal = me(['probe']);
+    assert.ok(!normal.stdout.includes('overflow'), 'the production bound lists them all');
+  } finally { for (const d of ds) { try { process.kill(d.pid!, 'SIGKILL'); } catch { /* gone */ } } }
+});

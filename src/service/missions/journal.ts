@@ -13,13 +13,14 @@ import { claimConflict } from './tasks.ts';
 import { PATTERNS } from '../../shared/secret-patterns.ts';
 import { familyOf } from './review.ts';
 import { MAX_MESSAGES, type LaunchUsage, type Tokens } from './ingestion.ts';
+import { CEILINGS } from './ceilings.ts';
 import { ATTEMPT_STATES, DISPATCH, permitted, RUN_STATES, TASK_STATES, type Actor, type AttemptState, type Kind, type RunState, type TaskState } from './state.ts';
 
 export const MISSION_SCHEMA = 1;
 export const MAX_SNAPSHOT_BYTES = 1 << 20;
 const MAX_TEXT = 1024;
 const MAX_REASON = 256;
-const MAX_BODY = 8192;
+const MAX_BODY = CEILINGS.evidenceBytes.max;
 const MAX_ITEMS = 256;
 const MAX_EVIDENCE = 64;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -1490,13 +1491,14 @@ export function createMissionStore(o: MissionStoreOptions) {
       });
     },
     /** Review H1/L6: a conflict parks the task and every (transitive) dependent, in one transaction; deps come from the approved doc. */
-    recordConflict(c: { commandId: string; runId: string; taskId: string; integrationId: string; paths: string[]; against: string[]; dependents: string[] }): Result<{ id: string; stop: string[] }> {
-      if (![c.taskId, c.integrationId, ...c.against, ...c.dependents].every(str) || !Array.isArray(c.paths) || c.paths.length > 64 || !c.paths.every((p) => typeof p === 'string' && p.length < 1024)) return INVALID;
+    recordConflict(c: { commandId: string; runId: string; taskId: string; integrationId: string; paths: string[]; pathsTotal?: number; against: string[]; dependents: string[] }): Result<{ id: string; stop: string[] }> {
+      if (![c.taskId, c.integrationId, ...c.against, ...c.dependents].every(str) || !Array.isArray(c.paths) || c.paths.length > CEILINGS.conflictPaths.max || !c.paths.every((p) => typeof p === 'string' && p.length < 1024)
+        || (c.pathsTotal !== undefined && !(Number.isSafeInteger(c.pathsTotal) && c.pathsTotal >= c.paths.length))) return INVALID; // XAIBO-PROD-666: paths past the bound are counted
       return act(c.commandId, { kind: 'conflict', ...c, commandId: undefined }, (d) => {
         const run = loadRun(d, c.runId);
         // V1M-T15a review H3: the chain head the conflict was found against, from the store (the measured resolution's base)
         const chainHead = (d.prepare('SELECT chain_head FROM mission_integrations WHERE id = ? AND run_id = ?').get(c.integrationId, run.id) as { chain_head: string } | undefined)?.chain_head ?? null;
-        const r = escalate(d, run.id, c.taskId, 'conflict', null, { integrationId: c.integrationId, chainHead, paths: c.paths, against: c.against }, c.commandId);
+        const r = escalate(d, run.id, c.taskId, 'conflict', null, { integrationId: c.integrationId, chainHead, paths: c.paths, ...(c.pathsTotal !== undefined && c.pathsTotal > c.paths.length ? { pathsTotal: c.pathsTotal } : {}), against: c.against }, c.commandId);
         const stop = [...r.stop];
         for (const t of c.dependents) {
           escalate(d, run.id, null, 'blocked-dependency', null, { taskId: t, dependsOn: c.taskId }, c.commandId + ':dep:' + t);

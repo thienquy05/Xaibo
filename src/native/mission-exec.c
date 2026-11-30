@@ -45,7 +45,11 @@ extern int __kill(int pid, int signum, int posix); // libsystem_kernel: posix=0 
 #define MAX_PATHS 32
 #define MAX_PROBES 8
 #define MAX_DAEMONS 32
+#ifndef MAX_PIDS /* XAIBO-PROD-666: CEILINGS.launcherPids; overridable only for the -DMAX_PIDS test build */
 #define MAX_PIDS 16384
+#endif
+#define LIST_PIDS 16384 /* the kernel listing buffer */
+static int overflowed; /* XAIBO-PROD-666: the last list() dropped a process (a filled buffer or past MAX_PIDS) */
 #define PROBE_BYTES (64 * 1024)
 
 struct contract { char *id, *sha, *exe; char *args[MAX_FIELDS]; int nargs; char *env[MAX_ENV]; int nenv; char *user_prefix; };
@@ -237,16 +241,19 @@ static int selected(pid_t pid) {
 }
 
 static int list(pid_t *out) {
-  static pid_t buf[MAX_PIDS];
+  static pid_t buf[LIST_PIDS];
   int n = 0;
+  overflowed = 0;
 #ifdef XAIBO_TEST
   int bytes = proc_listpids(PROC_ALL_PIDS, 0, buf, sizeof buf);
   int k = bytes > 0 ? bytes / (int)sizeof(pid_t) : 0;
+  if (bytes <= 0 || bytes >= (int)sizeof buf) overflowed = 1; /* security review L2: an error is unknown, never an empty list */
 #else
   int b1 = proc_listpids(PROC_UID_ONLY, getuid(), buf, sizeof buf / 2);
   int k1 = b1 > 0 ? b1 / (int)sizeof(pid_t) : 0;
   int b2 = proc_listpids(PROC_RUID_ONLY, getuid(), buf + k1, sizeof buf / 2);
   int k = k1 + (b2 > 0 ? b2 / (int)sizeof(pid_t) : 0);
+  if (b1 <= 0 || b2 <= 0 || b1 >= (int)(sizeof buf / 2) || b2 >= (int)(sizeof buf / 2)) overflowed = 1; /* the launcher matches both queries itself */
 #endif
   pid_t self = getpid();
   for (int i = 0; i < k; i++) {
@@ -254,7 +261,7 @@ static int list(pid_t *out) {
     if (p <= 1 || p == self || !selected(p)) continue;
     int dup = 0;
     for (int j = 0; j < n; j++) if (out[j] == p) { dup = 1; break; }
-    if (!dup && n < MAX_PIDS) out[n++] = p;
+    if (!dup) { if (n < MAX_PIDS) out[n++] = p; else overflowed = 1; }
   }
   return n;
 }
@@ -348,6 +355,7 @@ static int sweep(const char *reason, int graceful) {
     printf("survivor\t%d\t%s\n", (int)pids[i], path);
     survivors++;
   }
+  if (overflowed) { printf("survivor\t0\toverflow\n"); survivors++; } /* XAIBO-PROD-666: an unlisted process is never clean */
   printf("swept\t%d\t%s\n", survivors, reason);
   fflush(stdout);
   return survivors;
@@ -436,6 +444,7 @@ static int probe(void) {
     clean_path(path);
     printf("proc\t%d\t%s\t%s\n", (int)pids[i], excused(pids[i]) ? "excused" : "foreign", path);
   }
+  if (overflowed) printf("proc\t0\tforeign\toverflow\n"); /* XAIBO-PROD-666: survivors() then names 'overflow' (contaminated) */
   fflush(stdout);
   for (int i = 0; i < cfg.np; i++) probe_section(&cfg.p[i]);
   fflush(stdout);

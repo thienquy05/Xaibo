@@ -10,6 +10,7 @@ import { rmSync } from 'node:fs';
 import type { MissionStore } from './journal.ts';
 import { changes, freeze, rehash, type OidFormat } from './snapshot.ts';
 import { containmentValid, type ContainmentRecord } from './containment.ts';
+import { CEILINGS } from './ceilings.ts';
 
 /** expect 'run' (V1M-T15f review H1): a positive canary that must run cleanly, proving the whole chain ran. */
 export interface CheckSpec { id: string; timeoutSec: number; expect?: 'run' }
@@ -89,7 +90,7 @@ export async function verify(o: {
     checkInputsTouched: ch.changed.filter((p) => CHECK_INPUT.test(p)), ok: true, reason: 'passed',
   };
   const text = JSON.stringify(body);
-  if (Buffer.byteLength(text) > 8192) return failSnap('evidence-too-large');
+  if (Buffer.byteLength(text) > CEILINGS.evidenceBytes.max) return failSnap('evidence-too-large');
   const rec = await o.store.recordEvidence({ commandId: 'verify:' + o.attemptId + ':' + snap.digest, attemptId: o.attemptId, kind: 'check', digest: sha(text), body: text });
   if (!rec.ok) return failSnap('journal');
   return { ok: true, reason: 'passed', body, evidenceId: rec.value, snapshot: snap }; // XAIBO-PROD-653: the frozen candidate goes to the review

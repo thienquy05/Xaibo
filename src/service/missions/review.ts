@@ -8,8 +8,9 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { CAPABILITIES } from './policy.ts';
 import { changes, gitBlobId, type OidFormat, type Snapshot } from './snapshot.ts';
+import { CEILINGS } from './ceilings.ts';
 
-export const MAX_DIFF = 64 * 1024;
+export const MAX_DIFF = CEILINGS.reviewDiffBytes.max;
 const ALIASES: Record<string, keyof typeof CAPABILITIES> = { claude: 'claude-code', 'claude-code': 'claude-code', codex: 'codex', agy: 'agy' };
 /** Review M4: the family of an agent id (or an S18 evidence alias); null for unknown ids, which count as the same family. */
 export function familyOf(agent: string): string | null {

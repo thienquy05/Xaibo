@@ -23,6 +23,7 @@ import { claimConflict, claimKey } from './tasks.ts';
 import { changes, freeze, rehash, SNAP_LIMITS, type OidFormat } from './snapshot.ts';
 import { fold, type TasksDoc } from './tasks.ts';
 import { canaryHeld, type CheckResult, type CheckRunner, type CheckSpec } from './verification.ts';
+import { CEILINGS } from './ceilings.ts';
 
 /** Review L5: the only git subcommands integration ever runs. */
 export const INTEGRATION_GIT = ['config', 'rev-parse', 'read-tree', 'ls-files', 'ls-tree', 'cat-file', 'hash-object', 'update-index', 'write-tree', 'commit-tree', 'update-ref', 'for-each-ref', 'diff-tree'];
@@ -258,7 +259,7 @@ export function createIntegration(o: {
           const dependents: string[] = [];
           const walk = (id: string) => { for (const t of o.doc.tasks) if (t.deps.includes(id) && !dependents.includes(t.id)) { dependents.push(t.id); walk(t.id); } };
           walk(c.taskId);
-          const rc = o.store.recordConflict({ commandId: 'conflict:' + c.integrationId + ':' + c.taskId, runId: c.runId, taskId: c.taskId, integrationId: c.integrationId, paths: conflicted.slice(0, 64), against, dependents });
+          const rc = o.store.recordConflict({ commandId: 'conflict:' + c.integrationId + ':' + c.taskId, runId: c.runId, taskId: c.taskId, integrationId: c.integrationId, paths: conflicted.slice(0, CEILINGS.conflictPaths.max), pathsTotal: conflicted.length, against, dependents }); // XAIBO-PROD-666: the rest counted
           if (!rc.ok) return { ok: false, code: rc.code };
           return { ok: false, code: 'conflict', ...(rc.value.stop.length ? { stop: rc.value.stop } : {}) }; // the caller stops the parked work's launches
         }

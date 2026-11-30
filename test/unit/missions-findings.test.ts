@@ -70,17 +70,18 @@ test('other sessions, child events and results without a pending call never coun
   assert.deepEqual(got.filter(Boolean), []);
 });
 
-test('pending calls are bounded; junk lines are ignored', () => {
+test('pending calls are bounded (XAIBO-PROD-666: the first call past the bound is R5 at once); junk lines are ignored', () => {
   const { d, clock } = kit();
-  for (let i = 0; i < 200; i++) d.line(use('Read', { file_path: 'f' + i }).line);
-  d.line('not json');
+  const got = Array.from({ length: 200 }, (_, i) => d.line(use('Read', { file_path: 'f' + i }).line));
+  assert.deepEqual(got.map((r, i) => (r ? i + ':' + r : null)).filter(Boolean), ['64:R5']);
+  assert.equal(d.line('not json'), null);
   clock.t = 600_000;
-  assert.equal(d.tick(), 'R5');
+  assert.equal(d.tick(), null, 'R5 once per attempt');
 });
 
-test('code review L5: calls beyond the pending bound never become pending, so they cannot count toward R2', () => {
+test('code review L5: calls beyond the pending bound never become pending, so they cannot count toward R2 (XAIBO-PROD-666: the first is R5)', () => {
   const { d } = kit();
   for (let i = 0; i < 64; i++) d.line(use('Read', { file_path: 'open' + i }).line);
   const got = [1, 2, 3, 4].map(() => call(d, 'Read', { file_path: 'a' }, 'same'));
-  assert.deepEqual(got.filter(Boolean), []);
+  assert.deepEqual(got.filter(Boolean), ['R5'], 'never R2');
 });

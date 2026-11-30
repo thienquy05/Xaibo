@@ -268,7 +268,7 @@ test('V1M-T10 review L3: hold reports a trailing line without a newline at close
   assert.deepEqual([lines, partial], [['ok'], 1]);
 });
 
-test('hold reports an overlong line sent in several chunks once, then continues (review M4)', async () => {
+test('hold reports an overlong line sent in several chunks once, then continues (review M4; ceiling streamLineChars)', async () => {
   let over = 0;
   const lines: string[] = [];
   await new Promise<void>((resolve) => {

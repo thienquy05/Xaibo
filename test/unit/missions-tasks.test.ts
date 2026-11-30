@@ -24,7 +24,7 @@ test('a valid document has no problems and keeps its tasks in order', () => {
   assert.deepEqual(r.doc!.tasks.map((t) => t.id), ['T1', 'T2']);
 });
 
-test('hard failures: too large, BOM, invalid UTF-8, JSON, duplicate key, schema, future version', () => {
+test('hard failures: too large, BOM, invalid UTF-8, JSON, duplicate key, schema, future version (ceiling tasks, ceiling tasksBytes)', () => {
   hard(v(new Uint8Array(MAX_TASKS_BYTES + 1).fill(0x20)), 'too-large');
   hard(v('\u{feff}' + JSON.stringify(base())), 'encoding');
   hard(v(new Uint8Array([0x7b, 0xff, 0x7d])), 'encoding');

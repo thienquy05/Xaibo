@@ -6,13 +6,14 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { CEILINGS } from './ceilings.ts';
 
 export interface Entry { path: string; kind: 'file' | 'exec'; size: number; sha256: string; oid: string }
 export interface Snapshot { dir: string; digest: string; entries: Entry[] }
 export type OidFormat = 'sha1' | 'sha256';
 /** Declared ceilings (T17 measures them under the declared workload). */
-export const SNAP_LIMITS = { maxEntries: 50_000, maxBytes: 512 * 1024 * 1024 };
-const MAX_FILE = 64 * 1024 * 1024;
+export const SNAP_LIMITS = { maxEntries: CEILINGS.snapshotEntries.max, maxBytes: CEILINGS.snapshotBytes.max };
+const MAX_FILE = CEILINGS.snapshotFileBytes.max;
 
 export const gitBlobId = (b: Buffer, f: OidFormat) => createHash(f).update('blob ' + b.length + '\0').update(b).digest('hex');
 export const manifestDigest = (entries: Entry[]) =>

@@ -131,7 +131,7 @@ const ROOT = '/Library/Application Support/Xaibo/missions.noindex';
 const SNAPNAME = 'ab'.repeat(16); // a synthetic freeze name (32 lowercase hex)
 const SNAP = ROOT + '/snapshots/' + SNAPNAME;
 type Exit = { code: number | null; signal: string | null; lines?: string[]; delayMs?: number; never?: boolean };
-function rig(o: { check?: Exit; clean?: Exit; acquire?: 'fail'; acquireDelayMs?: number; throwOn?: 'check' | 'clean'; stop?: { stopped: boolean; survivors: string[] } | 'fail'; scratchLeft?: boolean; config?: string } = {}) {
+function rig(o: { check?: Exit; clean?: Exit; acquire?: 'fail'; acquireDelayMs?: number; throwOn?: 'check' | 'clean'; stop?: { stopped: boolean; survivors: string[] } | 'fail'; scratchLeft?: boolean; config?: string; stale?: Map<string, string>; user?: string } = {}) {
   const calls: string[] = [];
   let leaseN = 0;
   const p = checkPair(K, EXE, S);
@@ -141,7 +141,7 @@ function rig(o: { check?: Exit; clean?: Exit; acquire?: 'fail'; acquireDelayMs?:
     async acquire(c: { runId: string; slot: number; role: string }) {
       calls.push('acquire:' + c.role + ':' + c.runId);
       if (o.acquireDelayMs) await new Promise((r) => setTimeout(r, o.acquireDelayMs));
-      return o.acquire === 'fail' ? { ok: false as const, code: 'no-principal' } : { ok: true as const, lease: { id: 'L' + (++leaseN), user: 'xaibo-check-1', role: 'check', runId: c.runId, slot: 0, state: 'active', at: 1 } };
+      return o.acquire === 'fail' ? { ok: false as const, code: 'no-principal' } : { ok: true as const, lease: { id: 'L' + (++leaseN), user: o.user ?? 'xaibo-check-1', role: 'check', runId: c.runId, slot: 0, state: 'active', at: 1 } };
     },
     launchCheck(id: string, c: { op: 'check' | 'clean'; cmd?: string; snapshot?: string; target?: string; onLine: (l: string) => void; onExit: (code: number | null, signal: string | null) => void }) {
       calls.push(c.op + ':' + id + (c.op === 'check' ? ':' + c.cmd + ':' + c.snapshot : c.target ? ':' + c.target : ''));
@@ -153,7 +153,7 @@ function rig(o: { check?: Exit; clean?: Exit; acquire?: 'fail'; acquireDelayMs?:
     async stop(id: string) { calls.push('stop:' + id); return o.stop === 'fail' ? { ok: false as const, code: 'not-active' } : { ok: true as const, value: { stopped: true, elapsedMs: 5, survivors: [], ...(o.stop ?? {}) } }; },
   };
   const exists = (p2: string) => { calls.push('lstat:' + p2); return o.scratchLeft === true; };
-  const run = createCheckRunner({ supervisor: sup as never, root: ROOT, runId: 'run-1', bound, readConfig: () => config.v, exists, graceMs: 50, cleanMs: 200, acquireMs: 50 });
+  const run = createCheckRunner({ supervisor: sup as never, root: ROOT, runId: 'run-1', bound, readConfig: () => config.v, exists, graceMs: 50, cleanMs: 200, acquireMs: 50, stale: o.stale ?? new Map() }); // code review L2: no set shared between tests
   return { run, calls, config, p, script: o };
 }
 const MID = checkIds(K).cmd;
@@ -222,7 +222,7 @@ test('runner: a failed or unconfirmed stop, a failed clean, a clean that never e
   assert.deepEqual(noLease.calls, ['acquire:check:run-1']);
 });
 
-test('runner: output is capped at 64 KiB and flagged as cut', async () => {
+test('runner: output is capped at 64 KiB and flagged as cut (ceiling checkOutputChars)', async () => {
   const line = 'x'.repeat(1000);
   const out = await rig({ check: { code: 0, signal: null, lines: Array.from({ length: 80 }, () => line) } }).run({ id: MID, snapshotDir: SNAP, timeoutMs: 5_000 });
   assert.equal(out.cut, true);
@@ -288,4 +288,53 @@ test('XAIBO-PROD-658: containmentSummary: none without a record; current when it
   assert.deepEqual(summary(rec, cur), { containment: 'current', containmentAt: 1 });
   assert.deepEqual(summary(rec, { ...cur, macosBuild: '28A1' }), { containment: 'stale', containmentAt: 1 });
   assert.deepEqual(summary(rec, null), { containment: 'stale', containmentAt: 1 });
+});
+
+test('XAIBO-PROD-666 ceiling staleScratch: a timed-out lease\'s scratch is cleaned by the next runner sharing the set (a runner lives for one verification)', { timeout: 5_000 }, async () => {
+  const stale = new Map<string, string>();
+  const a = rig({ check: { code: null, signal: null, never: true }, stale });
+  assert.equal((await a.run({ id: MID, snapshotDir: SNAP, timeoutMs: 30 })).timedOut, true);
+  assert.deepEqual([...stale], [['L1', 'xaibo-check-1']], 'kept with its owner (only that user can remove it)');
+  const b = rig({ stale });
+  const out = await b.run({ id: MID, snapshotDir: SNAP, timeoutMs: 1000 });
+  assert.ok(b.calls.indexOf('clean:L1:L1') >= 0 && b.calls.indexOf('clean:L1:L1') < b.calls.indexOf('check:L1:' + MID + ':' + SNAPNAME), b.calls.join());
+  assert.equal(out.refused, false);
+  assert.equal(stale.size, 0, 'gone once lstat says so');
+});
+
+const owned = (n: number, user: string) => new Map(Array.from({ length: n }, (_, i): [string, string] => ['old-' + user + '-' + i, user]));
+
+test('XAIBO-PROD-666 ceiling staleScratch: with the lease user\'s folders full after the sweep, the check is refused, nothing runs and the lease is stopped', { timeout: 5_000 }, async () => {
+  const stale = owned(64, 'xaibo-check-1');
+  const r2 = rig({ scratchLeft: true, stale });
+  const out = await r2.run({ id: MID, snapshotDir: SNAP, timeoutMs: 1000 });
+  assert.equal(out.refused, true);
+  assert.ok(!r2.calls.some((c) => c.startsWith('check:')), r2.calls.join());
+  assert.ok(r2.calls.includes('stop:L1'));
+  assert.equal(stale.size, 64);
+  const s63 = owned(63, 'xaibo-check-1');
+  const t2 = rig({ check: { code: null, signal: null, never: true }, stale: s63, scratchLeft: true });
+  assert.equal((await t2.run({ id: MID, snapshotDir: SNAP, timeoutMs: 30 })).timedOut, true);
+  assert.equal(s63.size, 64, 'a timeout always records its folder');
+});
+
+test('XAIBO-PROD-666 code and security review M: another check user\'s folders are never cleaned by this lease and never block it (the launcher cleans only its own user\'s scratch)', { timeout: 5_000 }, async () => {
+  const stale = owned(64, 'xaibo-check-2');
+  const r1 = rig({ scratchLeft: true, stale });
+  const out = await r1.run({ id: MID, snapshotDir: SNAP, timeoutMs: 1000 });
+  assert.equal(out.refused, false, 'check-1 runs although check-2 has 64 folders');
+  assert.ok(!r1.calls.some((c) => c.startsWith('clean:L1:old-')), r1.calls.join());
+  assert.equal(stale.size, 64);
+  const r2 = rig({ scratchLeft: true, stale, user: 'xaibo-check-2' });
+  assert.equal((await r2.run({ id: MID, snapshotDir: SNAP, timeoutMs: 1000 })).refused, true, 'check-2 is refused by its own backlog');
+  assert.equal(r2.calls.filter((c) => c.startsWith('clean:L1:old-')).length, 64, 'its own folders are tried first');
+});
+
+test('XAIBO-PROD-666 re-review L1: the stale sweep stops at the first clean that fails or hangs, so a backlog costs at most one clean wait', { timeout: 5_000 }, async () => {
+  const hung = rig({ clean: { code: null, signal: null, never: true }, stale: owned(3, 'xaibo-check-1') });
+  await hung.run({ id: MID, snapshotDir: SNAP, timeoutMs: 1000 });
+  assert.equal(hung.calls.filter((c) => c.startsWith('clean:L1:old-')).length, 1, hung.calls.join());
+  const failing = rig({ clean: { code: 1, signal: null }, stale: owned(3, 'xaibo-check-1') });
+  await failing.run({ id: MID, snapshotDir: SNAP, timeoutMs: 1000 });
+  assert.equal(failing.calls.filter((c) => c.startsWith('clean:L1:old-')).length, 1, failing.calls.join());
 });

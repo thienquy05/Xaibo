@@ -17,15 +17,16 @@ import { atomicWrite, fsyncDir, writeExclusive } from '../fs-private.ts';
 import { resolveRepository } from '../history/repository.ts';
 import { MAX_SNAPSHOT_BYTES, type MissionStore } from './journal.ts';
 import { dispatchable, pathProblem, validateTasks, type Problem, type Question, type TasksDoc } from './tasks.ts';
+import { CEILINGS } from './ceilings.ts';
 
 export const ARTIFACTS = ['prd.md', 'plan.md', 'tasks.json', 'decisions.md', 'report.md'] as const;
 export type Name = typeof ARTIFACTS[number];
 const INPUTS = [['prd', 'prd.md'], ['plan', 'plan.md'], ['tasks', 'tasks.json']] as const;
 type Input = typeof INPUTS[number][0];
-export const MAX_ARTIFACT_BYTES = 256 * 1024;
+export const MAX_ARTIFACT_BYTES = CEILINGS.artifactBytes.max;
 /** prd + plan + tasks together. With control characters rejected the escaped snapshot usually fits MAX_SNAPSHOT_BYTES; approve()
  *  refuses too-large when it does not (quotes, backslashes and answers can still push it over). */
-export const MAX_INPUT_BYTES = 256 * 1024;
+export const MAX_INPUT_BYTES = CEILINGS.inputBytes.max;
 const MAX_ANSWER = 2000;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const CONTROL = /[^\P{Cc}\n\t\r]|\p{Cf}/u;

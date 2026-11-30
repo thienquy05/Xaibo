@@ -14,8 +14,9 @@ import { renderDecisions, rewriteAt, sweepTemps } from './artifacts.ts';
 import { storedGrant } from './grant.ts';
 import type { MissionStore } from './journal.ts';
 import { clean, code } from './pr.ts';
+import { CEILINGS } from './ceilings.ts';
 
-export const MAX_REPORT = 64 * 1024;
+export const MAX_REPORT = CEILINGS.reportBytes.max;
 export const RETENTION_MS = 45 * 86_400_000;
 /** XAIBO-PROD-661 (V1M-T17a1): the report scan cadence and per-tick bound; quiescence to checkpoint stays under M22's 5 s. */
 export const REPORT_TICK_MS = 2000;
@@ -136,7 +137,9 @@ export function renderReport(f: Facts, o: { slug: string; commentary?: string; n
   ];
   if (o.commentary) { // review M7: a fence longer than any backtick run inside, after clean; bounded
     const full = clean(o.commentary.replace(/\r/g, ''));
-    const t = PATTERNS.some(([, re]) => re.test(full)) ? '[withheld]' : Array.from(full).slice(0, 2048).join(''); // code review L-2: checked before the cut
+    const chars = Array.from(full), max = CEILINGS.commentaryChars.max;
+    // code review L-2: checked before the cut; XAIBO-PROD-666: a cut is marked inside the fence
+    const t = PATTERNS.some(([, re]) => re.test(full)) ? '[withheld]' : chars.slice(0, max).join('') + (chars.length > max ? '\n[commentary cut at ' + max + ' characters]' : '');
     const run = Math.max(2, ...(t.match(/\x60+/g) ?? []).map((m) => m.length));
     const fence = '\x60'.repeat(run + 1);
     lines.push('## Owner note (not a fact)', fence, t, fence, '');

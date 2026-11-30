@@ -5,9 +5,10 @@
 // serialize at dispatch (T06). Research tasks validate and stay visible but never dispatch.
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { PATTERNS } from '../../shared/secret-patterns.ts';
+import { CEILINGS } from './ceilings.ts';
 
 export const TASKS_SCHEMA = 1;
-export const MAX_TASKS_BYTES = 256 * 1024;
+export const MAX_TASKS_BYTES = CEILINGS.tasksBytes.max;
 export const ROLES = ['code', 'test', 'research', 'review'] as const;
 export type Role = typeof ROLES[number];
 export interface Check { executable: string; args: string[]; cwd: string; timeoutSec: number }
@@ -29,7 +30,7 @@ const SCHEMA = obj(['schemaVersion', 'acceptance', 'questions', 'tasks'], {
   schemaVersion: { type: 'integer' },
   acceptance: { type: 'array', minItems: 1, maxItems: 200, items: obj(['id', 'text'], { id: ID, text: TEXT }) },
   questions: { type: 'array', maxItems: 100, items: obj(['id', 'text', 'blocking'], { id: ID, text: TEXT, blocking: { type: 'boolean' }, default: TEXT }) },
-  tasks: { type: 'array', minItems: 1, maxItems: 256, items: obj(['id', 'title', 'role', 'tier', 'deps', 'claims', 'acceptance', 'agent', 'tags', 'checks'], {
+  tasks: { type: 'array', minItems: 1, maxItems: CEILINGS.tasks.max, items: obj(['id', 'title', 'role', 'tier', 'deps', 'claims', 'acceptance', 'agent', 'tags', 'checks'], {
     id: ID, title: TEXT, role: { enum: ROLES }, tier: { enum: ['small', 'large'] }, deps: ids(64), claims: { type: 'array', maxItems: 64, items: PATH },
     acceptance: ids(64), agent: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,63}$' },
     tags: { type: 'array', maxItems: 16, items: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,31}$' } },

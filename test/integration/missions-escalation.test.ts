@@ -192,7 +192,7 @@ test('resolution tier: small only when every contributing task is small and ever
   assert.equal(resolutionTier({ ...small, files: [f('SRC/shared.ts')] }).tier, 'large', 'exact paths: a case variant is not inside');
 });
 
-test('the store latches large permanently, invalidates the resolved attempt, and refuses to lower it; escalation rows can never change or vanish (review H2, H3, M1, M7, L1)', { skip }, async () => {
+test('the store latches large permanently, invalidates the resolved attempt, and refuses to lower it; escalation rows can never change or vanish (review H2, H3, M1, M7, L1; ceiling conflictPaths)', { skip }, async () => {
   const x = await setup([{ id: 'T3', files: { 'src/b.ts': 'b3\n' } }]);
   const t3 = x.verified({ id: 'T3', files: { 'src/b.ts': 'b3\n' } });
   const conflict = ok(x.m.recordConflict({ commandId: cmd(), runId: x.runId, taskId: 'T3', integrationId: 'i-0', paths: ['src/b.ts'], against: [], dependents: [] })).value.id;
@@ -210,8 +210,11 @@ test('the store latches large permanently, invalidates the resolved attempt, and
   assert.throws(() => x.s.db.prepare("INSERT OR REPLACE INTO mission_tier_latch (run_id, task_id, reason, created_at) VALUES (?, 'T3', 'x', 1)").run(x.runId), 'latch REPLACE aborts');
   // code review H-1: a conflict with many long paths is recorded (paths cut to fit), never rolled back
   const many = Array.from({ length: 64 }, (_, i) => 'src/' + 'd'.repeat(90) + '/' + i + '.ts');
-  const big = x.m.recordConflict({ commandId: cmd(), runId: x.runId, taskId: 'T3', integrationId: 'i-2', paths: many, against: [], dependents: [] });
+  const big = x.m.recordConflict({ commandId: cmd(), runId: x.runId, taskId: 'T3', integrationId: 'i-2', paths: many, pathsTotal: 100, against: [], dependents: [] });
   assert.ok(big.ok, JSON.stringify(big));
+  assert.equal((x.m.escalations(x.runId).at(-1)?.detail as { pathsTotal?: number }).pathsTotal, 100, 'XAIBO-PROD-666: the paths integration could not record are counted');
+  assert.equal((x.m.recordConflict({ commandId: cmd(), runId: x.runId, taskId: 'T3', integrationId: 'i-3', paths: ['src/b.ts'], pathsTotal: 0, against: [], dependents: [] }) as { code?: string }).code, 'invalid', 'a total below the recorded paths');
+  assert.equal((x.m.recordConflict({ commandId: cmd(), runId: x.runId, taskId: 'T3', integrationId: 'i-4', paths: [...many, 'src/x.ts'], against: [], dependents: [] }) as { code?: string }).code, 'invalid', 'code review L4: 65 paths are refused (integration cuts to 64 and counts the rest)');
   assert.ok(JSON.stringify(x.m.escalations(x.runId).at(-1)?.detail).includes('truncated'));
   const row = x.s.db.prepare('SELECT * FROM mission_escalations LIMIT 1').get() as Record<string, unknown>;
   assert.throws(() => x.s.db.prepare('INSERT OR REPLACE INTO mission_escalations (id, run_id, task_id, kind, category, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(row.id as string, row.run_id as string, row.task_id as string, 'question', null, '{}', 1), 'INSERT OR REPLACE aborts');

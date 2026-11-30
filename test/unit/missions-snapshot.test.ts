@@ -49,7 +49,7 @@ test('content, never size or time: a same-size edit with the same mtime changes 
   assert.notEqual(ok(freeze({ worktree: wt, into: mk(), allowedUids: [me], oidFormat: 'sha1' })).snapshot.digest, one);
 });
 
-test('refusals: link, fifo, nested repository, hard link, foreign owner, non-NFC name, entry and byte ceilings', () => {
+test('refusals: link, fifo, nested repository, hard link, foreign owner, non-NFC name, entry and byte ceilings (ceiling snapshotEntries, ceiling snapshotBytes)', () => {
   const cases: [string, (wt: string) => void, string, Record<string, unknown>?][] = [
     ['link', (wt) => symlinkSync('src/a.ts', path.join(wt, 'l.ts')), 'link'],
     ['fifo', (wt) => { spawnSync('/usr/bin/mkfifo', [path.join(wt, 'pipe')]); }, 'special'],

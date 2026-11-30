@@ -480,3 +480,13 @@ test('EC-122: two store instances on one database claim overlapping keys: exactl
   assert.equal(b.m.task(r2, 't1')?.state, 'ready', 'all or nothing');
   assert.equal(a.m.task(r1, 't1')?.state, 'claimed');
 });
+
+test('XAIBO-PROD-666 ceiling evidenceBytes: an evidence body over 8 KiB is refused; exactly 8 KiB is recorded', async () => {
+  const { m } = await setup();
+  const runId = runningRun(m);
+  const attemptId = ended(m, runId);
+  const body = (n: number) => { const b = JSON.stringify({ snapshotDigest: S1, ok: true, pad: '' }); return JSON.stringify({ snapshotDigest: S1, ok: true, pad: 'x'.repeat(n - b.length) }); };
+  assert.equal(body(8193).length, 8193);
+  assert.equal(code(m.recordEvidence({ commandId: cmd(), attemptId, kind: 'check', digest: G, body: body(8193) })), 'invalid');
+  ok(m.recordEvidence({ commandId: cmd(), attemptId, kind: 'check', digest: G, body: body(8192) }), 'at the bound');
+});

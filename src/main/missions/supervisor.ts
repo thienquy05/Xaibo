@@ -14,6 +14,7 @@ import { atomicWrite, fsyncDir, privateDir } from '../../service/fs-private.ts';
 import { NAME, ROLES, parseProbe, persistent, survivors, type Principals, type Role, type Runner } from './admission.ts';
 import { claimable, MAX_CLAIMS } from './claude.ts';
 import type { Held, HoldOptions } from '../../service/spawn.ts';
+import { CEILINGS } from '../../service/missions/ceilings.ts';
 
 export type { Held, HoldOptions };
 export type LeaseState = 'active' | 'failed' | 'takeover';
@@ -231,7 +232,7 @@ export function createSupervisor(o: SupervisorOptions) {
     let held: Held;
     try {
       held = o.hold(SUDO, as(l.user, ...args), {
-      env: {}, onLine: c.onLine, maxLine: 2 << 20, ...(c.onOverflow ? { onOverflow: c.onOverflow } : {}), ...(c.onPartial ? { onPartial: c.onPartial } : {}),
+      env: {}, onLine: c.onLine, maxLine: CEILINGS.streamLineChars.max, ...(c.onOverflow ? { onOverflow: c.onOverflow } : {}), ...(c.onPartial ? { onPartial: c.onPartial } : {}),
       onExit: (code, signal) => { entry.alive = false; flights.delete(entry); resolve(); c.onExit(code, signal); },
     });
     } catch (e) { flights.delete(entry); entry.alive = false; resolve(); throw e; } // code review L7: no stale flight

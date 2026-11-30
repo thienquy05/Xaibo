@@ -10,6 +10,7 @@ import { infraDigest, pairDigest, runCheckDigest, splitConfig } from '../../serv
 import { CONTROLS, containmentValid, type ContainmentRecord } from '../../service/missions/containment.ts';
 import { createHash } from 'node:crypto';
 import { CHECK_PROFILE, LAUNCHER_PATH, SANDBOX_EXEC } from './setup.ts';
+import { CEILINGS } from '../../service/missions/ceilings.ts';
 
 /** Owner-installed canaries (setup.ts draft): canary-run must run; canary-write and canary-read must be denied by the sandbox. */
 export const CANARIES: CheckSpec[] = [{ id: 'canary-run', timeoutSec: 10, expect: 'run' }, { id: 'canary-write', timeoutSec: 10 }, { id: 'canary-read', timeoutSec: 10 }];
@@ -17,7 +18,12 @@ const CANARY_IDS = new Set(CANARIES.map((c) => c.id));
 const MISSION_CMD = /^m[0-9a-f]{16}$/;
 const SNAP = /^[0-9a-f]{32}$/; // snapshot.ts freeze names
 const HEX64 = /^[0-9a-f]{64}$/;
-const MAX_OUT = 64 * 1024;
+const MAX_OUT = CEILINGS.checkOutputChars.max;
+/** XAIBO-PROD-666 (design review HIGH; code and security review M): one stale-scratch map per main process (a runner lives for one verification
+ *  or integration step), lease -> check user: the launcher cleans only its own user's scratch, so each user's folders are cleaned and counted
+ *  by that user's leases alone. ponytail: in memory, so a main restart forgets the folders (the owner removes them); bounded per user
+ *  (concurrent runners can pass the check together and overshoot by their number). Upgrade: rebuild from the scratch folder at start. */
+const STALE = new Map<string, string>();
 
 type St = { uid: number; mode: number; isSymbolicLink(): boolean; isFile(): boolean; isDirectory(): boolean };
 /** Review L1: what the launcher's pinned() and EXECDIR checks require, so the owner sees the reason before a run: a root-owned regular
@@ -116,9 +122,9 @@ const within = <T>(p: Promise<T>, ms: number): Promise<T | null> => {
 export function createCheckRunner(o: { supervisor: CheckSupervisor; root: string; runId: string; bound: { infra: string; pairs: Record<string, string> }; readConfig: () => string | null;
   /** V1M-T15g review L12: the check lease's user must be one the grant names; onLease reports it (the evidence principal). */
   allowed?: string[]; onLease?: (user: string) => void;
-  exists?: (p: string) => boolean; graceMs?: number; cleanMs?: number; acquireMs?: number; stopMs?: number }): CheckRunner {
+  exists?: (p: string) => boolean; stale?: Map<string, string>; graceMs?: number; cleanMs?: number; acquireMs?: number; stopMs?: number }): CheckRunner {
   const exists = o.exists ?? ((p: string) => { try { lstatSync(p); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ENOENT'; } });
-  const stale = new Set<string>(); // security review M1: scratch folders of timed-out leases, cleaned by the next check lease
+  const stale = o.stale ?? STALE; // security review M1: scratch folders of timed-out leases, cleaned by the next check lease
   /** code review M2: a launch that throws (spawn EAGAIN/EMFILE) is a failed launch, never a leaked lease. */
   const launch = (lease: string, c: Parameters<CheckSupervisor['launchCheck']>[1]) => { try { return o.supervisor.launchCheck(lease, c); } catch { return { ok: false as const, code: 'spawn' }; } };
   const runClean = async (lease: string, target?: string): Promise<Exit | null> => {
@@ -153,10 +159,15 @@ export function createCheckRunner(o: { supervisor: CheckSupervisor; root: string
     const stopLease = async () => { const r = await within(o.supervisor.stop(lease, 'check'), o.stopMs ?? 10_000); return !!r?.ok && r.value.stopped && r.value.survivors.length === 0; };
     if (o.allowed && !o.allowed.includes(a.lease.user ?? '')) return refused(await stopLease());
     if (a.lease.user) o.onLease?.(a.lease.user);
-    for (const old of [...stale]) { // security review M1: as the check user, before this check runs; gone only when lstat says so
+    const user = a.lease.user ?? '';
+    for (const [old, owner] of [...stale]) { // security review M1: as the check user, before this check runs; gone only when lstat says so
+      if (owner !== user) continue;
       const e = await runClean(lease, old);
-      if (e?.code === 0 && !e.signal && !exists(path.join(o.root, 'scratch', old))) stale.delete(old);
+      if (e?.code !== 0 || e.signal) break; // XAIBO-PROD-666 re-review L1: a failed or hung clean ends the sweep (at most one clean wait)
+      if (!exists(path.join(o.root, 'scratch', old))) stale.delete(old);
     }
+    // XAIBO-PROD-666: this user's backlog full: refuse rather than forget a folder
+    if ([...stale.values()].filter((u) => u === user).length >= CEILINGS.staleScratch.max) return refused(await stopLease());
     const lines: string[] = [];
     let size = 0, cut = false;
     const onLine = (l: string) => { if (cut) return; if (size + l.length + 1 > MAX_OUT) { cut = true; return; } lines.push(l); size += l.length + 1; };
@@ -169,7 +180,7 @@ export function createCheckRunner(o: { supervisor: CheckSupervisor; root: string
     if (!first) { // review M2: stop, a bounded grace, and never wait for an exit that may not come
       const stopped = await stopLease();
       const e = await within(exited, o.graceMs ?? 5_000);
-      if (stale.size < 64) stale.add(lease); // ponytail: in memory; a restart leaves the folder for the owner
+      stale.set(lease, user);
       return { exit: e?.code ?? null, signal: e?.signal ?? null, timedOut: true, output: output(), cut, cleaned: false, stopped: stopped && e !== null, refused: false, denied: false };
     }
     // review M1: the clean runs inside the lease, before the sweep; the sweep then catches a hung clean and any survivor

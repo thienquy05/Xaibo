@@ -12,6 +12,7 @@ import { effectiveChecks, effectiveNow, policyBytes, type Admission, type Policy
 import { createScheduler } from './scheduler.ts';
 import { isObj } from '../../shared/ipc.ts';
 import type { TasksDoc } from './tasks.ts';
+import { CEILINGS } from './ceilings.ts';
 import { parseTemplate, type createWorktreeEngine, type Template } from '../worktrees/engine.ts';
 
 type Engine = ReturnType<typeof createWorktreeEngine>;
@@ -20,7 +21,7 @@ type Result<T> = { ok: true; value: T; duplicate?: boolean } | Fail; // store re
 const sha = (s: string | Uint8Array) => createHash('sha256').update(s).digest('hex');
 export const CANARY_IDS = ['canary-run', 'canary-write', 'canary-read'] as const;
 const PAGE_BYTES = 192 * 1024;
-const MAX_TREE = 50_000; // snapshot.ts SNAP_LIMITS.maxEntries
+const MAX_TREE = CEILINGS.snapshotEntries.max; // snapshot.ts SNAP_LIMITS.maxEntries
 const REASON = /^[a-z-]{1,24}$/;
 const AUTHOR = /^xaibo-author-[1-9][0-9]?$/;
 const ID = /^[\x21-\x7e]{1,128}$/;

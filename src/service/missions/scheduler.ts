@@ -8,12 +8,13 @@ import { claimConflict, claimKey, dispatchable, fold, inside, pathProblem, type 
 import type { MissionStore, Result } from './journal.ts';
 import { PATTERNS } from '../../shared/secret-patterns.ts';
 import type { createWorktreeEngine, Template } from '../worktrees/engine.ts';
+import { CEILINGS } from './ceilings.ts';
 
 export { claimKey, claimConflict as conflicts };
 const CREDENTIALS = PATTERNS.filter(([id]) => id.startsWith('secret-'));
 export const MAX_AREA_FILES = 200;
 export const MAX_WRITE_PATHS = 512;
-export const MAX_BRIEF = 32 * 1024;
+export const MAX_BRIEF = CEILINGS.briefBytes.max;
 export const MAX_SCOPE = 64 * 1024;
 /** Review L2: integration claims a key no repository path can have (empty segment), so task claims can never collide with it. */
 export const TARGET_PREFIX = '//target/';
