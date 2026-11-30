@@ -17,7 +17,7 @@ import { createWorktreeEngine, resolveGit } from '../../src/service/worktrees/en
 import { verify, type CheckRunner } from '../../src/service/missions/verification.ts';
 import { CONTROLS } from '../../src/service/missions/containment.ts';
 import { tempDir } from '../helpers/tmp.ts';
-import { bindFirst } from '../helpers/mission-grant.ts';
+import { approveWithGrant, bindFirst } from '../helpers/mission-grant.ts';
 
 const GIT = resolveGit();
 const skip = GIT === null ? 'no usable git on this machine' : false;
@@ -52,7 +52,7 @@ async function setup() {
   assert.ok(listed.ok, JSON.stringify(listed));
   const inputsDigest = (m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode('in') }) as { value: string }).value;
   const { runId } = (m.createRun({ commandId: cmd(), repoKey: template.repoKey, root: 'docs/m1', taskIds: ['T1'], inputsDigest }) as { value: { runId: string } }).value;
-  m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } });
+  approveWithGrant(m, { runId, inputsDigest, cmd, repoKey: template.repoKey });
   m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' });
   m.transitionTask({ commandId: cmd(), runId, taskId: 'T1', to: 'ready', actor: 'service' });
   m.claim({ commandId: cmd(), runId, taskId: 'T1', paths: ['src/a.ts'] });

@@ -17,7 +17,8 @@ export const bindFirst = (m: Pick<MissionStore, 'bindAttempt'>, attemptId: strin
   return {};
 };
 
-export function approveWithGrant(m: MissionStore, o: { runId: string; inputsDigest: string; cmd: () => string; now?: number; repoKey?: string; grant?: Partial<Grant> }) {
+/** XAIBO-PROD-673 (D-M-14 item 5): a valid grant for the run, stored (the store refuses draft -> approved without it); not yet approved. */
+export function putGrant(m: MissionStore, o: { runId: string; inputsDigest: string; cmd: () => string; now?: number; repoKey?: string; grant?: Partial<Grant> }) {
   const eff = effectiveNow({ approved: GLOBAL, global: GLOBAL, admission: ADMISSION });
   assert.ok(eff.ok);
   const p = eff.policy;
@@ -30,7 +31,11 @@ export function approveWithGrant(m: MissionStore, o: { runId: string; inputsDige
     target: 'mission/m1', remote: 'disabled', issuedAt: t, expiresAt: t + 8 * 3600_000, managed: 'none',
     limits: { wallMinutes: p.wallMinutes, tokens: p.tokens, costUsd: p.costUsd, graceSec: p.graceSec, workers: p.workers, attempt: { ...p.attempt }, retries: p.retries, rounds: p.rounds, launchCapUsd: 2 },
     ...o.grant };
-  const grantDigest = put(grantBytes(grant));
+  return { grant, grantDigest: put(grantBytes(grant)) };
+}
+
+export function approveWithGrant(m: MissionStore, o: { runId: string; inputsDigest: string; cmd: () => string; now?: number; repoKey?: string; grant?: Partial<Grant> }) {
+  const { grant, grantDigest } = putGrant(m, o);
   const r = m.ownerTransitionRun({ commandId: o.cmd(), runId: o.runId, to: 'approved', approval: { approvalId: o.cmd(), grantDigest, inputsDigest: o.inputsDigest } });
   assert.ok(r.ok, JSON.stringify(r));
   return { grant, grantDigest };

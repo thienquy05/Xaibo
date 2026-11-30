@@ -251,16 +251,16 @@ export function createMissionStore(o: MissionStoreOptions) {
 
   /** V1M-T15a (design D, review M5): the stored grant's review limits and reviewer identity, read here (grant.ts imports this module);
    *  the bytes are re-hashed; anything missing or malformed is null and the caller refuses. */
-  const grantOf = (d: DatabaseSync, run: RunRow): { rounds: number; retries: number; reviewers: string[]; reviewerContract: string; actions: string[] } | null => {
+  const grantOf = (d: DatabaseSync, run: RunRow): { rounds: number; retries: number; reviewers: string[]; reviewerContract: string; actions: string[]; inputsDigest: unknown } | null => {
     if (!run.grant_digest) return null;
-    const r = d.prepare('SELECT content FROM mission_snapshots WHERE digest = ?').get(run.grant_digest) as { content: Uint8Array } | undefined;
+    const r = d.prepare("SELECT content FROM mission_snapshots WHERE digest = ? AND kind = 'policy'").get(run.grant_digest) as { content: Uint8Array } | undefined; // XAIBO-PROD-673 review 3
     if (!r || sha(r.content) !== run.grant_digest) return null;
     try {
-      const g = JSON.parse(new TextDecoder().decode(r.content)) as { runId?: unknown; limits?: { rounds?: unknown; retries?: unknown }; principals?: { reviewer?: unknown }; contracts?: { reviewer?: unknown }; actions?: unknown };
+      const g = JSON.parse(new TextDecoder().decode(r.content)) as { runId?: unknown; inputsDigest?: unknown; limits?: { rounds?: unknown; retries?: unknown }; principals?: { reviewer?: unknown }; contracts?: { reviewer?: unknown }; actions?: unknown };
       const rounds = g.limits?.rounds, retries = g.limits?.retries, reviewers = g.principals?.reviewer, contract = g.contracts?.reviewer;
       if (g.runId !== run.id || !Number.isSafeInteger(rounds) || (rounds as number) < 1 || !Number.isSafeInteger(retries) || (retries as number) < 0
         || !Array.isArray(reviewers) || !reviewers.every((x) => typeof x === 'string') || typeof contract !== 'string' || !HEX64.test(contract)) return null;
-      return { rounds: rounds as number, retries: retries as number, reviewers: reviewers as string[], reviewerContract: contract, actions: Array.isArray(g.actions) ? g.actions.filter((x): x is string => typeof x === 'string') : [] };
+      return { rounds: rounds as number, retries: retries as number, reviewers: reviewers as string[], reviewerContract: contract, actions: Array.isArray(g.actions) ? g.actions.filter((x): x is string => typeof x === 'string') : [], inputsDigest: g.inputsDigest };
     } catch { return null; }
   };
   /** XAIBO-PROD-663: the retry conditions endAttempt checks (store record, grant, n, one per task). */
@@ -441,8 +441,11 @@ export function createMissionStore(o: MissionStoreOptions) {
         // V1M-T02 (security review H1): no grant without immutable inputs, and only for the inputs the owner reviewed
         if (run.state === 'draft' && (run.inputs_digest === null || inputsDigest === undefined)) refuse('invalid');
         if (run.state === 'draft' && run.inputs_digest !== inputsDigest) refuse('conflict');
-        if (run.state === 'draft') d.prepare('UPDATE mission_runs SET grant_digest = ? WHERE id = ?').run(grantDigest, run.id);
-        else if (run.grant_digest !== grantDigest) refuse('conflict');
+        if (run.state === 'draft') {
+          // XAIBO-PROD-673 (D-M-14 item 5): the grant is stored, re-hashes, parses, and names this run and the reviewed inputs
+          if (grantOf(d, { ...run, grant_digest: grantDigest })?.inputsDigest !== inputsDigest) refuse('invalid');
+          d.prepare('UPDATE mission_runs SET grant_digest = ? WHERE id = ?').run(grantDigest, run.id);
+        } else if (run.grant_digest !== grantDigest) refuse('conflict');
         if (c.to === 'running' && liveAttempts(d, run.id)) refuse('busy');
         setRun(d, run.id, c.to, null);
         return { value: c.to, runId: run.id, kind: 'run', subject: run.id, from: run.state, to: c.to, actor: 'owner', approvalId };

@@ -14,12 +14,14 @@ import { createMissionStore, type MissionStore } from '../../src/service/mission
 import { resolveRepository } from '../../src/service/history/repository.ts';
 import { createWorktreeEngine, parseTemplate, resolveGit } from '../../src/service/worktrees/engine.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { approveWithGrant } from '../helpers/mission-grant.ts';
 
 const GIT = resolveGit();
 const skip = GIT === null ? 'no usable git on this machine' : false;
 let seq = 0;
 const cmd = () => `wt-${++seq}`;
-const G = 'c'.repeat(64);
+const GRANTS = new Map<string, string>(); // XAIBO-PROD-673: each run's real stored grant digest
+const gd = (runId: string) => GRANTS.get(runId)!;
 const code = (r: { ok: boolean; code?: string }) => (r.ok ? 'ok' : r.code);
 
 async function setup(o: { git?: string | null } = {}) {
@@ -51,7 +53,7 @@ async function setup(o: { git?: string | null } = {}) {
 function runningRun(m: MissionStore, state: 'running' | 'approved' = 'running', taskIds = ['T1', 'T2']) {
   const inputsDigest = (m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode(`inputs ${seq}`) }) as { value: string }).value;
   const { runId } = (m.createRun({ commandId: cmd(), repoKey: 'repo:synthetic', root: 'docs/missions/m1', taskIds, inputsDigest }) as { value: { runId: string } }).value;
-  m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } });
+  GRANTS.set(runId, approveWithGrant(m, { runId, inputsDigest, cmd }).grantDigest);
   if (state === 'running') m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' });
   for (const t of taskIds) if (state === 'running') { m.transitionTask({ commandId: cmd(), runId, taskId: t, to: 'ready', actor: 'service' }); m.claim({ commandId: cmd(), runId, taskId: t, paths: [`src/${t}.ts`] }); }
   return runId;
@@ -200,13 +202,13 @@ test('code review M1: a replayed command id never runs git again (create after f
   const admin = readFileSync(join(r.path, '.git'), 'utf8').trim().replace(/^gitdir: /, '');
   chmodSync(admin, 0o500);
   const rid = cmd();
-  const ap = { approvalId: cmd(), grantDigest: G };
+  const ap = { approvalId: cmd(), grantDigest: gd(runId) };
   assert.equal(code(await s.engine.remove({ commandId: rid, worktreeId: r.id, approval: ap })), 'git-failed');
   chmodSync(admin, 0o755);
   assert.equal(s.m.worktree(r.id)!.state, 'created', 'verified after the failure, not assumed');
   assert.equal(readFileSync(join(admin, 'locked'), 'utf8').trim(), `xaibo-mission:${r.id}`, 're-locked after the failed removal');
   assert.equal(code(await s.engine.remove({ commandId: rid, worktreeId: r.id, approval: ap })), 'duplicate', 'an identical replay');
-  assert.equal(code(await s.engine.remove({ commandId: rid, worktreeId: r.id, approval: { approvalId: cmd(), grantDigest: G } })), 'conflict', 'the same id with another request');
+  assert.equal(code(await s.engine.remove({ commandId: rid, worktreeId: r.id, approval: { approvalId: cmd(), grantDigest: gd(runId) } })), 'conflict', 'the same id with another request');
   assert.ok(existsSync(r.path));
 });
 
@@ -220,7 +222,7 @@ test('code review M2-M4: reconcile keeps committed work created, marks a vanishe
   const adminB = readFileSync(join(b.path, '.git'), 'utf8').trim().replace(/^gitdir: /, '');
   execFileSync('/bin/rm', ['-rf', b.path, adminB]);
   s.g(s.repo, 'branch', '-D', b.branch);
-  assert.equal(s.m.ownerRemoveWorktree({ commandId: cmd(), worktreeId: c.id, approval: { approvalId: cmd(), grantDigest: G } }).ok, true);
+  assert.equal(s.m.ownerRemoveWorktree({ commandId: cmd(), worktreeId: c.id, approval: { approvalId: cmd(), grantDigest: gd(runId) } }).ok, true);
   s.g(s.repo, 'worktree', 'unlock', c.path);
   await s.engine.reconcile();
   const st = Object.fromEntries(rows(s.m, runId).map((r) => [r.task_id, r.state]));
@@ -257,7 +259,7 @@ test('removal: owner approval, refuses dirty, foreign, gitlinked or filter-rigge
   const s = await setup();
   const runId = runningRun(s.m);
   const r = await s.engine.create({ commandId: cmd(), runId, taskId: 'T1', template: s.template }) as { id: string; path: string };
-  const approve = () => ({ approvalId: cmd(), grantDigest: G });
+  const approve = () => ({ approvalId: cmd(), grantDigest: gd(runId) });
   assert.equal(code(await s.engine.remove({ commandId: cmd(), worktreeId: r.id, approval: { approvalId: cmd(), grantDigest: 'd'.repeat(64) } })), 'conflict');
   writeFileSync(join(r.path, 'untracked.txt'), 'x');
   assert.equal(code(await s.engine.remove({ commandId: cmd(), worktreeId: r.id, approval: approve() })), 'dirty');

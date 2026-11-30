@@ -17,7 +17,7 @@ import { createReporter, renderReport, reportFacts, retainMissions, createReport
 import { acceptDefault } from '../../src/service/missions/escalation.ts';
 import { renderDecisions } from '../../src/service/missions/artifacts.ts';
 import { tempDir } from '../helpers/tmp.ts';
-import { bindFirst } from '../helpers/mission-grant.ts';
+import { approveWithGrant, bindFirst } from '../helpers/mission-grant.ts';
 
 const GIT = resolveGit();
 const skip = !GIT && 'no git on this machine';
@@ -49,7 +49,7 @@ async function setup(o: { decisions?: { id: string; kind: 'answer' | 'default'; 
   // code review M-1: the reporter reads worktree, root and decisions only from the run's approved inputs snapshot
   const inputsDigest = ok(m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode(JSON.stringify({ schema: 1, worktree: repo, root: 'docs/m1', slug: 'm1', decisions })) })).value;
   const { runId } = ok(m.createRun({ commandId: cmd(), repoKey, root: 'docs/m1', taskIds: ['T1', 'T2', SECRET_ID], inputsDigest })).value;
-  ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } }));
+  approveWithGrant(m, { runId, inputsDigest, cmd, repoKey });
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
   const inputs = { schema: 1 as const, profile: 'p', repoKey, worktree: repo, slug: 'm1', root: 'docs/m1', prd: '', plan: '', tasks: '', digests: {} as never, decisions };
   const reporter = (store = m) => createReporter({ store, dataDir: data, denied: [data], now: () => clock.t });

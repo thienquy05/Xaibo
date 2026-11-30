@@ -13,7 +13,8 @@ import { loadMigrations, openStore, schemaSnapshot } from '../../src/service/sto
 import { Writer } from '../../src/service/store/writer.ts';
 import { createMissionStore, type MissionStore } from '../../src/service/missions/journal.ts';
 import { tempDir } from '../helpers/tmp.ts';
-import { approveWithGrant, bindFirst } from '../helpers/mission-grant.ts';
+import { approveWithGrant, bindFirst, putGrant } from '../helpers/mission-grant.ts';
+import { grantBytes } from '../../src/service/missions/grant.ts';
 
 const G = 'a'.repeat(64);
 const G2 = 'b'.repeat(64);
@@ -44,10 +45,12 @@ async function setup(o: { file?: string; proxy?: (db: DatabaseSync) => DatabaseS
 function inputs(m: MissionStore, text = 'synthetic inputs') {
   return ok(m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode(text) }), 'inputs');
 }
-function approvedRun(m: MissionStore, taskIds = ['t1'], grant = G) {
+const GRANTS = new Map<string, string>(); // XAIBO-PROD-673: each run's real stored grant digest
+const gd = (runId: string) => GRANTS.get(runId)!;
+function approvedRun(m: MissionStore, taskIds = ['t1']) {
   const inputsDigest = inputs(m);
   const { runId } = ok(m.createRun({ commandId: cmd(), repoKey: REPO, root: 'docs/missions/m1', taskIds, inputsDigest }), 'create');
-  ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: grant, inputsDigest } }), 'approve');
+  GRANTS.set(runId, approveWithGrant(m, { runId, inputsDigest, cmd, repoKey: REPO }).grantDigest);
   return runId;
 }
 /** V1M-T15a: a running run approved with a real stored grant (review intents read it). */
@@ -171,8 +174,8 @@ test('restart pauses running and approved runs; stopping and draft keep their st
   assert.deepEqual([running, approved, stopping, draft].map((id) => rs(s.m.run(id))), ['paused', 'paused', 'stopping', 'draft']);
   assert.equal(rp(s.m.run(running)), 'restart');
   assert.equal(code(s.m.transitionRun({ commandId: cmd(), runId: running, to: 'running', actor: 'service' })), 'invalid', 'only the owner resumes');
-  assert.equal(code(s.m.ownerTransitionRun({ commandId: cmd(), runId: running, to: 'running', approval: { approvalId: cmd(), grantDigest: G } })), 'busy', 'an intent attempt is unreconciled');
-  ok(s.m.ownerTransitionRun({ commandId: cmd(), runId: approved, to: 'running', approval: { approvalId: cmd(), grantDigest: G } }), 'resume');
+  assert.equal(code(s.m.ownerTransitionRun({ commandId: cmd(), runId: running, to: 'running', approval: { approvalId: cmd(), grantDigest: gd(running) } })), 'busy', 'an intent attempt is unreconciled');
+  ok(s.m.ownerTransitionRun({ commandId: cmd(), runId: approved, to: 'running', approval: { approvalId: cmd(), grantDigest: gd(approved) } }), 'resume');
 });
 
 test('owner approvals are single-use and bound to the run grant; service and supervisor cannot widen', async () => {
@@ -183,9 +186,10 @@ test('owner approvals are single-use and bound to the run grant; service and sup
   assert.equal(code(m.transitionRun({ commandId: cmd(), runId, to: 'approved', actor: 'owner' as never })), 'invalid', 'no owner actor string');
   assert.equal(code(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: 'not-a-digest' } })), 'invalid');
   const approvalId = cmd();
+  const G = putGrant(m, { runId, inputsDigest, cmd, repoKey: REPO }).grantDigest;
   ok(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId, grantDigest: G, inputsDigest } }));
   const { runId: other } = ok(m.createRun({ commandId: cmd(), repoKey: REPO, root: 'docs/missions/m2', taskIds: ['t1'], inputsDigest }));
-  assert.equal(code(m.ownerTransitionRun({ commandId: cmd(), runId: other, to: 'approved', approval: { approvalId, grantDigest: G, inputsDigest } })), 'conflict', 'approval reused');
+  assert.equal(code(m.ownerTransitionRun({ commandId: cmd(), runId: other, to: 'approved', approval: { approvalId, grantDigest: putGrant(m, { runId: other, inputsDigest, cmd, repoKey: REPO }).grantDigest, inputsDigest } })), 'conflict', 'approval reused');
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'paused', actor: 'supervisor' }));
   assert.equal(code(m.ownerTransitionRun({ commandId: cmd(), runId, to: 'running', approval: { approvalId: cmd(), grantDigest: G2 } })), 'conflict', 'stale grant');
@@ -193,6 +197,24 @@ test('owner approvals are single-use and bound to the run grant; service and sup
   ok(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'parked', actor: 'service' }));
   assert.equal(code(m.transitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'ready', actor: 'service' })), 'invalid');
   ok(m.ownerTransitionTask({ commandId: cmd(), runId, taskId: 't1', to: 'ready', approval: { approvalId: cmd(), grantDigest: G } }));
+});
+
+test('XAIBO-PROD-673 (D-M-14 item 5): draft -> approved needs the stored grant for this run and these inputs', async () => {
+  const { m } = await setup();
+  const inputsDigest = inputs(m);
+  const { runId } = ok(m.createRun({ commandId: cmd(), repoKey: REPO, root: 'docs/missions/m1', taskIds: ['t1'], inputsDigest }));
+  const { runId: other } = ok(m.createRun({ commandId: cmd(), repoKey: REPO, root: 'docs/missions/m2', taskIds: ['t1'], inputsDigest }));
+  const approve = (grantDigest: string) => m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest, inputsDigest } });
+  const notGrant = ok(m.putSnapshot({ commandId: cmd(), kind: 'policy', content: new TextEncoder().encode('not a grant') }));
+  const { grant } = putGrant(m, { runId, inputsDigest, cmd });
+  const artifact = ok(m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: grantBytes({ ...grant, issuedAt: grant.issuedAt + 1 }) })); // review 3: grant-shaped, wrong kind
+  for (const [g, why] of [[G, 'no stored grant'], [notGrant, 'not a grant'], [artifact, 'a grant-shaped artifact snapshot'], [putGrant(m, { runId: other, inputsDigest, cmd }).grantDigest, 'another run\'s grant'],
+    [putGrant(m, { runId, inputsDigest: inputs(m, 'other inputs'), cmd }).grantDigest, 'a grant for other inputs'],
+    [putGrant(m, { runId, inputsDigest, cmd, grant: { limits: undefined } as never }).grantDigest, 'a malformed grant']] as const) {
+    assert.equal(code(approve(g)), 'invalid', why);
+  }
+  assert.equal(rs(m.run(runId)), 'draft');
+  ok(approve(putGrant(m, { runId, inputsDigest, cmd }).grantDigest), 'the real grant');
 });
 
 test('dispatch-direction changes need a running run; narrowing changes work in every state', async () => {
@@ -324,7 +346,7 @@ test('one durable owner per canonical claim key across missions of a repository;
   assert.equal(m.task(b, 't1')?.state, 'ready', 'all or nothing');
   const inputsDigest = inputs(m, 'other inputs');
   const { runId: c2 } = ok(m.createRun({ commandId: cmd(), repoKey: 'repo:/tmp/xaibo-fixture/r2', root: 'docs/missions/m2', taskIds: ['t1'], inputsDigest }));
-  ok(m.ownerTransitionRun({ commandId: cmd(), runId: c2, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } }));
+  approveWithGrant(m, { runId: c2, inputsDigest, cmd, repoKey: 'repo:/tmp/xaibo-fixture/r2' });
   ok(m.transitionRun({ commandId: cmd(), runId: c2, to: 'running', actor: 'service' }));
   claimed(m, c2, 't1', ['src/shared.ts']); // the same key in another repository (the mission's repository, never a caller's)
   assert.equal(code(m.claim({ commandId: cmd(), runId: a, taskId: 't1', paths: [] })), 'invalid');

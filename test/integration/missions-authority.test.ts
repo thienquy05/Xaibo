@@ -76,8 +76,13 @@ test('authorize: the stored grant decides; Stop, expiry, wall time, a clock behi
   assert.deepEqual(x.auth('dispatch', { now: x.clock.t + x.grant.limits.wallMinutes * 60_000 }), { ok: false, code: 'wall-time', pause: 'wall-time' });
   x.m.requestStop(x.runId, 'owner');
   assert.deepEqual(x.auth('dispatch'), { ok: false, code: 'stopped' });
-  const y = await setup({ unstoredGrant: true });
-  assert.deepEqual(y.auth('dispatch'), { ok: false, code: 'unavailable', pause: 'unavailable' }, 'a grant digest with no valid stored grant never authorizes, and pauses (code review H1)');
+  await assert.rejects(setup({ unstoredGrant: true }), /"code":"invalid"/, 'XAIBO-PROD-673 (D-M-14 item 5): the store refuses approval with a grant digest that has no stored grant');
+  const y = await setup({ grant: { policyDigest: '9'.repeat(64) } });
+  assert.deepEqual(y.auth('dispatch'), { ok: false, code: 'unavailable', pause: 'unavailable' }, 'a stored grant without a valid stored policy never authorizes, and pauses (code review H1)');
+  const z = await setup();
+  z.s.db.exec('DROP TRIGGER mission_snapshots_no_delete'); // simulated store corruption: the grant lost after approval
+  z.s.db.prepare('DELETE FROM mission_snapshots WHERE digest = ?').run(z.grantDigest);
+  assert.deepEqual(z.auth('dispatch'), { ok: false, code: 'unavailable', pause: 'unavailable' }, 'XAIBO-PROD-673 review 1: a grant snapshot missing after approval never authorizes');
 });
 
 test('authorize: a retry is the attempt row n > 1, needs the retry action and stays within 1 + retries (review M3, M5)', async () => {

@@ -16,6 +16,7 @@ import { ARTIFACTS, approvedInputs, consentDigest, createIntake, previewRoot, ve
 import { canaries } from '../helpers/canary.ts';
 import { tempDir } from '../helpers/tmp.ts';
 
+import { putGrant } from '../helpers/mission-grant.ts';
 let seq = 0;
 const cmd = () => `cmd-${++seq}`;
 const sha = (b: Uint8Array | string) => createHash('sha256').update(b).digest('hex');
@@ -274,7 +275,7 @@ test('draft -> approved needs the run inputs digest in the owner approval', asyn
   const s = await written();
   const rv = ok(s.intake.review()) as { reviewedDigest: string };
   const { runId, inputsDigest } = ok(s.intake.approve({ reviewedDigest: rv.reviewedDigest, commandId: cmd() })) as { runId: string; inputsDigest: string };
-  const G = 'c'.repeat(64);
+  const G = putGrant(s.m, { runId, inputsDigest, cmd }).grantDigest;
   assert.equal(code(s.m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G } })), 'invalid');
   assert.equal(code(s.m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest: 'd'.repeat(64) } })), 'conflict');
   ok(s.m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } }));
@@ -295,7 +296,7 @@ test('external edits to approved inputs pause the run; the snapshot stays the au
   assert.equal(code(d), 'changed');
   assert.equal((s.m.run(runId) as { state: string }).state, 'draft', 'no draft -> paused edge');
   writeFileSync(plan, original);
-  const G = 'c'.repeat(64);
+  const G = putGrant(s.m, { runId, inputsDigest, cmd }).grantDigest;
   ok(s.m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: G, inputsDigest } }));
   ok(s.m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
   writeFileSync(join(root(s.wt), 'decisions.md'), 'edited output');
@@ -319,13 +320,13 @@ test('code review L2 and N8: an uncheckable root pauses as unavailable, never as
   const s = await written();
   const rv = ok(s.intake.review()) as { reviewedDigest: string };
   const { runId, inputsDigest } = ok(s.intake.approve({ reviewedDigest: rv.reviewedDigest, commandId: cmd() })) as { runId: string; inputsDigest: string };
-  ok(s.m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: 'c'.repeat(64), inputsDigest } }));
+  ok(s.m.ownerTransitionRun({ commandId: cmd(), runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: putGrant(s.m, { runId, inputsDigest, cmd }).grantDigest, inputsDigest } }));
   assert.equal(code(verifyInputs({ store: s.m, runId, denied: null })), 'unavailable');
   assert.deepEqual([(s.m.run(runId) as { state: string; pauseReason: string }).state, (s.m.run(runId) as { pauseReason: string }).pauseReason], ['paused', 'inputs-changed']);
   const s2 = await written();
   const rv2 = ok(s2.intake.review()) as { reviewedDigest: string };
   const a2 = ok(s2.intake.approve({ reviewedDigest: rv2.reviewedDigest, commandId: cmd() })) as { runId: string; inputsDigest: string };
-  ok(s2.m.ownerTransitionRun({ commandId: cmd(), runId: a2.runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: 'c'.repeat(64), inputsDigest: a2.inputsDigest } }));
+  ok(s2.m.ownerTransitionRun({ commandId: cmd(), runId: a2.runId, to: 'approved', approval: { approvalId: cmd(), grantDigest: putGrant(s2.m, { runId: a2.runId, inputsDigest: a2.inputsDigest, cmd }).grantDigest, inputsDigest: a2.inputsDigest } }));
   writeFileSync(join(root(s2.wt), 'plan.md'), '# Plan\n\nEdited.\n');
   s2.m.halt('journal-failed');
   assert.equal(code(verifyInputs({ store: s2.m, runId: a2.runId, denied: s2.denied })), 'unavailable', 'the pause could not be journaled');
