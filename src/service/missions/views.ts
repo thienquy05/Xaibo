@@ -85,7 +85,7 @@ export function createViews(o: { store: MissionStore }) {
       return { ok: true as const, total, next: cursor + limit < total ? cursor + limit : null, items: inp.doc.tasks.slice(cursor, cursor + limit).map((t) => {
         const f = facts.get(t.id);
         const evidence = !f ? 'unavailable' : f.invalidated ? 'invalidated' : f.checked && f.reviewed ? 'current' : f.endedUnverified || f.state === 'failed' ? 'failed' : 'unavailable';
-        return { id: t.id, role: t.role, tier: t.tier, state: f?.state ?? 'unavailable', deps: t.deps.slice(0, 32), evidence };
+        return { id: t.id, role: t.role, tier: t.tier, state: f?.state ?? 'unavailable', deps: t.deps, evidence }; // XAIBO-PROD-675: the tasks schema caps deps at 64; no further cut
       }) };
     },
 

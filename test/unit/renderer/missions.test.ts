@@ -55,6 +55,9 @@ test('parseView / parseTasks / parseAudit / parseSlice: valid shapes parse, anyt
   assert.equal(parseView(ok(view()))?.needs.length, 3);
   assert.equal(parseView(ok(view({ needs: [{ kind: 'hack', taskId: null }] }))), null);
   assert.equal(parseView(ok(view({ summary: { prepared: 1, needsYou: 'x', blocked: 0, spend: view().summary.spend } }))), null);
+  const deps64 = Array.from({ length: 64 }, (_, i) => 'T' + (i + 2));
+  assert.equal(parseTasks(ok({ ok: true, total: 1, next: null, items: [{ id: 'T1', role: 'code', tier: 'small', state: 'verified', deps: deps64, evidence: 'current' }] }))?.items[0]!.deps.length, 64, 'V1M-T17f4a: the 64 deps the tasks schema allows');
+  assert.equal(parseTasks(ok({ ok: true, total: 1, next: null, items: [{ id: 'T1', role: 'code', tier: 'small', state: 'verified', deps: [...deps64, 'T99'], evidence: 'current' }] })), null);
   const t = parseTasks(ok({ ok: true, total: 1, next: null, items: [{ id: 'T1', role: 'code', tier: 'small', state: 'verified', deps: ['T0'], evidence: 'current' }] }));
   assert.equal(t?.items[0]?.evidence, 'current');
   assert.equal(parseTasks(ok({ ok: true, total: 1, next: null, items: [{ id: 'T1', role: 'code', tier: 'small', state: 'verified', deps: [], evidence: 'verified' }] })), null);

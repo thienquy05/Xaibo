@@ -41,6 +41,7 @@ import { hold, runSync } from '../service/spawn.ts';
 import { createLiveSpend, createPendingEnds, createRunWatches, createStopMarks, loseAuthority, type RunWatches } from './missions/authority.ts';
 import { cleanSnapshots, createMainFinisher, createMainReviewer, createMainVerifier, createRunLoop, type LoopSupervisor } from './missions/loop.ts';
 import { infraDigest, pairDigest, runCheckDigest, splitConfig } from '../service/missions/checks.ts';
+import { CEILINGS } from '../service/missions/ceilings.ts';
 import { createAces } from './missions/aces.ts';
 import { containmentState, containmentSummary, createCheckRunner, readContainment, verifierReady } from './missions/checks.ts';
 import { CONTRACT_IDS, bindLaunch, contractLineDigest, startAuthor, type Binding } from './missions/claude.ts';
@@ -422,7 +423,7 @@ function start(dataDir: string) {
     const read = async (p: Promise<unknown>): Promise<MissionReply> => {
       try {
         const v = await p as { ok?: unknown; code?: unknown; locks?: unknown };
-        if (v && v.ok === false && v.code === 'locked' && Array.isArray(v.locks)) return { status: 'locked', locks: (v.locks as { code?: unknown; at?: unknown }[]).slice(0, 64).map((l) => String(l?.code) + (typeof l?.at === 'string' ? ':' + l.at : '')) };
+        if (v && v.ok === false && v.code === 'locked' && Array.isArray(v.locks)) return { status: 'locked', locks: (v.locks as { code?: unknown; at?: unknown }[]).slice(0, CEILINGS.approvalLocks.max).map((l) => String(l?.code) + (typeof l?.at === 'string' ? ':' + l.at : '')) };
         return v && v.ok === false ? { status: 'refused', code: typeof v.code === 'string' ? v.code : 'failed' } : { status: 'ok', value: v };
       }
       catch (err) { return { status: 'refused', code: err instanceof Error && /^[a-z-]{1,32}$/.test(err.message) ? err.message : 'failed' }; }

@@ -234,6 +234,19 @@ test('V1M-T17f3: a clock set ahead adds at most a day of age per pass, a clock b
   assert.equal((z.s.db.prepare("SELECT count(*) AS n FROM kv WHERE key = 'missions.retention.lastPassAt'").get() as { n: number }).n, 0);
 });
 
+test('ceiling reportAudit (code review 1): reportFacts keeps the newest 20 evidence and integration references and counts the earlier ones', { skip }, async () => {
+  const x = await setup();
+  const ins = x.s.db.prepare("INSERT INTO mission_journal (command_id, request_digest, run_id, at, kind, subject, actor, result) VALUES (?, ?, ?, ?, ?, ?, 'service', 'null')");
+  for (let i = 0; i < 25; i++) ins.run('au-' + i, 'd'.repeat(64), x.runId, x.clock.t + i, i % 2 ? 'evidence' : 'integration', 'subject-' + i);
+  const n = (x.s.db.prepare("SELECT count(*) AS n FROM mission_journal WHERE run_id = ? AND kind IN ('evidence', 'integration')").get(x.runId) as { n: number }).n;
+  const f = reportFacts(x.m, x.runId, { decisions: [] });
+  assert.ok(!('unavailable' in f));
+  const g = f as Exclude<typeof f, { unavailable: true }>;
+  assert.equal(g.audit.length, 20);
+  assert.equal(g.auditEarlier, n - 20);
+  assert.equal(g.audit.at(-1), sha256(x.runId + ':subject-24').slice(0, 16), 'the newest reference last');
+});
+
 test('V1M-T17f3 (code review 2): a pass whose ageing failed expires nothing and says so', { skip }, async () => {
   const x = await setup();
   const failing = Object.create(x.m, { ageEndedRuns: { value: () => ({ ok: false, code: 'failed' }) } }) as typeof x.m;

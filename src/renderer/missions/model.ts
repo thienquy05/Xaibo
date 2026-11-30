@@ -82,7 +82,7 @@ export function parseView(r: unknown): MissionView | null {
 }
 
 const EVIDENCE: Evidence[] = ['current', 'failed', 'invalidated', 'unavailable'];
-const taskOf = (x: unknown): TaskItem | null => (obj(x) && id(x.id) && word(x.role) && word(x.tier) && word(x.state) && Array.isArray(x.deps) && x.deps.length <= 32 && x.deps.every(id)
+const taskOf = (x: unknown): TaskItem | null => (obj(x) && id(x.id) && word(x.role) && word(x.tier) && word(x.state) && Array.isArray(x.deps) && x.deps.length <= 64 /* the tasks schema's deps cap (service views send them uncut) */ && x.deps.every(id)
   && EVIDENCE.includes(x.evidence as Evidence) ? { id: x.id, role: x.role, tier: x.tier, state: x.state, deps: [...x.deps as string[]], evidence: x.evidence as Evidence } : null);
 export function parseTasks(r: unknown): { total: number; next: number | null; items: TaskItem[] } | null {
   const v = value(r);

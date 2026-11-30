@@ -377,7 +377,7 @@ export function createIntegration(o: {
           return { id: t, tier: (d?.tier === 'small' && !o.store.tierLatched(c.runId, t) ? 'small' : 'large') as 'small' | 'large', claims: d?.claims ?? [] };
         });
         const r = resolutionTier({ files, contributing, policy, missionRoot, securityCheck: c.securityFailed === true ? 'fail' : 'not-required' });
-        const rec = o.store.recordResolution({ commandId: 'resolution:' + c.conflictId + ':' + f.snapshot.digest, runId: c.runId, taskId: c.taskId, conflictId: c.conflictId, tier: r.tier, reasons: r.reasons.slice(0, 16).map((x) => x.slice(0, 64)), measured: f.snapshot.digest });
+        const rec = o.store.recordResolution({ commandId: 'resolution:' + c.conflictId + ':' + f.snapshot.digest, runId: c.runId, taskId: c.taskId, conflictId: c.conflictId, tier: r.tier, reasons: r.reasons, measured: f.snapshot.digest });
         if (!rec.ok) return { ok: false, code: rec.code };
         return { ok: true, value: { tier: rec.value.tier, reasons: r.reasons, measured: f.snapshot.digest } };
       } finally {

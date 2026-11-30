@@ -181,6 +181,16 @@ test('markers: refused on the candidate path and in an unresolved package; a pac
   assert.deepEqual(await unresolvedPackage({ store: y.m, runId: y.runId, taskId: 'T3', allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }), slug: 'm1', reason: 'x' }), { ok: false, code: 'stale-evidence' });
 });
 
+test('resolution reasons are a closed set of short codes, so recordResolution takes them uncut (D-M-33 item 5)', () => {
+  const KNOWN = ['contributing-large', 'outside-intersection', 'unmeasurable', 'declared', 'security', 'binary', 'mode', 'sensitive', 'test-weakened', 'lines', 'files'];
+  const files = [{ path: '../x', added: 1, deleted: 0, mode: '100644', oldMode: '100644' }, { path: 'src/b.bin', added: 0, deleted: 0, binary: true, mode: '100755', oldMode: '100644' },
+    { path: 'test/a.test.ts', added: 0, deleted: 400, removed: true, mode: null, oldMode: '100644' },
+    ...Array.from({ length: 50 }, (_, i) => ({ path: 'src/f' + i + '.ts', added: 30, deleted: 0, mode: '100644', oldMode: '100644' }))];
+  const r = resolutionTier({ files, contributing: [{ id: 'A', tier: 'large', claims: ['docs/'] }], policy: POLICY, missionRoot: 'docs/m1', securityCheck: 'fail' });
+  assert.ok(r.reasons.length >= 8, JSON.stringify(r.reasons));
+  assert.ok(r.reasons.every((x) => KNOWN.includes(x)), JSON.stringify(r.reasons));
+});
+
 test('resolution tier: small only when every contributing task is small and every edit is inside a claim of each; large is permanent, a failed resolution check latches it, the PR and merge eligibility follow the latch (review H2, H3, M1, M6, M7)', () => {
   const f = (p: string, added = 2) => ({ path: p, added, deleted: 0, mode: '100644', oldMode: '100644' });
   const small = { files: [f('src/shared.ts')], contributing: [{ id: 'A', tier: 'small' as const, claims: ['src/shared.ts', 'src/a.ts'] }, { id: 'B', tier: 'small' as const, claims: ['src/'] }], policy: POLICY, missionRoot: 'docs/m1', securityCheck: 'pass' as const };

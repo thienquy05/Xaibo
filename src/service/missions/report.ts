@@ -38,7 +38,7 @@ export interface Facts {
   latency: { detectedToDecidedMs: number | null; stops: number; survivors: number; unconfirmed: number; slowestMs: number | null }[];
   /** XAIBO-PROD-664: turns past the per-attempt limit over the run's attempts, and the longest observation delay (M20). */
   turns?: { overshoot: number; delayMs: number | null; missing: number };
-  complete: boolean; mergeEligible: boolean; audit: string[];
+  complete: boolean; mergeEligible: boolean; audit: string[]; auditEarlier: number;
   /** V1M-T15a (D-M-10): unresolved local packages, by task, with short digest prefixes. */
   packages: { taskId: string; snapshot: string; pr: string }[];
 }
@@ -52,6 +52,7 @@ export function reportFacts(store: MissionStore, runId: string, inputs: { decisi
   const expired = expiredAt !== null;
   const ended = store.runEndedAt(runId);
   const journal = store.journal(runId);
+  const audited = journal.filter((e) => e.kind === 'evidence' || e.kind === 'integration');
   const tasks = store.taskFacts(runId).map((t) => (expired ? { id: t.taskId, state: 'expired', blocked: t.blocked, checked: false, reviewed: false } : { id: t.taskId, state: t.state, blocked: t.blocked, checked: t.checked, reviewed: t.reviewed }));
   const sp = store.runSpend(runId);
   const g = storedGrant(store, runId);
@@ -99,7 +100,8 @@ export function reportFacts(store: MissionStore, runId: string, inputs: { decisi
     integrations: store.integrationsOf(runId).map((i) => ({ state: expired ? 'expired' : i.state, reason: i.reason, prepared: !expired && i.state === 'prepared' })),
     latency: lost, ...(launches ? { turns: { overshoot: over, delayMs: delays.length ? Math.max(...delays) : null, missing: Math.max(0, launches - limits.length) } } : {}), complete: !expired && c.complete, mergeEligible: !expired && c.mergeEligible,
     packages: expired ? [] : store.packages(runId).map((p) => ({ taskId: p.taskId, snapshot: p.snapshotDigest.slice(0, 12), pr: p.prDigest.slice(0, 12) })),
-    audit: journal.filter((e) => e.kind === 'evidence' || e.kind === 'integration').slice(-20).map((e) => sha(runId + ':' + e.subject).slice(0, 16)), // review L2: opaque
+    audit: audited.slice(-CEILINGS.reportAudit.max).map((e) => sha(runId + ':' + e.subject).slice(0, 16)), // review L2: opaque
+    auditEarlier: Math.max(0, audited.length - CEILINGS.reportAudit.max), // XAIBO-PROD-675: the cut is said, never silent
   };
 }
 
@@ -133,7 +135,7 @@ export function renderReport(f: Facts, o: { slug: string; commentary?: string; n
       : ['- Turns past the per-attempt limit: ' + (f.turns.missing ? 'at least ' : '') + f.turns.overshoot + (f.turns.delayMs === null ? '' : ' (longest observation delay ' + f.turns.delayMs + ' ms)') + (f.turns.missing ? '; unavailable for ' + f.turns.missing + ' attempt(s)' : '')]), '',
     '## Defaults taken', ...(f.defaults.length ? f.defaults.map((d) => '- ' + field(d.questionId) + ': ' + (d.approved ? field(d.text) : 'not in approved inputs')) : ['- none']), '',
     '## Escalations', ...(f.escalations.length ? f.escalations.map((e) => '- ' + enumOf(e.kind) + (e.category ? ' (' + enumOf(e.category) + ')' : '') + (e.taskId ? ': ' + field(e.taskId) : '')) : ['- none']), '',
-    '## Audit (local references)', ...(f.audit.length ? f.audit.map((a) => '- ' + a) : ['- none']), '',
+    '## Audit (local references)', ...(f.audit.length ? f.audit.map((a) => '- ' + a) : ['- none']), ...(f.auditEarlier ? ['- ' + f.auditEarlier + ' earlier in the app'] : []), '',
   ];
   if (o.commentary) { // review M7: a fence longer than any backtick run inside, after clean; bounded
     const full = clean(o.commentary.replace(/\r/g, ''));

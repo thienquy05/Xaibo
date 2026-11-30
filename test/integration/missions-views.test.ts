@@ -10,7 +10,7 @@ import { openStore } from '../../src/service/store/db.ts';
 import { Writer } from '../../src/service/store/writer.ts';
 import { createMissionStore } from '../../src/service/missions/journal.ts';
 import { createIntake } from '../../src/service/missions/artifacts.ts';
-import { createViews, SLICE } from '../../src/service/missions/views.ts';
+import { createViews, PAGE, SLICE } from '../../src/service/missions/views.ts';
 import { MISSION_VALUE_MAX } from '../../src/shared/ipc.ts';
 import { tempDir } from '../helpers/tmp.ts';
 
@@ -28,13 +28,13 @@ async function world() {
   const m = createMissionStore({ db: s.db, writer: new Writer(s.db), readOnly: s.readOnly, now: () => clock.t++ });
   return { dir, m, views: createViews({ store: m }) };
 }
-async function drafted(w: Awaited<ReturnType<typeof world>>, prd = '# PRD\n\nNavigation polish.\n') {
+async function drafted(w: Awaited<ReturnType<typeof world>>, prd = '# PRD\n\nNavigation polish.\n', list = [task('T3'), task('T1', ['T3']), task('T2', ['T1'])]) {
   const wt = join(w.dir, 'repo-' + (++seq));
   mkdirSync(join(wt, '.git', 'objects'), { recursive: true });
   mkdirSync(join(wt, '.git', 'refs'));
   writeFileSync(join(wt, '.git', 'HEAD'), 'ref: refs/heads/main\n');
   const intake = createIntake({ store: w.m, worktree: wt, slug: 'nav', denied: [join(w.dir, 'agent-store')], profile: 'claude-code' });
-  const tasks = JSON.stringify({ schemaVersion: 1, acceptance: [{ id: 'AC-1', text: 'Nav works' }], questions: [], tasks: [task('T3'), task('T1', ['T3']), task('T2', ['T1'])] });
+  const tasks = JSON.stringify({ schemaVersion: 1, acceptance: [{ id: 'AC-1', text: 'Nav works' }], questions: [], tasks: list });
   const p = ok(intake.prepare({ prd, plan: '# Plan\n', tasks }), 'prepare');
   ok(intake.write(p.consent) as { ok: boolean }, 'write');
   return ok(intake.approve({ reviewedDigest: ok(intake.review()).reviewedDigest, commandId: cmd() }), 'inputs').runId;
@@ -75,6 +75,20 @@ test('view and tasks: unknown runs are unavailable; tasks come in approved-docum
   const t2 = ok(w.views.tasks({ runId, cursor: t.next!, limit: 2 }));
   assert.deepEqual(t2.items.map((x: { id: string }) => x.id), ['T2']);
   assert.equal(t2.next, null);
+});
+
+test('tasks: every dependency the tasks schema allows reaches the view, no cut (D-M-33 item 5)', async () => {
+  const w = await world();
+  const deps = Array.from({ length: 40 }, (_, i) => 'D' + i);
+  const runId = await drafted(w, undefined, [...deps.map((d) => task(d)), task('T1', deps)]);
+  const t = ok(w.views.tasks({ runId, cursor: 40, limit: 10 }));
+  assert.deepEqual(t.items[0].deps, deps);
+});
+
+test('V1M-T17f4a (code review 4): a worst-case tasks page (a full page of tasks with 64 deps of 64-character ids) stays under the mission value bound', () => {
+  const id = (i: number) => ('T' + i).padEnd(64, 'x');
+  const page = { ok: true, total: 256, next: PAGE, items: Array.from({ length: PAGE }, (_, i) => ({ id: id(i), role: 'code', tier: 'small', state: 'awaiting-evidence', deps: Array.from({ length: 64 }, (_, j) => id(1000 + j)), evidence: 'unavailable' })) };
+  assert.ok(bytes(page) < MISSION_VALUE_MAX, String(bytes(page)));
 });
 
 test('audit: chronological pages after a sequence, no journal detail, a progressing cursor', async () => {

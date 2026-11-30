@@ -9,6 +9,7 @@
 // previewed summary per run (expiry excluded) and approve refuses 'changed' when the offer it would confirm differs (design review 2).
 import { createHash } from 'node:crypto';
 import type { ApprovalFacts, ApprovalSummary } from '../../service/missions/approval.ts';
+import { CEILINGS } from '../../service/missions/ceilings.ts';
 import type { MissionReply } from '../../shared/ipc.ts';
 import { esc, q, type GrantDialog } from '../grants.ts';
 
@@ -21,7 +22,7 @@ const RETRY = new Set(['timeout', 'restart', 'exit', 'unavailable', 'busy']); //
 const refused = (code: string): MissionReply => ({ status: 'refused', code });
 // design review 6: lock codes as the renderer may show them (a code, optionally ':' and a field), capped
 const LOCK = /^[a-z][a-z-]{0,39}(:[\w.[\]-]{1,80})?$/;
-const locksOf = (l: unknown) => (Array.isArray(l) ? l : []).filter((x): x is string => typeof x === 'string' && LOCK.test(x)).slice(0, 64);
+const locksOf = (l: unknown) => (Array.isArray(l) ? l : []).filter((x): x is string => typeof x === 'string' && LOCK.test(x)).slice(0, CEILINGS.approvalLocks.max);
 const hashOf = (s: ApprovalSummary) => createHash('sha256').update(JSON.stringify({ ...s, expiresAt: 0 })).digest('hex');
 const codeOf = (e: unknown) => (e instanceof Error && /^[a-z-]{1,32}$/.test(e.message) ? e.message : 'failed');
 

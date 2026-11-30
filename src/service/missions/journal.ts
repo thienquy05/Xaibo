@@ -321,7 +321,7 @@ export function createMissionStore(o: MissionStoreOptions) {
       UNION ALL SELECT subject FROM mission_journal WHERE run_id = ? AND kind = 'restart-intent'`).all(runId, runId, runId) as { id: string }[]).map((r) => r.id);
     const acked = new Set((db.prepare("SELECT detail FROM mission_journal WHERE run_id = ? AND kind = 'resume'").all(runId) as { detail: string | null }[])
       .flatMap((r) => { const a = bodyOf(r.detail)?.acknowledged; return Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string') : []; }));
-    return ids.filter((id) => !acked.has(id));
+    return [...new Set(ids)].filter((id) => !acked.has(id)); // XAIBO-PROD-675 (code review 2): one gap counts once
   }, []);
 
   const runSpend = (runId: string) => {
@@ -1227,7 +1227,7 @@ export function createMissionStore(o: MissionStoreOptions) {
         if (!c.check().ok) refuse('authority');
         allow('run', run, 'paused', 'running', 'owner');
         setRun(d, run.id, 'running', null);
-        const acknowledged = coverageLaunches(run.id).slice(0, 64);
+        const acknowledged = coverageLaunches(run.id).slice(0, CEILINGS.resumeAcknowledged.max);
         return { value: acknowledged, runId: run.id, kind: 'resume', subject: run.id, from: 'paused', to: 'running', actor: 'owner', approvalId, detail: JSON.stringify({ acknowledged }) };
       });
     },

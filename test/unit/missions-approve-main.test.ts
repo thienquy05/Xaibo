@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { parseMissionAsk } from '../../src/shared/ipc.ts';
 import { approvalDialog, createApprovalFlow } from '../../src/main/missions/approve.ts';
 import { GLOBAL } from '../helpers/mission-grant.ts';
+import { CEILINGS } from '../../src/service/missions/ceilings.ts';
 
 const RUN = 'run-0001';
 const RLO = String.fromCodePoint(0x202e);
@@ -219,6 +220,16 @@ test('XAIBO-PROD-657: preview locks are filtered and capped; refusals pass their
   assert.deepEqual(await previewWorld({ offer: () => ({ ok: true, digest: 'e'.repeat(64), issuedAt: 5, summary: big }) }).flow.preview(RUN), { status: 'refused', code: 'oversize' });
   const a = previewWorld({ offer: () => ({ ok: false, locks: ['ok-lock', 'BAD LOCK'] }) });
   assert.deepEqual(await a.flow.approve(RUN), { status: 'locked', locks: ['ok-lock'] }, 'approve filters locks too');
+});
+
+test('ceiling approvalLocks: a refused approval lists the first 64 locks and stays refused (D-M-33 item 5)', async () => {
+  const many = Array.from({ length: CEILINGS.approvalLocks.max + 16 }, () => 'template');
+  const p = await previewWorld({ offer: () => ({ ok: false, locks: many }) }).flow.preview(RUN) as { status: string; locks: string[] };
+  assert.equal(p.status, 'locked');
+  assert.equal(p.locks.length, CEILINGS.approvalLocks.max);
+  const a = await previewWorld({ offer: () => ({ ok: false, locks: many }) }).flow.approve(RUN) as { status: string; locks: string[] };
+  assert.equal(a.status, 'locked');
+  assert.equal(a.locks.length, CEILINGS.approvalLocks.max);
 });
 
 test('XAIBO-PROD-657 (design review 1, security review 2/5): one preview at a time; the same run shares the pending preview, another run is busy; a reply is reused for 1 s', async () => {

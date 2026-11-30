@@ -70,13 +70,20 @@ test('ceiling findingsPending: a tool call arriving with the pending set full is
 
 const facts = (o: Partial<Facts> = {}): Facts => ({ runState: 'running', pauseReason: null, recovered: false, expired: false, keptUntil: null, asOf: 1, tasks: [], escalations: [], defaults: [],
   spend: { usd: null, coverage: 'unavailable', tokens: 0, unpriced: 0, limitUsd: null, limitTokens: null, overshoot: 'unavailable' }, integrations: [], latency: [],
-  complete: false, mergeEligible: false, audit: [], packages: [], ...o });
+  complete: false, mergeEligible: false, audit: [], auditEarlier: 0, packages: [], ...o });
 
 test('ceiling commentaryChars: owner commentary past 2048 characters ends with a cut marker inside the fence; exactly 2048 has none', () => {
   const cut = renderReport(facts(), { slug: 'm1', commentary: 'a'.repeat(3000), now: 1 });
   assert.ok(cut.includes('[commentary cut at 2048 characters]'), cut);
   assert.ok(!cut.includes('a'.repeat(2049)));
   assert.ok(!renderReport(facts(), { slug: 'm1', commentary: 'a'.repeat(2048), now: 1 }).includes('commentary cut'));
+});
+
+test('ceiling reportAudit: the report lists the newest 20 audit references and says how many earlier ones are in the app (D-M-33 item 5)', () => {
+  const audit = Array.from({ length: CEILINGS.reportAudit.max }, (_, i) => i.toString(16).padStart(16, '0'));
+  const out = renderReport(facts({ audit, auditEarlier: 5 }), { slug: 'm1', now: 1 });
+  assert.ok(out.includes('- 5 earlier in the app'), out);
+  assert.ok(!renderReport(facts({ audit: audit.slice(0, 3) }), { slug: 'm1', now: 1 }).includes('earlier in the app'));
 });
 
 test('ceiling reportBytes: a report over 64 KiB keeps its head and says the rest is in the app', () => {

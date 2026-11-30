@@ -13,6 +13,7 @@ import { createMissionStore } from '../../src/service/missions/journal.ts';
 import { authorize, grantBytes, type Grant } from '../../src/service/missions/grant.ts';
 import { PRESETS, effectiveNow, policyBytes, type Policy } from '../../src/service/missions/policy.ts';
 import type { LaunchUsage } from '../../src/service/missions/ingestion.ts';
+import { CEILINGS } from '../../src/service/missions/ceilings.ts';
 import { tempDir } from '../helpers/tmp.ts';
 import { bindFirst } from '../helpers/mission-grant.ts';
 
@@ -191,6 +192,24 @@ test('resumeRun is one transaction behind authorize: a refusal acknowledges noth
   ok(x.m.resumeRun({ commandId: cmd(), runId: x.runId, approval: { approvalId: cmd(), grantDigest: x.grantDigest }, check: () => x.auth('check', { resume: true }) })); // code review M1: the real check
   assert.equal(x.auth('check').ok, true, 'the acknowledged gap no longer runs a grace clock');
   assert.equal(x.m.runSpend(x.runId).unpriced, 1, 'acknowledgment never turns unknown spend into zero');
+});
+
+test('ceiling resumeAcknowledged: a resume acknowledges the first 64 coverage gaps; the rest keep their grace clocks until a later resume (D-M-33 item 5)', async () => {
+  const x = await setup();
+  const ins = x.s.db.prepare("INSERT INTO mission_journal (command_id, request_digest, run_id, at, kind, subject, actor, result) VALUES (?, ?, ?, ?, 'restart-intent', ?, 'service', 'null')");
+  for (let i = 0; i <= CEILINGS.resumeAcknowledged.max; i++) ins.run('ri-' + i, 'd'.repeat(64), x.runId, x.clock.t, 'intent-' + i);
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'paused', actor: 'service', reason: 'coverage' }));
+  const r = ok(x.m.resumeRun({ commandId: cmd(), runId: x.runId, approval: { approvalId: cmd(), grantDigest: x.grantDigest }, check: () => ({ ok: true }) }));
+  assert.equal(r.value.length, CEILINGS.resumeAcknowledged.max);
+  assert.equal(x.m.coverageLaunches(x.runId).length, 1, 'the one past the ceiling keeps its grace clock');
+});
+
+test('V1M-T17f4a (code review 2): a coverage gap counts once even when two journal facts name it', async () => {
+  const x = await setup();
+  const ins = x.s.db.prepare("INSERT INTO mission_journal (command_id, request_digest, run_id, at, kind, subject, actor, result) VALUES (?, ?, ?, ?, 'restart-intent', ?, 'service', 'null')");
+  ins.run('dup-1', 'd'.repeat(64), x.runId, x.clock.t, 'intent-same');
+  ins.run('dup-2', 'd'.repeat(64), x.runId, x.clock.t, 'intent-same');
+  assert.deepEqual(x.m.coverageLaunches(x.runId), ['intent-same']);
 });
 
 test('code review M2/H2/L5: the attempt must match the grant (principal, author contract); spawned intents found at restart keep unknown spend; a newer-schema run never blocks reconcile', async () => {

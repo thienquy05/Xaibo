@@ -28,4 +28,8 @@ export const CEILINGS = Object.freeze({
   staleScratch: c(64, 'items', 'per check user: that user\'s checks are refused (the verifier reports a canary failure) until its lease cleans a folder; in memory only'),
   conflictPaths: c(64, 'items', 'the conflict escalation keeps the first paths and pathsTotal'),
   launcherPids: c(16384, 'items', 'probe and sweep report overflow: contaminated or a survivor, never clean'),
+  // XAIBO-PROD-675 (V1M-T17f4a; D-M-33 item 5): the view cuts that stay
+  approvalLocks: c(64, 'items', 'the approval stays refused and lists the first 64 locks; the intake review also shows the total'),
+  resumeAcknowledged: c(64, 'items', 'a resume acknowledges the first 64 coverage gaps; the rest keep their grace clocks (the run can pause again; resume again)'),
+  reportAudit: c(20, 'items', 'the report lists the newest 20 audit references and says how many earlier ones are in the app'),
 });

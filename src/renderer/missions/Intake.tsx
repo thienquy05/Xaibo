@@ -32,7 +32,7 @@ export function openText(r: unknown): string {
 export interface Review { locks: string[]; locksTotal: number; tasks: number; research: number }
 export function parseReview(r: unknown): Review | null {
   const v = obj(r) && r.status === 'ok' && obj(r.value) && r.value.ok === true ? r.value : null;
-  if (!v || !Array.isArray(v.locks) || v.locks.length > 64 || !Number.isSafeInteger(v.locksTotal) || !Array.isArray(v.tasks) || v.tasks.length > 256) return null;
+  if (!v || !Array.isArray(v.locks) || v.locks.length > 64 /* CEILINGS.approvalLocks (service) */ || !Number.isSafeInteger(v.locksTotal) || !Array.isArray(v.tasks) || v.tasks.length > 256) return null;
   if (!v.locks.every((l) => obj(l) && typeof l.code === 'string' && WORD.test(l.code) && (l.at === undefined || str(l.at, 200)))) return null;
   if (!v.tasks.every((t) => obj(t) && typeof t.dispatchable === 'boolean')) return null;
   return { locks: (v.locks as { code: string; at?: string }[]).map((l) => l.code + (l.at === undefined ? '' : ':' + l.at)), locksTotal: v.locksTotal as number,

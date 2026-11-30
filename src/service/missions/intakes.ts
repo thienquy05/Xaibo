@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { MAX_SLUG } from './approval.ts';
 import { createIntake } from './artifacts.ts';
+import { CEILINGS } from './ceilings.ts';
 import type { MissionStore } from './journal.ts';
 import type { Question } from './tasks.ts';
 import { sliceText } from './views.ts';
@@ -52,7 +53,7 @@ export function createIntakes(o: { store: MissionStore; denied: () => string[] |
       const f = fresh(c.intake);
       if (failed(f)) return f;
       c.cache = f;
-      return { ok: true as const, reviewedDigest: f.reviewedDigest, locks: f.locks.slice(0, 64), locksTotal: f.locks.length, tasks: f.tasks,
+      return { ok: true as const, reviewedDigest: f.reviewedDigest, locks: f.locks.slice(0, CEILINGS.approvalLocks.max), locksTotal: f.locks.length, tasks: f.tasks,
         questions: f.questions.map((q) => ({ id: q.id, blocking: q.blocking, hasDefault: q.default !== undefined, decided: f.decisions.get(q.id)?.kind ?? null })),
         lengths: { prd: f.texts.prd.length, plan: f.texts.plan.length, tasks: f.texts.tasks.length } };
     },
@@ -95,9 +96,9 @@ export function createIntakes(o: { store: MissionStore; denied: () => string[] |
       const f = fresh(c.intake);
       if (failed(f)) return f;
       if (f.reviewedDigest !== c.cache.reviewedDigest) return { ok: false as const, code: 'changed' };
-      if (f.locks.length) return { ok: false as const, code: 'locked', locks: f.locks.slice(0, 64) };
+      if (f.locks.length) return { ok: false as const, code: 'locked', locks: f.locks.slice(0, CEILINGS.approvalLocks.max) };
       const a = c.intake.approve({ reviewedDigest: f.reviewedDigest, commandId: 'intake:' + c.id + ':' + f.reviewedDigest });
-      if (!a.ok) return { ok: false as const, code: a.code, ...('locks' in a && a.locks ? { locks: a.locks.slice(0, 64) } : {}) };
+      if (!a.ok) return { ok: false as const, code: a.code, ...('locks' in a && a.locks ? { locks: a.locks.slice(0, CEILINGS.approvalLocks.max) } : {}) };
       cur = null; // review 2: one draft per intake
       return { ok: true as const, runId: a.runId };
     },
