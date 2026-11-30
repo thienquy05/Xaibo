@@ -29,6 +29,12 @@ const DAY = 86_400_000;
 const SECRET_ID = ['sk', 'ant', 'api03', 'SYNTHETICSYNTHETIC0000'].join('-');
 const PLACEHOLDER = '# Report\n\nNot started. Xaibo writes this report during the run.\n';
 const ok = <T extends { ok: boolean }>(r: T) => { assert.ok(r.ok, JSON.stringify(r)); return r as Extract<T, { ok: true }>; };
+/** XAIBO-PROD-674 (V1M-T17f3): daily retention passes from now until `days` later (age grows at most a day per pass); the runs expired on the way. */
+const retainDaily = (x: { m: ReturnType<typeof createMissionStore>; data: string; clock: { t: number } }, days: number) => {
+  const out: string[] = [];
+  for (let d = 0; d <= days; d++) { if (d) x.clock.t += DAY; out.push(...retainMissions({ store: x.m, dataDir: x.data, now: x.clock.t }).expired); }
+  return out;
+};
 
 async function setup(o: { decisions?: { id: string; kind: 'answer' | 'default'; qDigest: string; text: string }[] } = {}) {
   const dir = realpathSync(tempDir('xrp-'));
@@ -167,11 +173,14 @@ test('retention: 45 days after the run ended, private evidence is purged, reads 
   x.m.requestStop(x.runId, 'owner');
   ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'stopped', actor: 'service' }));
   const reportBefore = readFileSync(join(x.repo, 'docs', 'm1', 'report.md'), 'utf8');
-  x.clock.t += 44 * DAY;
-  assert.deepEqual(retainMissions({ store: x.m, dataDir: x.data, now: x.clock.t }).expired, []);
-  x.clock.t += 2 * DAY;
+  const live = reportFacts(x.m, x.runId, { decisions: [] });
+  assert.ok(!('unavailable' in live));
+  assert.match(renderReport(live as Exclude<typeof live, { unavailable: true }>, { slug: 'm1', now: x.clock.t }), /private evidence kept until at least \d{4}-/, 'V1M-T17f3 review 4: "at least"');
+  assert.deepEqual(retainDaily(x, 44), [], '44 days of passes');
   assert.deepEqual(retainMissions({ store: x.m, dataDir: x.data, now: x.clock.t - 400 * DAY }).expired, [], 'a clock behind the journal skips');
-  assert.deepEqual(retainMissions({ store: x.m, dataDir: x.data, now: x.clock.t }).expired, [x.runId]);
+  x.clock.t += DAY;
+  assert.deepEqual(retainMissions({ store: x.m, dataDir: x.data, now: x.clock.t }).expired, [x.runId], 'day 45');
+  assert.equal(existsSync(join(x.data, 'missions', 'reports', x.runId)), false, 'the private folder is removed (D-M-10 test gap)');
   assert.equal(x.m.evidenceValidity(a, 'check'), 'unavailable');
   assert.equal((x.s.db.prepare('SELECT body FROM mission_evidence WHERE id = ?').get(check) as { body: string | null }).body, null);
   const f = reportFacts(x.m, x.runId, { decisions: [] });
@@ -179,6 +188,57 @@ test('retention: 45 days after the run ended, private evidence is purged, reads 
   assert.equal(x.m.recordEvidence({ commandId: cmd(), attemptId: a, kind: 'check', digest: G, body: '{"snapshotDigest":"' + '2'.repeat(64) + '"}' }).ok, false, 'no new evidence for an expired run');
   assert.equal(readFileSync(join(x.repo, 'docs', 'm1', 'report.md'), 'utf8'), reportBefore, 'repo docs untouched');
   assert.equal((await x.reporter().retry({ runId: x.runId })).ok, false, 'no retry after expiry');
+});
+
+test('V1M-T17f3: a clock set ahead adds at most a day of age per pass, a clock behind none; a halted store never ages; the database refuses an early, unaged or pre-aged expiry (design review H1, M2, M3, L5)', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  x.m.requestStop(x.runId, 'owner');
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'stopped', actor: 'service' }));
+  const ended = x.clock.t;
+  const db = x.s.db;
+  const aged = (id = x.runId) => (db.prepare('SELECT retention_aged_ms AS a FROM mission_runs WHERE id = ?').get(id) as { a: number | null }).a;
+  const pass = (now: number) => retainMissions({ store: x.m, dataDir: x.data, now }).expired;
+  assert.throws(() => db.prepare('UPDATE mission_runs SET expired_at = ? WHERE id = ?').run(ended + 400 * DAY, x.runId), /retention/, 'never aged: no expiry');
+  assert.deepEqual(pass(ended), []);
+  assert.equal(aged(), 0, 'the first pass on the end day');
+  assert.deepEqual(pass(ended + 400 * DAY), [], 'a clock 400 days ahead');
+  assert.equal(aged(), DAY, 'one day at most');
+  assert.deepEqual(pass(ended + 10 * DAY), [], 'back behind the last pass');
+  assert.equal(aged(), DAY, 'a clock behind adds nothing');
+  assert.deepEqual(pass(ended + 400 * DAY), [], 'ahead again (code review 3)');
+  assert.equal(aged(), 2 * DAY, 'ahead, behind, ahead: one day per ahead pass');
+  assert.equal(x.m.expireRun({ commandId: cmd(), runId: x.runId }).ok, false, 'the store refuses an early expiry');
+  assert.throws(() => db.prepare('UPDATE mission_runs SET retention_aged_ms = ? WHERE id = ?').run(aged()! + DAY + 1, x.runId), /retention/, 'more than a day at once');
+  assert.throws(() => db.prepare('UPDATE mission_runs SET retention_aged_ms = 0 WHERE id = ?').run(x.runId), /retention/, 'never decreases');
+  assert.throws(() => db.prepare('UPDATE mission_runs SET retention_aged_ms = NULL WHERE id = ?').run(x.runId), /retention/, 'never unset');
+  for (let i = 0; i < 43; i++) db.prepare('UPDATE mission_runs SET retention_aged_ms = retention_aged_ms + ? WHERE id = ?').run(DAY, x.runId);
+  assert.throws(() => db.prepare('UPDATE mission_runs SET expired_at = ? WHERE id = ?').run(ended + 44 * DAY, x.runId), /retention/, '45 wall days are needed too');
+  db.prepare('UPDATE mission_runs SET expired_at = ? WHERE id = ?').run(ended + 45 * DAY, x.runId);
+
+  const y = await setup();
+  assert.throws(() => y.s.db.prepare('UPDATE mission_runs SET retention_aged_ms = 0 WHERE id = ?').run(y.runId), /retention/, 'only an ended run ages');
+  y.s.db.exec("CREATE TEMP TABLE run_copy AS SELECT * FROM mission_runs WHERE id = '" + y.runId + "'");
+  y.s.db.exec("UPDATE run_copy SET id = 'copy-1', retention_aged_ms = 0");
+  assert.throws(() => y.s.db.exec('INSERT INTO main.mission_runs SELECT * FROM run_copy'), /retention/, 'no run starts aged');
+  y.s.db.exec("UPDATE run_copy SET retention_aged_ms = NULL, expired_at = 1");
+  assert.throws(() => y.s.db.exec('INSERT INTO main.mission_runs SELECT * FROM run_copy'), /retention/, 'no run starts expired');
+
+  const z = await setup();
+  z.attempt('T1');
+  z.m.requestStop(z.runId, 'owner');
+  ok(z.m.transitionRun({ commandId: cmd(), runId: z.runId, to: 'stopped', actor: 'service' }));
+  z.m.halt('journal-failed');
+  assert.deepEqual(retainMissions({ store: z.m, dataDir: z.data, now: z.clock.t + 50 * DAY }).expired, []);
+  assert.equal((z.s.db.prepare('SELECT retention_aged_ms AS a FROM mission_runs WHERE id = ?').get(z.runId) as { a: number | null }).a, null, 'a halted store never ages');
+  assert.equal((z.s.db.prepare("SELECT count(*) AS n FROM kv WHERE key = 'missions.retention.lastPassAt'").get() as { n: number }).n, 0);
+});
+
+test('V1M-T17f3 (code review 2): a pass whose ageing failed expires nothing and says so', { skip }, async () => {
+  const x = await setup();
+  const failing = Object.create(x.m, { ageEndedRuns: { value: () => ({ ok: false, code: 'failed' }) } }) as typeof x.m;
+  assert.deepEqual(retainMissions({ store: failing, dataDir: x.data, now: x.clock.t }), { expired: [], failed: true });
+  assert.deepEqual(retainMissions({ store: x.m, dataDir: x.data, now: x.clock.t }), { expired: [], failed: false });
 });
 
 /** Fault seam: an fs call that throws errno for matching arguments; node:fs named imports follow after syncBuiltinESMExports. */
@@ -391,8 +451,7 @@ test('M22 (review H2): an expired run is never written again and its private cop
   const scan = scanOf(x);
   assert.deepEqual((await scan.settleDue()).map((e) => e.code), ['written']);
   const before = reportText(x);
-  x.clock.t += 46 * DAY;
-  assert.deepEqual(retainMissions({ store: x.m, dataDir: x.data, now: x.clock.t }).expired, [x.runId]);
+  assert.deepEqual(retainDaily(x, 46), [x.runId]);
   assert.deepEqual(await scan.settleDue(), []);
   assert.equal((await x.reporter().settle(x.runId)).code, 'expired');
   assert.equal(reportText(x), before);

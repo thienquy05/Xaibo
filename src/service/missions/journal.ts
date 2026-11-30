@@ -17,6 +17,11 @@ import { CEILINGS } from './ceilings.ts';
 import { ATTEMPT_STATES, DISPATCH, permitted, RUN_STATES, TASK_STATES, type Actor, type AttemptState, type Kind, type RunState, type TaskState } from './state.ts';
 
 export const MISSION_SCHEMA = 1;
+const DAY_MS = 86_400_000;
+/** Q41: private evidence is kept through the run and at least 45 days after it ended (V1M-T17f3: 45 days of retention age too). */
+export const RETENTION_MS = 45 * DAY_MS;
+/** kv: the wall time of the previous mission retention pass (V1M-T17f3). */
+const RETENTION_PASS_KEY = 'missions.retention.lastPassAt';
 export const MAX_SNAPSHOT_BYTES = 1 << 20;
 const MAX_TEXT = 1024;
 const MAX_REASON = 256;
@@ -116,20 +121,29 @@ export function createMissionStore(o: MissionStoreOptions) {
     if (halted) return { ok: false, code: 'halted' };
     if (!str(commandId)) return INVALID;
     const digest = sha(JSON.stringify(request));
-    let out: { dup: boolean; value: T };
+    const r = write((d) => {
+      const prior = d.prepare('SELECT request_digest, result FROM mission_journal WHERE command_id = ?').get(commandId) as { request_digest: string; result: string } | undefined;
+      if (prior) return prior.request_digest === digest ? { dup: true, value: JSON.parse(prior.result) as T } : refuse('conflict');
+      if (typeof request.approvalId === 'string' && d.prepare('SELECT 1 FROM mission_journal WHERE approval_id = ?').get(request.approvalId)) refuse('conflict');
+      const e = body(d);
+      d.prepare(`INSERT INTO mission_journal (command_id, request_digest, approval_id, run_id, at, kind, subject, from_state, to_state, actor, result, detail)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(commandId, digest, e.approvalId ?? null, e.runId, now(), e.kind, e.subject,
+        e.from ?? null, e.to ?? null, e.actor, JSON.stringify(e.value), e.detail ?? null);
+      o.fault?.('commit');
+      return { dup: false, value: e.value };
+    });
+    if (!r.ok) return r;
+    return r.value.dup ? { ok: true, value: r.value.value, duplicate: true } : { ok: true, value: r.value.value };
+  }
+
+  /** XAIBO-PROD-674 (V1M-T17f3, design review M3): one durable write under the journal's halt and storage rules (act's and the
+   *  retention ageing's): a halted store writes nothing; a full disk or storage error halts it; a refusal or constraint refuses only this. */
+  function write<T>(body: (d: DatabaseSync) => T): Result<T> {
+    if (halted) return { ok: false, code: 'halted' };
+    let out: T;
     try {
       db.exec('PRAGMA fullfsync = ON; PRAGMA synchronous = FULL');
-      out = writer.transact((d) => {
-        const prior = d.prepare('SELECT request_digest, result FROM mission_journal WHERE command_id = ?').get(commandId) as { request_digest: string; result: string } | undefined;
-        if (prior) return prior.request_digest === digest ? { dup: true, value: JSON.parse(prior.result) as T } : refuse('conflict');
-        if (typeof request.approvalId === 'string' && d.prepare('SELECT 1 FROM mission_journal WHERE approval_id = ?').get(request.approvalId)) refuse('conflict');
-        const e = body(d);
-        d.prepare(`INSERT INTO mission_journal (command_id, request_digest, approval_id, run_id, at, kind, subject, from_state, to_state, actor, result, detail)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(commandId, digest, e.approvalId ?? null, e.runId, now(), e.kind, e.subject,
-          e.from ?? null, e.to ?? null, e.actor, JSON.stringify(e.value), e.detail ?? null);
-        o.fault?.('commit');
-        return { dup: false, value: e.value };
-      });
+      out = writer.transact(body);
     } catch (e) {
       try { restore(); } catch { /* the original failure decides */ }
       const errcode = (e as { errcode?: unknown } | null)?.errcode;
@@ -142,7 +156,7 @@ export function createMissionStore(o: MissionStoreOptions) {
       return { ok: false, code: 'failed' }; // e.g. a constraint: this action is refused, other missions continue
     }
     try { o.fault?.('restore'); restore(); } catch { halt('journal-failed'); } // review L10: the commit stands; stop acting
-    return out.dup ? { ok: true, value: out.value, duplicate: true } : { ok: true, value: out.value };
+    return { ok: true, value: out };
   }
 
   const loadRun = (d: DatabaseSync, runId: string): RunRow => {
@@ -1530,11 +1544,29 @@ export function createMissionStore(o: MissionStoreOptions) {
     /** Q41: the journal time of the run's terminal transition (completed, failed, stopped). */
     runEndedAt: (runId: string): number | null => read(() => (db.prepare("SELECT max(at) AS t FROM mission_journal WHERE run_id = ? AND kind = 'run' AND to_state IN ('completed', 'failed', 'stopped')").get(runId) as { t: number | null }).t, null),
     expiredAt: (runId: string): number | null => read(() => (db.prepare('SELECT expired_at AS t FROM mission_runs WHERE id = ?').get(runId) as { t: number | null } | undefined)?.t ?? null, null),
+    /** XAIBO-PROD-674 (V1M-T17f3, design and review M3/L6): one retention pass's ageing. Every ended, unexpired run with an end row
+     *  ages by the wall time since the previous pass, at most a day (its first pass: since its end, at most a day); a clock behind adds
+     *  nothing, so a clock set ahead adds at most a day per pass. A run with no end row never ages. Evidence can so be kept longer than
+     *  45 days while the app is off (the safe direction for a purge that cannot be undone). */
+    ageEndedRuns(at: number): Result<{ aged: number }> {
+      if (!Number.isSafeInteger(at)) return INVALID;
+      return write((d) => {
+        const prior = Number((d.prepare('SELECT value FROM kv WHERE key = ?').get(RETENTION_PASS_KEY) as { value: string } | undefined)?.value ?? NaN);
+        const step = Number.isSafeInteger(prior) ? Math.min(Math.max(at - prior, 0), DAY_MS) : 0;
+        const ended = "(SELECT max(at) FROM mission_journal j WHERE j.run_id = mission_runs.id AND j.kind = 'run' AND j.to_state IN ('completed', 'failed', 'stopped'))";
+        const aged = d.prepare(`UPDATE mission_runs SET retention_aged_ms = CASE WHEN retention_aged_ms IS NULL THEN min(max(? - ${ended}, 0), ?) ELSE retention_aged_ms + ? END
+          WHERE state IN ('completed', 'failed', 'stopped') AND expired_at IS NULL AND ${ended} IS NOT NULL AND (retention_aged_ms IS NULL OR ? > 0)`).run(at, DAY_MS, step, step).changes;
+        d.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(RETENTION_PASS_KEY, String(at));
+        return { aged: Number(aged) };
+      });
+    },
     /** Review H2/M6: the run expires once; its evidence bodies and integration check/review bodies are purged in the same transaction. */
     expireRun(c: { commandId: string; runId: string }): Result<{ purged: number }> {
       return act(c.commandId, { kind: 'expire', runId: c.runId }, (d) => {
         const run = loadRun(d, c.runId);
         if (!['completed', 'failed', 'stopped'].includes(run.state)) refuse('invalid');
+        // XAIBO-PROD-674 (V1M-T17f3): 45 days of retention age first (migration 040's trigger is the backstop)
+        if (((d.prepare('SELECT retention_aged_ms AS a FROM mission_runs WHERE id = ?').get(run.id) as { a: number | null }).a ?? -1) < RETENTION_MS) refuse('invalid');
         const t = now();
         d.prepare('UPDATE mission_runs SET expired_at = ? WHERE id = ? AND expired_at IS NULL').run(t, run.id);
         const purged = d.prepare("UPDATE mission_evidence SET body = NULL, validity = 'invalidated', invalidated_at = coalesce(invalidated_at, ?) WHERE run_id = ? AND (body IS NOT NULL OR validity = 'valid')").run(t, run.id).changes;

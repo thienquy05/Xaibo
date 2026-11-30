@@ -422,7 +422,7 @@ CREATE TABLE mission_runs (
   grant_digest TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
-, expired_at INTEGER);
+, expired_at INTEGER, retention_aged_ms INTEGER);
 CREATE TRIGGER mission_runs_digests_once BEFORE UPDATE OF inputs_digest, grant_digest, mission_id, created_at ON mission_runs
   WHEN (OLD.inputs_digest IS NOT NULL AND NEW.inputs_digest IS NOT OLD.inputs_digest)
     OR (OLD.grant_digest IS NOT NULL AND NEW.grant_digest IS NOT OLD.grant_digest)
@@ -433,6 +433,17 @@ CREATE TRIGGER mission_runs_expired_once BEFORE UPDATE OF expired_at ON mission_
 CREATE TRIGGER mission_runs_no_delete BEFORE DELETE ON mission_runs BEGIN SELECT RAISE(ABORT, 'mission runs cannot be deleted'); END;
 CREATE TRIGGER mission_runs_no_replace BEFORE INSERT ON mission_runs WHEN EXISTS (SELECT 1 FROM mission_runs WHERE id = NEW.id)
   BEGIN SELECT RAISE(ABORT, 'mission runs cannot be replaced'); END;
+CREATE TRIGGER mission_runs_retention_age BEFORE UPDATE OF retention_aged_ms ON mission_runs
+  WHEN NEW.retention_aged_ms IS NOT OLD.retention_aged_ms AND (NEW.state NOT IN ('completed', 'failed', 'stopped') OR NEW.retention_aged_ms IS NULL
+    OR NEW.retention_aged_ms < coalesce(OLD.retention_aged_ms, 0) OR NEW.retention_aged_ms - coalesce(OLD.retention_aged_ms, 0) > 86400000)
+  BEGIN SELECT RAISE(ABORT, 'retention age grows by at most a day, only on an ended run'); END;
+CREATE TRIGGER mission_runs_retention_expiry BEFORE UPDATE OF expired_at ON mission_runs
+  WHEN NEW.expired_at IS NOT NULL AND OLD.expired_at IS NULL AND (NEW.state NOT IN ('completed', 'failed', 'stopped')
+    OR NEW.retention_aged_ms IS NULL OR NEW.retention_aged_ms < 3888000000
+    OR coalesce(NEW.expired_at - (SELECT max(at) FROM mission_journal WHERE run_id = NEW.id AND kind = 'run' AND to_state IN ('completed', 'failed', 'stopped')), -1) < 3888000000)
+  BEGIN SELECT RAISE(ABORT, 'a run expires only after 45 days of retention age and 45 days after it ended'); END;
+CREATE TRIGGER mission_runs_retention_new BEFORE INSERT ON mission_runs
+  WHEN NEW.retention_aged_ms IS NOT NULL OR NEW.expired_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'a new run has no retention age or expiry'); END;
 CREATE TABLE mission_snapshots (
   digest TEXT PRIMARY KEY,
   kind TEXT NOT NULL CHECK (kind IN ('artifact', 'policy')),

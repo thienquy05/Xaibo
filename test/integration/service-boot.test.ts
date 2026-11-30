@@ -117,9 +117,25 @@ test('P5-T09: boot runs retention after the backfill (review H1); a session past
     assert.equal(removed, 0, 'a run that removed nothing sends nothing');
     utimesSync(s.transcript, new Date(Date.UTC(2026, 0, 2)), new Date(Date.UTC(2026, 0, 2)));
     await svc.retention();
+    assert.equal(count(db, "SELECT count(*) FROM kv WHERE key = 'missions.retention.lastPassAt'"), 1, 'V1M-T17f3: the mission pass runs in the same retention run');
     assert.equal(count(db, 'SELECT count(*) FROM sessions WHERE native_session_id = ?', SESSION), 0);
     assert.equal(removed, 1, 'the run that purged it tells the service entry once');
     assert.equal(count(db, "SELECT count(*) FROM suppressions WHERE native_session_id = ? AND reason = 'retention'", SESSION), 1);
+  } finally {
+    svc.stop();
+  }
+});
+
+test('V1M-T17f3 (code review 1): the mission retention pass runs even when the session pass fails', async () => {
+  const s = setup();
+  const events: string[] = [];
+  const svc = await boot({ dataDir: s.dataDir, home: s.home, catalog, intervalMs: 60_000, log: { log: (e: string) => { events.push(e); } } });
+  try {
+    await svc.done;
+    writeFileSync(join(s.dataDir, 'install-secret'), 'short'); // the session pass reads the secret first and throws
+    await svc.retention();
+    assert.ok(events.includes('retention_failed'), 'the session pass failed');
+    assert.equal(count(svc.store.db, "SELECT count(*) FROM kv WHERE key = 'missions.retention.lastPassAt'"), 1, 'the mission pass still ran');
   } finally {
     svc.stop();
   }

@@ -33,6 +33,7 @@ import { retentionScheduler, runRetention, type RetentionResult } from './retent
 import { loadInstallSecret } from '../shared/log.ts';
 import { openStore, type Store } from './store/db.ts';
 import { createMissionStore, type MissionStore } from './missions/journal.ts';
+import { retainMissions } from './missions/report.ts';
 import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
 import { Writer, type Batch } from './store/writer.ts';
@@ -325,7 +326,7 @@ export async function boot(o: BootOptions): Promise<Service> {
     onDiskFull: (full) => { o.log?.log('disk_full', { full }); if (full) missionRef?.halt('journal-failed'); else { hooks?.intake.recovered(); hooks?.replayNow(); } },
   });
   // XAIBO-PROD-632 (V1M-T01, review M8): a full store halts mission authority too; runs that were running pause at startup.
-  const missions: MissionStore = createMissionStore({ db, writer, readOnly, onHalt: (reason) => o.log?.log('mission_halt', { reason }) });
+  const missions: MissionStore = createMissionStore({ db, writer, readOnly, now: clock, onHalt: (reason) => o.log?.log('mission_halt', { reason }) });
   missionRef = missions;
   missions.reconcileOnStart();
   const detections: Detection[] = [];
@@ -566,8 +567,20 @@ export async function boot(o: BootOptions): Promise<Service> {
       active: (agent, profile, sid) => isActive(engine?.status(agent, profile, sid)?.lifecycle ?? null) }))
       .then((r) => { if (r.sessions || r.trash || r.quota) o.onRemoved?.(); return r; }) // G5b2-2
       .catch((e: unknown) => { o.log?.log('retention_failed', { error: errorCode(e) }); return null; })
+      .then((r) => { retainMissionRuns(); return r; }) // XAIBO-PROD-674 (V1M-T17f3): also after a failed session pass
       .finally(() => { retentionRun = null; });
     return retentionRun;
+  };
+  /** XAIBO-PROD-674 (V1M-T17f3, Q41): ended mission runs expire in the same pass and scheduler (its clock-jump skip included); the
+   *  per-run retention age bounds a clock set ahead. Re-checked here: the session pass awaits, so the service may have stopped
+   *  (design review L7). A failure is logged with a fixed code, never thrown. */
+  const retainMissionRuns = () => {
+    if (readOnly || stopped || !db.isOpen || missions.halted) return;
+    try {
+      const r = retainMissions({ store: missions, dataDir: o.dataDir, now: clock() });
+      if (r.failed) o.log?.log('mission_retention_failed', { error: 'ageing-failed' }); // code review 2
+      if (r.expired.length) o.log?.log('mission_retention', { expired: r.expired.length });
+    } catch (e) { o.log?.log('mission_retention_failed', { error: errorCode(e) }); }
   };
   const scheduler = retentionScheduler({ run: () => { if (!stopped) void retention(); }, delayMs: o.retentionDelayMs ?? RETENTION_DELAY_MS,
     wall: Date.now, mono: () => performance.now(), setTimer: (fn, ms) => setTimeout(fn, ms).unref(), clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),

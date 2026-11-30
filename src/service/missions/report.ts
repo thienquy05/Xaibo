@@ -12,12 +12,12 @@ import { atomicWrite, fsyncDir, privateDir } from '../fs-private.ts';
 import { PATTERNS } from '../../shared/secret-patterns.ts';
 import { renderDecisions, rewriteAt, sweepTemps } from './artifacts.ts';
 import { storedGrant } from './grant.ts';
-import type { MissionStore } from './journal.ts';
+import { RETENTION_MS, type MissionStore } from './journal.ts';
 import { clean, code } from './pr.ts';
 import { CEILINGS } from './ceilings.ts';
 
 export const MAX_REPORT = CEILINGS.reportBytes.max;
-export const RETENTION_MS = 45 * 86_400_000;
+export { RETENTION_MS };
 /** XAIBO-PROD-661 (V1M-T17a1): the report scan cadence and per-tick bound; quiescence to checkpoint stays under M22's 5 s. */
 export const REPORT_TICK_MS = 2000;
 export const REPORT_PER_TICK = 4;
@@ -144,7 +144,7 @@ export function renderReport(f: Facts, o: { slug: string; commentary?: string; n
     const fence = '\x60'.repeat(run + 1);
     lines.push('## Owner note (not a fact)', fence, t, fence, '');
   }
-  lines.push('Checkpoint as of ' + new Date(f.asOf).toISOString() + (f.keptUntil ? '; private evidence kept until ' + new Date(f.keptUntil).toISOString().slice(0, 10) : '') + '.');
+  lines.push('Checkpoint as of ' + new Date(f.asOf).toISOString() + (f.keptUntil ? '; private evidence kept until at least ' + new Date(f.keptUntil).toISOString().slice(0, 10) : '') + '.');
   let out = '';
   for (const l of lines) { if (Buffer.byteLength(out + l + '\n') > MAX_REPORT - 64) { out += '- more in the app\n'; break; } out += l + '\n'; } // review L3
   return out;
@@ -329,7 +329,10 @@ export function createReporter(o: { store: MissionStore; dataDir: string; denied
 
 /** Q41 / review M6: runs that ended more than 45 days ago expire (evidence bodies purged in the store, private copies removed).
  *  Clock guards: a clock behind the run's last journal time, or more than a day ahead of it at expiry time, never expires anything. */
-export function retainMissions(o: { store: MissionStore; dataDir: string; now: number }): { expired: string[] } {
+export function retainMissions(o: { store: MissionStore; dataDir: string; now: number }): { expired: string[]; failed: boolean } {
+  // XAIBO-PROD-674 (V1M-T17f3): age the ended runs first (at most a day per pass); a pass whose ageing failed expires nothing (review M3)
+  // and says so, so the caller logs it (code review 2)
+  if (!o.store.ageEndedRuns(o.now).ok) return { expired: [], failed: true };
   const out: string[] = [];
   for (const runId of o.store.runIds(['completed', 'failed', 'stopped'])) {
     if (o.store.expiredAt(runId) !== null) { try { if (ID.test(runId) && !runId.includes('/')) rmSync(path.join(o.dataDir, 'missions', 'reports', runId), { recursive: true, force: true }); } catch { /* next pass */ } continue; }
@@ -340,5 +343,5 @@ export function retainMissions(o: { store: MissionStore; dataDir: string; now: n
     try { if (ID.test(runId) && !runId.includes('/')) rmSync(path.join(o.dataDir, 'missions', 'reports', runId), { recursive: true, force: true }); } catch { /* retried below */ } // code review L-7
     out.push(runId);
   }
-  return { expired: out };
+  return { expired: out, failed: false };
 }
