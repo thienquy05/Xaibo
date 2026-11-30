@@ -568,3 +568,85 @@ test('EC-130 (V1M-T17a3): a finding escalation is listed under Needs you with it
   assert.ok(!md.includes('<b>'));
   assert.ok(!md.includes('function'), 'security review N4: never a prototype member');
 });
+
+// XAIBO-PROD-664 (V1M-T17b1): M20 facts reported honestly (unconfirmed stops, slowest stop vs 5 s, totals after truncation, turn overshoot)
+const USAGE_R = { tokens: { uncachedInput: 10, cacheRead: 0, cacheWrite: 0, output: 5 }, tokenCoverage: 'full', amountUsd: 0.01, basis: 'agent_reported', coverage: 'full', gaps: [], messages: 1 } as const;
+test('M20 (V1M-T17b1): an unconfirmed stop shows under Needs you; the slowest stop is shown against the 5 s target', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  ok(x.m.recordAuthorityLost({ commandId: cmd(), runId: x.runId, reason: 'threshold', decidedAt: 1100, detectedAt: 1000,
+    results: [{ leaseId: 'L1', runId: x.runId, stopped: false, survivors: [], code: 'unobservable' }, { leaseId: 'L2', runId: x.runId, stopped: true, survivors: [], elapsedMs: 6200 }] }));
+  const f = reportFacts(x.m, x.runId, { decisions: [] });
+  assert.ok(!('unavailable' in f));
+  const md = renderReport(f, { slug: 'm1', now: 0 });
+  const needs = md.slice(md.indexOf('## Needs you'), md.indexOf('## Outcome'));
+  assert.match(needs, /a stop could not be confirmed/);
+  assert.match(md, /Interruption: 100 ms to decide, 2 stop\(s\), 1 unconfirmed, 0 survivor\(s\), slowest stop 6200 ms, 6300 ms from detection \(over the 5000 ms target\)/);
+});
+
+test('M20 (V1M-T17b1): totals survive truncation of the authority-lost results', { skip }, async () => {
+  const x = await setup();
+  const results = Array.from({ length: 200 }, (_, i) => ({ leaseId: 'L'.repeat(60) + String(i).padStart(4, '0'), runId: x.runId, stopped: i % 2 === 0, survivors: [], elapsedMs: 10 }));
+  ok(x.m.recordAuthorityLost({ commandId: cmd(), runId: x.runId, reason: 'threshold', decidedAt: 2, detectedAt: 1, results }));
+  const f = reportFacts(x.m, x.runId, { decisions: [] });
+  assert.ok(!('unavailable' in f));
+  assert.deepEqual([f.latency[0]!.stops, f.latency[0]!.unconfirmed], [200, 100]);
+});
+
+test('M20 (V1M-T17b1): turns past the per-attempt limit are recorded with the end and reported', { skip }, async () => {
+  const x = await setup();
+  ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T1', to: 'ready', actor: 'service' }));
+  ok(x.m.claim({ commandId: cmd(), runId: x.runId, taskId: 'T1', paths: ['src/T1.ts'] }));
+  const a = ok(x.m.recordIntent({ commandId: cmd(), runId: x.runId, taskId: 'T1', principal: 'xaibo-author-1', worktree: '/opt/fixture-home/wt', contractDigest: G })).value.attemptId;
+  ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T1', to: 'running', actor: 'service' }));
+  ok(x.m.transitionAttempt({ ...bindFirst(x.m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0') }));
+  ok(x.m.endAttempt({ commandId: cmd(), attemptId: a, exit: { code: null, signal: 'SIGTERM' }, usage: USAGE_R as never, stopReason: 'turn-limit', limits: { turns: 12, overshoot: 2, observationDelayMs: 900 } } as never));
+  assert.equal(x.m.endAttempt({ commandId: cmd(), attemptId: a, exit: { code: 0, signal: null }, usage: USAGE_R as never, limits: { turns: -1, overshoot: 0, observationDelayMs: null } } as never).ok, false, 'bad facts are refused');
+  const md = renderReport(reportFacts(x.m, x.runId, { decisions: [] }) as never, { slug: 'm1', now: 0 });
+  assert.match(md, /Turns past the per-attempt limit: 2 \(longest observation delay 900 ms\)/);
+});
+
+test('M20 (V1M-T17b1 review L3/L4/L5): the slowest stop survives truncation, is rounded and is judged from detection', { skip }, async () => {
+  const x = await setup();
+  const results = Array.from({ length: 200 }, (_, i) => ({ leaseId: 'L'.repeat(60) + String(i).padStart(4, '0'), runId: x.runId, stopped: true, survivors: [], elapsedMs: i === 199 ? 4500.6 : 10 }));
+  ok(x.m.recordAuthorityLost({ commandId: cmd(), runId: x.runId, reason: 'threshold', decidedAt: 1800, detectedAt: 1000, results }));
+  const md = renderReport(reportFacts(x.m, x.runId, { decisions: [] }) as never, { slug: 'm1', now: 0 });
+  assert.match(md, /slowest stop 4501 ms, 5301 ms from detection \(over the 5000 ms target\)/);
+});
+
+test('M20 (V1M-T17b1 review M2/L6): ended attempts without limit facts make the overshoot a lower bound; the delay comes from overshooting attempts', { skip }, async () => {
+  const x = await setup();
+  const ended = (taskId: string, limits?: { turns: number; overshoot: number; observationDelayMs: number | null }) => {
+    ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId, to: 'ready', actor: 'service' }));
+    ok(x.m.claim({ commandId: cmd(), runId: x.runId, taskId, paths: ['src/' + taskId + '.ts'] }));
+    const a = ok(x.m.recordIntent({ commandId: cmd(), runId: x.runId, taskId, principal: 'xaibo-author-1', worktree: '/opt/fixture-home/wt', contractDigest: G })).value.attemptId;
+    ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId, to: 'running', actor: 'service' }));
+    ok(x.m.transitionAttempt({ ...bindFirst(x.m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0') }));
+    ok(x.m.endAttempt({ commandId: cmd(), attemptId: a, exit: { code: null, signal: 'SIGTERM' }, usage: USAGE_R as never, ...(limits ? { limits } : {}) } as never));
+  };
+  ended('T1', { turns: 12, overshoot: 2, observationDelayMs: 900 });
+  ended('T2', { turns: 3, overshoot: 0, observationDelayMs: 50000 });
+  ended(SECRET_ID);
+  const md = renderReport(reportFacts(x.m, x.runId, { decisions: [] }) as never, { slug: 'm1', now: 0 });
+  assert.match(md, /Turns past the per-attempt limit: at least 2 \(longest observation delay 900 ms\); unavailable for 1 attempt\(s\)/);
+});
+
+test('M20 (V1M-T17b1 re-review L1): an attempt ended by a restart reconcile counts as missing limit facts', { skip }, async () => {
+  const x = await setup();
+  const launchedA = (taskId: string) => {
+    ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId, to: 'ready', actor: 'service' }));
+    ok(x.m.claim({ commandId: cmd(), runId: x.runId, taskId, paths: ['src/' + taskId + '.ts'] }));
+    const a = ok(x.m.recordIntent({ commandId: cmd(), runId: x.runId, taskId, principal: 'xaibo-author-1', worktree: '/opt/fixture-home/wt', contractDigest: G })).value.attemptId;
+    ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId, to: 'running', actor: 'service' }));
+    ok(x.m.transitionAttempt({ ...bindFirst(x.m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0') }));
+    return a;
+  };
+  const a1 = launchedA('T1');
+  ok(x.m.endAttempt({ commandId: cmd(), attemptId: a1, exit: { code: null, signal: 'SIGTERM' }, usage: USAGE_R as never, limits: { turns: 12, overshoot: 2, observationDelayMs: 900 } } as never));
+  launchedA('T2');
+  const m2 = x.mk();
+  m2.reconcileOnStart();
+  ok(m2.reconcileLaunches({ commandId: cmd(), confirmedRuns: [x.runId], leasesUnavailable: false, activePrincipals: [] }));
+  const md = renderReport(reportFacts(m2, x.runId, { decisions: [] }) as never, { slug: 'm1', now: 0 });
+  assert.match(md, /Turns past the per-attempt limit: at least 2 \(longest observation delay 900 ms\); unavailable for 1 attempt\(s\)/);
+});

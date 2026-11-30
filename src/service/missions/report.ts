@@ -34,7 +34,9 @@ export interface Facts {
   defaults: { questionId: string; text: string | null; approved: boolean }[];
   spend: { usd: number | null; coverage: string; tokens: number; unpriced: number; limitUsd: number | null; limitTokens: number | null; overshoot: string };
   integrations: { state: string; reason: string | null; prepared: boolean }[];
-  latency: { detectedToDecidedMs: number | null; stops: number; survivors: number }[];
+  latency: { detectedToDecidedMs: number | null; stops: number; survivors: number; unconfirmed: number; slowestMs: number | null }[];
+  /** XAIBO-PROD-664: turns past the per-attempt limit over the run's attempts, and the longest observation delay (M20). */
+  turns?: { overshoot: number; delayMs: number | null; missing: number };
   complete: boolean; mergeEligible: boolean; audit: string[];
   /** V1M-T15a (D-M-10): unresolved local packages, by task, with short digest prefixes. */
   packages: { taskId: string; snapshot: string; pr: string }[];
@@ -60,11 +62,27 @@ export function reportFacts(store: MissionStore, runId: string, inputs: { decisi
     else if (sp.amountUsd > limitUsd) overshoot = 'at least ~$' + (sp.amountUsd - limitUsd).toFixed(2);
   }
   const lost = journal.filter((e) => e.kind === 'authority-lost').map((e) => {
-    let d: { decidedAt?: unknown; detectedAt?: unknown; results?: unknown } = {};
+    let d: { decidedAt?: unknown; detectedAt?: unknown; results?: unknown; totals?: { stops?: unknown; unconfirmed?: unknown; survivors?: unknown; slowestMs?: unknown } } = {};
     try { d = JSON.parse(e.detail ?? '{}') as typeof d; } catch { /* unreadable: counts as unavailable */ }
-    const rs = Array.isArray(d.results) ? d.results as { survivors?: unknown }[] : [];
-    return { detectedToDecidedMs: typeof d.decidedAt === 'number' && typeof d.detectedAt === 'number' ? d.decidedAt - d.detectedAt : null, stops: rs.length, survivors: rs.reduce((n, r) => n + (typeof r.survivors === 'number' ? r.survivors : 0), 0) };
+    const rs = Array.isArray(d.results) ? d.results as { survivors?: unknown; stopped?: unknown; code?: unknown; elapsedMs?: unknown }[] : [];
+    const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : null);
+    // XAIBO-PROD-664 (V1M-T17b1): a stop is unconfirmed when it did not report stopped or carried a stop code; totals survive truncation
+    const t = d.totals ?? {};
+    const times = rs.map((r) => num(r.elapsedMs)).filter((x): x is number => x !== null);
+    return { detectedToDecidedMs: typeof d.decidedAt === 'number' && typeof d.detectedAt === 'number' ? d.decidedAt - d.detectedAt : null,
+      stops: num(t.stops) ?? rs.length, survivors: num(t.survivors) ?? rs.reduce((n, r) => n + (typeof r.survivors === 'number' ? r.survivors : 0), 0),
+      unconfirmed: num(t.unconfirmed) ?? rs.filter((r) => r.stopped !== true || (r.code !== null && r.code !== undefined)).length,
+      slowestMs: num(t.slowestMs) !== null ? Math.round(num(t.slowestMs)!) : times.length ? Math.round(Math.max(...times)) : null }; // review L3/L4
   });
+  // review M2: launched attempts without limit facts (an end from before T17b1, a restart end, an abandoned launch) make the overshoot a lower bound
+  const endedRows = journal.filter((e) => e.kind === 'attempt' && e.to_state === 'ended');
+  const launches = store.endedLaunches(runId); // re-review L1: restart ends write no attempt row
+  const limits = endedRows.map((e) => {
+    try { return (JSON.parse(e.detail ?? '{}') as { limits?: { overshoot?: unknown; observationDelayMs?: unknown } }).limits ?? null; } catch { return null; }
+  }).filter((l): l is { overshoot?: unknown; observationDelayMs?: unknown } => !!l);
+  const over = limits.reduce((n, l) => n + (typeof l.overshoot === 'number' && l.overshoot > 0 ? l.overshoot : 0), 0);
+  // review L6: the observation delay of the attempts that overshot
+  const delays = limits.filter((l) => typeof l.overshoot === 'number' && l.overshoot > 0).map((l) => l.observationDelayMs).filter((x): x is number => typeof x === 'number');
   const approved = new Map(inputs.decisions.filter((d) => d.kind === 'default').map((d) => [d.id, d.text ?? null]));
   const c = store.runCompletion(runId);
   return {
@@ -78,7 +96,7 @@ export function reportFacts(store: MissionStore, runId: string, inputs: { decisi
     defaults: store.defaults(runId).map((d) => ({ questionId: d.questionId, text: approved.get(d.questionId) ?? null, approved: approved.has(d.questionId) && approved.get(d.questionId) === d.choice })),
     spend: { usd: sp.amountUsd, coverage: sp.coverage, tokens: sp.tokensKnown, unpriced: sp.unpriced, limitUsd, limitTokens, overshoot },
     integrations: store.integrationsOf(runId).map((i) => ({ state: expired ? 'expired' : i.state, reason: i.reason, prepared: !expired && i.state === 'prepared' })),
-    latency: lost, complete: !expired && c.complete, mergeEligible: !expired && c.mergeEligible,
+    latency: lost, ...(launches ? { turns: { overshoot: over, delayMs: delays.length ? Math.max(...delays) : null, missing: Math.max(0, launches - limits.length) } } : {}), complete: !expired && c.complete, mergeEligible: !expired && c.mergeEligible,
     packages: expired ? [] : store.packages(runId).map((p) => ({ taskId: p.taskId, snapshot: p.snapshotDigest.slice(0, 12), pr: p.prDigest.slice(0, 12) })),
     audit: journal.filter((e) => e.kind === 'evidence' || e.kind === 'integration').slice(-20).map((e) => sha(runId + ':' + e.subject).slice(0, 16)), // review L2: opaque
   };
@@ -94,7 +112,7 @@ export function renderReport(f: Facts, o: { slug: string; commentary?: string; n
     ...parked.map((t) => '- ' + field(t.id) + ' parked: ' + enumOf(t.blocked)),
     ...f.escalations.filter((e) => ['conflict', 'question', 'large-resolution', 'containment'].includes(e.kind)).map((e) => '- escalation ' + enumOf(e.kind) + (e.category ? ' (' + enumOf(e.category) + ')' : '') + (e.taskId ? ' on ' + field(e.taskId) : '')),
     ...f.escalations.filter((e) => e.kind === 'finding').map((e) => '- finding ' + (Object.hasOwn(FINDING_LABEL, e.category ?? '') ? FINDING_LABEL[e.category!] : 'other') + ' (heuristic)' + (e.taskId ? ' on ' + field(e.taskId) : '')),
-    ...f.latency.filter((l) => l.survivors > 0).map(() => '- a stop could not be confirmed: check the run'),
+    ...f.latency.filter((l) => l.survivors > 0 || l.unconfirmed > 0).map(() => '- a stop could not be confirmed: check the run'),
     ...f.defaults.filter((d) => !d.approved).map((d) => '- default ' + field(d.questionId) + ' is not in the approved inputs'),
     ...(f.packages ?? []).map((p) => '- unresolved package for ' + field(p.taskId) + ' (checked snapshot ' + (/^[0-9a-f]{12}$/.test(p.snapshot) ? p.snapshot : 'unavailable') + ')'),
   ];
@@ -107,7 +125,11 @@ export function renderReport(f: Facts, o: { slug: string; commentary?: string; n
     '## Tasks', ...f.tasks.map((t) => '- ' + field(t.id) + ': ' + enumOf(t.state) + (t.checked ? ', checked' : '') + (t.reviewed ? ', reviewed' : '') + (t.blocked ? ', ' + enumOf(t.blocked) : '')), '',
     '## Spend (estimated)', '- Estimated cost: ' + (f.spend.usd === null ? 'unavailable' : '~$' + f.spend.usd.toFixed(2)) + ' of ' + (f.spend.limitUsd === null ? 'unavailable' : '~$' + f.spend.limitUsd.toFixed(2)) + ' (coverage ' + enumOf(f.spend.coverage) + ', ' + f.spend.unpriced + ' launch(es) without a known amount)',
     '- Tokens: ' + (f.spend.coverage === 'full' ? '' : 'at least ') + f.spend.tokens + ' of ' + (f.spend.limitTokens ?? 'unavailable'), '- Overshoot: ' + f.spend.overshoot, // code review L-5
-    ...f.latency.map((l) => '- Interruption: ' + (l.detectedToDecidedMs === null ? 'unavailable' : l.detectedToDecidedMs + ' ms to decide') + ', ' + l.stops + ' stop(s), ' + l.survivors + ' survivor(s)'), '',
+    ...f.latency.map((l) => '- Interruption: ' + (l.detectedToDecidedMs === null ? 'unavailable' : l.detectedToDecidedMs + ' ms to decide') + ', ' + l.stops + ' stop(s), ' + l.unconfirmed + ' unconfirmed, ' + l.survivors + ' survivor(s)'
+      // review L5: M20 counts from detection, so the decision time is added to the slowest stop
+      + (l.slowestMs === null ? '' : ', slowest stop ' + l.slowestMs + ' ms, ' + ((l.detectedToDecidedMs ?? 0) + l.slowestMs) + ' ms from ' + (l.detectedToDecidedMs === null ? 'decision' : 'detection') + ' (' + ((l.detectedToDecidedMs ?? 0) + l.slowestMs > 5000 ? 'over' : 'within') + ' the 5000 ms target)')),
+    ...(!f.turns || (f.turns.overshoot === 0 && f.turns.missing === 0) ? [] : f.turns.overshoot === 0 ? ['- Turns past the per-attempt limit: unavailable for ' + f.turns.missing + ' attempt(s)']
+      : ['- Turns past the per-attempt limit: ' + (f.turns.missing ? 'at least ' : '') + f.turns.overshoot + (f.turns.delayMs === null ? '' : ' (longest observation delay ' + f.turns.delayMs + ' ms)') + (f.turns.missing ? '; unavailable for ' + f.turns.missing + ' attempt(s)' : '')]), '',
     '## Defaults taken', ...(f.defaults.length ? f.defaults.map((d) => '- ' + field(d.questionId) + ': ' + (d.approved ? field(d.text) : 'not in approved inputs')) : ['- none']), '',
     '## Escalations', ...(f.escalations.length ? f.escalations.map((e) => '- ' + enumOf(e.kind) + (e.category ? ' (' + enumOf(e.category) + ')' : '') + (e.taskId ? ': ' + field(e.taskId) : '')) : ['- none']), '',
     '## Audit (local references)', ...(f.audit.length ? f.audit.map((a) => '- ' + a) : ['- none']), '',

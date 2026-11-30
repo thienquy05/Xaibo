@@ -47,7 +47,7 @@ export function createInProcessPort(o: { store: MissionStore; admission: Admissi
     unrecordedSpawn: async (id: string) => o.store.unrecordedSpawn({ commandId: 'unrecorded:attempt:' + id, attemptId: id }),
     unrecordedReviewSpawn: async (id: string) => o.store.unrecordedReviewSpawn({ commandId: 'unrecorded:review:' + id, reviewId: id }),
     abandonAttempt: async (id: string) => o.store.transitionAttempt({ commandId: 'abandon:attempt:' + id, attemptId: id, to: 'abandoned', actor: 'service' }),
-    endAttempt: async (c: { commandId: string; attemptId: string; exit: Exit; usage: LaunchUsage; stopReason?: string; questions?: Q[] }) => o.store.endAttempt(c),
+    endAttempt: async (c: { commandId: string; attemptId: string; exit: Exit; usage: LaunchUsage; stopReason?: string; questions?: Q[]; limits?: { turns: number; overshoot: number; observationDelayMs: number | null } }) => o.store.endAttempt(c),
     // XAIBO-PROD-663 (V1M-T17a3): an R1-R5 finding from main's author monitor; main-only (never a renderer ask)
     recordFinding: async (c: { commandId: string; runId: string; taskId: string; rule: 'R1' | 'R2' | 'R3' | 'R4' | 'R5'; session: string }) => o.store.recordFinding(c),
     recordReviewIntent: async (c: Parameters<S['recordReviewIntent']>[0]) => o.store.recordReviewIntent(c),

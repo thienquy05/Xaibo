@@ -509,3 +509,28 @@ test('V1M-T17a3 (code review L3): once the launch has ended, a failing finding i
   assert.equal(await pending, null, 'no decision after the end');
   assert.equal(calls, 1);
 });
+
+test('M20 (V1M-T17b1): the launch passes the limit guard facts with its end', async () => {
+  let ended = null as Record<string, unknown> | null;
+  const { g } = await findingLaunch({ port: (p) => ({ ...p, endAttempt: async (c: Record<string, unknown>) => { ended = c; return p.endAttempt(c as never); } }) as never });
+  g.onEnd({ ...END, hints: 0 } as never);
+  await settle(40);
+  const lim = (ended as unknown as { limits?: { turns: number; overshoot: number } } | null)?.limits;
+  assert.deepEqual(lim && [typeof lim.turns, lim.overshoot], ['number', 0]);
+});
+
+test('M20 (V1M-T17b1 review M1): the pending end keeps the limit facts and the restart replay sends them, so a committed end replays as a duplicate', async () => {
+  let dropped = false;
+  const { w, g } = await findingLaunch({ port: (p) => ({ ...p, endAttempt: async (c: never) => { const r = await p.endAttempt(c); if (!dropped) { dropped = true; throw new Error('timeout'); } return r; } }) as never });
+  g.onEnd({ ...END, hints: 0 } as never);
+  await settle(40);
+  const pending = createPendingEnds(join(w.data, 'missions'));
+  const e = pending.all()[0]!;
+  assert.equal(typeof (e as { limits?: { turns?: unknown } }).limits?.turns, 'number', 'the entry carries the limits');
+  const sent: Record<string, unknown>[] = [];
+  const port = { ...w.port, endAttempt: async (c: Record<string, unknown>) => { sent.push(c); return w.port.endAttempt(c as never); }, openRuns: async () => [] } as never;
+  const sup = fakeSupervisor();
+  await reconcileMissions({ port, supervisor: sup as never, pending, now: () => w.clock.t });
+  assert.deepEqual(sent.map((c) => typeof (c.limits as { turns?: unknown } | undefined)?.turns), ['number']);
+  assert.equal(pending.all().length, 0, 'the replay was a duplicate, not a conflict');
+});

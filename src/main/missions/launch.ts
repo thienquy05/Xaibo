@@ -70,7 +70,10 @@ export async function launchAttempt(o: {
     const key = 'end:attempt:' + o.attemptId;
     // V1M-T15a review M6: questions in the author's result travel with the end (categories and lengths only) and park in its transaction
     const questions = parseQuestions(e.result ?? null);
-    const extra = { ...(stopReason ? { stopReason } : {}), ...(questions.length ? { questions } : {}) };
+    // XAIBO-PROD-664 (V1M-T17b1, review M1): the guard's turn facts are part of the end and of its pending entry, so a replay is a duplicate
+    const g = guard.report();
+    const limits = { turns: g.turns, overshoot: g.overshoot, observationDelayMs: g.observationDelayMs === null ? null : Math.max(0, Math.round(g.observationDelayMs)) };
+    const extra = { ...(stopReason ? { stopReason } : {}), ...(questions.length ? { questions } : {}), limits };
     o.pending.add({ key, kind: 'attempt', id: o.attemptId, exit: e.exit, usage: e.usage, ...extra });
     const res = await o.port.endAttempt({ commandId: key, attemptId: o.attemptId, exit: e.exit, usage: e.usage, ...extra }).catch(() => null);
     if (res?.ok) { o.pending.remove(key); o.live.remove(o.runId, o.attemptId); } // review L9: only once the end is recorded

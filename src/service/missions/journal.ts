@@ -69,6 +69,10 @@ const findingAction = (rule: string, count: number): 'pause' | 'retry' | 'escala
 export const MANDATORY_QUESTIONS = ['acceptance', 'authority', 'secrets', 'spending', 'dependencies', 'destruction'];
 const REASON = /^[a-z-]{1,32}$/;
 const COVERAGE = ['full', 'partial', 'unavailable'];
+const count = (x: unknown) => Number.isSafeInteger(x) && (x as number) >= 0;
+/** XAIBO-PROD-664: the limit guard's facts for an end, when given. */
+const limitsOk = (l: unknown) => l === undefined || (!!l && typeof l === 'object' && count((l as { turns?: unknown }).turns) && count((l as { overshoot?: unknown }).overshoot)
+  && ((l as { observationDelayMs?: unknown }).observationDelayMs === null || count((l as { observationDelayMs?: unknown }).observationDelayMs)));
 const TOKEN_KEYS = ['uncachedInput', 'cacheRead', 'cacheWrite', 'output'] as const;
 const nonNeg = (x: unknown) => x === null || (typeof x === 'number' && Number.isFinite(x) && x >= 0);
 /** V1M-T10 review M9: a launch's usage crosses a trust boundary, so its invariants are checked strictly. */
@@ -964,6 +968,8 @@ export function createMissionStore(o: MissionStoreOptions) {
       const last = (db.prepare("SELECT to_state AS o FROM mission_journal WHERE run_id = ? AND kind = 'artifact' AND subject = 'report.md' ORDER BY seq DESC LIMIT 1").get(runId) as { o: string | null } | undefined)?.o ?? null;
       return { state: r.state, pauseReason: r.pauseReason, expired: r.expired !== null, inputs: r.inputs !== null, schemaOk: r.v <= MISSION_SCHEMA, busy, stale: facts > ckpt || last === 'failed' || last === 'intent', lastWrite: last };
     }, null),
+    /** XAIBO-PROD-664 (re-review L1): launched author attempts that ended or were abandoned, however they ended (restart included). */
+    endedLaunches: (runId: string): number => read(() => (db.prepare("SELECT count(*) AS n FROM mission_attempts WHERE run_id = ? AND pid IS NOT NULL AND state IN ('ended', 'abandoned')").get(runId) as { n: number }).n, 0),
     latestCheckpoint: (runId: string): string | null => read(() => (db.prepare('SELECT digest FROM mission_checkpoints WHERE run_id = ? ORDER BY seq DESC LIMIT 1').get(runId) as { digest: string } | undefined)?.digest ?? null, null),
 
     /** V1M-T10 (review H2, M1, M9, L5): one write-once usage row per launch that really launched, recorded after it exited (the
@@ -1000,9 +1006,9 @@ export function createMissionStore(o: MissionStoreOptions) {
 
     /** V1M-T11 review H4/N5/N6: an attempt's end and its usage in one transaction (no transient unrecorded launch); a stopped launch or
      *  a run that is no longer running parks the task with the reason. The caller's command id is end:attempt:<id>. */
-    endAttempt(c: { commandId: string; attemptId: string; exit: { code: number | null; signal: string | null }; usage: LaunchUsage; stopReason?: string; questions?: { category: string; length: number }[] }): Result<string> {
-      if (!str(c.attemptId) || !exitOk(c.exit) || !usageOk(c.usage) || !exitFits(c.exit, c.usage) || (c.stopReason !== undefined && !REASON.test(c.stopReason)) || !questionsOk(c.questions)) return INVALID;
-      return act(c.commandId, { kind: 'end', launchKind: 'attempt', attemptId: c.attemptId, exit: c.exit, usage: c.usage, stopReason: c.stopReason ?? null, ...(c.questions?.length ? { questions: c.questions } : {}) }, (d) => {
+    endAttempt(c: { commandId: string; attemptId: string; exit: { code: number | null; signal: string | null }; usage: LaunchUsage; stopReason?: string; questions?: { category: string; length: number }[]; limits?: { turns: number; overshoot: number; observationDelayMs: number | null } }): Result<string> {
+      if (!str(c.attemptId) || !exitOk(c.exit) || !usageOk(c.usage) || !exitFits(c.exit, c.usage) || (c.stopReason !== undefined && !REASON.test(c.stopReason)) || !questionsOk(c.questions) || !limitsOk(c.limits)) return INVALID;
+      return act(c.commandId, { kind: 'end', launchKind: 'attempt', attemptId: c.attemptId, exit: c.exit, usage: c.usage, stopReason: c.stopReason ?? null, ...(c.questions?.length ? { questions: c.questions } : {}), ...(c.limits ? { limits: { turns: c.limits.turns, overshoot: c.limits.overshoot, observationDelayMs: c.limits.observationDelayMs } } : {}) }, (d) => { // re-review nit: the digest covers only the checked fields
         const a = d.prepare('SELECT run_id, task_id, state, pid FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string; task_id: string; state: string; pid: number | null } | undefined ?? refuse('not-found');
         if (a.state !== 'launched' || a.pid === null) refuse('invalid');
         const run = loadRun(d, a.run_id);
@@ -1026,7 +1032,9 @@ export function createMissionStore(o: MissionStoreOptions) {
         // code review L9: as transitionAttempt: a parked or failed task, or a run that ended, releases claims once nothing is live
         if (!liveAttempts(d, run.id, a.task_id) && ['parked', 'failed'].includes(loadTask(d, run.id, a.task_id))) releaseClaims(d, run.id, a.task_id);
         if (['stopped', 'completed', 'failed'].includes(run.state) && !liveAttempts(d, run.id)) d.prepare('UPDATE mission_claims SET released_at = ? WHERE run_id = ? AND released_at IS NULL').run(now(), run.id);
-        return { value: c.attemptId, runId: run.id, kind: 'attempt', subject: c.attemptId, from: 'launched', to: 'ended', actor: 'supervisor', ...(reason ? { detail: JSON.stringify({ reason }) } : {}) };
+        // XAIBO-PROD-664: the per-attempt limit facts (turns, overshoot, observation delay) travel with the end for the report (M20)
+        const det = { ...(reason ? { reason } : {}), ...(c.limits ? { limits: { turns: c.limits.turns, overshoot: c.limits.overshoot, observationDelayMs: c.limits.observationDelayMs } } : {}) };
+        return { value: c.attemptId, runId: run.id, kind: 'attempt', subject: c.attemptId, from: 'launched', to: 'ended', actor: 'supervisor', ...(Object.keys(det).length ? { detail: JSON.stringify(det) } : {}) };
       });
     },
 
@@ -1093,9 +1101,12 @@ export function createMissionStore(o: MissionStoreOptions) {
     /** V1M-T11 review M2: the M20 facts of an authority loss, for the report (bounded). */
     recordAuthorityLost(c: { commandId: string; runId: string; reason: string; decidedAt: number; detectedAt: number; results: { leaseId: string; runId: string; stopped: boolean; survivors: string[]; elapsedMs?: number; code?: string }[] }): Result<string> {
       if (!REASON.test(c.reason) || !Number.isFinite(c.decidedAt) || !Number.isFinite(c.detectedAt) || !Array.isArray(c.results) || c.results.length > MAX_ITEMS) return INVALID;
-      const results = c.results.map((r) => ({ leaseId: String(r.leaseId).slice(0, 64), stopped: r.stopped === true, survivors: Array.isArray(r.survivors) ? r.survivors.length : 0, elapsedMs: Number.isFinite(r.elapsedMs) ? r.elapsedMs : null, code: typeof r.code === 'string' ? r.code.slice(0, 32) : null }));
-      let detail = JSON.stringify({ reason: c.reason, decidedAt: c.decidedAt, detectedAt: c.detectedAt, results });
-      while (detail.length > 4000 && results.length) { results.pop(); detail = JSON.stringify({ reason: c.reason, decidedAt: c.decidedAt, detectedAt: c.detectedAt, results, truncated: true }); }
+      const results = c.results.map((r) => ({ leaseId: String(r.leaseId).slice(0, 64), stopped: r.stopped === true, survivors: Array.isArray(r.survivors) ? r.survivors.length : 0, elapsedMs: Number.isFinite(r.elapsedMs) ? Math.round(r.elapsedMs!) : null, code: typeof r.code === 'string' ? r.code.slice(0, 32) : null }));
+      // XAIBO-PROD-664 (V1M-T17b1): totals are kept whole, so a truncated record still counts every stop, unconfirmed stop and survivor
+      const times = results.map((r) => r.elapsedMs).filter((x): x is number => x !== null);
+      const totals = { stops: results.length, unconfirmed: results.filter((r) => !r.stopped || r.code !== null).length, survivors: results.reduce((n, r) => n + r.survivors, 0), slowestMs: times.length ? Math.max(...times) : null }; // review L3
+      let detail = JSON.stringify({ reason: c.reason, decidedAt: c.decidedAt, detectedAt: c.detectedAt, results, totals });
+      while (detail.length > 4000 && results.length) { results.pop(); detail = JSON.stringify({ reason: c.reason, decidedAt: c.decidedAt, detectedAt: c.detectedAt, results, totals, truncated: true }); }
       return act(c.commandId, { kind: 'authority-lost', runId: c.runId, detail }, (d) => {
         const run = loadRun(d, c.runId);
         return { value: run.id, runId: run.id, kind: 'authority-lost', subject: run.id, actor: 'supervisor', detail };

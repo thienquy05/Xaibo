@@ -149,7 +149,7 @@ export async function reconcileMissions(o: { port: Pick<MissionPort, 'endAttempt
   const refused: PendingEnd[] = [];
   for (const e of o.pending.all()) {
     const res = await settle(e.kind === 'attempt'
-      ? o.port.endAttempt({ commandId: e.key, attemptId: e.id, exit: e.exit, usage: e.usage, ...(e.stopReason ? { stopReason: e.stopReason } : {}), ...(e.questions?.length ? { questions: e.questions } : {}) })
+      ? o.port.endAttempt({ commandId: e.key, attemptId: e.id, exit: e.exit, usage: e.usage, ...(e.stopReason ? { stopReason: e.stopReason } : {}), ...(e.questions?.length ? { questions: e.questions } : {}), ...(e.limits ? { limits: e.limits } : {}) })
       : o.port.endReview({ commandId: e.key, reviewId: e.id, exit: e.exit, usage: e.usage }));
     if (res?.ok) { o.pending.remove(e.key); continue; } // a duplicate is done too
     // code review H2: the store never recorded that launch; its spawn may have spent, so its intent becomes unknown spend
@@ -170,14 +170,15 @@ export async function reconcileMissions(o: { port: Pick<MissionPort, 'endAttempt
   return done;
 }
 
-export interface PendingEnd { key: string; kind: 'attempt' | 'review'; id: string; exit: Exit; usage: LaunchUsage; stopReason?: string; questions?: { category: string; length: number }[] }
+export interface PendingEnd { key: string; kind: 'attempt' | 'review'; id: string; exit: Exit; usage: LaunchUsage; stopReason?: string; questions?: { category: string; length: number }[]; limits?: { turns: number; overshoot: number; observationDelayMs: number | null } }
 export interface PendingEnds { add(e: PendingEnd): void; remove(key: string): void; all(): PendingEnd[]; corrupt(): boolean }
 const KEY = /^end:(attempt|review):[\x21-\x7e]{1,128}$/;
 const validEnd = (e: unknown): e is PendingEnd => {
   const x = e as PendingEnd;
   return !!x && typeof x === 'object' && typeof x.key === 'string' && KEY.test(x.key) && (x.kind === 'attempt' || x.kind === 'review') && typeof x.id === 'string'
     && x.key === 'end:' + x.kind + ':' + x.id && !!x.exit && typeof x.exit === 'object' && !!x.usage && typeof x.usage === 'object' && (x.stopReason === undefined || typeof x.stopReason === 'string')
-    && (x.questions === undefined || (Array.isArray(x.questions) && x.questions.length <= 5)); // the store validates each entry
+    && (x.questions === undefined || (Array.isArray(x.questions) && x.questions.length <= 5)) // the store validates each entry
+    && (x.limits === undefined || (!!x.limits && typeof x.limits === 'object' && !Array.isArray(x.limits))); // XAIBO-PROD-664: the store validates the fields
 };
 /** Review N5: ends main could not deliver are kept here and replayed (deterministic command ids make the replay idempotent). */
 export function createPendingEnds(dir: string): PendingEnds {
