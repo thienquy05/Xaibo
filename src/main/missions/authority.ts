@@ -8,7 +8,7 @@ import path from 'node:path';
 import { atomicWrite, fsyncDir, privateDir } from '../../service/fs-private.ts';
 import type { LaunchUsage } from '../../service/missions/ingestion.ts';
 import type { MissionPort } from '../../service/missions/port.ts';
-import type { Flight, Lease, LeaseStop } from './supervisor.ts';
+import type { Flight, Lease, LeaseStop, StopResult } from './supervisor.ts';
 
 type Exit = { code: number | null; signal: string | null };
 export interface AuthoritySupervisor {
@@ -82,6 +82,31 @@ export async function stopMissionRun(o: { port: Pick<MissionPort, 'requestStop'>
   // XAIBO-PROD-665 (review MEDIUM): durable = the Stop survives a main restart (journaled, or a saved stop mark); false only when both failed
   const durable = journaled || o.stops.add(o.runId);
   return { journaled, durable, results: await stops };
+}
+
+/** XAIBO-PROD-679 (V1M-T18a, GM-EC127, owner D-M-47): an owner takeover of one worker lease ends the run's authority. The gate closes,
+ *  that lease is stopped as a takeover (its user stays out of the pool while the owner works as it) and the run's other leases as ends,
+ *  then loseAuthority pauses the run (queued intents dropped, in-flight kept) and the run waits for the owner to resume. The taken-over
+ *  lease answers from its own takeover: the run-wide end stop of it is refused as not-active while the takeover runs.
+ *  ponytail: no renderer entry yet; opening a mission worker session interactively is v1-A (GM-EC111 split), which calls this. */
+export async function takeoverMission(o: { port: Pick<MissionPort, 'loseAuthority' | 'recordAuthorityLost'>; supervisor: Pick<AuthoritySupervisor, 'blockRun' | 'inflight' | 'stopRun' | 'leases'> & { takeover(id: string): Promise<{ ok: true; value: StopResult } | { ok: false; code: string }> }; runId: string; leaseId: string; now: () => number; timeoutMs?: number }) {
+  const sup = o.supervisor;
+  if (!sup.leases().some((l) => l.id === o.leaseId && l.runId === o.runId && l.state === 'active')) return { ok: false as const, code: 'not-found' };
+  sup.blockRun(o.runId);
+  const detectedAt = o.now();
+  const base = { leaseId: o.leaseId, runId: o.runId };
+  let takenOver = false; // code review L2: only a confirmed takeover; the caller opens nothing as that user otherwise
+  const mine = sup.takeover(o.leaseId).then((r): LeaseStop => { takenOver = r.ok && r.value.stopped; return r.ok ? { ...base, stopped: r.value.stopped, survivors: r.value.survivors, elapsedMs: r.value.elapsedMs } : { ...base, stopped: false, survivors: [], code: r.code }; },
+    (): LeaseStop => ({ ...base, stopped: false, survivors: [], code: 'error' }));
+  const supervisor = { blockRun: () => { /* closed above, before the takeover started */ }, inflight: (id: string) => sup.inflight(id),
+    stopRun: async (id: string, why: string) => {
+      const [t, rest] = await Promise.all([mine, sup.stopRun(id, why)]);
+      // code review M1: a takeover refused because an end stop of that lease was already running reports that real stop
+      const theirs = rest.find((x) => x.leaseId === o.leaseId);
+      return [t.code !== undefined && theirs && theirs.code === undefined ? theirs : t, ...rest.filter((x) => x.leaseId !== o.leaseId)];
+    } };
+  const value = await loseAuthority({ port: o.port, supervisor, runId: o.runId, reason: 'takeover', detectedAt, now: o.now, ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}) });
+  return { ok: true as const, value: { ...value, takenOver } };
 }
 
 /** V1M-T15a (D-M-07 live spend registry, review L9): the live spend of running launches per run. Each counts at least its launch cap

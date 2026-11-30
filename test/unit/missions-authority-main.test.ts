@@ -14,7 +14,7 @@ import { createMissionStore } from '../../src/service/missions/journal.ts';
 import { createInProcessPort } from '../../src/service/missions/port.ts';
 import { grantBytes, type Authorized, type Grant } from '../../src/service/missions/grant.ts';
 import { PRESETS, effectiveNow, policyBytes, type Policy } from '../../src/service/missions/policy.ts';
-import { createLiveSpend, createRunWatches, createStopMarks, createWatchdog, createPendingEnds, loseAuthority, onServiceExit, quitMissions, reconcileMissions, resumeMissionRun, stopMissionRun } from '../../src/main/missions/authority.ts';
+import { createLiveSpend, createRunWatches, createStopMarks, createWatchdog, createPendingEnds, loseAuthority, onServiceExit, quitMissions, reconcileMissions, resumeMissionRun, stopMissionRun, takeoverMission } from '../../src/main/missions/authority.ts';
 import { launchAttempt } from '../../src/main/missions/launch.ts';
 import type { LaunchUsage } from '../../src/service/missions/ingestion.ts';
 import { tempDir } from '../helpers/tmp.ts';
@@ -619,4 +619,84 @@ test('D-M-35: a service failure reaches onLose at once, without waiting on the r
   watches.watch(w.runId);
   await settle(80); watches.unwatch(w.runId);
   assert.deepEqual(lost, ['unavailable']);
+});
+
+/** V1M-T18a (GM-EC127, owner D-M-47): a fake supervisor whose takeover is recorded; its stopRun also lists the taken-over lease, as the
+ *  real one does while that lease's takeover stop runs (an end stop of it is then refused as not-active). */
+function takeoverSupervisor(runId: string, o: { endRan?: boolean } = {}) {
+  const sup = fakeSupervisor();
+  sup.held[0]!.runId = runId;
+  sup.held.push({ id: 'L2', user: 'xaibo-author-2', role: 'author' as const, runId, slot: 1, state: 'active' as const, at: 1 });
+  sup.held.push({ id: 'L3', user: 'xaibo-author-1', role: 'author' as const, runId: 'other-run', slot: 0, state: 'active' as const, at: 1 });
+  const realStopRun = sup.stopRun;
+  return Object.assign(sup, {
+    stopRun: async (r: string, why: string) => (await realStopRun(r, why)).map((x) => (x.leaseId === 'L1' && !o.endRan ? { ...x, stopped: false, elapsedMs: 0, code: 'not-active' } : x)),
+    takeover: async (id: string) => { sup.calls.push('takeover:' + id); await settle(5); sup.calls.push('takeover-done'); return { ok: true as const, value: { stopped: true, elapsedMs: 7, survivors: [] as string[] } }; },
+  });
+}
+
+test('V1M-T18a (GM-EC127): owner takeover closes the gate, stops that lease as a takeover and the rest of the run as ends, pauses the run, drops queued intents, keeps in-flight ones; only the owner resumes', async () => {
+  const w = await world();
+  const queued = w.intent('T1');
+  const flying = w.intent('T2', 'xaibo-author-2');
+  const sup = takeoverSupervisor(w.runId);
+  sup.flights.push({ runId: w.runId, kind: 'attempt', id: flying });
+  let t = 100;
+  const r = ok(await takeoverMission({ port: w.port, supervisor: sup, runId: w.runId, leaseId: 'L1', now: () => t++ }));
+  assert.deepEqual(sup.calls.slice(0, 3), ['block:' + w.runId, 'takeover:L1', 'stopRun:takeover'], 'gate first, then the takeover stop, then the run\'s other stops');
+  assert.ok(!sup.calls.includes('stop:takeover') && !sup.calls.some((c) => c.startsWith('takeover:L2')), 'no other lease is taken over');
+  assert.deepEqual(r.value.results.map((x) => [x.leaseId, x.stopped, x.elapsedMs]), [['L1', true, 7], ['L2', true, 1]], 'the taken-over lease answers from its own takeover');
+  assert.equal(r.value.takenOver, true);
+  assert.ok(sup.calls.indexOf('stopRun:takeover') < sup.calls.indexOf('takeover-done'), 'review L1: the run\'s other stops start while the takeover runs (M20)');
+  assert.deepEqual(r.value.dropped, [queued]);
+  assert.equal(w.m.attempt(flying)?.state, 'intent', 'an intent whose process started is never abandoned');
+  const run = w.m.run(w.runId);
+  assert.deepEqual(run !== 'unavailable' && [run?.state, run?.pauseReason], ['paused', 'takeover']);
+  assert.ok(w.m.journal(w.runId).some((e) => e.kind === 'authority-lost'), 'the M20 facts are journaled');
+  assert.equal(sup.blocked(w.runId), true, 'the run waits for the owner');
+  const early = await resumeMissionRun({ port: w.port, supervisor: sup, runId: w.runId, approval: { approvalId: cmd(), grantDigest: w.grantDigest }, watches: { watch: () => {} } });
+  assert.deepEqual([early.ok, !early.ok && early.code], [false, 'busy'], 'no resume while the in-flight launch is unresolved');
+  ok(w.m.unrecordedSpawn({ commandId: cmd(), attemptId: flying })); // its end is recorded (here: a spawn never recorded)
+  sup.flights.length = 0;
+  ok(await resumeMissionRun({ port: w.port, supervisor: sup, runId: w.runId, approval: { approvalId: cmd(), grantDigest: w.grantDigest }, watches: { watch: () => {} } }));
+  const resumed = w.m.run(w.runId);
+  assert.deepEqual([sup.blocked(w.runId), resumed !== 'unavailable' && resumed?.state], [false, 'running']);
+});
+
+test('V1M-T18a (GM-EC127): a takeover of an unknown lease, another run\'s lease or a lease no longer active is refused with nothing changed', async () => {
+  const w = await world();
+  const queued = w.intent('T1');
+  const sup = takeoverSupervisor(w.runId);
+  sup.held[1]!.state = 'takeover' as never;
+  for (const leaseId of ['L9', 'L3', 'L2']) assert.deepEqual(await takeoverMission({ port: w.port, supervisor: sup, runId: w.runId, leaseId, now: () => 1 }), { ok: false, code: 'not-found' }, leaseId);
+  assert.deepEqual(sup.calls, []);
+  const run = w.m.run(w.runId);
+  assert.equal(run !== 'unavailable' && run?.state, 'running');
+  assert.equal(w.m.attempt(queued)?.state, 'intent');
+});
+
+test('V1M-T18a (GM-EC127): a refused or failing takeover still pauses the run and reports the lease unconfirmed', async () => {
+  const w = await world();
+  const sup = takeoverSupervisor(w.runId);
+  sup.takeover = async () => ({ ok: false as const, code: 'not-active' }) as never;
+  const r = ok(await takeoverMission({ port: w.port, supervisor: sup, runId: w.runId, leaseId: 'L1', now: () => 1 }));
+  assert.deepEqual(r.value.results.find((x) => x.leaseId === 'L1'), { leaseId: 'L1', runId: w.runId, stopped: false, survivors: [], code: 'not-active' });
+  assert.equal(r.value.takenOver, false, 'review L2: a refused takeover is never reported as one');
+  const run = w.m.run(w.runId);
+  assert.deepEqual(run !== 'unavailable' && [run?.state, run?.pauseReason], ['paused', 'takeover']);
+  const w2 = await world();
+  const sup2 = takeoverSupervisor(w2.runId);
+  sup2.takeover = async () => { throw new Error('launcher gone'); };
+  const r2 = ok(await takeoverMission({ port: w2.port, supervisor: sup2, runId: w2.runId, leaseId: 'L1', now: () => 1 }));
+  assert.equal(r2.value.results.find((x) => x.leaseId === 'L1')?.code, 'error');
+  assert.equal(r2.value.takenOver, false);
+});
+
+test('V1M-T18a (code review M1): a takeover refused because an end stop of that lease was already running reports that real stop, not the refusal', async () => {
+  const w = await world();
+  const sup = takeoverSupervisor(w.runId, { endRan: true });
+  sup.takeover = async () => ({ ok: false as const, code: 'not-active' }) as never;
+  const r = ok(await takeoverMission({ port: w.port, supervisor: sup, runId: w.runId, leaseId: 'L1', now: () => 1 }));
+  assert.deepEqual(r.value.results.map((x) => [x.leaseId, x.stopped, x.code]), [['L1', true, undefined], ['L2', true, undefined]]);
+  assert.equal(r.value.takenOver, false, 'the lease was ended, not taken over');
 });
