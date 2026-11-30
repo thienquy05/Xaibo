@@ -35,6 +35,8 @@ export interface Facts {
   defaults: { questionId: string; text: string | null; approved: boolean }[];
   spend: { usd: number | null; coverage: string; tokens: number; unpriced: number; limitUsd: number | null; limitTokens: number | null; overshoot: string };
   integrations: { state: string; reason: string | null; prepared: boolean }[];
+  /** XAIBO-PROD-676 (V1M-T17f4b, owner: report only): branches of earlier integrations that wrote a step; Xaibo never deletes them. */
+  leftoverBranches: string[]; branchesEarlier: number;
   latency: { detectedToDecidedMs: number | null; stops: number; survivors: number; unconfirmed: number; slowestMs: number | null }[];
   /** XAIBO-PROD-664: turns past the per-attempt limit over the run's attempts, and the longest observation delay (M20). */
   turns?: { overshoot: number; delayMs: number | null; missing: number };
@@ -53,6 +55,12 @@ export function reportFacts(store: MissionStore, runId: string, inputs: { decisi
   const ended = store.runEndedAt(runId);
   const journal = store.journal(runId);
   const audited = journal.filter((e) => e.kind === 'evidence' || e.kind === 'integration');
+  // XAIBO-PROD-676 (V1M-T17f4b, code review 1): a branch was written by a step, and never offered when it held commits Xaibo did not write
+  // (ref-foreign) or its only step failed before the branch was written
+  const left = store.integrationsOf(runId).slice(0, -1).filter((i) => {
+    const n = store.integrationSteps(i.id).length;
+    return n > 0 && i.reason !== 'ref-foreign' && !(n === 1 && (i.reason === 'ref-checked-out' || i.reason === 'ref-update'));
+  }).map((i) => i.ref);
   const tasks = store.taskFacts(runId).map((t) => (expired ? { id: t.taskId, state: 'expired', blocked: t.blocked, checked: false, reviewed: false } : { id: t.taskId, state: t.state, blocked: t.blocked, checked: t.checked, reviewed: t.reviewed }));
   const sp = store.runSpend(runId);
   const g = storedGrant(store, runId);
@@ -97,6 +105,7 @@ export function reportFacts(store: MissionStore, runId: string, inputs: { decisi
     // review H3: the default text shown is the owner's approved text, never the stored row's
     defaults: store.defaults(runId).map((d) => ({ questionId: d.questionId, text: approved.get(d.questionId) ?? null, approved: approved.has(d.questionId) && approved.get(d.questionId) === d.choice })),
     spend: { usd: sp.amountUsd, coverage: sp.coverage, tokens: sp.tokensKnown, unpriced: sp.unpriced, limitUsd, limitTokens, overshoot },
+    leftoverBranches: left.slice(-CEILINGS.reportBranches.max), branchesEarlier: Math.max(0, left.length - CEILINGS.reportBranches.max),
     integrations: store.integrationsOf(runId).map((i) => ({ state: expired ? 'expired' : i.state, reason: i.reason, prepared: !expired && i.state === 'prepared' })),
     latency: lost, ...(launches ? { turns: { overshoot: over, delayMs: delays.length ? Math.max(...delays) : null, missing: Math.max(0, launches - limits.length) } } : {}), complete: !expired && c.complete, mergeEligible: !expired && c.mergeEligible,
     packages: expired ? [] : store.packages(runId).map((p) => ({ taskId: p.taskId, snapshot: p.snapshotDigest.slice(0, 12), pr: p.prDigest.slice(0, 12) })),
@@ -117,6 +126,8 @@ export function renderReport(f: Facts, o: { slug: string; commentary?: string; n
     ...f.escalations.filter((e) => e.kind === 'finding').map((e) => '- finding ' + (Object.hasOwn(FINDING_LABEL, e.category ?? '') ? FINDING_LABEL[e.category!] : 'other') + ' (heuristic)' + (e.taskId ? ' on ' + field(e.taskId) : '')),
     ...f.latency.filter((l) => l.survivors > 0 || l.unconfirmed > 0).map(() => '- a stop could not be confirmed: check the run'),
     ...f.defaults.filter((d) => !d.approved).map((d) => '- default ' + field(d.questionId) + ' is not in the approved inputs'),
+    ...(f.leftoverBranches ?? []).map((r) => '- integration branch ' + field(r) + ' is no longer used by this run: check it, then delete it if you do not need it'),
+    ...(f.branchesEarlier ? ['- ' + f.branchesEarlier + ' earlier integration branches not listed here'] : []),
     ...(f.packages ?? []).map((p) => '- unresolved package for ' + field(p.taskId) + ' (checked snapshot ' + (/^[0-9a-f]{12}$/.test(p.snapshot) ? p.snapshot : 'unavailable') + ')'),
   ];
   const lines = [

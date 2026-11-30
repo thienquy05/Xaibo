@@ -15,6 +15,7 @@ import { resolveRepository } from '../../src/service/history/repository.ts';
 import { resolveGit } from '../../src/service/worktrees/engine.ts';
 import { freeze } from '../../src/service/missions/snapshot.ts';
 import { createIntegration, INTEGRATION_GIT } from '../../src/service/missions/integration.ts';
+import { renderReport, reportFacts } from '../../src/service/missions/report.ts';
 import type { CheckRunner } from '../../src/service/missions/verification.ts';
 import type { TasksDoc } from '../../src/service/missions/tasks.ts';
 import { CONTROLS } from '../../src/service/missions/containment.ts';
@@ -138,6 +139,42 @@ test('a deterministic chain from the checked bytes: two dependent tasks, integra
   const r1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b2, taskId: 'T1' })).value;
   assert.equal(r1, c1, 'the same inputs give the same commit');
   noForbidden(s);
+});
+
+test('V1M-T17f4b (owner: report only): a superseded integration branch that was written is listed under Needs you; the latest never; Xaibo deletes no branch', { skip }, async () => {
+  const s = await setup();
+  s.verified(s.tasks[0]!);
+  const b = ok(await s.integ.begin({ runId: s.runId })).value;
+  ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }));
+  const ref1 = s.m.integration(b)!.ref;
+  ok(s.integ.fail({ integrationId: b, reason: 'test-rerun' }));
+  const nostep = ok(await s.integ.begin({ runId: s.runId })).value;
+  ok(s.integ.fail({ integrationId: nostep, reason: 'test-rerun' })); // code review 5: no step, so no branch was written
+  const b2 = ok(await s.integ.begin({ runId: s.runId })).value;
+  ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b2, taskId: 'T1' }));
+  const f = reportFacts(s.m, s.runId, { decisions: [] });
+  assert.ok(!('unavailable' in f));
+  const g = f as Exclude<typeof f, { unavailable: true }>;
+  assert.deepEqual(g.leftoverBranches, [ref1], 'only the superseded branch, never the latest');
+  const md = renderReport(g, { slug: 'm1', now: 1 });
+  const needs = md.slice(md.indexOf('## Needs you'), md.indexOf('## Outcome'));
+  assert.ok(needs.includes('integration branch \x60 ' + ref1 + ' \x60 is no longer used by this run: check it, then delete it if you do not need it'), needs);
+  assert.equal(s.g(s.repo, 'rev-parse', 'refs/heads/' + ref1).length, 40, 'the branch is still there');
+  noForbidden(s);
+
+  // code review 1: a branch that holds a commit Xaibo did not write (ref-foreign) is never offered for deletion
+  const x = await setup();
+  x.verified(x.tasks[0]!);
+  const xb = ok(await x.integ.begin({ runId: x.runId })).value;
+  const xc1 = ok(await x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' })).value;
+  const xref = x.m.integration(xb)!.ref;
+  const owner = x.g(x.repo, 'commit-tree', xc1 + '^{tree}', '-p', xc1, '-m', 'owner work');
+  x.g(x.repo, 'update-ref', 'refs/heads/' + xref, owner);
+  x.verified(x.tasks[1]!, xc1);
+  assert.deepEqual(await x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T2' }), { ok: false, code: 'ref-foreign' });
+  ok(await x.integ.begin({ runId: x.runId }));
+  const xf = reportFacts(x.m, x.runId, { decisions: [] }) as Exclude<ReturnType<typeof reportFacts>, { unavailable: true }>;
+  assert.deepEqual(xf.leftoverBranches, [], 'a branch with commits Xaibo did not write is not listed');
 });
 
 test('refusals: a target that moved before begin, a later edit (evidence invalidated), a conflicting base, a second active integration on the repo, a wrong repository before any git call', { skip }, async () => {

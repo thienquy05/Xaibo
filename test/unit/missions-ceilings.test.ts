@@ -70,7 +70,7 @@ test('ceiling findingsPending: a tool call arriving with the pending set full is
 
 const facts = (o: Partial<Facts> = {}): Facts => ({ runState: 'running', pauseReason: null, recovered: false, expired: false, keptUntil: null, asOf: 1, tasks: [], escalations: [], defaults: [],
   spend: { usd: null, coverage: 'unavailable', tokens: 0, unpriced: 0, limitUsd: null, limitTokens: null, overshoot: 'unavailable' }, integrations: [], latency: [],
-  complete: false, mergeEligible: false, audit: [], auditEarlier: 0, packages: [], ...o });
+  complete: false, mergeEligible: false, audit: [], auditEarlier: 0, leftoverBranches: [], branchesEarlier: 0, packages: [], ...o });
 
 test('ceiling commentaryChars: owner commentary past 2048 characters ends with a cut marker inside the fence; exactly 2048 has none', () => {
   const cut = renderReport(facts(), { slug: 'm1', commentary: 'a'.repeat(3000), now: 1 });
@@ -84,6 +84,17 @@ test('ceiling reportAudit: the report lists the newest 20 audit references and s
   const out = renderReport(facts({ audit, auditEarlier: 5 }), { slug: 'm1', now: 1 });
   assert.ok(out.includes('- 5 earlier in the app'), out);
   assert.ok(!renderReport(facts({ audit: audit.slice(0, 3) }), { slug: 'm1', now: 1 }).includes('earlier in the app'));
+});
+
+test('ceiling reportBranches: the report lists the newest 20 superseded integration branches, says how many more, and sanitizes each name (V1M-T17f4b code review 2, 5)', () => {
+  const refs = Array.from({ length: CEILINGS.reportBranches.max }, (_, i) => 'mission/m1/_integration-0000000' + (i % 10));
+  const out = renderReport(facts({ leftoverBranches: refs, branchesEarlier: 3 }), { slug: 'm1', now: 1 });
+  assert.ok(out.includes('- 3 earlier integration branches not listed here'), out);
+  const rlo = String.fromCharCode(0x202e);
+  const odd = renderReport(facts({ leftoverBranches: ['mission/m1/a' + String.fromCharCode(96) + 'b', 'mission/' + rlo + 'x', ['sk', 'ant', 'api03', 'SYNTHETICSYNTHETIC0000'].join('-')] }), { slug: 'm1', now: 1 });
+  assert.ok(!odd.includes(rlo), 'bidi controls removed');
+  assert.ok(odd.includes('[withheld]'), 'a secret-shaped name is withheld');
+  assert.ok(odd.includes(String.fromCharCode(96).repeat(2) + ' mission/m1/a' + String.fromCharCode(96) + 'b ' + String.fromCharCode(96).repeat(2)), 'a backtick stays inside its code span');
 });
 
 test('ceiling reportBytes: a report over 64 KiB keeps its head and says the rest is in the app', () => {

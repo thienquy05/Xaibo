@@ -32,4 +32,5 @@ export const CEILINGS = Object.freeze({
   approvalLocks: c(64, 'items', 'the approval stays refused and lists the first 64 locks; the intake review also shows the total'),
   resumeAcknowledged: c(64, 'items', 'a resume acknowledges the first 64 coverage gaps; the rest keep their grace clocks (the run can pause again; resume again)'),
   reportAudit: c(20, 'items', 'the report lists the newest 20 audit references and says how many earlier ones are in the app'),
+  reportBranches: c(20, 'items', 'the report lists the newest 20 superseded integration branches and says how many earlier ones are not listed (V1M-T17f4b)'),
 });
