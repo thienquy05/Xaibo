@@ -78,8 +78,9 @@ export async function stopMissionRun(o: { port: Pick<MissionPort, 'requestStop'>
   const stops = o.supervisor.stopRun(o.runId, 'owner');
   const r = await within(o.port.requestStop(o.runId), o.timeoutMs ?? 2_000);
   const journaled = r?.journaled === true;
-  if (!journaled) o.stops.add(o.runId);
-  return { journaled, results: await stops };
+  // XAIBO-PROD-665 (review MEDIUM): durable = the Stop survives a main restart (journaled, or a saved stop mark); false only when both failed
+  const durable = journaled || o.stops.add(o.runId);
+  return { journaled, durable, results: await stops };
 }
 
 /** V1M-T15a (D-M-07 live spend registry, review L9): the live spend of running launches per run. Each counts at least its launch cap
@@ -171,7 +172,8 @@ export async function reconcileMissions(o: { port: Pick<MissionPort, 'endAttempt
 }
 
 export interface PendingEnd { key: string; kind: 'attempt' | 'review'; id: string; exit: Exit; usage: LaunchUsage; stopReason?: string; questions?: { category: string; length: number }[]; limits?: { turns: number; overshoot: number; observationDelayMs: number | null } }
-export interface PendingEnds { add(e: PendingEnd): void; remove(key: string): void; all(): PendingEnd[]; corrupt(): boolean }
+/** XAIBO-PROD-665 (V1M-T17b2): add/remove return whether the file was saved; a failed save (disk full) never throws and keeps the state in memory. */
+export interface PendingEnds { add(e: PendingEnd): boolean; remove(key: string): boolean; all(): PendingEnd[]; corrupt(): boolean }
 const KEY = /^end:(attempt|review):[\x21-\x7e]{1,128}$/;
 const validEnd = (e: unknown): e is PendingEnd => {
   const x = e as PendingEnd;
@@ -189,16 +191,18 @@ export function createPendingEnds(dir: string): PendingEnds {
     const raw = JSON.parse(readFileSync(file, 'utf8')) as { schema?: unknown; ends?: unknown };
     if (raw?.schema === 1 && Array.isArray(raw.ends) && raw.ends.every(validEnd)) ends = raw.ends; else bad = true;
   } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') bad = true; }
-  const save = () => { privateDir(dir); atomicWrite(file, JSON.stringify({ schema: 1, ends }), 0o600); fsyncDir(dir); };
+  const save = (): boolean => { try { privateDir(dir); atomicWrite(file, JSON.stringify({ schema: 1, ends }), 0o600); fsyncDir(dir); return true; } catch { return false; } };
   return {
-    add(e) { ends = [...ends.filter((x) => x.key !== e.key), e]; save(); },
-    remove(key) { ends = ends.filter((x) => x.key !== key); save(); },
+    add(e) { ends = [...ends.filter((x) => x.key !== e.key), e]; return save(); },
+    remove(key) { ends = ends.filter((x) => x.key !== key); return save(); },
     all: () => ends.map((e) => ({ ...e })),
     corrupt: () => bad,
   };
 }
 
-export interface StopMarks { add(runId: string): void; remove(runId: string): void; all(): string[]; corrupt(): boolean }
+/** XAIBO-PROD-665: as PendingEnds. A stop mark that could not be saved stays in memory only: when the store could not journal the Stop
+ *  either, a main restart loses it (the run is driven again), so callers report durable: false to the owner. */
+export interface StopMarks { add(runId: string): boolean; remove(runId: string): boolean; all(): string[]; corrupt(): boolean }
 const RUN = /^[\x21-\x7e]{1,128}$/;
 /** Review L7: Stops main took while the store was halted (requestStop answered from memory only), kept until journaled. */
 export function createStopMarks(dir: string): StopMarks {
@@ -209,10 +213,10 @@ export function createStopMarks(dir: string): StopMarks {
     const raw = JSON.parse(readFileSync(file, 'utf8')) as { schema?: unknown; runs?: unknown };
     if (raw?.schema === 1 && Array.isArray(raw.runs) && raw.runs.every((x) => typeof x === 'string' && RUN.test(x))) runs = raw.runs; else bad = true;
   } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') bad = true; } // code review L3: corrupt = every run unknown
-  const save = () => { privateDir(dir); atomicWrite(file, JSON.stringify({ schema: 1, runs }), 0o600); fsyncDir(dir); };
+  const save = (): boolean => { try { privateDir(dir); atomicWrite(file, JSON.stringify({ schema: 1, runs }), 0o600); fsyncDir(dir); return true; } catch { return false; } };
   return {
-    add(runId) { if (RUN.test(runId) && !runs.includes(runId)) { runs = [...runs, runId]; save(); } },
-    remove(runId) { runs = runs.filter((x) => x !== runId); save(); },
+    add(runId) { if (!RUN.test(runId) || runs.includes(runId)) return true; runs = [...runs, runId]; return save(); },
+    remove(runId) { runs = runs.filter((x) => x !== runId); return save(); },
     all: () => [...runs],
     corrupt: () => bad,
   };

@@ -149,9 +149,11 @@ export async function launchReview(o: {
     if (!(await recorded)) return;
     await verdict(e).catch(() => undefined); // a verdict the store refuses is simply not recorded; the end still is
     const key = 'end:review:' + reviewId;
-    o.pending.add({ key, kind: 'review', id: reviewId, exit: e.exit, usage: e.usage });
+    const saved = o.pending.add({ key, kind: 'review', id: reviewId, exit: e.exit, usage: e.usage });
     const res = await o.port.endReview({ commandId: key, reviewId, exit: e.exit, usage: e.usage }).catch(() => null);
     if (res?.ok) { o.pending.remove(key); o.live.remove(t.runId, reviewId); }
+    // XAIBO-PROD-665 (V1M-T17b2): an end neither saved nor delivered would be lost at restart: the run loses authority visibly
+    if (!res?.ok && !saved) await loseAuthority({ port: o.port, supervisor: o.supervisor, runId: t.runId, reason: 'unavailable', detectedAt: o.now(), now: o.now });
   };
   const r = o.start({ ...o.startOptions, role: 'reviewer', prompt, intentDigest: bound.digest, expectContract: o.contractDigest, supervisor, onStop: (why) => { stopReason ??= why; }, onEnd: (e) => { void finish(e); } });
   const pid = r.ok ? r.value.held.pid : undefined;
@@ -165,7 +167,7 @@ export async function launchReview(o: {
   o.live.remove(t.runId, reviewId);
   // code review 2: its possible spend is unknown, recorded at once, or kept for the restart when the service cannot answer
   const fact = await o.port.unrecordedReviewSpawn(reviewId).catch(() => null);
-  if (!fact?.ok) o.pending.add({ key: 'end:review:' + reviewId, kind: 'review', id: reviewId, exit: { code: null, signal: null }, usage: RESTART_USAGE });
+  if (!fact?.ok && !o.pending.add({ key: 'end:review:' + reviewId, kind: 'review', id: reviewId, exit: { code: null, signal: null }, usage: RESTART_USAGE })) await loseAuthority({ port: o.port, supervisor: o.supervisor, runId: t.runId, reason: 'unavailable', detectedAt: o.now(), now: o.now }); // XAIBO-PROD-665
   return { ok: false, code: l ? l.code : 'unrecorded' };
 }
 

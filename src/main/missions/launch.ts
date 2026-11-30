@@ -74,9 +74,11 @@ export async function launchAttempt(o: {
     const g = guard.report();
     const limits = { turns: g.turns, overshoot: g.overshoot, observationDelayMs: g.observationDelayMs === null ? null : Math.max(0, Math.round(g.observationDelayMs)) };
     const extra = { ...(stopReason ? { stopReason } : {}), ...(questions.length ? { questions } : {}), limits };
-    o.pending.add({ key, kind: 'attempt', id: o.attemptId, exit: e.exit, usage: e.usage, ...extra });
+    const saved = o.pending.add({ key, kind: 'attempt', id: o.attemptId, exit: e.exit, usage: e.usage, ...extra });
     const res = await o.port.endAttempt({ commandId: key, attemptId: o.attemptId, exit: e.exit, usage: e.usage, ...extra }).catch(() => null);
     if (res?.ok) { o.pending.remove(key); o.live.remove(o.runId, o.attemptId); } // review L9: only once the end is recorded
+    // XAIBO-PROD-665 (V1M-T17b2): an end neither saved (disk full) nor delivered would be lost at restart: the run loses authority visibly
+    if (!res?.ok && !saved) { await lose('unavailable'); return; }
     if (stopReason === 'ambiguous') { await lose('coverage'); return; } // review L4: an ambiguous count pauses the run
     const after = await o.port.authorize({ runId: o.runId, action: 'check' }).catch(() => null);
     if (after && !after.ok && after.pause) await lose(after.pause);
@@ -118,6 +120,6 @@ export async function launchAttempt(o: {
   o.live.remove(o.runId, o.attemptId); // code review 7: no stale entry (its spend is the unknown-spend fact below)
   // code review R1: its possible spend is recorded as unknown at once, or kept for the restart when the service cannot answer
   const fact = await o.port.unrecordedSpawn(o.attemptId).catch(() => null);
-  if (!fact?.ok) o.pending.add({ key: 'end:attempt:' + o.attemptId, kind: 'attempt', id: o.attemptId, exit: { code: null, signal: null }, usage: RESTART_USAGE });
+  if (!fact?.ok && !o.pending.add({ key: 'end:attempt:' + o.attemptId, kind: 'attempt', id: o.attemptId, exit: { code: null, signal: null }, usage: RESTART_USAGE })) await lose('unavailable'); // XAIBO-PROD-665
   return { ok: false, code: l ? l.code : 'unrecorded' };
 }

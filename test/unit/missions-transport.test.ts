@@ -188,7 +188,7 @@ test('runtime: boot reconciles before it watches and waits for a service-exit st
   assert.equal(rt3.provisioned, false);
   await rt3.boot();
   await rt3.quit();
-  assert.deepEqual(await rt3.stop(w.runId), { journaled: true, results: [] }, 'Stop still journals through the service');
+  assert.deepEqual(await rt3.stop(w.runId), { journaled: true, durable: true, results: [] }, 'Stop still journals through the service (V1M-T17b2: durable)');
 });
 
 test('runtime.resume: a timed-out resume re-reads the run and opens the gate only for a running run (review L7)', async () => {

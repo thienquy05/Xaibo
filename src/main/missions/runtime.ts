@@ -60,8 +60,8 @@ export function createMissionRuntime(o: { port: MissionPort; reset: (why: string
       stopping.add(runId); // before the gate closes, so a resume fallback that re-reads later never reopens it
       if (sup) return stopMissionRun({ port: o.port, supervisor: sup, stops: o.stops, runId });
       const r = await o.port.requestStop(runId).catch(() => null);
-      if (!r?.journaled) o.stops.add(runId);
-      return { journaled: r?.journaled === true, results: [] };
+      const journaled = r?.journaled === true;
+      return { journaled, durable: journaled || o.stops.add(runId), results: [] }; // XAIBO-PROD-665 (review MEDIUM)
     },
     async resume(runId: string, approval: { approvalId: string; grantDigest: string }) {
       if (!sup) return { ok: false as const, code: 'unprovisioned' };

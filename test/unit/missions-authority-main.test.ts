@@ -7,14 +7,14 @@ import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { openStore } from '../../src/service/store/db.ts';
 import { Writer } from '../../src/service/store/writer.ts';
 import { createMissionStore } from '../../src/service/missions/journal.ts';
 import { createInProcessPort } from '../../src/service/missions/port.ts';
 import { grantBytes, type Authorized, type Grant } from '../../src/service/missions/grant.ts';
 import { PRESETS, effectiveNow, policyBytes, type Policy } from '../../src/service/missions/policy.ts';
-import { createLiveSpend, createStopMarks, createWatchdog, createPendingEnds, loseAuthority, onServiceExit, quitMissions, reconcileMissions, resumeMissionRun } from '../../src/main/missions/authority.ts';
+import { createLiveSpend, createStopMarks, createWatchdog, createPendingEnds, loseAuthority, onServiceExit, quitMissions, reconcileMissions, resumeMissionRun, stopMissionRun } from '../../src/main/missions/authority.ts';
 import { launchAttempt } from '../../src/main/missions/launch.ts';
 import type { LaunchUsage } from '../../src/service/missions/ingestion.ts';
 import { tempDir } from '../helpers/tmp.ts';
@@ -533,4 +533,61 @@ test('M20 (V1M-T17b1 review M1): the pending end keeps the limit facts and the r
   await reconcileMissions({ port, supervisor: sup as never, pending, now: () => w.clock.t });
   assert.deepEqual(sent.map((c) => typeof (c.limits as { turns?: unknown } | undefined)?.turns), ['number']);
   assert.equal(pending.all().length, 0, 'the replay was a duplicate, not a conflict');
+});
+
+// XAIBO-PROD-665 (V1M-T17b2): disk-full on main's mission state files never throws, never loses an end silently
+test('V1M-T17b2: a pending-ends or stop-marks save that fails returns false and keeps the state in memory', async () => {
+  const w = await world();
+  const dir = join(w.data, 'ro');
+  mkdirSync(dir, { mode: 0o700 });
+  const pending = createPendingEnds(dir);
+  const stops = createStopMarks(dir);
+  chmodSync(dir, 0o500);
+  try {
+    const e = { key: 'end:attempt:A1', kind: 'attempt' as const, id: 'A1', exit: { code: 0, signal: null }, usage: USAGE };
+    assert.equal(pending.add(e), false);
+    assert.equal(pending.all().length, 1, 'kept in memory');
+    assert.equal(stops.add(w.runId), false);
+    assert.deepEqual(stops.all(), [w.runId]);
+  } finally { chmodSync(dir, 0o700); }
+});
+
+test('V1M-T17b2: an end is delivered although its pending save failed; one neither saved nor delivered pauses the run', async () => {
+  const failing = { add: () => false, remove: () => false, all: () => [], corrupt: () => false };
+  const w = await world();
+  const sup = fakeSupervisor();
+  sup.held[0]!.runId = w.runId;
+  const a = w.intent('T1');
+  const session = sessionN();
+  let got = null as CbX | null;
+  const start = (x: CbX) => { got = x; return { ok: true as const, value: { held: held(5) } }; };
+  ok(await launchAttempt({ port: w.port, supervisor: sup, runId: w.runId, leaseId: 'L1', attemptId: a, session, pending: failing as never, now: () => w.clock.t, start, startOptions: bindOf(a, session), live: createLiveSpend() }));
+  (got as unknown as CbX).onEnd({ ...END });
+  await settle(40);
+  assert.equal(w.m.attempt(a)?.state, 'ended', 'delivered');
+  const y = await world();
+  const sup2 = fakeSupervisor();
+  sup2.held[0]!.runId = y.runId;
+  const b = y.intent('T1');
+  const s2 = sessionN();
+  let got2 = null as CbX | null;
+  const port = { ...y.port, endAttempt: async () => { throw new Error('timeout'); } } as never;
+  ok(await launchAttempt({ port, supervisor: sup2, runId: y.runId, leaseId: 'L1', attemptId: b, session: s2, pending: failing as never, now: () => y.clock.t, start: (x: CbX) => { got2 = x; return { ok: true as const, value: { held: held(5) } }; }, startOptions: bindOf(b, s2), live: createLiveSpend() }));
+  (got2 as unknown as CbX).onEnd({ ...END });
+  await settle(60);
+  const run = y.m.run(y.runId);
+  assert.deepEqual(run !== 'unavailable' && [run?.state, run?.pauseReason], ['paused', 'unavailable'], 'the lost end is visible');
+});
+
+test('V1M-T17b2 (review MEDIUM): a Stop that could be neither journaled nor saved as a stop mark reports durable false', async () => {
+  const sup = fakeSupervisor();
+  const failingStops = { add: () => false, remove: () => false, all: () => [], corrupt: () => false };
+  const savedStops = { add: () => true, remove: () => true, all: () => [], corrupt: () => false };
+  const port = (journaled: boolean) => ({ requestStop: async () => ({ stop: true, journaled }) }) as never;
+  const a = await stopMissionRun({ port: port(false), supervisor: sup as never, stops: failingStops, runId: 'r1' });
+  assert.equal((a as { durable?: unknown }).durable, false);
+  const b = await stopMissionRun({ port: port(false), supervisor: sup as never, stops: savedStops, runId: 'r1' });
+  assert.equal((b as { durable?: unknown }).durable, true, 'the stop mark is durable');
+  const c = await stopMissionRun({ port: port(true), supervisor: sup as never, stops: failingStops, runId: 'r1' });
+  assert.equal((c as { durable?: unknown }).durable, true, 'journaled');
 });
