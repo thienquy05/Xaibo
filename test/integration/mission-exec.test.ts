@@ -12,6 +12,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { SETTINGS_TEMPLATE, renderSettings } from '../../src/main/missions/claude.ts';
+import { checkParams } from '../../src/main/missions/evidence.ts';
 
 const SRC = path.resolve('src/native/mission-exec.c');
 const TREE = path.resolve('test/fixtures/mission-exec/tree.c');
@@ -46,10 +47,10 @@ function compile(): boolean {
 }
 
 const T = '\t';
-function writeConf(extra: string[] = [], over: { treeHash?: string } = {}) {
+function writeConf(extra: string[] = [], over: { treeHash?: string; root?: string } = {}) {
   const h = over.treeHash ?? sha(tree);
   const lines = [
-    ['root', missions], ['owner-path', '1', path.join(root, 'secret')], ['owner-path', '2', path.join(root, 'public')],
+    ['root', over.root ?? missions], ['owner-path', '1', path.join(root, 'secret')], ['owner-path', '2', path.join(root, 'public')],
     ['contract', 'env', h, tree, 'env', 'fixed-arg'], ['env', 'env', 'XAIBO_TOOL=1'],
     ['contract', 'sess', h, tree, 'env', '--session-id', '{session}'],
     ['contract', 'sleeper', h, tree, 'sleep', '30'],
@@ -307,6 +308,46 @@ test('V1M-T07: unclaimable paths, too many paths, paths for a contract without r
   assert.equal(me(['run', 'L9', 'claude-fake', work, S, 'src/a.ts'], 'p').status, 0);
   writeConf(['contract	two	' + sha(tree) + '	' + tree + '	argv-stdin	{claimed-rules}{claimed-rules}']);
   assert.equal(me(['probe']).stderr.trim(), 'refused config', 'code review F3: one marker per contract');
+  writeConf();
+});
+
+test('V1M-T17f5 (D-M-21 item 5): a second sandbox-exec or check-profile line refuses the config (one pin each, as verifierReady)', { skip: skip() }, () => {
+  writeConf(['sandbox-exec' + T + tree + T + sha(tree)]);
+  assert.equal(me(['clean', 'L13']).stderr.trim(), 'refused config', 'a duplicate sandbox-exec line');
+  writeConf(['check-profile' + T + profileFile + T + sha(profileFile)]);
+  assert.equal(me(['clean', 'L13']).stderr.trim(), 'refused config', 'a duplicate check-profile line');
+  writeConf(['root' + T + path.join(root, 'elsewhere')]);
+  assert.equal(me(['clean', 'L13']).stderr.trim(), 'refused config', 'code review 1: a duplicate root line');
+  writeConf(['check-limits' + T + '1099511627776' + T + '86400']);
+  assert.equal(me(['clean', 'L13']).stderr.trim(), 'refused config', 'code review 2: a duplicate check-limits line');
+  writeConf();
+  assert.equal(me(['clean', 'L13']).status, 0, 'one of each loads');
+});
+
+test('V1M-T17f5 (D-M-21 item 5) golden: the containment evidence run\'s parameter copy (checkParams) is exactly the launcher\'s check parameters', { skip: skip() }, () => {
+  mkdirSync(path.join(missions, 'scratch'), { recursive: true });
+  chmodSync(path.join(missions, 'scratch'), 0o1733);
+  const name = 'b1c2d3e4f5a60718';
+  const snapDir = path.join(missions, 'snapshots', name);
+  mkdirSync(path.join(snapDir, 'src'), { recursive: true, mode: 0o750 });
+  // code review 3: also a mission root deeper than the eight ANC parameters (truncation, not only padding)
+  const deep = path.join(root, 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8', 'd9', 'missions.noindex');
+  mkdirSync(path.join(deep, 'snapshots', name, 'src'), { recursive: true, mode: 0o700 });
+  mkdirSync(path.join(deep, 'scratch'), { recursive: true });
+  chmodSync(deep, 0o700);
+  chmodSync(path.join(deep, 'scratch'), 0o1733);
+  for (const top of [missions, deep]) {
+    writeConf([], { root: top });
+    const r = me(['check', 'L12', 'unit', name]);
+    assert.equal(r.status, 0, r.stderr);
+    const args = r.stdout.split('\n').filter((l) => l.startsWith('arg=')).map((l) => l.slice(4));
+    const want = checkParams({ root: top, snap: path.join(top, 'snapshots', name), scratch: path.join(top, 'scratch', 'L12'), exe: tree, execdir: bin });
+    if (top === deep) assert.ok(top.split('/').filter(Boolean).length > 8, 'deeper than the eight ANC parameters');
+    assert.deepEqual(args.slice(0, 3), [tree, '-f', profileFile]);
+    assert.deepEqual(args.slice(3, 3 + want.length), want, top);
+    assert.deepEqual(args.slice(3 + want.length), [tree, '--test', 'x.test.mjs'], 'nothing between the parameters and the check');
+    assert.equal(me(['clean', 'L12']).status, 0);
+  }
   writeConf();
 });
 

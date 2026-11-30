@@ -161,7 +161,7 @@ static void load_config(void) {
     char *f[MAX_FIELDS + 4]; int nf = 0;
     for (char *t = line, *e; t; t = e) { e = strchr(t, '\t'); if (e) *e++ = 0; if (nf >= MAX_FIELDS + 4) refuse("config"); f[nf++] = t; }
     for (int i = 0; i < nf; i++) for (const char *c = f[i]; *c; c++) if ((unsigned char)*c < 0x20 || *c == 0x7f) refuse("config");
-    if (!strcmp(f[0], "root") && nf == 2 && f[1][0] == '/') cfg.root = f[1];
+    if (!strcmp(f[0], "root") && nf == 2 && f[1][0] == '/') { if (cfg.root) refuse("config"); cfg.root = f[1]; } // V1M-T17f5 code review 1: one root
     else if (!strcmp(f[0], "owner-path") && nf == 3 && f[2][0] == '/') { long i = num(f[1], 1, MAX_PATHS); if (cfg.opath[i]) refuse("config"); cfg.opath[i] = f[2]; }
     else if (!strcmp(f[0], "contract") && nf >= 4 && nf - 4 <= MAX_FIELDS - 1 && cfg.nc < MAX_CONTRACTS) {
       struct contract *k = &cfg.c[cfg.nc++];
@@ -202,8 +202,8 @@ static void load_config(void) {
       k->user_prefix = f[2];
     }
     else if (!strcmp(f[0], "nproc") && nf == 2) cfg.nproc = num(f[1], 16, 100000);
-    else if (!strcmp(f[0], "sandbox-exec") && nf == 3 && f[1][0] == '/' && strlen(f[2]) == 64) { cfg.sbx_path = f[1]; cfg.sbx_sha = f[2]; }
-    else if (!strcmp(f[0], "check-profile") && nf == 3 && f[1][0] == '/' && strlen(f[2]) == 64) { cfg.prof_path = f[1]; cfg.prof_sha = f[2]; }
+    else if (!strcmp(f[0], "sandbox-exec") && nf == 3 && f[1][0] == '/' && strlen(f[2]) == 64) { if (cfg.sbx_path) refuse("config"); cfg.sbx_path = f[1]; cfg.sbx_sha = f[2]; } // V1M-T17f5: one pin
+    else if (!strcmp(f[0], "check-profile") && nf == 3 && f[1][0] == '/' && strlen(f[2]) == 64) { if (cfg.prof_path) refuse("config"); cfg.prof_path = f[1]; cfg.prof_sha = f[2]; } // V1M-T17f5: one pin
     else if (!strcmp(f[0], "check-exe") && nf == 5 && cfg.nce < 16 && valid_id(f[1], 64) && f[2][0] == '/' && strlen(f[3]) == 64 && f[4][0] == '/') {
       for (int i = 0; i < cfg.nce; i++) if (!strcmp(cfg.ce[i].id, f[1])) refuse("config"); // code review L-12
       cfg.ce[cfg.nce++] = (struct check_exe){ f[1], f[2], f[3], f[4] };
@@ -212,7 +212,7 @@ static void load_config(void) {
       struct check_cmd *k = &cfg.cc[cfg.ncc++];
       k->id = f[1]; k->exe = f[2]; k->cwd = f[3];
       for (int i = 4; i < nf; i++) k->args[k->nargs++] = f[i];
-    } else if (!strcmp(f[0], "check-limits") && nf == 3) { cfg.fsize = num(f[1], 1 << 20, 1L << 40); cfg.cpu = num(f[2], 1, 86400); }
+    } else if (!strcmp(f[0], "check-limits") && nf == 3) { if (cfg.fsize) refuse("config"); cfg.fsize = num(f[1], 1 << 20, 1L << 40); cfg.cpu = num(f[2], 1, 86400); } // code review 2: one limit line
     else if (!strcmp(f[0], "beat-timeout-ms") && nf == 2) cfg.beat_ms = num(f[1], 100, 60000);
 #ifdef XAIBO_TEST
     else if (!strcmp(f[0], "test-root") && nf == 2 && f[1][0] == '/') cfg.test_root = f[1];

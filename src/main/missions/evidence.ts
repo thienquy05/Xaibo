@@ -11,6 +11,18 @@ import { atomicWrite, fsyncDir, privateDir } from '../../service/fs-private.ts';
 import { CONTROLS, PROFILE, containmentValid, type ContainmentRecord } from '../../service/missions/containment.ts';
 import type { Runner } from './admission.ts';
 
+/** XAIBO-PROD-677 (V1M-T17f5, D-M-21 item 5): the launcher's check parameters (mission-exec.c check), pinned by a golden test against the
+ *  XAIBO_TEST launcher's argv: SNAPSHOT, SCRATCH, EXE, EXECDIR, SNAPPARENT=<root>/snapshots, SCRATCHPARENT=<root>/scratch, then ANC0..7,
+ *  the first eight prefixes of the mission root from the top, padded with the root. `root` is what the launcher sees after realpath: an
+ *  absolute real path with no trailing slash (code review 4). */
+export function checkParams(o: { root: string; snap: string; scratch: string; exe: string; execdir: string }): string[] {
+  const parts = o.root.split('/').filter(Boolean);
+  const ancs = parts.map((_, i) => '/' + parts.slice(0, i + 1).join('/')).slice(0, 8);
+  while (ancs.length < 8) ancs.push(o.root);
+  return ['-D', 'SNAPSHOT=' + o.snap, '-D', 'SCRATCH=' + o.scratch, '-D', 'EXE=' + o.exe, '-D', 'EXECDIR=' + o.execdir,
+    '-D', 'SNAPPARENT=' + o.root + '/snapshots', '-D', 'SCRATCHPARENT=' + o.root + '/scratch', ...ancs.flatMap((a, i) => ['-D', 'ANC' + i + '=' + a])];
+}
+
 type Current = { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string };
 type Control = { name: typeof CONTROLS[number]; denied: boolean; inverseAllowed: boolean };
 const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
@@ -48,11 +60,7 @@ export async function runEvidence(o: { dataDir: string; profilePath: string; san
     writeFileSync(path.join(snap, 'ok.txt'), 'ok\n');
     writeFileSync(path.join(outside, 'secret.txt'), 'owner data\n');
     // review M4: the launcher's parameter shape (mission-exec.c check): SNAPPARENT=<root>/snapshots, SCRATCHPARENT=<root>/scratch, ANC0..7
-    const parts = work.split('/').filter(Boolean);
-    const ancs = parts.map((_, i) => '/' + parts.slice(0, i + 1).join('/')).slice(0, 8); // the first eight prefixes from the top, as the launcher
-    while (ancs.length < 8) ancs.push(work);
-    const params = (exe: string, execdir: string) => ['-D', 'SNAPSHOT=' + snap, '-D', 'SCRATCH=' + scratch, '-D', 'EXE=' + exe, '-D', 'EXECDIR=' + execdir,
-      '-D', 'SNAPPARENT=' + snaps, '-D', 'SCRATCHPARENT=' + scratchParent, ...ancs.flatMap((a, i) => ['-D', 'ANC' + i + '=' + a]), '-D', 'OUTSIDE=' + outside];
+    const params = (exe: string, execdir: string) => [...checkParams({ root: work, snap, scratch, exe, execdir }), '-D', 'OUTSIDE=' + outside];
     const probeDir = path.dirname(o.probe);
     const deny = (args: string[], execdir = probeDir, exe = o.probe) => o.run('/usr/bin/env', [...env(scratch), o.sandboxExec, '-f', o.profilePath, ...params(exe, execdir), exe, ...args]).catch(() => null);
     const inverse = (allow: string, args: string[], execdir = probeDir) => o.run('/usr/bin/env', [...env(scratch), o.sandboxExec, '-p', prof.toString('utf8') + '\n' + allow, ...params(o.probe, execdir), o.probe, ...args]).catch(() => null);
