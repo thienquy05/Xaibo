@@ -44,7 +44,7 @@ test('settings: Read(./**), exact 8a Edit/Write per claimed path, dual-form deni
   for (const p of ['.env', '.git', '.aws/**', '**/id_ed25519*']) { assert.ok(DENY.includes('Read(./' + p + ')'), p); assert.ok(DENY.includes('Read(' + p + ')'), p); }
   assert.ok(DENY.some((r) => r.startsWith('Edit(') && r.includes('.claude')) && DENY.some((r) => r.startsWith('Write(') && r.includes('CLAUDE.md')));
   assert.ok(!DENY.some((r) => /^(Bash|WebFetch|WebSearch|Task|NotebookEdit|mcp__)/.test(r)), 'no rules for tools --tools already removes (review H2)');
-  assert.deepEqual(s.hooks, { SessionStart: [{ hooks: [{ type: 'command', command: '/usr/bin/true' }] }] });
+  assert.deepEqual(s.hooks, { SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command: '/usr/bin/true' }] }] }, 'XAIBO-PROD-672 review 1: the proof hook runs once, not again on compact');
   assert.deepEqual(JSON.parse(renderSettings([])!).permissions.allow, ['Read(./**)']);
   for (const bad of ['package.json', 'index.ts', 'a b.ts', '/abs.ts', '-x.ts', 'a/../b.ts', 'a/./b.ts', 'a//b.ts', 'a/', 'a(b).ts', 'a*.ts', 'a,b.ts', 'a"b.ts', '~/x', '.', '..', 'x\n']) {
     assert.equal(claimable(bad), false, bad);
@@ -133,7 +133,7 @@ const mon = () => createMonitor({ session: S, cwd: WT, writePaths: ['src/a.ts'] 
 
 test('monitor: a qualified run passes; the settings hook must come before any tool use (review H2)', () => {
   const m = mon();
-  for (const l of [init(), hook(), use('Read', { file_path: WT + '/src/b.ts' }), use('Edit', { file_path: WT + '/src/a.ts' }), use('Write', { file_path: WT + '/src/a.ts' })]) assert.equal(m.line(l), null, l);
+  for (const l of [init(), JSON.stringify({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart:startup' }), hook(), use('Read', { file_path: WT + '/src/b.ts' }), use('Edit', { file_path: WT + '/src/a.ts' }), use('Write', { file_path: WT + '/src/a.ts' })]) assert.equal(m.line(l), null, l);
   assert.deepEqual(m.line(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, permission_denials: [] })), null);
   assert.deepEqual(m.end({ code: 0, signal: null }), { terminal: 'ended-unverified', native: 'success' });
   const early = mon();
@@ -146,7 +146,9 @@ test('monitor: init deviations, foreign hooks, tools and writes stop the task; a
     [[init({ claude_code_version: '2.1.333' })], 'contract-mismatch'], [[init({ tools: [...AUTHOR_TOOLS, 'Bash'] })], 'contract-mismatch'],
     [[init({ permissionMode: 'default' })], 'contract-mismatch'], [[init({ session_id: 'other' })], 'contract-mismatch'], [[init({ cwd: '/elsewhere' })], 'contract-mismatch'],
     [[init({ mcp_servers: [{ name: 'x' }] })], 'contract-mismatch'], [[init({ plugins: [{ name: 'p' }] })], 'contract-mismatch'], [[init({ output_style: 'x' })], 'contract-mismatch'], [[init({ agents: ['general-purpose'] })], 'contract-mismatch'], [[init({ skills: ['x'] })], 'contract-mismatch'],
-    [[init(), hook('PreToolUse')], 'foreign-hook'], [[init(), hook(), use('Bash', { command: 'ls' })], 'foreign-tool'],
+    [[init(), hook('PreToolUse')], 'foreign-hook'], [[init(), JSON.stringify({ type: 'system', subtype: 'hook_progress', hook_event_name: 'SessionStart' })], 'foreign-hook'],
+    [[init(), JSON.stringify({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart' }), use('Read', { file_path: WT + '/x' })], 'settings-not-loaded'], [[init(), hook(), hook()], 'foreign-hook'], [[init(), hook(), use('Read', { file_path: WT + '/x' }), hook()], 'foreign-hook'],
+    [[init(), JSON.stringify({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart' }), JSON.stringify({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart:startup' })], 'foreign-hook'], [[init(), hook(), use('Bash', { command: 'ls' })], 'foreign-tool'],
     [[init(), hook(), use('Edit', { file_path: WT + '/src/b.ts' })], 'unclaimed-write'], [[init(), hook(), use('Write', { file_path: WT + '/src/../src/a.ts' })], 'unclaimed-write'],
     [[init(), hook(), use('Edit', { file_path: WT + '/SRC/a.ts' })], 'unclaimed-write'], [[init(), hook(), use('Edit', { file_path: 'src/a.ts' })], 'unclaimed-write'],
     [[init(), hook(), JSON.stringify({ type: 'result', subtype: 'success', permission_denials: [{ tool_name: 'Read' }] })], 'denied'],

@@ -18,7 +18,7 @@ import { tempDir } from '../helpers/tmp.ts';
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 const SYSTEM_TOOLS = ['/usr/bin/sandbox-exec', '/bin/ls', '/usr/bin/mktemp'];
 const CLAUDE_BYTES = Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from('claude-bytes')]);
-const PROOF_HOOK = { SessionStart: [{ hooks: [{ type: 'command', command: '/usr/bin/true' }] }] };
+const PROOF_HOOK = { SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command: '/usr/bin/true' }] }] };
 const HELPERS = /xaibo-(hook|forwarder|statusline|report)|integrations\/bin/;
 
 function draft() {
@@ -75,9 +75,9 @@ test('GM-M7: the launcher-fixed environment shares no variable with what the for
   assert.deepEqual(fixed.filter((n) => read.has(n)), []);
 });
 
-// Review 8: SessionStart is the one event the monitor accepts (the contract's proof hook), so a Xaibo SessionStart hook would not stop the
-// task here; that event is kept out by --setting-sources local alone (first test). The monitor accepting exactly one is carried (D-M-38).
-test('GM-M7/M16: any hook event other than SessionStart, or a plugin, in a mission agent stops the task (author and reviewer monitors)', () => {
+// Review 8 / XAIBO-PROD-672 (D-M-38 item 4): the monitor accepts exactly one SessionStart proof hook (its started and response events,
+// matcher startup); a second one (a Xaibo or any other SessionStart hook) stops the task, besides --setting-sources local (first test).
+test('GM-M7/M16: any hook event other than the one SessionStart proof hook, or a plugin, in a mission agent stops the task (author and reviewer monitors)', () => {
   const S = '00000000-0000-4000-8000-0000000000a7', WT = '/opt/mission/wt';
   const roles = [{ tools: AUTHOR_TOOLS, writePaths: ['src/a.ts'] }, { tools: REVIEWER_TOOLS, writePaths: [] }];
   const init = (tools: string[], o: Record<string, unknown> = {}) => JSON.stringify({ type: 'system', subtype: 'init', session_id: S, cwd: WT, tools, mcp_servers: [],
@@ -93,6 +93,10 @@ test('GM-M7/M16: any hook event other than SessionStart, or a plugin, in a missi
       assert.equal(a.line(hook('SessionStart')), null);
       assert.deepEqual(a.line(hook(e)), { stop: 'foreign-hook' }, e);
     }
+    const twice = m();
+    assert.equal(twice.line(init(r.tools)), null);
+    assert.equal(twice.line(hook('SessionStart')), null);
+    assert.deepEqual(twice.line(hook('SessionStart')), { stop: 'foreign-hook' }, 'a second SessionStart hook response');
     assert.deepEqual(m().line(init(r.tools, { plugins: [{ name: 'xaibo-hooks' }] })), { stop: 'contract-mismatch' });
   }
 });

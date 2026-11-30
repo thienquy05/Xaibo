@@ -33,7 +33,7 @@ export const DENY = [
     ...CONTROL_FILES.flatMap((f) => [...both(t, f), ...both(t, '**/' + f)])]),
 ];
 /** Review H1/H2: inline settings; one SessionStart hook proves they loaded; {claimed-rules} is rendered by the launcher. */
-export const SETTINGS_TEMPLATE = JSON.stringify({ permissions: { allow: ['Read(./**)'], deny: DENY }, hooks: { SessionStart: [{ hooks: [{ type: 'command', command: '/usr/bin/true' }] }] } })
+export const SETTINGS_TEMPLATE = JSON.stringify({ permissions: { allow: ['Read(./**)'], deny: DENY }, hooks: { SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command: '/usr/bin/true' }] }] } })
   .replaceAll('"Read(./**)"]', () => '"Read(./**)"{claimed-rules}]'); // occurs once
 
 /** V1M-T08: the S18 case 8c reviewer contract (defined here so bindLaunch can bind either role; review.ts re-exports it). */
@@ -47,7 +47,7 @@ export const REVIEW_SCHEMA = {
   },
 };
 export const REVIEW_SETTINGS_TEMPLATE = JSON.stringify({ permissions: { allow: ['Read(./**)'], deny: DENY.filter((r) => r.startsWith('Read(')) },
-  hooks: { SessionStart: [{ hooks: [{ type: 'command', command: '/usr/bin/true' }] }] } });
+  hooks: { SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command: '/usr/bin/true' }] }] } });
 export const REVIEWER_TOOLS = ['Read', 'Glob', 'Grep'];
 export function reviewerArgs(capUsd: string): string[] {
   if (!/^\d{1,4}(\.\d{1,2})?$/.test(capUsd)) throw new Error('review: invalid budget cap');
@@ -208,6 +208,8 @@ const RESULT: Record<string, string> = { success: 'ended-unverified', error_max_
 /** Review M5: the stream must match the contract line by line; the first deviation is the stop reason. */
 export function createMonitor(o: { session: string; cwd: string; writePaths: string[]; apiKeySource?: string; agents?: string[]; skills?: string[]; tools?: string[] }) {
   let init = false, hook = false, native: string | null = null, isError = false, hints = 0, result: Rec | null = null;
+  // XAIBO-PROD-672 (D-M-38 item 4): the proof hook (matcher startup) gives one hook_started and one hook_response; anything else stops
+  const hookKinds = new Set<string>();
   const same = (x: unknown, want: string[] = []) => x === undefined || (Array.isArray(x) && [...x].map(String).sort().join() === [...want].sort().join());
   const allowed = new Set(o.writePaths.map((p) => o.cwd + '/' + p));
   const empty = (x: unknown) => x === undefined || (Array.isArray(x) && x.length === 0);
@@ -230,8 +232,9 @@ export function createMonitor(o: { session: string; cwd: string; writePaths: str
         }
         if (typeof e.subtype === 'string' && e.subtype.startsWith('hook')) {
           const name = String(e.hook_event_name ?? e.hook_event ?? e.hook_name ?? '').split(':')[0]; // code review F6: "SessionStart:startup"
-          if (name !== 'SessionStart') return { stop: 'foreign-hook' };
-          hook = true;
+          if (name !== 'SessionStart' || (e.subtype !== 'hook_started' && e.subtype !== 'hook_response') || hookKinds.has(e.subtype)) return { stop: 'foreign-hook' };
+          hookKinds.add(e.subtype);
+          if (e.subtype === 'hook_response') hook = true; // review 3: the proof is the hook having run
           return null;
         }
         return e.subtype === 'compact_boundary' ? null : { stop: 'unexpected' };

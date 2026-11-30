@@ -36,8 +36,9 @@ export async function loseAuthority(o: { port: Pick<MissionPort, 'loseAuthority'
 }
 
 /** Review H3/N3: every tick a cheap authority check with the live spend of running launches; a refusal that pauses is reported once;
- *  XAIBO-PROD-668 (owner D-M-35): the first failed or timed-out check fails closed ('unavailable'), bounded at one tick, so a hung service
- *  is stopped within M20's 5 s (a merely slow service pauses the run; the owner resumes it); a blocked run is left to whoever blocked it. */
+ *  XAIBO-PROD-668 (owner D-M-35): the first failed or timed-out check fails closed ('unavailable', which also covers a refusal with
+ *  no pause reason and no stopped/not-running code); each check is bounded at one tick, so a hang is detected within two ticks
+ *  and a hung service is stopped within M20's 5 s (a merely slow service pauses the run; the owner resumes it); a blocked run is left to whoever blocked it. */
 export function createWatchdog(o: { port: Pick<MissionPort, 'cheapCheck'>; supervisor: Pick<AuthoritySupervisor, 'blocked'>; runId: string; tickMs?: number; live: () => { usd: number; tokens: number }; onLose: (reason: string) => void }) {
   const tickMs = o.tickMs ?? 1_000;
   let busy = false, done = false;
