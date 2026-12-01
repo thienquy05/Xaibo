@@ -784,3 +784,151 @@ test('GM-2 review F3: a report.md that appears between the read and the create i
   assert.equal(statSync(target).nlink, 1);
   assert.deepEqual(temps(docs), []);
 });
+
+// C1 (D-M-53): the test gaps the v1-M post-gate review listed. Session ids are built at runtime.
+const sess = () => ['aaaaaaaa', '0000', '4000', '8000', String(++seq).padStart(12, '0')].join('-');
+const overshootOf = (x: Awaited<ReturnType<typeof setup>>, m = x.m) => {
+  const f = reportFacts(m, x.runId, { decisions: [] });
+  assert.ok(!('unavailable' in f));
+  const md = renderReport(f, { slug: 'm1', now: 0 });
+  assert.ok(md.includes('- Overshoot: ' + f.spend.overshoot + '\n'), 'the report states the overshoot');
+  return f.spend.overshoot;
+};
+/** An attempt launched and ended with usage: a known amount (full coverage), or null (no known amount). */
+const endWithUsage = (x: Awaited<ReturnType<typeof setup>>, taskId: string, usd: number | null) => {
+  const a = launchedAttempt(x, taskId);
+  const usage = usd === null ? { ...USAGE_R, amountUsd: null, coverage: 'unavailable' } : { ...USAGE_R, amountUsd: usd };
+  ok(x.m.endAttempt({ commandId: cmd(), attemptId: a, exit: { code: 0, signal: null }, usage: usage as never }));
+};
+
+test('C1 (review M3): overshoot against the stored grant (cost limit ~$10.00): exact only with full coverage, a lower bound with partial or unpriced spend over the limit, otherwise unavailable; no grant is unavailable', { skip }, async () => {
+  const x = await setup();
+  endWithUsage(x, 'T1', 5);
+  assert.equal(overshootOf(x), 'none', 'full coverage, under the limit');
+  x.attempt('T2'); // a launch without recorded usage: partial coverage
+  assert.equal(overshootOf(x), 'unavailable', 'partial coverage, under the limit');
+
+  const y = await setup();
+  const g = reportFacts(y.m, y.runId, { decisions: [] });
+  assert.ok(!('unavailable' in g) && g.spend.limitUsd === 10, 'the limit comes from the stored grant');
+  endWithUsage(y, 'T1', 12.25);
+  assert.equal(overshootOf(y), '~$2.25', 'full coverage, over the limit');
+  const noGrant = Object.create(y.m, { run: { value: (id: string) => { const r = y.m.run(id); return r && r !== 'unavailable' ? { ...r, grantDigest: null } : r; } } }) as typeof y.m;
+  assert.equal(overshootOf(y, noGrant), 'unavailable', 'no stored grant');
+  y.attempt('T2');
+  assert.equal(overshootOf(y), 'at least ~$2.25', 'partial coverage, over the limit');
+
+  const z = await setup();
+  endWithUsage(z, 'T1', 12.25);
+  endWithUsage(z, 'T2', null);
+  const f = reportFacts(z.m, z.runId, { decisions: [] });
+  assert.ok(!('unavailable' in f));
+  assert.deepEqual([f.spend.coverage, f.spend.unpriced], ['full', 1], 'a recorded launch without a known amount');
+  assert.equal(overshootOf(z), 'at least ~$2.25', 'unpriced, over the limit');
+});
+
+test('C1 (V1M-T17f3): a clock behind the run\'s last journal row never expires it, even after 45 days of retention age and 45 wall days since its end; a pass at or after that row does', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  x.m.requestStop(x.runId, 'owner');
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'stopped', actor: 'service' }));
+  const ended = x.clock.t;
+  x.clock.t = ended + 60 * DAY;
+  ok(x.m.recordCheckpoint({ commandId: cmd(), runId: x.runId, digest: G, outcome: 'failed' }));
+  assert.equal(x.m.lastJournalAt(x.runId), ended + 60 * DAY);
+  x.clock.t = ended;
+  assert.deepEqual(retainDaily(x, 45), [], '46 daily passes up to 45 days after the end');
+  assert.equal(x.clock.t - ended, 45 * DAY, '45 wall days since the end');
+  assert.equal((x.s.db.prepare('SELECT retention_aged_ms AS a FROM mission_runs WHERE id = ?').get(x.runId) as { a: number }).a, 45 * DAY, '45 days of retention age');
+  assert.equal(x.m.expiredAt(x.runId), null, 'not expired: now is behind the run\'s last row');
+  x.clock.t = ended + 60 * DAY;
+  assert.deepEqual(retainMissions({ store: x.m, dataDir: x.data, now: x.clock.t }).expired, [x.runId], 'one pass at the last row\'s time expires it');
+});
+
+test('C1 (review H2): after expiry the integration check and review bodies are purged and every other integration column is unchanged', { skip }, async () => {
+  const x = await setup();
+  const repoKey = (resolveRepository(x.repo) as { key: string }).key;
+  const S1 = '1'.repeat(64), S2 = '2'.repeat(64), H0 = 'a'.repeat(40), H1 = 'b'.repeat(40);
+  ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T1', to: 'ready', actor: 'service' }));
+  ok(x.m.claim({ commandId: cmd(), runId: x.runId, taskId: 'T1', paths: ['src/T1.ts'] }));
+  const a = ok(x.m.recordIntent({ commandId: cmd(), runId: x.runId, taskId: 'T1', principal: 'xaibo-author-1', worktree: '/opt/fixture-home/wt', contractDigest: G, agent: 'codex' })).value.attemptId;
+  ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T1', to: 'running', actor: 'service' }));
+  ok(x.m.transitionAttempt({ ...bindFirst(x.m, a), commandId: cmd(), attemptId: a, to: 'launched', actor: 'supervisor', pid: 4242, pidStart: 1, session: sess() }));
+  ok(x.m.transitionAttempt({ commandId: cmd(), attemptId: a, to: 'ended', actor: 'supervisor' }));
+  ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T1', to: 'awaiting-evidence', actor: 'service' }));
+  const check = ok(x.m.recordEvidence({ commandId: cmd(), attemptId: a, kind: 'check', digest: G, body: JSON.stringify({ snapshotDigest: S1 }) })).value;
+  const r = ok(x.m.recordReviewIntent({ commandId: cmd(), runId: x.runId, taskId: 'T1', attemptId: a, principal: 'xaibo-reviewer-1', session: sess(), contractDigest: G, snapshotDigest: S1, promptSha: G, diffSha: G, agent: 'claude-code' })).value;
+  ok(x.m.transitionReview({ commandId: cmd(), reviewId: r, to: 'launched' }));
+  const ev = ok(x.m.completeReview({ commandId: cmd(), reviewId: r, verdict: 'approve', findingsDigest: G, body: JSON.stringify({ reviewId: r, verdict: 'approve', snapshotDigest: S1, checkEvidenceId: check, sameFamily: false, q39: false }) })).value.evidenceId!;
+  ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T1', to: 'verified', actor: 'service', evidence: [check, ev] }));
+  const ig = ok(x.m.beginIntegration({ commandId: cmd(), runId: x.runId, repoKey, target: 'mission/m1', targetHead: H0, ref: 'mission/m1/_integration' })).value;
+  ok(x.m.integrateTask({ commandId: cmd(), integrationId: ig, taskId: 'T1', parent: H0, commit: H1, snapshotDigest: S1, deps: [] }));
+  const checkId = ok(x.m.recordCandidateCheck({ commandId: cmd(), integrationId: ig, candidateHead: H1, targetHead: H0, snapshotDigest: S2, ok: true, body: 'synthetic check output' })).value;
+  const cr = ok(x.m.recordCandidateReviewIntent({ commandId: cmd(), runId: x.runId, integrationId: ig, candidateHead: H1, snapshotDigest: S2, checkId, principal: 'xaibo-reviewer-2', session: sess(), contractDigest: G, promptSha: G, diffSha: G })).value;
+  ok(x.m.transitionCandidateReview({ commandId: cmd(), reviewId: cr, to: 'launched' }));
+  ok(x.m.recordCandidateReview({ commandId: cmd(), reviewId: cr, integrationId: ig, candidateHead: H1, snapshotDigest: S2, checkId, diffSha: G, verdict: 'approve', findingsDigest: G }));
+  x.m.requestStop(x.runId, 'owner');
+  ok(x.m.transitionRun({ commandId: cmd(), runId: x.runId, to: 'stopped', actor: 'service' }));
+  const row = () => ({ ...x.s.db.prepare('SELECT * FROM mission_integrations WHERE id = ?').get(ig) }) as Record<string, unknown>;
+  const before = row();
+  assert.ok(before.check_body !== null && before.review_body !== null, 'both bodies before expiry');
+  assert.deepEqual(retainDaily(x, 45), [x.runId]);
+  const after = row();
+  assert.deepEqual([after.check_body, after.review_body], [null, null], 'both bodies purged');
+  assert.deepEqual({ ...after, check_body: before.check_body, review_body: before.review_body }, before, 'every other column unchanged');
+});
+
+test('C1 rewriteAt: a symlinked mission folder is refused (path); a report.md symlink is never followed (write-failed, the outside file unchanged); secret-shaped data is refused (text)', { skip }, async () => {
+  const x = await setup();
+  const docs = join(x.repo, 'docs', 'm1'), target = join(docs, 'report.md');
+  const write = (o: { data?: string; accept?: Set<string> } = {}) => rewriteAt({ worktree: x.repo, root: 'docs/m1', denied: [x.data], name: 'report.md', data: o.data ?? '# Report\n\nours\n', accept: o.accept ?? new Set([sha256(PLACEHOLDER)]), beforeWrite: () => true });
+  assert.equal(write({ data: '# Report\n\n' + SECRET_ID + '\n' }), 'text');
+  assert.equal(readFileSync(target, 'utf8'), PLACEHOLDER, 'nothing written for refused text');
+  const outside = join(x.dir, 'outside.md');
+  writeFileSync(outside, 'outside\n');
+  rmSync(target);
+  symlinkSync(outside, target);
+  assert.equal(write({ accept: new Set([sha256('outside\n')]) }), 'write-failed');
+  assert.equal(readFileSync(outside, 'utf8'), 'outside\n', 'the outside file is unchanged');
+  assert.ok(lstatSync(target).isSymbolicLink(), 'the symlink is left as it is');
+  const real = join(x.repo, 'docs', 'real');
+  rmSync(docs, { recursive: true });
+  mkdirSync(real);
+  writeFileSync(join(real, 'report.md'), PLACEHOLDER);
+  symlinkSync(real, docs);
+  assert.equal(write(), 'path');
+  assert.equal(readFileSync(join(real, 'report.md'), 'utf8'), PLACEHOLDER, 'nothing written through the symlinked folder');
+});
+
+test('C1 rewriteAt: an owner edit between the intent and the rename is kept (edited) and no temp is left', { skip }, async () => {
+  const x = await setup();
+  const docs = join(x.repo, 'docs', 'm1'), target = join(docs, 'report.md');
+  const res = rewriteAt({ worktree: x.repo, root: 'docs/m1', denied: [x.data], name: 'report.md', data: '# Report\n\nours\n', accept: new Set([sha256(PLACEHOLDER)]),
+    beforeWrite: () => { writeFileSync(target, 'owner edit\n'); return true; } });
+  assert.equal(res, 'edited');
+  assert.equal(readFileSync(target, 'utf8'), 'owner edit\n');
+  assert.deepEqual(temps(docs), []);
+});
+
+test('C1 (code review M-3): a failed private write is write-failed with no private copy, the repo report.md is unchanged, and a failed artifact write and checkpoint are recorded', { skip }, async () => {
+  const x = await setup();
+  x.attempt('T1');
+  ok(await x.reporter().checkpoint({ runId: x.runId, slug: 'm1' }));
+  const before = reportText(x);
+  const priv = join(x.data, 'missions', 'reports', x.runId);
+  x.attempt('T2');
+  chmodSync(priv, 0o500);
+  let r;
+  try { r = await x.reporter().checkpoint({ runId: x.runId, slug: 'm1' }); } finally { chmodSync(priv, 0o700); }
+  assert.deepEqual([r.ok, r.code, r.private], [false, 'write-failed', null]);
+  assert.equal(reportText(x), before, 'the repo report is unchanged');
+  assert.deepEqual({ ...x.m.artifactWrites(x.runId, 'report.md').at(-1) }, { seq: x.m.artifactWrites(x.runId, 'report.md').length, digest: r.digest, outcome: 'failed' });
+  assert.deepEqual({ ...x.s.db.prepare('SELECT digest, outcome FROM mission_checkpoints WHERE run_id = ? ORDER BY seq DESC LIMIT 1').get(x.runId) }, { digest: r.digest, outcome: 'failed' });
+});
+
+test('C1 (V1M-T14 review H3): recordDefault refuses secret-shaped choice text', { skip }, async () => {
+  const x = await setup();
+  const r = x.m.recordDefault({ commandId: cmd(), runId: x.runId, taskId: 'T1', questionId: 'q1', choice: 'use ' + SECRET_ID });
+  assert.deepEqual(r, { ok: false, code: 'invalid' });
+  assert.deepEqual(x.m.defaults(x.runId), []);
+});

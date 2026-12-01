@@ -61,15 +61,19 @@ async function setup(o: { tasks?: { id: string; deps?: string[]; files: Record<s
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
   const calls: string[][] = [];
   const failOn = { cmd: null as string | null };
+  /** One-shot: the output of the next git call naming `match` is rewritten by `fn` (the command itself really runs). */
+  const rewrite = { match: null as string | null, fn: (b: Buffer) => b };
+  const auth = { ok: true }; // a mutable authority, read at every authorize()
   const spy: typeof realRun = (file, args, ro) => {
     calls.push([...args]);
     if (failOn.cmd && args.includes(failOn.cmd)) { failOn.cmd = null; return Promise.resolve({ code: 1, signal: null, stdout: Buffer.alloc(0), timedOut: false, overflow: false, error: false }); }
+    if (rewrite.match && args.includes(rewrite.match)) { const fn = rewrite.fn; rewrite.match = null; return realRun(file, args, ro).then((r) => ({ ...r, stdout: fn(r.stdout) })); }
     return realRun(file, args, ro);
   };
   const doc = { tasks: tasks.map((t) => ({ id: t.id, title: 'Task ' + t.id, role: 'code', tier: 'small', deps: t.deps ?? [], claims: Object.keys(t.files), acceptance: [], agent: null, tags: [], checks: [] })) } as unknown as TasksDoc;
-  const integ = createIntegration({ store: m, git: GIT!, dataDir: data, template, target: 'main', doc, run: spy, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
+  const integ = createIntegration({ store: m, git: GIT!, dataDir: data, template, target: 'main', doc, run: spy, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: auth.ok }) });
   /** A verified task whose worktree holds base content plus its edits; check evidence binds the frozen digest. */
-  const verified = (t: { id: string; files: Record<string, string> }, onBase = base) => {
+  const verified = (t: { id: string; files: Record<string, string> }, onBase = base, o: { claims?: string[] } = {}) => {
     const wt = join(dir, 'wt-' + t.id);
     mkdirSync(join(wt, 'src'), { recursive: true });
     writeFileSync(join(wt, '.git'), 'gitdir: /elsewhere\n');
@@ -80,7 +84,7 @@ async function setup(o: { tasks?: { id: string; deps?: string[]; files: Record<s
     const fz = freeze({ worktree: wt, into: snaps, allowedUids: [process.getuid!()], oidFormat: 'sha1' });
     assert.ok(fz.ok, JSON.stringify(fz));
     if (m.task(runId, t.id)?.state !== 'ready') ok(m.transitionTask({ commandId: cmd(), runId, taskId: t.id, to: 'ready', actor: 'service' }));
-    ok(m.claim({ commandId: cmd(), runId, taskId: t.id, paths: Object.keys(t.files) }));
+    ok(m.claim({ commandId: cmd(), runId, taskId: t.id, paths: o.claims ?? Object.keys(t.files) }));
     // the scheduler's manifest row and write-once scope (T06): integration takes base, worktree and write paths only from these
     s.db.prepare("INSERT INTO mission_worktrees (id, run_id, task_id, repo_key, root, path, path_key, branch, branch_key, base, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'created', 1, 1)")
       .run('w-' + t.id + '-' + seq, runId, t.id, repoKey, dir, wt, 'k-' + t.id + seq, 'b-' + t.id, 'bk-' + t.id + seq, onBase);
@@ -107,9 +111,16 @@ async function setup(o: { tasks?: { id: string; deps?: string[]; files: Record<s
     return m.recordCandidateReview({ commandId: cmd(), reviewId: r.value, integrationId, candidateHead: head, snapshotDigest: chk.snapshotDigest, checkId: chk.checkId, diffSha: o.diffSha ?? G, verdict: o.verdict ?? 'approve', findingsDigest: G });
   };
   const ownerState = () => [readFileSync(join(repo, '.git', 'index')).toString('hex'), readFileSync(join(repo, '.git', 'HEAD'), 'utf8')];
-  return { dir, repo, base, grantDigest, candReview, data, m, s, integ, runId, repoKey, template, g, calls, tasks, verified, ownerState, doc, spy, failOn };
+  return { dir, repo, base, grantDigest, candReview, data, m, s, integ, runId, repoKey, template, g, calls, tasks, verified, ownerState, doc, spy, failOn, rewrite, auth };
 }
 type S = Awaited<ReturnType<typeof setup>>;
+/** D-M-53 C1: every Xaibo integration call leaves the owner's index and HEAD byte for byte as they were just before it. */
+async function untouched<T>(s: { ownerState: () => string[] }, f: () => Promise<T>): Promise<T> {
+  const before = s.ownerState();
+  const r = await f();
+  assert.deepEqual(s.ownerState(), before, 'the owner index and HEAD are untouched');
+  return r;
+}
 const noForbidden = (s: S) => {
   for (const c of s.calls) {
     const sub = c.find((a, i) => i > 0 && !a.startsWith('-') && c[i - 1] !== '-c' && c[i - 1] !== '-C' && c[i - 1] !== '--git-dir');
@@ -123,21 +134,21 @@ test('a deterministic chain from the checked bytes: two dependent tasks, integra
   const s = await setup();
   const before = s.ownerState();
   const t1 = s.verified(s.tasks[0]!);
-  const b = ok(await s.integ.begin({ runId: s.runId })).value;
+  const b = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
   assert.equal(s.integ.integratedBase(s.runId, ['T1']), null, 'nothing integrated yet');
-  const c1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  const c1 = ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }))).value;
   const head1 = s.integ.integratedBase(s.runId, ['T1']);
   assert.equal(head1, c1);
   assert.equal(s.g(s.repo, 'show', c1 + ':src/a.ts'), 'a2', 'the checked bytes');
   assert.equal(s.g(s.repo, 'log', '-1', '--format=%an <%ae> %s', c1), 'Xaibo Mission <mission@example.invalid> mission ' + s.runId.slice(0, 8) + ': T1');
   const t2 = s.verified(s.tasks[1]!, c1);
-  const c2 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T2' })).value;
+  const c2 = ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T2' }))).value;
   assert.equal(s.g(s.repo, 'rev-parse', c2 + '^'), c1);
   assert.deepEqual(s.ownerState(), before, 'the owner index and HEAD are untouched');
   assert.equal(s.g(s.repo, 'rev-parse', 'main'), s.base, 'the target branch is untouched');
   ok(s.integ.fail({ integrationId: b, reason: 'test-rerun' }));
-  const b2 = ok(await s.integ.begin({ runId: s.runId })).value;
-  const r1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b2, taskId: 'T1' })).value;
+  const b2 = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
+  const r1 = ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b2, taskId: 'T1' }))).value;
   assert.equal(r1, c1, 'the same inputs give the same commit');
   noForbidden(s);
 });
@@ -145,14 +156,14 @@ test('a deterministic chain from the checked bytes: two dependent tasks, integra
 test('V1M-T17f4b (owner: report only): a superseded integration branch that was written is listed under Needs you; the latest never; Xaibo deletes no branch', { skip }, async () => {
   const s = await setup();
   s.verified(s.tasks[0]!);
-  const b = ok(await s.integ.begin({ runId: s.runId })).value;
-  ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }));
+  const b = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
+  ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })));
   const ref1 = s.m.integration(b)!.ref;
   ok(s.integ.fail({ integrationId: b, reason: 'test-rerun' }));
-  const nostep = ok(await s.integ.begin({ runId: s.runId })).value;
+  const nostep = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
   ok(s.integ.fail({ integrationId: nostep, reason: 'test-rerun' })); // code review 5: no step, so no branch was written
-  const b2 = ok(await s.integ.begin({ runId: s.runId })).value;
-  ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b2, taskId: 'T1' }));
+  const b2 = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
+  ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b2, taskId: 'T1' })));
   const f = reportFacts(s.m, s.runId, { decisions: [] });
   assert.ok(!('unavailable' in f));
   const g = f as Exclude<typeof f, { unavailable: true }>;
@@ -167,14 +178,14 @@ test('V1M-T17f4b (owner: report only): a superseded integration branch that was 
   // code review 1: a branch that holds a commit Xaibo did not write (ref-foreign) is never offered for deletion
   const x = await setup();
   x.verified(x.tasks[0]!);
-  const xb = ok(await x.integ.begin({ runId: x.runId })).value;
-  const xc1 = ok(await x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' })).value;
+  const xb = ok(await untouched(x, () => x.integ.begin({ runId: x.runId }))).value;
+  const xc1 = ok(await untouched(x, () => x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' }))).value;
   const xref = x.m.integration(xb)!.ref;
   const owner = x.g(x.repo, 'commit-tree', xc1 + '^{tree}', '-p', xc1, '-m', 'owner work');
   x.g(x.repo, 'update-ref', 'refs/heads/' + xref, owner);
   x.verified(x.tasks[1]!, xc1);
-  assert.deepEqual(await x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T2' }), { ok: false, code: 'ref-foreign' });
-  ok(await x.integ.begin({ runId: x.runId }));
+  assert.deepEqual(await untouched(x, () => x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T2' })), { ok: false, code: 'ref-foreign' });
+  ok(await untouched(x, () => x.integ.begin({ runId: x.runId })));
   const xf = reportFacts(x.m, x.runId, { decisions: [] }) as Exclude<ReturnType<typeof reportFacts>, { unavailable: true }>;
   assert.deepEqual(xf.leftoverBranches, [], 'a branch with commits Xaibo did not write is not listed');
 });
@@ -191,22 +202,22 @@ test('refusals: a target that moved before begin, a later edit (evidence invalid
   const t3 = s.verified(s.tasks[1]!, side);
   writeFileSync(join(s.repo, 'src', 'c.ts'), 'moved\n');
   s.g(s.repo, 'commit', '-qam', 'move');
-  assert.deepEqual(await s.integ.begin({ runId: s.runId }), { ok: false, code: 'target-moved' });
+  assert.deepEqual(await untouched(s, () => s.integ.begin({ runId: s.runId })), { ok: false, code: 'target-moved' });
   s.g(s.repo, 'reset', '-q', '--hard', s.base);
-  const b = ok(await s.integ.begin({ runId: s.runId })).value;
-  ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }));
-  assert.deepEqual(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T3' }), { ok: false, code: 'conflict' }, 'review H1: never a silent revert');
+  const b = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
+  ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })));
+  assert.deepEqual(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T3' })), { ok: false, code: 'conflict' }, 'review H1: never a silent revert');
   writeFileSync(join(t1.wt, 'src', 'a.ts'), 'edited later\n');
   const s2 = await setup();
   const u1 = s2.verified(s2.tasks[0]!);
   writeFileSync(join(u1.wt, 'src', 'a.ts'), 'edited later\n');
-  const b2 = ok(await s2.integ.begin({ runId: s2.runId })).value;
-  assert.deepEqual(await s2.integ.integrateNext({ runId: s2.runId, integrationId: b2, taskId: 'T1' }), { ok: false, code: 'stale-evidence' });
+  const b2 = ok(await untouched(s2, () => s2.integ.begin({ runId: s2.runId }))).value;
+  assert.deepEqual(await untouched(s2, () => s2.integ.integrateNext({ runId: s2.runId, integrationId: b2, taskId: 'T1' })), { ok: false, code: 'stale-evidence' });
   assert.equal(s2.m.evidenceValidity(u1.attemptId, 'check'), 'invalidated');
-  assert.equal((await s.integ.begin({ runId: s.runId })).ok, false, 'one active integration per repository');
+  assert.deepEqual(await untouched(s, () => s.integ.begin({ runId: s.runId })), { ok: false, code: 'busy' }, 'one active integration per repository');
   const wrong = createIntegration({ store: s2.m, git: GIT!, dataDir: s2.data, template: { ...s2.template, repoKey: 'repo:other' }, target: 'main', doc: s2.doc, run: (f, a, r) => { s2.calls.push(['WRONG', ...a]); return realRun(f, a, r); }, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
   const n = s2.calls.length;
-  assert.deepEqual(await wrong.begin({ runId: s2.runId }), { ok: false, code: 'identity' });
+  assert.deepEqual(await untouched(s2, () => wrong.begin({ runId: s2.runId })), { ok: false, code: 'identity' });
   assert.equal(s2.calls.length, n, 'refused before any git call');
   noForbidden(s); noForbidden(s2);
 });
@@ -214,17 +225,17 @@ test('refusals: a target that moved before begin, a later edit (evidence invalid
 test('candidate: materialized, proven equal to its tree, checked, reviewed bound to head and snapshot, then prepared; an adverse or stale review or a moved target blocks; integratedBase stops after invalidation', { skip }, async () => {
   const s = await setup();
   const t1 = s.verified(s.tasks[0]!);
-  const b = ok(await s.integ.begin({ runId: s.runId })).value;
-  const c1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  const b = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
+  const c1 = ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }))).value;
   const t2 = s.verified(s.tasks[1]!, c1);
-  const head = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T2' })).value;
+  const head = ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T2' }))).value;
   const opts = { runId: s.runId, integrationId: b, checks: [{ id: 'unit', timeoutSec: 60 }], canaries: [{ id: 'canary-net', timeoutSec: 10 }], run: passing, canaryRun: refusing,
     containment: { record: REC, current: CUR } };
-  const chk = ok(await s.integ.checkCandidate(opts)).value;
+  const chk = ok(await untouched(s, () => s.integ.checkCandidate(opts))).value;
   assert.equal(s.candReview(b, head, { ...chk, snapshotDigest: 'f'.repeat(64) }).ok, false, 'review H4: bound to the checked snapshot');
   assert.equal(s.candReview(b, head, chk, { principal: 'xaibo-author-1' }).ok, false, 'review M7: never an author of the chain');
   ok(s.candReview(b, head, chk));
-  const pr = ok(await s.integ.prepare({ runId: s.runId, integrationId: b, slug: 'm1', notes: null })).value;
+  const pr = ok(await untouched(s, () => s.integ.prepare({ runId: s.runId, integrationId: b, slug: 'm1', notes: null }))).value;
   assert.match(pr.title, /^Mission m1/);
   assert.ok(pr.body.includes('merge disabled'), pr.body);
   assert.equal(s.g(s.repo, 'rev-parse', 'refs/heads/mission/m1/_integration-' + s.runId.slice(0, 8)), head, 'a local branch at the candidate');
@@ -232,21 +243,21 @@ test('candidate: materialized, proven equal to its tree, checked, reviewed bound
   // adverse review and moved target on fresh fixtures
   const x = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
   const xt = x.verified(x.tasks[0]!);
-  const xb = ok(await x.integ.begin({ runId: x.runId })).value;
-  const xh = ok(await x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' })).value;
-  const xc = ok(await x.integ.checkCandidate({ ...opts, runId: x.runId, integrationId: xb })).value;
+  const xb = ok(await untouched(x, () => x.integ.begin({ runId: x.runId }))).value;
+  const xh = ok(await untouched(x, () => x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' }))).value;
+  const xc = ok(await untouched(x, () => x.integ.checkCandidate({ ...opts, runId: x.runId, integrationId: xb }))).value;
   ok(x.candReview(xb, xh, xc, { verdict: 'changes' }));
-  assert.equal((await x.integ.prepare({ runId: x.runId, integrationId: xb, slug: 'm1', notes: null })).ok, false, 'an adverse review blocks');
+  assert.deepEqual(await untouched(x, () => x.integ.prepare({ runId: x.runId, integrationId: xb, slug: 'm1', notes: null })), { ok: false, code: 'adverse-review' }, 'an adverse review blocks');
   assert.equal(x.integ.integratedBase(x.runId, ['T1']), null, 'review H3: nothing answers after invalidation');
   const y = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
   const yt = y.verified(y.tasks[0]!);
-  const yb = ok(await y.integ.begin({ runId: y.runId })).value;
-  const yh = ok(await y.integ.integrateNext({ runId: y.runId, integrationId: yb, taskId: 'T1' })).value;
-  const yc = ok(await y.integ.checkCandidate({ ...opts, runId: y.runId, integrationId: yb })).value;
+  const yb = ok(await untouched(y, () => y.integ.begin({ runId: y.runId }))).value;
+  const yh = ok(await untouched(y, () => y.integ.integrateNext({ runId: y.runId, integrationId: yb, taskId: 'T1' }))).value;
+  const yc = ok(await untouched(y, () => y.integ.checkCandidate({ ...opts, runId: y.runId, integrationId: yb }))).value;
   ok(y.candReview(yb, yh, yc));
   writeFileSync(join(y.repo, 'src', 'c.ts'), 'moved\n');
   y.g(y.repo, 'commit', '-qam', 'move');
-  assert.deepEqual(await y.integ.prepare({ runId: y.runId, integrationId: yb, slug: 'm1', notes: null }), { ok: false, code: 'target-moved' });
+  assert.deepEqual(await untouched(y, () => y.integ.prepare({ runId: y.runId, integrationId: yb, slug: 'm1', notes: null })), { ok: false, code: 'target-moved' });
   noForbidden(s); noForbidden(x); noForbidden(y);
 });
 
@@ -256,10 +267,10 @@ const USAGE = { tokens: { uncachedInput: 10, cacheRead: 0, cacheWrite: 0, output
 test('V1M-T15a candidate reviews are journaled launches: identity only from a launched row bound to integration, head, snapshot, check and diffSha; grant principal and contract; no author session; spend, loss, resume and restart see them (D-M-08, review H1, M5, L11)', { skip }, async () => {
   const s = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }, { id: 'T9', files: { 'src/c.ts': 'c9\n' } }] });
   s.verified(s.tasks[0]!);
-  const b = ok(await s.integ.begin({ runId: s.runId })).value;
-  const head = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  const b = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
+  const head = ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }))).value;
   const opts = { runId: s.runId, integrationId: b, checks: [{ id: 'unit', timeoutSec: 60 }], canaries: [{ id: 'canary-net', timeoutSec: 10 }], run: passing, canaryRun: refusing, containment: { record: REC, current: CUR } };
-  const chk = ok(await s.integ.checkCandidate(opts)).value;
+  const chk = ok(await untouched(s, () => s.integ.checkCandidate(opts))).value;
   const intent = (o: Record<string, unknown> = {}) => s.m.recordCandidateReviewIntent({ commandId: cmd(), runId: s.runId, integrationId: b, candidateHead: head, snapshotDigest: chk.snapshotDigest, checkId: chk.checkId,
     principal: 'xaibo-reviewer-2', session: '00000000-0000-4000-8000-00000000fa01', contractDigest: G, promptSha: G, diffSha: G, ...o });
   assert.equal(intent({ principal: 'xaibo-reviewer-9' }).ok, false, 'a principal the grant does not name');
@@ -291,17 +302,17 @@ test('V1M-T15a candidate reviews are journaled launches: identity only from a la
   // a queued candidate review is dropped on authority loss
   const z = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
   z.verified(z.tasks[0]!);
-  const zb = ok(await z.integ.begin({ runId: z.runId })).value;
-  const zh = ok(await z.integ.integrateNext({ runId: z.runId, integrationId: zb, taskId: 'T1' })).value;
-  const zc = ok(await z.integ.checkCandidate({ ...opts, runId: z.runId, integrationId: zb })).value;
+  const zb = ok(await untouched(z, () => z.integ.begin({ runId: z.runId }))).value;
+  const zh = ok(await untouched(z, () => z.integ.integrateNext({ runId: z.runId, integrationId: zb, taskId: 'T1' }))).value;
+  const zc = ok(await untouched(z, () => z.integ.checkCandidate({ ...opts, runId: z.runId, integrationId: zb }))).value;
   const queued = ok(z.m.recordCandidateReviewIntent({ commandId: cmd(), runId: z.runId, integrationId: zb, candidateHead: zh, snapshotDigest: zc.snapshotDigest, checkId: zc.checkId, principal: 'xaibo-reviewer-2', session: '00000000-0000-4000-8000-00000000fb01', contractDigest: G, promptSha: G, diffSha: G })).value;
   assert.ok(ok(z.m.loseAuthorityJournal({ commandId: cmd(), runId: z.runId, reason: 'threshold', inflight: [] })).value.dropped.includes(queued));
   // a launched one blocks resume and is abandoned at restart with an unknown-spend usage row
   const y = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
   y.verified(y.tasks[0]!);
-  const yb = ok(await y.integ.begin({ runId: y.runId })).value;
-  const yh = ok(await y.integ.integrateNext({ runId: y.runId, integrationId: yb, taskId: 'T1' })).value;
-  const yc = ok(await y.integ.checkCandidate({ ...opts, runId: y.runId, integrationId: yb })).value;
+  const yb = ok(await untouched(y, () => y.integ.begin({ runId: y.runId }))).value;
+  const yh = ok(await untouched(y, () => y.integ.integrateNext({ runId: y.runId, integrationId: yb, taskId: 'T1' }))).value;
+  const yc = ok(await untouched(y, () => y.integ.checkCandidate({ ...opts, runId: y.runId, integrationId: yb }))).value;
   const flying = ok(y.m.recordCandidateReviewIntent({ commandId: cmd(), runId: y.runId, integrationId: yb, candidateHead: yh, snapshotDigest: yc.snapshotDigest, checkId: yc.checkId, principal: 'xaibo-reviewer-2', session: '00000000-0000-4000-8000-00000000fc01', contractDigest: G, promptSha: G, diffSha: G })).value;
   ok(y.m.transitionCandidateReview({ commandId: cmd(), reviewId: flying, to: 'launched' }));
   ok(y.m.loseAuthorityJournal({ commandId: cmd(), runId: y.runId, reason: 'threshold', inflight: [flying] }));
@@ -315,16 +326,16 @@ test('V1M-T15a candidate reviews are journaled launches: identity only from a la
 test('restart: an active integration of a run that is not running is failed as interrupted, freeing the repository; a foreign ref at the integration name fails', { skip }, async () => {
   const s = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
   const t1 = s.verified(s.tasks[0]!);
-  const b = ok(await s.integ.begin({ runId: s.runId })).value;
+  const b = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
   s.m.reconcileOnStart();
   assert.equal(s.m.reconcileIntegrations(), 1);
   assert.equal(s.m.integration(b)?.state, 'failed');
   ok(s.m.ownerTransitionRun({ commandId: cmd(), runId: s.runId, to: 'running', approval: { approvalId: cmd(), grantDigest: s.grantDigest } }));
-  const b2 = ok(await s.integ.begin({ runId: s.runId })).value; // the repository is free again
+  const b2 = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value; // the repository is free again
   ok(s.integ.fail({ integrationId: b2, reason: 'test' }));
   // T15j review M6: each integration has its own ref (the third is "-3"); a foreign branch at that name is still never adopted
   s.g(s.repo, 'branch', 'mission/m1/_integration-' + s.runId.slice(0, 8) + '-3', s.base);
-  assert.deepEqual(await s.integ.begin({ runId: s.runId }), { ok: false, code: 'ref-foreign' }, 'review M4: never adopt a ref the journal did not write');
+  assert.deepEqual(await untouched(s, () => s.integ.begin({ runId: s.runId })), { ok: false, code: 'ref-foreign' }, 'review M4: never adopt a ref the journal did not write');
   assert.ok(t1.wt);
   noForbidden(s);
 });
@@ -332,8 +343,8 @@ test('restart: an active integration of a run that is not running is failed as i
 test('review H3: a dependent whose worktree was built on an invalidated chain commit parks as base-invalidated', { skip }, async () => {
   const s = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }, { id: 'T2', deps: ['T1'], files: { 'src/b.ts': 'b2\n' } }] });
   const t1 = s.verified(s.tasks[0]!);
-  const b = ok(await s.integ.begin({ runId: s.runId })).value;
-  const c1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  const b = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
+  const c1 = ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }))).value;
   ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T2', to: 'ready', actor: 'service' }));
   s.s.db.prepare("INSERT INTO mission_worktrees (id, run_id, task_id, repo_key, root, path, path_key, branch, branch_key, base, state, created_at, updated_at) VALUES ('w-dep', ?, 'T2', ?, '/r', '/r/w', 'kd', 'bd', 'bkd', ?, 'created', 1, 1)").run(s.runId, s.repoKey, c1);
   ok(s.integ.fail({ integrationId: b, reason: 'target-moved' }));
@@ -346,11 +357,11 @@ test('code review H-1/M-1/M-2: a refused task never leaks into the next commit; 
   const t1 = s.verified(s.tasks[1]!);
   // A9 has a valid check but no review: never verified
   ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'A9', to: 'ready', actor: 'service' }));
-  const b = ok(await s.integ.begin({ runId: s.runId })).value;
-  assert.equal((await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'A9' })).ok, false);
-  assert.deepEqual(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }), { ok: false, code: 'order' }, 'review M6: topological order, earlier tasks first');
+  const b = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
+  assert.deepEqual(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'A9' })), { ok: false, code: 'evidence' });
+  assert.deepEqual(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })), { ok: false, code: 'order' }, 'review M6: topological order, earlier tasks first');
   ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'A9', to: 'parked', actor: 'service' }));
-  const c1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  const c1 = ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }))).value;
   assert.equal(s.g(s.repo, 'show', c1 + ':src/c.ts'), 'src/c.ts', 'the refused task left nothing behind');
   assert.equal(s.m.integrateTask({ commandId: cmd(), integrationId: b, taskId: 'T1', parent: c1, commit: c1, snapshotDigest: 'f'.repeat(64), deps: [] }).ok, false, 'the store checks the bytes');
   s.m.requestStop(s.runId, 'owner');
@@ -362,22 +373,22 @@ test('code review H-1/M-1/M-2: a refused task never leaks into the next commit; 
 test('code review M-4/M-5/M-7: a checked-out integration branch is never moved; a repoTop that is not the template repository is refused; restart parks dependents', { skip }, async () => {
   const s = await setup();
   const t1 = s.verified(s.tasks[0]!);
-  const b = ok(await s.integ.begin({ runId: s.runId })).value;
-  const c1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  const b = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
+  const c1 = ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }))).value;
   s.g(s.repo, 'checkout', '-q', 'mission/m1/_integration-' + s.runId.slice(0, 8));
   const t2 = s.verified(s.tasks[1]!, c1);
-  assert.deepEqual(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T2' }), { ok: false, code: 'ref-checked-out' });
+  assert.deepEqual(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T2' })), { ok: false, code: 'ref-checked-out' });
   assert.equal(s.m.integrationSteps(b).length, 1, 're-review 1: caught before the step is journaled');
   s.g(s.repo, 'checkout', '-q', 'main');
   const other = join(s.dir, 'other');
   mkdirSync(other);
   s.g(other, 'init', '-q');
   const imposter = createIntegration({ store: s.m, git: GIT!, dataDir: s.data, template: { ...s.template, repoTop: other }, target: 'main', doc: s.doc, run: s.spy, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
-  assert.deepEqual(await imposter.begin({ runId: s.runId }), { ok: false, code: 'identity' });
+  assert.deepEqual(await untouched(s, () => imposter.begin({ runId: s.runId })), { ok: false, code: 'identity' });
   const x = await setup();
   const xt = x.verified(x.tasks[0]!);
-  const xb = ok(await x.integ.begin({ runId: x.runId })).value;
-  const xc = ok(await x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' })).value;
+  const xb = ok(await untouched(x, () => x.integ.begin({ runId: x.runId }))).value;
+  const xc = ok(await untouched(x, () => x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' }))).value;
   ok(x.m.transitionTask({ commandId: cmd(), runId: x.runId, taskId: 'T2', to: 'ready', actor: 'service' }));
   x.s.db.prepare("INSERT INTO mission_worktrees (id, run_id, task_id, repo_key, root, path, path_key, branch, branch_key, base, state, created_at, updated_at) VALUES ('w-dep', ?, 'T2', ?, '/r', '/r/w', 'kd', 'bd', 'bkd', ?, 'created', 1, 1)").run(x.runId, x.repoKey, xc);
   x.m.reconcileOnStart();
@@ -390,14 +401,14 @@ test('re-review: a step that failed after writing the private index leaves nothi
   const s = await setup({ tasks: [{ id: 'A1', files: { 'src/c.ts': 'from A1\n' } }, { id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
   const a1 = s.verified(s.tasks[0]!);
   s.verified(s.tasks[1]!);
-  const b = ok(await s.integ.begin({ runId: s.runId })).value;
+  const b = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
   s.failOn.cmd = 'write-tree';
-  assert.deepEqual(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'A1' }), { ok: false, code: 'git-failed' });
+  assert.deepEqual(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'A1' })), { ok: false, code: 'git-failed' });
   // A1's bytes were written to the private index; then A1 drops out (its check is invalidated, the owner parks it)
   const ev = s.m.taskCheck(s.runId, 'A1')!;
   ok(s.m.invalidateEvidence({ commandId: cmd(), evidenceId: ev.checkId, reason: 'later-edit' }));
   ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'A1', to: 'parked', actor: 'service' }));
-  const c1 = ok(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })).value;
+  const c1 = ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }))).value;
   assert.equal(s.g(s.repo, 'show', c1 + ':src/c.ts'), 'src/c.ts', 'nothing of A1 reached the T1 commit');
   assert.ok(a1.wt);
 });
@@ -405,21 +416,21 @@ test('re-review: a step that failed after writing the private index leaves nothi
 test('XAIBO-PROD-651 code review M4: a launcher refusal in checkCandidate is refused and records nothing, so a later run with the setup fixed can still pass', { skip }, async () => {
   const x = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
   x.verified(x.tasks[0]!);
-  const xb = ok(await x.integ.begin({ runId: x.runId })).value;
-  ok(await x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' }));
+  const xb = ok(await untouched(x, () => x.integ.begin({ runId: x.runId }))).value;
+  ok(await untouched(x, () => x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' })));
   const opts = { runId: x.runId, integrationId: xb, checks: [{ id: 'unit', timeoutSec: 60 }], canaries: [{ id: 'canary-net', timeoutSec: 10 }], canaryRun: refusing, containment: { record: REC, current: CUR } };
   const refusedRun: CheckRunner = async () => ({ exit: 2, signal: null, timedOut: false, output: '', cut: false, cleaned: true, stopped: true, refused: true, denied: false });
-  assert.deepEqual(await x.integ.checkCandidate({ ...opts, run: refusedRun }), { ok: false, code: 'refused' });
-  ok(await x.integ.checkCandidate({ ...opts, run: passing }));
+  assert.deepEqual(await untouched(x, () => x.integ.checkCandidate({ ...opts, run: refusedRun })), { ok: false, code: 'refused' });
+  ok(await untouched(x, () => x.integ.checkCandidate({ ...opts, run: passing })));
 });
 
 test('XAIBO-PROD-651 re-review L-A: a refused result after a run that changed the executed snapshot is snapshot-modified (rehash before the refusal)', { skip }, async () => {
   const x = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }] });
   x.verified(x.tasks[0]!);
-  const xb = ok(await x.integ.begin({ runId: x.runId })).value;
-  ok(await x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' }));
+  const xb = ok(await untouched(x, () => x.integ.begin({ runId: x.runId }))).value;
+  ok(await untouched(x, () => x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' })));
   const writer: CheckRunner = async (c) => { writeFileSync(join(c.snapshotDir, 'planted.txt'), 'x'); return { exit: 2, signal: null, timedOut: false, output: '', cut: false, cleaned: true, stopped: true, refused: true, denied: false }; };
-  assert.deepEqual(await x.integ.checkCandidate({ runId: x.runId, integrationId: xb, checks: [{ id: 'unit', timeoutSec: 60 }], canaries: [{ id: 'canary-net', timeoutSec: 10 }], canaryRun: refusing, run: writer, containment: { record: REC, current: CUR } }),
+  assert.deepEqual(await untouched(x, () => x.integ.checkCandidate({ runId: x.runId, integrationId: xb, checks: [{ id: 'unit', timeoutSec: 60 }], canaries: [{ id: 'canary-net', timeoutSec: 10 }], canaryRun: refusing, run: writer, containment: { record: REC, current: CUR } })),
     { ok: false, code: 'snapshot-modified' });
 });
 
@@ -428,9 +439,9 @@ test('XAIBO-PROD-651 re-review L-A: a refused result after a run that changed th
 async function built(s: S) {
   const a = s.verified(s.tasks[0]!), b = s.verified(s.tasks[1]!);
   void a; void b;
-  const id = ok(await s.integ.begin({ runId: s.runId })).value;
-  ok(await s.integ.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T1' }));
-  ok(await s.integ.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T2' }));
+  const id = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
+  ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T1' })));
+  ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T2' })));
   return id;
 }
 const clean = (id: string) => ({ id, exit: 0, signal: null, timedOut: false, cleaned: true, stopped: true, refused: false });
@@ -443,11 +454,11 @@ test('T15j prepareCandidate freezes the chain head into a 32-hex folder under th
   const id = await built(s);
   const into = join(s.dir, 'mroot', 'snapshots');
   mkdirSync(into, { recursive: true, mode: 0o700 });
-  const p = ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })).value;
+  const p = ok(await untouched(s, () => s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } }))).value;
   assert.equal(dirname(p.dir), into);
   assert.match(basename(p.dir), /^[0-9a-f]{32}$/);
   assert.match(p.snapshotDigest, /^[0-9a-f]{64}$/);
-  const r = ok(await s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit', 'lint'], canaries: canaryOk, results: [clean('unit'), clean('lint')] })).value;
+  const r = ok(await untouched(s, () => s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit', 'lint'], canaries: canaryOk, results: [clean('unit'), clean('lint')] }))).value;
   assert.match(r.checkId, /./);
   assert.equal(s.m.integration(id)?.state, 'checked');
 });
@@ -457,14 +468,14 @@ test('T15j recordCandidate refuses a folder or digest other than the pending one
   const id = await built(s);
   const into = join(s.dir, 'mroot', 'snapshots');
   mkdirSync(into, { recursive: true, mode: 0o700 });
-  const p = ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })).value;
+  const p = ok(await untouched(s, () => s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } }))).value;
   const base = { runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit', 'lint'], canaries: canaryOk };
-  assert.equal((await s.integ.recordCandidate({ ...base, dir: join(into, 'f'.repeat(32)), results: [clean('unit'), clean('lint')] }) as { code?: string }).code, 'invalid');
-  assert.equal((await s.integ.recordCandidate({ ...base, results: [clean('lint'), clean('unit')] }) as { code?: string }).code, 'invalid', 'out of order');
-  assert.equal((await s.integ.recordCandidate({ ...base, results: [clean('unit')] }) as { code?: string }).code, 'invalid', 'a clean prefix is not a verdict');
-  assert.equal((await s.integ.recordCandidate({ ...base, canaries: [{ ...canaryOk[1]!, result: { ...canaryOk[1]!.result, denied: false } }], results: [clean('unit'), clean('lint')] }) as { code?: string }).code, 'canary');
+  assert.equal((await untouched(s, () => s.integ.recordCandidate({ ...base, dir: join(into, 'f'.repeat(32)), results: [clean('unit'), clean('lint')] })) as { code?: string }).code, 'invalid');
+  assert.equal((await untouched(s, () => s.integ.recordCandidate({ ...base, results: [clean('lint'), clean('unit')] })) as { code?: string }).code, 'invalid', 'out of order');
+  assert.equal((await untouched(s, () => s.integ.recordCandidate({ ...base, results: [clean('unit')] })) as { code?: string }).code, 'invalid', 'a clean prefix is not a verdict');
+  assert.equal((await untouched(s, () => s.integ.recordCandidate({ ...base, canaries: [{ ...canaryOk[1]!, result: { ...canaryOk[1]!.result, denied: false } }], results: [clean('unit'), clean('lint')] })) as { code?: string }).code, 'canary');
   writeFileSync(join(p.dir, 'src', 'a.ts'), 'tampered\n');
-  assert.equal((await s.integ.recordCandidate({ ...base, results: [clean('unit'), clean('lint')] }) as { code?: string }).code, 'snapshot-modified');
+  assert.equal((await untouched(s, () => s.integ.recordCandidate({ ...base, results: [clean('unit'), clean('lint')] })) as { code?: string }).code, 'snapshot-modified');
   assert.equal(s.m.integration(id)?.state, 'building');
 });
 
@@ -473,8 +484,8 @@ test('T15j a prefix ending at the first unclean result records a failed check (i
   const id = await built(s);
   const into = join(s.dir, 'mroot', 'snapshots');
   mkdirSync(into, { recursive: true, mode: 0o700 });
-  const p = ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })).value;
-  const r = await s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit', 'lint'], canaries: canaryOk, results: [{ ...clean('unit'), exit: 1 }] }) as { ok: boolean; code?: string };
+  const p = ok(await untouched(s, () => s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } }))).value;
+  const r = await untouched(s, () => s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit', 'lint'], canaries: canaryOk, results: [{ ...clean('unit'), exit: 1 }] })) as { ok: boolean; code?: string };
   assert.equal(r.ok, false);
   assert.equal(r.code, 'check-failed');
   assert.equal(s.m.integration(id)?.state, 'invalidated');
@@ -487,10 +498,10 @@ test('T15j completion: every task verified is not enough; the run completes only
   assert.equal(s.m.transitionRun({ commandId: cmd(), runId: s.runId, to: 'completed', actor: 'service' }).ok, false, 'no prepared integration');
   const into = join(s.dir, 'mroot', 'snapshots');
   mkdirSync(into, { recursive: true, mode: 0o700 });
-  const p = ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })).value;
-  const chk = ok(await s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit'], canaries: canaryOk, results: [clean('unit')] })).value;
+  const p = ok(await untouched(s, () => s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } }))).value;
+  const chk = ok(await untouched(s, () => s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit'], canaries: canaryOk, results: [clean('unit')] }))).value;
   ok(s.candReview(id, s.m.integration(id)!.chainHead, { checkId: chk.checkId, snapshotDigest: p.snapshotDigest }));
-  ok(await s.integ.prepare({ runId: s.runId, integrationId: id, slug: 'm1', notes: null }));
+  ok(await untouched(s, () => s.integ.prepare({ runId: s.runId, integrationId: id, slug: 'm1', notes: null })));
   ok(s.m.transitionRun({ commandId: cmd(), runId: s.runId, to: 'completed', actor: 'service' }));
 });
 
@@ -498,7 +509,7 @@ test('T15j a later integration of the same run uses its own ref, never the branc
   const s = await setup();
   const id = await built(s);
   s.m.endIntegration({ commandId: cmd(), integrationId: id, to: 'failed', reason: 'test' });
-  const id2 = ok(await s.integ.begin({ runId: s.runId })).value;
+  const id2 = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
   assert.equal(s.m.integration(id2)?.ref, 'mission/m1/_integration-' + s.runId.slice(0, 8) + '-2');
   const { load, freeze: fz, manifestDigest } = await import('../../src/service/missions/snapshot.ts');
   const snaps = join(s.dir, 'loadtest');
@@ -513,13 +524,13 @@ test('T15j a later integration of the same run uses its own ref, never the branc
 test('T15j security review H1: while a candidate is pending, no step moves the chain; the record binds the frozen head', { skip }, async () => {
   const s = await setup();
   s.verified(s.tasks[0]!); s.verified(s.tasks[1]!);
-  const id = ok(await s.integ.begin({ runId: s.runId })).value;
-  ok(await s.integ.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T1' }));
+  const id = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
+  ok(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T1' })));
   const into = join(s.dir, 'mroot', 'snapshots');
   mkdirSync(into, { recursive: true, mode: 0o700 });
-  ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } }));
-  assert.equal((await s.integ.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T2' }) as { code?: string }).code, 'busy');
-  assert.equal((await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } }) as { ok: boolean }).ok, true, 'a re-prepare replaces the pending one');
+  ok(await untouched(s, () => s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })));
+  assert.equal((await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T2' })) as { code?: string }).code, 'busy');
+  assert.equal((await untouched(s, () => s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })) as { ok: boolean }).ok, true, 'a re-prepare replaces the pending one');
 });
 
 test('EC-124: an untracked file and an ignored file added after a passed check each invalidate the evidence; integration refuses as stale', { skip }, async () => {
@@ -528,8 +539,8 @@ test('EC-124: an untracked file and an ignored file added after a passed check e
     const s = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'a2\n', '.gitignore': 'build.log\n' } }] });
     const t1 = s.verified(s.tasks[0]!);
     writeFileSync(join(t1.wt, extra), 'added after the check\n');
-    const b = ok(await s.integ.begin({ runId: s.runId })).value;
-    assert.deepEqual(await s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' }), { ok: false, code: 'stale-evidence' }, what);
+    const b = ok(await untouched(s, () => s.integ.begin({ runId: s.runId }))).value;
+    assert.deepEqual(await untouched(s, () => s.integ.integrateNext({ runId: s.runId, integrationId: b, taskId: 'T1' })), { ok: false, code: 'stale-evidence' }, what);
     assert.equal(s.m.evidenceValidity(t1.attemptId, 'check'), 'invalidated', what);
     assert.equal(s.integ.integratedBase(s.runId, ['T1']), null, what + ': nothing integrated');
     noForbidden(s);
@@ -542,10 +553,10 @@ test('GM-1 c2: an expired run\'s prepared integration is neither PR ready nor a 
   const id = await built(s);
   const into = join(s.dir, 'mroot', 'snapshots');
   mkdirSync(into, { recursive: true, mode: 0o700 });
-  const p = ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })).value;
-  const chk = ok(await s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit'], canaries: canaryOk, results: [clean('unit')] })).value;
+  const p = ok(await untouched(s, () => s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } }))).value;
+  const chk = ok(await untouched(s, () => s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit'], canaries: canaryOk, results: [clean('unit')] }))).value;
   ok(s.candReview(id, s.m.integration(id)!.chainHead, { checkId: chk.checkId, snapshotDigest: p.snapshotDigest }));
-  ok(await s.integ.prepare({ runId: s.runId, integrationId: id, slug: 'm1', notes: null }));
+  ok(await untouched(s, () => s.integ.prepare({ runId: s.runId, integrationId: id, slug: 'm1', notes: null })));
   const live = createViews({ store: s.m }).view(s.runId) as { summary: { prepared: number }; needs: { kind: string }[] };
   assert.equal(live.summary.prepared, 1, 'control: not expired, PR ready');
   assert.equal((createViews({ store: s.m }).list({ cursor: null, limit: 10 }) as { items: { runId: string; prepared: number }[] }).items.find((i) => i.runId === s.runId)!.prepared, 1, 'code review 5: list control');
@@ -565,9 +576,9 @@ test('GM-1: candidateIntact on a fresh integration instance (no begin in this pr
   const s = await setup();
   const id = await built(s);
   const fresh = createIntegration({ store: s.m, git: GIT!, dataDir: s.data, template: s.template, target: 'main', doc: s.doc, run: s.spy, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
-  assert.deepEqual(await fresh.candidateIntact(id), { ok: true, value: true });
+  assert.deepEqual(await untouched(s, () => fresh.candidateIntact(id)), { ok: true, value: true });
   s.g(s.repo, 'branch', '-f', s.m.integration(id)!.ref, s.base);
-  assert.deepEqual(await fresh.candidateIntact(id), { ok: true, value: false });
+  assert.deepEqual(await untouched(s, () => fresh.candidateIntact(id)), { ok: true, value: false });
 });
 
 // GM-7 review 1: a git failure while reading a ref is its own code, never "the branch is missing/moved"
@@ -577,7 +588,7 @@ test('GM-7 review: candidateIntact reports git-failed when reading the target ti
   const run: typeof realRun = (file, args, ro) => (args.includes('refs/heads/main^{commit}')
     ? Promise.resolve({ code: null, signal: 'SIGKILL', stdout: Buffer.alloc(0), timedOut: true, overflow: false, error: false }) : realRun(file, args, ro));
   const fresh = createIntegration({ store: s.m, git: GIT!, dataDir: s.data, template: s.template, target: 'main', doc: s.doc, run, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
-  assert.deepEqual(await fresh.candidateIntact(id), { ok: false, code: 'git-failed' });
+  assert.deepEqual(await untouched(s, () => fresh.candidateIntact(id)), { ok: false, code: 'git-failed' });
 });
 
 // GM-7 re-review: a git failure reading the integration branch is git-failed everywhere, and the step that hit it ends the integration
@@ -588,11 +599,11 @@ test('GM-7 re-review: prepare reports git-failed (not ref-moved) when reading th
   const id = await built(s);
   const into = join(s.dir, 'mroot', 'snapshots');
   mkdirSync(into, { recursive: true, mode: 0o700 });
-  const p = ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })).value;
-  const chk = ok(await s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit'], canaries: canaryOk, results: [clean('unit')] })).value;
+  const p = ok(await untouched(s, () => s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } }))).value;
+  const chk = ok(await untouched(s, () => s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit'], canaries: canaryOk, results: [clean('unit')] }))).value;
   ok(s.candReview(id, s.m.integration(id)!.chainHead, { checkId: chk.checkId, snapshotDigest: p.snapshotDigest }));
   const fresh = createIntegration({ store: s.m, git: GIT!, dataDir: s.data, template: s.template, target: 'main', doc: s.doc, run: timingOut('refs/heads/' + s.m.integration(id)!.ref + '^{commit}'), allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
-  assert.deepEqual(await fresh.prepare({ runId: s.runId, integrationId: id, slug: 'm1', notes: null }), { ok: false, code: 'git-failed' });
+  assert.deepEqual(await untouched(s, () => fresh.prepare({ runId: s.runId, integrationId: id, slug: 'm1', notes: null })), { ok: false, code: 'git-failed' });
 });
 
 test('GM-7 re-review: a step whose branch read times out after the journal moved ends the integration failed git-failed', { skip }, async () => {
@@ -600,7 +611,168 @@ test('GM-7 re-review: a step whose branch read times out after the journal moved
   s.verified(s.tasks[0]!);
   const ref = 'mission/m1/_integration-' + s.runId.slice(0, 8);
   const fresh = createIntegration({ store: s.m, git: GIT!, dataDir: s.data, template: s.template, target: 'main', doc: s.doc, run: timingOut('refs/heads/' + ref + '^{commit}', 1), allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
-  const id = ok(await fresh.begin({ runId: s.runId })).value; // begin's own read of the branch is the first, answered
-  assert.deepEqual(await fresh.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T1' }), { ok: false, code: 'git-failed' });
+  const id = ok(await untouched(s, () => fresh.begin({ runId: s.runId }))).value; // begin's own read of the branch is the first, answered
+  assert.deepEqual(await untouched(s, () => fresh.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T1' })), { ok: false, code: 'git-failed' });
   assert.deepEqual([s.m.integration(id)!.state, s.m.integration(id)!.reason], ['failed', 'git-failed'], 'never left building with the branch behind the journal');
+});
+
+// D-M-53 cleanup C1: the refusals by their exact codes, each call under untouched().
+const mk = (s: S, over: Partial<Parameters<typeof createIntegration>[0]> = {}) => createIntegration({ store: s.m, git: GIT!, dataDir: s.data, template: s.template, target: 'main', doc: s.doc,
+  run: s.spy, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }), ...over });
+const checkOpts = (s: S, integrationId: string) => ({ runId: s.runId, integrationId, checks: [{ id: 'unit', timeoutSec: 60 }], canaries: [{ id: 'canary-net', timeoutSec: 10 }], run: passing, canaryRun: refusing,
+  containment: { record: REC, current: CUR } });
+
+test('C1 begin refusals by code: not-found, authority, ref-name (a .. target, a prefix nested in the target), ref-collision (a packed case variant), stopped, not-running', { skip }, async () => {
+  const s = await setup();
+  assert.deepEqual(await untouched(s, () => s.integ.begin({ runId: 'no-such-run' })), { ok: false, code: 'not-found' });
+  s.auth.ok = false;
+  assert.deepEqual(await untouched(s, () => s.integ.begin({ runId: s.runId })), { ok: false, code: 'authority' });
+  s.auth.ok = true;
+  assert.deepEqual(await untouched(s, () => mk(s, { target: 'main..x' }).begin({ runId: s.runId })), { ok: false, code: 'ref-name' });
+  assert.deepEqual(await untouched(s, () => mk(s, { template: { ...s.template, branchPrefix: 'main' } }).begin({ runId: s.runId })), { ok: false, code: 'ref-name' }, 'the integration branch nests in the target');
+  // packed, so the lookup of the real name misses it (a loose case variant on a case-insensitive volume reads as the branch itself: ref-foreign)
+  s.g(s.repo, 'branch', 'MISSION/m1/_integration-' + s.runId.slice(0, 8), s.base);
+  s.g(s.repo, 'pack-refs', '--all');
+  assert.deepEqual(await untouched(s, () => s.integ.begin({ runId: s.runId })), { ok: false, code: 'ref-collision' });
+  assert.equal(s.m.integrationsOf(s.runId).length, 0, 'nothing journaled');
+  const x = await setup();
+  x.m.requestStop(x.runId, 'owner');
+  assert.deepEqual(await untouched(x, () => x.integ.begin({ runId: x.runId })), { ok: false, code: 'stopped' });
+  const y = await setup();
+  y.m.reconcileOnStart(); // a restart pauses the running run
+  assert.deepEqual(await untouched(y, () => y.integ.begin({ runId: y.runId })), { ok: false, code: 'not-running' });
+  noForbidden(s); noForbidden(x); noForbidden(y);
+});
+
+test('C1 integrateNext refusals by code: deps, empty, case-collision, bytes-changed, ref-update (the integration fails), busy, invalid (another run, an ended integration)', { skip }, async () => {
+  const d = await setup(); // T2 needs T1, which is parked and never reached the chain
+  ok(d.m.transitionTask({ commandId: cmd(), runId: d.runId, taskId: 'T1', to: 'ready', actor: 'service' }));
+  ok(d.m.transitionTask({ commandId: cmd(), runId: d.runId, taskId: 'T1', to: 'parked', actor: 'service' }));
+  d.verified(d.tasks[1]!);
+  const db = ok(await untouched(d, () => d.integ.begin({ runId: d.runId }))).value;
+  assert.deepEqual(await untouched(d, () => d.integ.integrateNext({ runId: d.runId, integrationId: db, taskId: 'T2' })), { ok: false, code: 'deps' });
+
+  const e = await setup({ tasks: [{ id: 'T1', files: { 'src/a.ts': 'src/a.ts\n' } }] }); // the base bytes again
+  e.verified(e.tasks[0]!);
+  const eb = ok(await untouched(e, () => e.integ.begin({ runId: e.runId }))).value;
+  assert.deepEqual(await untouched(e, () => e.integ.integrateNext({ runId: e.runId, integrationId: eb, taskId: 'T1' })), { ok: false, code: 'empty' });
+
+  const c = await setup({ tasks: [{ id: 'T1', files: { 'src/D.ts': 'upper\n' } }, { id: 'T2', files: { 'src/d.ts': 'lower\n' } }] });
+  c.verified(c.tasks[0]!);
+  c.verified(c.tasks[1]!, c.base, { claims: ['src/e.ts'] }); // a claim that never meets T1's; its write paths still list src/d.ts
+  const cb = ok(await untouched(c, () => c.integ.begin({ runId: c.runId }))).value;
+  ok(await untouched(c, () => c.integ.integrateNext({ runId: c.runId, integrationId: cb, taskId: 'T1' })));
+  assert.deepEqual(await untouched(c, () => c.integ.integrateNext({ runId: c.runId, integrationId: cb, taskId: 'T2' })), { ok: false, code: 'case-collision' });
+  assert.equal(c.m.integrationSteps(cb).length, 1);
+
+  const one = [{ id: 'T1', files: { 'src/a.ts': 'a2\n' } }];
+  const h = await setup({ tasks: one });
+  h.verified(h.tasks[0]!);
+  const hb = ok(await untouched(h, () => h.integ.begin({ runId: h.runId }))).value;
+  h.rewrite.match = 'hash-object';
+  h.rewrite.fn = () => Buffer.from('f'.repeat(40) + '\n');
+  assert.deepEqual(await untouched(h, () => h.integ.integrateNext({ runId: h.runId, integrationId: hb, taskId: 'T1' })), { ok: false, code: 'bytes-changed' });
+  assert.equal(h.m.integrationSteps(hb).length, 0, 'nothing journaled');
+
+  const u = await setup({ tasks: one });
+  u.verified(u.tasks[0]!);
+  const ub = ok(await untouched(u, () => u.integ.begin({ runId: u.runId }))).value;
+  u.failOn.cmd = 'update-ref';
+  assert.deepEqual(await untouched(u, () => u.integ.integrateNext({ runId: u.runId, integrationId: ub, taskId: 'T1' })), { ok: false, code: 'ref-update' });
+  assert.deepEqual([u.m.integration(ub)!.state, u.m.integration(ub)!.reason], ['failed', 'ref-update']);
+
+  const b = await setup();
+  b.verified(b.tasks[0]!);
+  const bb = ok(await untouched(b, () => b.integ.begin({ runId: b.runId }))).value;
+  const step = () => b.integ.integrateNext({ runId: b.runId, integrationId: bb, taskId: 'T1' });
+  const both = await untouched(b, () => Promise.all([step(), step()]));
+  assert.deepEqual(both.map((r) => (r.ok ? 'ok' : r.code)).sort(), ['busy', 'ok'], 'one builder per integration');
+  assert.deepEqual(await untouched(b, () => b.integ.integrateNext({ runId: 'another-run', integrationId: bb, taskId: 'T2' })), { ok: false, code: 'invalid' });
+  assert.deepEqual(await untouched(b, () => b.integ.integrateNext({ runId: b.runId, integrationId: bb, taskId: 'T2' })), { ok: false, code: 'evidence' }, 'control: T2 is not verified');
+  ok(b.integ.fail({ integrationId: bb, reason: 'test' }));
+  assert.deepEqual(await untouched(b, () => b.integ.integrateNext({ runId: b.runId, integrationId: bb, taskId: 'T2' })), { ok: false, code: 'invalid' }, 'an ended integration');
+  noForbidden(d); noForbidden(e); noForbidden(c); noForbidden(h); noForbidden(u); noForbidden(b);
+});
+
+test('C1 candidate refusals by code: too-large and unsupported-entry trees, candidate-mismatch bytes, a chain changed under the pending candidate, no checks, an authority lost during the canaries', { skip }, async () => {
+  const s = await setup();
+  const id = await built(s);
+  const into = join(s.dir, 'mroot', 'snapshots');
+  mkdirSync(into, { recursive: true, mode: 0o700 });
+  const prep = () => untouched(s, () => s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } }));
+  s.rewrite.match = 'ls-tree';
+  s.rewrite.fn = (b) => Buffer.from(b.toString('utf8').replace(/ +\d+\t/, ' 99999999999\t'));
+  assert.deepEqual(await prep(), { ok: false, code: 'too-large' });
+  s.rewrite.match = 'ls-tree';
+  s.rewrite.fn = (b) => Buffer.from(b.toString('utf8').replace(/^100644 /, '120000 '));
+  assert.deepEqual(await prep(), { ok: false, code: 'unsupported-entry' });
+  s.rewrite.match = 'blob';
+  s.rewrite.fn = () => Buffer.from('tampered\n');
+  assert.deepEqual(await prep(), { ok: false, code: 'candidate-mismatch' });
+  const p = ok(await prep()).value;
+  assert.deepEqual(await untouched(s, () => s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: [], canaries: canaryOk, results: [] })), { ok: false, code: 'no-checks' });
+  const flip: CheckRunner = async (a) => { s.auth.ok = false; return refusing(a); };
+  assert.deepEqual(await untouched(s, () => s.integ.checkCandidate({ ...checkOpts(s, id), canaryRun: flip })), { ok: false, code: 'interrupted' });
+  s.auth.ok = true;
+  assert.equal(s.m.integration(id)?.state, 'building', 'nothing recorded');
+
+  const x = await setup();
+  x.verified(x.tasks[0]!);
+  x.verified(x.tasks[1]!);
+  const xb = ok(await untouched(x, () => x.integ.begin({ runId: x.runId }))).value;
+  const c1 = ok(await untouched(x, () => x.integ.integrateNext({ runId: x.runId, integrationId: xb, taskId: 'T1' }))).value;
+  mkdirSync(join(x.dir, 'snaps-c1'), { mode: 0o700 });
+  const xp = ok(await untouched(x, () => x.integ.prepareCandidate({ runId: x.runId, integrationId: xb, into: join(x.dir, 'snaps-c1'), containment: { record: REC, current: CUR } }))).value;
+  ok(x.m.integrateTask({ commandId: cmd(), integrationId: xb, taskId: 'T2', parent: c1, commit: 'e'.repeat(40), snapshotDigest: x.m.taskCheck(x.runId, 'T2')!.snapshotDigest, deps: ['T1'] }));
+  assert.deepEqual(await untouched(x, () => x.integ.recordCandidate({ runId: x.runId, integrationId: xb, dir: xp.dir, snapshotDigest: xp.snapshotDigest, checks: ['unit'], canaries: canaryOk, results: [clean('unit')] })),
+    { ok: false, code: 'changed' });
+  noForbidden(s); noForbidden(x);
+});
+
+test('C1 prepare refusals by code: invalid before the review, authority, ref-moved; the store refuses another target head and ending a failed integration; candidateIntact of an unknown id', { skip }, async () => {
+  const s = await setup();
+  const id = await built(s);
+  const chk = ok(await untouched(s, () => s.integ.checkCandidate(checkOpts(s, id)))).value;
+  const prep = () => untouched(s, () => s.integ.prepare({ runId: s.runId, integrationId: id, slug: 'm1', notes: null }));
+  assert.deepEqual(await prep(), { ok: false, code: 'invalid' }, 'checked, not yet reviewed');
+  ok(s.candReview(id, s.m.integration(id)!.chainHead, chk));
+  s.auth.ok = false;
+  assert.deepEqual(await prep(), { ok: false, code: 'authority' });
+  s.auth.ok = true;
+  assert.deepEqual(s.m.prepareIntegration({ commandId: cmd(), integrationId: id, prDigest: 'd'.repeat(64), targetHead: 'e'.repeat(40) }), { ok: false, code: 'conflict' }, 'bound to the pinned target head');
+  s.g(s.repo, 'update-ref', 'refs/heads/' + s.m.integration(id)!.ref, s.base); // the owner moves the integration branch after the review
+  assert.deepEqual(await prep(), { ok: false, code: 'ref-moved' });
+  assert.equal(s.m.integration(id)?.state, 'reviewed', 'nothing prepared');
+  ok(s.integ.fail({ integrationId: id, reason: 'test' }));
+  assert.deepEqual(s.m.endIntegration({ commandId: cmd(), integrationId: id, to: 'invalidated', reason: 'test' }), { ok: false, code: 'invalid' }, 'an ended integration never ends again');
+  assert.deepEqual(await untouched(s, () => s.integ.candidateIntact('no-such-integration')), { ok: false, code: 'not-found' });
+  noForbidden(s);
+});
+
+test('C1 (T13 review M4): a candidate review that escalates records a candidate-review escalation, invalidates the integration as adverse-review and marks the run escalated', { skip }, async () => {
+  const s = await setup();
+  const id = await built(s);
+  const chk = ok(await untouched(s, () => s.integ.checkCandidate(checkOpts(s, id)))).value;
+  assert.equal(s.m.runCompletion(s.runId).escalated, false, 'control: no escalation yet');
+  ok(s.candReview(id, s.m.integration(id)!.chainHead, chk, { verdict: 'escalate' }));
+  assert.ok(s.m.escalations(s.runId).some((e) => e.kind === 'escalate' && e.category === 'candidate-review'), JSON.stringify(s.m.escalations(s.runId)));
+  assert.deepEqual([s.m.integration(id)!.state, s.m.integration(id)!.reason], ['invalidated', 'adverse-review']);
+  assert.equal(s.m.runCompletion(s.runId).escalated, true);
+  assert.deepEqual(await untouched(s, () => s.integ.prepare({ runId: s.runId, integrationId: id, slug: 'm1', notes: null })), { ok: false, code: 'adverse-review' });
+});
+
+test('C1 (T13 review M1): the PR tier follows the latch: all tasks small gives a small PR; T1 latched by a failed resolution check gives a large one', { skip }, async () => {
+  const small = [{ id: 'T1', title: 'Task T1', tier: 'small' as const }, { id: 'T2', title: 'Task T2', tier: 'small' as const }];
+  const body = async (latch: boolean) => {
+    const s = await setup();
+    const id = await built(s);
+    if (latch) ok(s.m.resolutionCheckFailed({ commandId: cmd(), runId: s.runId, taskId: 'T1' }));
+    const chk = ok(await untouched(s, () => s.integ.checkCandidate(checkOpts(s, id)))).value;
+    ok(s.candReview(id, s.m.integration(id)!.chainHead, chk));
+    return ok(await untouched(s, () => s.integ.prepare({ runId: s.runId, integrationId: id, slug: 'm1', notes: null, tasks: small }))).value.body;
+  };
+  const plain = await body(false);
+  assert.ok(plain.includes('## Small change'), plain);
+  const latched = await body(true);
+  assert.ok(latched.includes('## Large change'), latched);
 });
