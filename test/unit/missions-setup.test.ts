@@ -3,6 +3,11 @@
 // that could change a command or a config line are refused. Synthetic names only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { resolveGit } from '../../src/service/worktrees/engine.ts';
+import { tempDir } from '../helpers/tmp.ts';
 import { DS_USERS } from '../../src/main/missions/admission.ts';
 import { CONFIG_PATH, LAUNCHER_PATH, MISSION_ROOT, emergencyStop, launcherConfig, setupCommands, sudoersRule } from '../../src/main/missions/setup.ts';
 
@@ -108,4 +113,79 @@ test('XAIBO-PROD-651 (V1M-T15f): setupCommands installs the check profile root-o
   }
   assert.ok(s.setup.findIndex((l) => l.includes('/snapshots')) > s.setup.findIndex((l) => l.includes('sudo mkdir -m 0700 ' + "'" + MISSION_ROOT)), 'after the mission root exists');
   assert.ok(!setupCommands({ owner: 'owner', principals: P, resources: '/r', configDraft: '/tmp/c' }).setup.join('\n').includes('check.sb'), 'optional');
+});
+
+test('XAIBO-PROD-687 uninstall unlocks mission worktrees and removes only their admin entries before removing the support folder', () => {
+  const { removal } = setupCommands({ owner: 'owner', principals: P, resources: '/Applications/Xaibo.app/Contents/Resources', configDraft: '/tmp/xaibo-draft.conf' });
+  const rm = removal.findIndex((c) => c.includes("rm -rf '/Library/Application Support/Xaibo'"));
+  const unlock = removal.findIndex((c) => c.includes('worktree unlock'));
+  const entry = removal.findIndex((c) => c.includes('"$c"/worktrees/*) rm -rf -- "$g"'));
+  assert.ok(rm >= 0, 'control: the support folder is removed');
+  assert.ok(unlock >= 0 && unlock < rm, 'unlock before the removal: ' + removal.join(' | '));
+  assert.ok(entry >= 0 && entry < rm, 'only that worktree\'s admin entry is removed, before the support folder (review L1: no repo-wide prune)');
+  assert.ok(!removal.some((c) => c.includes('worktree prune')), 'no repo-wide prune');
+});
+
+// XAIBO-PROD-687 review L1/L2: the uninstall line really runs (sudo stubbed) against a temp mission root in a synthetic repository
+const GIT = resolveGit();
+// No shell command string is built in this test: the generated script is written to a temp file and run as sh <file> <root> (CodeQL)
+function uninstallScript(): string {
+  const { removal } = setupCommands({ owner: 'owner', principals: P, resources: '/Applications/Xaibo.app/Contents/Resources', configDraft: '/tmp/xaibo-draft.conf' });
+  const line = removal.find((c) => c.includes('worktree'));
+  assert.ok(line, 'control: an uninstall line handles mission worktrees');
+  const m = /^sh -c '([^']*)' sh '([^']*)'$/.exec(line);
+  assert.ok(m, 'the line is sh -c with a single-quoted script (no glob the pasting shell expands): ' + line);
+  assert.equal(m[2], MISSION_ROOT, 'its one argument is the mission root');
+  return m[1]!;
+}
+function sandbox() {
+  const dir = realpathSync(tempDir('xsu-'));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'sudo'), '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+  const env = { PATH: bin + ':' + dirname(GIT!) + ':/usr/bin:/bin', HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  mkdirSync(env.HOME);
+  const g = (cwd: string, ...args: string[]) => execFileSync(GIT!, ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', ...args], { cwd, env, encoding: 'utf8' }).trim();
+  return { dir, env, g };
+}
+
+test('XAIBO-PROD-687 review uninstall: removes only the locked mission worktree and its admin entry; no repo-wide prune; a symlinked entry is never followed', { skip: !GIT && 'no git on this machine', timeout: 60_000 }, () => {
+  const { dir, env, g } = sandbox();
+  const repo = join(dir, 'repo');
+  mkdirSync(join(repo, 'keep'), { recursive: true });
+  writeFileSync(join(repo, 'a.txt'), 'a\n');
+  g(repo, '-c', 'init.defaultBranch=main', 'init', '-q');
+  g(repo, 'add', '.');
+  g(repo, 'commit', '-qm', 'init');
+  writeFileSync(join(repo, 'keep', 'canary.txt'), 'canary\n'); // inside the repo, so git -C on the symlink succeeds
+  const root = join(dir, 'missions.noindex');
+  mkdirSync(root);
+  g(repo, 'worktree', 'add', '-q', '--detach', '--lock', join(root, 'w1'));
+  g(repo, 'worktree', 'add', '-q', '--detach', join(dir, 'other'));
+  rmSync(join(dir, 'other'), { recursive: true, force: true }); // an unrelated worktree on an unmounted volume
+  symlinkSync(join(repo, 'keep'), join(root, 'evil'));
+  const admin = join(repo, '.git', 'worktrees');
+  const file = join(dir, 'uninstall.sh');
+  writeFileSync(file, uninstallScript());
+  const r = spawnSync('/bin/sh', [file, root], { env, encoding: 'utf8', timeout: 30_000 });
+  assert.deepEqual({
+    status: r.status,
+    w1Gone: !existsSync(join(root, 'w1')),
+    w1AdminGone: !existsSync(join(admin, 'w1')),
+    otherAdminKept: existsSync(join(admin, 'other')),
+    canaryKept: existsSync(join(repo, 'keep', 'canary.txt')),
+  }, { status: 0, w1Gone: true, w1AdminGone: true, otherAdminKept: true, canaryKept: true }, r.stdout + r.stderr);
+});
+
+test('XAIBO-PROD-687 review uninstall: an empty mission root exits 0 under sh and under zsh (no-match glob)', { skip: !GIT && 'no git on this machine', timeout: 60_000 }, (t) => {
+  const { dir, env } = sandbox();
+  const root = join(dir, 'missions.noindex');
+  mkdirSync(root);
+  const file = join(dir, 'uninstall.sh');
+  writeFileSync(file, uninstallScript());
+  const sh = spawnSync('/bin/sh', [file, root], { env, encoding: 'utf8', timeout: 30_000 });
+  assert.equal(sh.status, 0, sh.stdout + sh.stderr);
+  if (!existsSync('/bin/zsh')) { t.diagnostic('zsh not available: zsh part skipped'); return; }
+  const zsh = spawnSync('/bin/zsh', ['-f', '-c', 'sh "$1" "$2"', 'zsh', file, root], { env, encoding: 'utf8', timeout: 30_000 });
+  assert.equal(zsh.status, 0, 'the owner pastes the line into zsh: ' + zsh.stdout + zsh.stderr);
 });

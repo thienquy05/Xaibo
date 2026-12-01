@@ -396,9 +396,14 @@ export function rewriteAt(o: { worktree: string; root: string; denied: string[] 
   if (!o.accept.has(cur)) return 'edited';
   if (!o.beforeWrite()) return 'unavailable';
   try {
-    atomicWrite(target, o.data, 0o644, () => { if (!o.accept.has(sha(readSafe(target)))) throw Object.assign(new Error('edited'), { code: 'EDITED' }); });
+    atomicWrite(target, o.data, 0o644, () => {
+      let now: Buffer;
+      // XAIBO-PROD-687 (DL-10): only this read's ENOENT is an owner removal; a temp or rename ENOENT stays write-failed
+      try { now = readSafe(target); } catch (e) { throw errno(e) === 'ENOENT' ? Object.assign(new Error('removed'), { code: 'REMOVED' }) : e; }
+      if (!o.accept.has(sha(now))) throw Object.assign(new Error('edited'), { code: 'EDITED' });
+    });
     fsyncDir(l.abs);
-  } catch (e) { return (e as { code?: string }).code === 'EDITED' ? 'edited' : 'write-failed'; }
+  } catch (e) { const k = (e as { code?: string }).code; return k === 'EDITED' ? 'edited' : k === 'REMOVED' ? 'removed' : 'write-failed'; }
   return 'written';
 }
 

@@ -19,7 +19,7 @@ import { CANARIES, createCheckRunner, readContainment, type CheckSupervisor } fr
 import type { Aces } from './aces.ts';
 import type { MissionPort } from '../../service/missions/port.ts';
 import { infraDigest, pairDigest, runCheckDigest, splitConfig } from '../../service/missions/checks.ts';
-import { canaryHeld, verify } from '../../service/missions/verification.ts';
+import { CHECK_INPUT, canaryHeld, verify } from '../../service/missions/verification.ts';
 import type { Lease } from './supervisor.ts';
 
 type Code = { code: string };
@@ -229,7 +229,7 @@ type ReviewInputs = { ok: true; taskId: string; checkEvidenceId: string; snapsho
  *  digest the check evidence bound) -> no protected change (L5) -> a reviewer lease of a granted reviewer -> read ACEs on the frozen
  *  snapshot -> the claimed paths' base blobs -> launchReview (reviewer contract, cwd = the snapshot, no write paths) -> bounded wait for
  *  the fully settled end (H1) -> stop -> snapshot removed -> revoke -> reviewed. Every exit stops the lease and removes the snapshot.
- *  ponytail: zero review retries (the grant's retries are the upgrade path). */
+ *  ponytail: a 'busy' candidate review refusal is the grant's retry ceiling; no automatic retry (D-M-53 accepted 5b). */
 export function createMainReviewer(o: {
   port: MissionPort; supervisor: () => LoopSupervisor | null; aces: Pick<Aces, 'grantRead' | 'revoke'>; launch?: typeof launchReview;
   start: Parameters<typeof launchReview>[0]['start']; startOptions: () => Record<string, unknown>;
@@ -378,7 +378,9 @@ export function createMainFinisher(o: {
           tree.push(...p.entries);
           cursor = p.next;
         }
-        const rv = await o.reviewer({ runId, kind: 'candidate', integrationId: id, verified: { snapshot: snap, baseTree: tree, checkInputsTouched: [], oidFormat: prep.oidFormat } }).catch(() => ({ code: 'failed' }));
+        const tc = changes(snap, tree); // XAIBO-PROD-687 (DL-14): the check inputs the candidate changed
+        if ('problem' in tc) return 'inputs'; // review L5: an unreadable base tree refuses the review (fail closed)
+        const rv = await o.reviewer({ runId, kind: 'candidate', integrationId: id, verified: { snapshot: snap, baseTree: tree, checkInputsTouched: tc.changed.filter((p) => CHECK_INPUT.test(p)), oidFormat: prep.oidFormat } }).catch(() => ({ code: 'failed' }));
         if (rv.code !== 'reviewed') return rv.code;
         state = 'reviewed';
       }

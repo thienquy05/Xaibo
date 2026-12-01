@@ -100,10 +100,15 @@ export function ApprovalSheet(p: { call: (r: unknown) => Promise<unknown>; runId
   const { call, runId, onClose } = p;
   const finish = useCallback((text: string, gone = false) => { if (done.current) return; done.current = true; onClose(text, gone); }, [onClose]);
   // code review 3: focus never stays on a control that was disabled or removed: the given control, the enabled action, Close, the heading
-  const refocus = (sel?: string) => requestAnimationFrame(() => {
+  // DL-25: focus applies after the commit that enables or removes controls; a 'changed' refusal reloads the preview, so focus stays on
+  // Close until the owner re-reads (accepted)
+  const [focusReq, setFocusReq] = useState<{ sel?: string } | null>(null);
+  useEffect(() => {
+    if (!focusReq) return;
     const d = ref.current;
-    ((sel ? d?.querySelector<HTMLElement>(sel) : null) ?? d?.querySelector<HTMLElement>('.x-btn-primary:not(:disabled)') ?? d?.querySelector<HTMLElement>('.x-dialog-actions .x-btn-secondary') ?? document.getElementById('approve-heading'))?.focus();
-  });
+    ((focusReq.sel ? d?.querySelector<HTMLElement>(focusReq.sel) : null) ?? d?.querySelector<HTMLElement>('.x-btn-primary:not(:disabled)') ?? d?.querySelector<HTMLElement>('.x-dialog-actions .x-btn-secondary') ?? document.getElementById('approve-heading'))?.focus();
+  }, [focusReq]);
+  const refocus = (sel?: string) => setFocusReq({ sel });
   const load = useCallback(() => {
     const mine = ++seq.current; // a late reply never replaces a newer one
     setPreview({ kind: 'loading' });

@@ -26,7 +26,7 @@ export type NeedKind = 'answer-question' | 'resolve-escalation' | 'review-pr' | 
 export interface Need { kind: NeedKind; taskId: string | null }
 export interface MissionView {
   slug: string | null; state: string; pauseReason: string | null; actions: { approve: boolean; stop: boolean; resume: boolean };
-  summary: { prepared: number; needsYou: number; blocked: number; spend: Spend & { tokens: number; unpriced: number; limitTokens: number | null } };
+  summary: { prepared: number; needsYou: number; blocked: number; spend: Spend & { tokens: number; tokenCoverage: Coverage; unpriced: number; limitTokens: number | null } };
   needs: Need[]; needsTotal: number; details: { escalations: number; packages: number; branches: number };
 }
 export type Evidence = 'current' | 'failed' | 'invalidated' | 'unavailable';
@@ -82,11 +82,13 @@ export function parseView(r: unknown): MissionView | null {
   const sp = obj(s.spend) ? s.spend : null;
   const base = spendOf(sp);
   const needs = page({ items: v.needs }, needOf);
-  if (!base || !sp || !needs || !count(sp.tokens) || !count(sp.unpriced) || !(sp.limitTokens === null || count(sp.limitTokens))
+  if (!base || !sp || !needs || !count(sp.tokens) || !count(sp.unpriced) || !(sp.limitTokens === null || count(sp.limitTokens)) || !(sp.tokenCoverage === undefined || cov(sp.tokenCoverage))
     || !count(s.prepared) || !count(s.needsYou) || !count(s.blocked) || !count(d.escalations) || !count(d.packages) || !(d.branches === undefined || count(d.branches))
     || typeof a.approve !== 'boolean' || typeof a.stop !== 'boolean' || typeof a.resume !== 'boolean') return null;
   return { slug: v.slug as string | null, state: v.state, pauseReason: v.pauseReason as string | null, actions: { approve: a.approve, stop: a.stop, resume: a.resume },
-    summary: { prepared: s.prepared, needsYou: s.needsYou, blocked: s.blocked, spend: { ...base, tokens: sp.tokens as number, unpriced: sp.unpriced as number, limitTokens: sp.limitTokens as number | null } },
+    summary: { prepared: s.prepared, needsYou: s.needsYou, blocked: s.blocked, spend: { ...base, tokens: sp.tokens as number,
+      // XAIBO-PROD-687: an older service reads as unavailable, so the page says at least, never a false complete total
+      tokenCoverage: (sp.tokenCoverage ?? 'unavailable') as Coverage, unpriced: sp.unpriced as number, limitTokens: sp.limitTokens as number | null } },
     needs, needsTotal: v.needsTotal, details: { escalations: d.escalations, packages: d.packages, branches: (d.branches ?? 0) as number } };
 }
 

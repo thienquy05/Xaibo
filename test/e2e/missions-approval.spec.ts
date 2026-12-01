@@ -112,9 +112,8 @@ test('Missions approval sheet (GM-EC134): full disclosure, plain words, no grant
   // Approve run asks main exactly once; a cancelled native consent grants nothing and leaves the sheet ready
   await approve.click();
   await expect(approve).toBeEnabled();
-  // focus stays in the sheet: the enabled action, or Close when the refocus frame runs before the re-render (Approval.tsx refocus order)
-  await expect.poll(() => page.evaluate(() => (document.activeElement?.closest('dialog') ? document.activeElement.textContent : null))).toMatch(/^(Approve run|Close)$/);
-  test.info().annotations.push({ type: 'focus after cancel', description: String(await page.evaluate(() => document.activeElement?.textContent)) });
+  // DL-25: focus returns to the re-enabled action after the re-render
+  await expect(approve).toBeFocused();
   expect(await approvals()).toEqual(['approve']);
   await expect(sheet).toBeVisible();
 

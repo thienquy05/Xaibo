@@ -116,7 +116,7 @@ export function MissionPage(p: { view: ViewState; tasks: TasksState; onBack(): v
         <div><dt>Spend</dt><dd>{spendText(sp, v.state)}</dd></div>
       </dl>
       <details><summary>Spend details</summary>
-        <p className="x-hint">{`Tokens ${sp.tokens.toLocaleString('en-US')}${sp.limitTokens === null ? '' : ` / ${sp.limitTokens.toLocaleString('en-US')}`} · coverage ${sp.coverage} · ${sp.unpriced} ${sp.unpriced === 1 ? 'launch' : 'launches'} without a price · overshoot unavailable · thresholds are not hard budgets`}</p>
+        <p className="x-hint">{`Tokens ${sp.tokenCoverage === 'full' ? '' : 'at least '}${sp.tokens.toLocaleString('en-US')}${sp.limitTokens === null ? '' : ` / ${sp.limitTokens.toLocaleString('en-US')}`} · coverage ${sp.coverage} · ${sp.unpriced} ${sp.unpriced === 1 ? 'launch' : 'launches'} without a price · overshoot unavailable · thresholds are not hard budgets`}</p>
       </details>
       <div className="x-block"><h2 id="mission-needs-heading" tabIndex={-1}>Needs you</h2>
         {v.needs.length ? <ul className="x-needs">{v.needs.map((n, i) => { const t = needText(n); return (

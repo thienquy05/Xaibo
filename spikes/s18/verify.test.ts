@@ -65,7 +65,8 @@ test('S18-T8 race: a change to the live worktree during the check makes the evid
   const w = world();
   try {
     // a concurrent author edits the live worktree while the check runs (from outside: the sandbox denies the check itself)
-    spawn('/bin/sh', ['-c', 'sleep 0.3; printf "// later\\n" >> "$1"', 'sh', path.join(w.wt, 'src/calc.ts')], { stdio: 'ignore', detached: true }).unref();
+    // no shell (CodeQL js/shell-command-injection-from-environment): node appends after 300 ms, the path is a plain argument
+    spawn(process.execPath, ['-e', "setTimeout(() => require('node:fs').appendFileSync(process.argv[1], '// later\\n'), 300)", path.join(w.wt, 'src/calc.ts')], { stdio: 'ignore', detached: true }).unref();
     const e = verify({ attempt: 'a1', repo: w.f.repo, worktree: w.wt, base: w.f.base, claimed: ['src/calc.ts'], check: { exe: process.execPath, args: ['-e', 'setTimeout(() => {}, 1500)'], timeoutMs: 30_000 } });
     assert.deepEqual([e.ok, e.reason], [false, 'changed-during-check']);
   } finally { rmSync(w.root, { recursive: true, force: true }); }
