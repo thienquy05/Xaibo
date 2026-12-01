@@ -33,6 +33,7 @@ const set = (app: ElectronApplication, o: { pick?: string; answer?: number }) =>
 }, o);
 /** Startup detection settled: the Agents list shows the row (the wizard's first read otherwise meets "still being detected"). */
 const settled = async (page: Page, name: RegExp) => {
+  await expect(page.getByRole('heading', { name: 'Agent Map', level: 1 })).toBeFocused(); // Gate M: the area change moves focus a frame later
   await page.getByRole('group', { name: 'Agent Map view' }).getByRole('button', { name: 'Agents' }).press('Space');
   await expect(page.getByRole('list', { name: 'Agents and profiles' }).getByRole('listitem', { name })).toHaveCount(1, { timeout: 30_000 });
 };
@@ -179,6 +180,7 @@ test('Grants: import, cancel grants nothing, approve root, probe, revoke cascade
   const prod = await xaibo.launch({ dataDir });
   const pp = await xaibo.window(prod);
   await press(pp.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Agent Map' }));
+  await expect(pp.getByRole('heading', { name: 'Agent Map', level: 1 })).toBeFocused(); // Gate M: wait for the heading focus first
   await press(pp.getByRole('group', { name: 'Agent Map view' }).getByRole('button', { name: 'Agents' }), 'Space');
   await press(pp.getByRole('list', { name: 'Agents and profiles' }).getByRole('listitem', { name: /^Synthetic Agent/ }).first());
   const prodGrants = pp.getByRole('region', { name: 'Integration: Synthetic Agent' }).getByRole('group', { name: 'Grants' });
