@@ -1444,11 +1444,14 @@ export function createMissionStore(o: MissionStoreOptions) {
         const run = loadRun(d, c.runId);
         const conflict = d.prepare("SELECT task_id, detail FROM mission_escalations WHERE id = ? AND run_id = ? AND kind = 'conflict'").get(c.conflictId, run.id) as { task_id: string | null; detail: string } | undefined ?? refuse('not-found');
         if (conflict.task_id !== c.taskId) refuse('invalid');
-        const against = bodyOf(conflict.detail)?.against;
+        const body = bodyOf(conflict.detail), against = body?.against;
         const contributing = [c.taskId, ...(Array.isArray(against) ? against.filter((x): x is string => typeof x === 'string') : [])];
         const already = contributing.some((t) => d.prepare('SELECT 1 FROM mission_tier_latch WHERE run_id = ? AND task_id = ?').get(run.id, t));
-        const tier = c.tier === 'large' || already ? 'large' : 'small';
-        if (tier === 'large') { latch(d, run.id, c.taskId, 'large-resolution: ' + (already ? 'latched' : c.reasons.join(','))); escalate(d, run.id, null, 'large-resolution', null, { taskId: c.taskId, reasons: c.reasons }, c.commandId); }
+        // XAIBO-PROD-687: a cut contributing list (againstTotal) only raises the tier
+        const cutList = Array.isArray(against) && Number(body?.againstTotal) > against.length;
+        const tier = c.tier === 'large' || already || cutList ? 'large' : 'small';
+        const reasons = cutList ? [...c.reasons, 'contributing-cut'] : c.reasons; // review L3: the latch and the escalation say why
+        if (tier === 'large') { latch(d, run.id, c.taskId, 'large-resolution: ' + (already ? 'latched' : reasons.join(','))); escalate(d, run.id, null, 'large-resolution', null, { taskId: c.taskId, reasons }, c.commandId); }
         const a = d.prepare('SELECT id FROM mission_attempts WHERE run_id = ? AND task_id = ? ORDER BY n DESC LIMIT 1').get(run.id, c.taskId) as { id: string } | undefined;
         if (a) { // as invalidateEvidence: the time is kept, and a verified task reopens
           d.prepare("UPDATE mission_evidence SET validity = 'invalidated', invalidated_at = ? WHERE attempt_id = ? AND validity = 'valid'").run(now(), a.id);
@@ -1520,13 +1523,18 @@ export function createMissionStore(o: MissionStoreOptions) {
     },
     /** Review H1/L6: a conflict parks the task and every (transitive) dependent, in one transaction; deps come from the approved doc. */
     recordConflict(c: { commandId: string; runId: string; taskId: string; integrationId: string; paths: string[]; pathsTotal?: number; against: string[]; dependents: string[] }): Result<{ id: string; stop: string[] }> {
-      if (![c.taskId, c.integrationId, ...c.against, ...c.dependents].every(str) || !Array.isArray(c.paths) || c.paths.length > CEILINGS.conflictPaths.max || !c.paths.every((p) => typeof p === 'string' && p.length < 1024)
+      if (![c.taskId, c.integrationId, ...c.against, ...c.dependents].every(str) || !Array.isArray(c.paths) || c.paths.length > CEILINGS.conflictPaths.max || !c.paths.every((p) => typeof p === 'string')
         || (c.pathsTotal !== undefined && !(Number.isSafeInteger(c.pathsTotal) && c.pathsTotal >= c.paths.length))) return INVALID; // XAIBO-PROD-666: paths past the bound are counted
       return act(c.commandId, { kind: 'conflict', ...c, commandId: undefined }, (d) => {
         const run = loadRun(d, c.runId);
         // V1M-T15a review H3: the chain head the conflict was found against, from the store (the measured resolution's base)
         const chainHead = (d.prepare('SELECT chain_head FROM mission_integrations WHERE id = ? AND run_id = ?').get(c.integrationId, run.id) as { chain_head: string } | undefined)?.chain_head ?? null;
-        const r = escalate(d, run.id, c.taskId, 'conflict', null, { integrationId: c.integrationId, chainHead, paths: c.paths, ...(c.pathsTotal !== undefined && c.pathsTotal > c.paths.length ? { pathsTotal: c.pathsTotal } : {}), against: c.against }, c.commandId);
+        // XAIBO-PROD-687 (D-M-53): a long path or a long contributing list is cut and said; dependents are never cut (each parks)
+        const max = CEILINGS.conflictPathChars.max, cut = CEILINGS.conflictAgainst.max;
+        const cutAt = (p: string) => { const s = p.slice(0, max - 1), h = s.charCodeAt(s.length - 1); return h >= 0xD800 && h <= 0xDBFF ? s.slice(0, -1) : s; }; // review L4: never split a surrogate pair
+        const paths = c.paths.map((p) => (p.length <= max ? p : cutAt(p) + '…'));
+        const r = escalate(d, run.id, c.taskId, 'conflict', null, { integrationId: c.integrationId, chainHead, paths, ...(c.pathsTotal !== undefined && c.pathsTotal > c.paths.length ? { pathsTotal: c.pathsTotal } : {}),
+          against: c.against.slice(0, cut), ...(c.against.length > cut ? { againstTotal: c.against.length } : {}) }, c.commandId);
         const stop = [...r.stop];
         for (const t of c.dependents) {
           escalate(d, run.id, null, 'blocked-dependency', null, { taskId: t, dependsOn: c.taskId }, c.commandId + ':dep:' + t);

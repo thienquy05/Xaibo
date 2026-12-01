@@ -11,24 +11,26 @@ import { freeze } from '../../src/service/missions/snapshot.ts';
 import { tempDir } from '../helpers/tmp.ts';
 
 const RUN = 'r-1', INT = 'int-1';
-function world(o: { canaryLeak?: boolean; gate?: boolean; state?: 'building' | 'checked' | 'reviewed'; failAt?: string; integrate?: { ok: false; code: string }; badDir?: boolean; reviewCode?: string; tamper?: boolean } = {}) {
+function world(o: { canaryLeak?: boolean; gate?: boolean; state?: 'building' | 'checked' | 'reviewed'; failAt?: string; integrate?: { ok: false; code: string }; badDir?: boolean; reviewCode?: string; tamper?: boolean; files?: Record<string, string>; entries?: { mode: string; oid: string; path: string }[] } = {}) {
   const root = tempDir('xfin-');
   const snaps = join(root, 'snapshots');
   mkdirSync(snaps, { mode: 0o700 });
   const src = join(root, 'cand');
   mkdirSync(join(src, 'src'), { recursive: true });
   writeFileSync(join(src, 'src', 'a.ts'), 'a2\n');
+  for (const [p, c] of Object.entries(o.files ?? {})) writeFileSync(join(src, p), c);
   const f = freeze({ worktree: src, into: snaps, allowedUids: [process.getuid!()], oidFormat: 'sha1' });
   assert.ok(f.ok);
   const snap = f.ok ? f.snapshot : null!;
   const calls: string[] = [];
   const recorded: Record<string, unknown>[] = [];
+  const reviewed: { checkInputsTouched: string[] }[] = [];
   const port = {
     integrate: async () => { calls.push('integrate'); return o.integrate ?? { ok: true, integrationId: INT, state: o.state ?? 'building' }; },
     candidatePrepare: async () => { calls.push('candidatePrepare'); return { ok: true, dir: o.badDir ? join(root, 'elsewhere', 'a'.repeat(32)) : snap.dir, snapshotDigest: snap.digest, candidateHead: 'c'.repeat(40), oidFormat: 'sha1',
       checks: [{ id: 'm0000000000000001', timeoutSec: 60 }, { id: 'm0000000000000002', timeoutSec: 60 }], checkPrincipals: ['xaibo-check-1'] }; },
     candidateRecord: async (c: Record<string, unknown>) => { calls.push('candidateRecord'); recorded.push(c); const res = c.results as { exit: number }[]; return res.every((r) => r.exit === 0) && res.length === 2 ? { ok: true, checkId: 'chk1' } : { ok: false, code: 'check-failed' }; },
-    candidateReviewInputs: async () => ({ ok: true, entries: [{ mode: '100644', oid: 'b'.repeat(40), path: 'src/a.ts' }], next: null }),
+    candidateReviewInputs: async () => ({ ok: true, entries: o.entries ?? [{ mode: '100644', oid: 'b'.repeat(40), path: 'src/a.ts' }], next: null }),
     integrationPrepare: async () => { calls.push('integrationPrepare'); return { ok: true, title: 't', branch: 'b', head: 'c'.repeat(40) }; },
     finishRun: async () => { calls.push('finishRun'); return { ok: true, report: 'written', state: 'completed' }; },
   };
@@ -41,8 +43,8 @@ function world(o: { canaryLeak?: boolean; gate?: boolean; state?: 'building' | '
   };
   const finish = createMainFinisher({ port: port as never, root, makeRunner: () => runner as never, readyRunner: async () => null, gate: async () => o.gate !== false,
     containment: async () => ({ record: null, current: null }) as never,
-    reviewer: (async (c: { kind: string; integrationId: string }) => { calls.push('review:' + c.kind + ':' + c.integrationId); return { code: o.reviewCode ?? 'reviewed' }; }) as never });
-  return { finish, calls, recorded, snap };
+    reviewer: (async (c: { kind: string; integrationId: string; verified: { checkInputsTouched: string[] } }) => { calls.push('review:' + c.kind + ':' + c.integrationId); reviewed.push(c.verified); return { code: o.reviewCode ?? 'reviewed' }; }) as never });
+  return { finish, calls, recorded, reviewed, snap };
 }
 const at = (c: string[], p: string) => c.findIndex((x) => x.startsWith(p));
 
@@ -111,4 +113,18 @@ test('security review L5: canary results go to the service without their output'
   await w.finish(RUN);
   const c = w.recorded[0]!.canaries as { result: { output: string } }[];
   assert.ok(c.every((k) => k.result.output === ''));
+});
+
+test('XAIBO-PROD-687 DL-14 the candidate review gets the check inputs the candidate changed', async () => {
+  const w = world({ files: { 'package.json': '{}\n' } }); // the tree has src/a.ts with other bytes and no package.json
+  assert.deepEqual(await w.finish(RUN), { code: 'completed' });
+  assert.equal(w.reviewed.length, 1);
+  assert.deepEqual(w.reviewed[0]!.checkInputsTouched, ['package.json']);
+});
+
+test('XAIBO-PROD-687 review: a base tree changes() cannot read (a gitlink) refuses the candidate review (fail closed), never an empty check-input list', async () => {
+  const w = world({ entries: [{ mode: '100644', oid: 'b'.repeat(40), path: 'src/a.ts' }, { mode: '160000', oid: 'd'.repeat(40), path: 'vendor/lib' }] });
+  assert.deepEqual(await w.finish(RUN), { code: 'inputs' });
+  assert.equal(w.reviewed.length, 0, 'the reviewer is never launched');
+  assert.equal(at(w.calls, 'integrationPrepare'), -1);
 });

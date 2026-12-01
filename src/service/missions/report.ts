@@ -33,7 +33,7 @@ export interface Facts {
   tasks: { id: string; state: string; blocked: string | null; checked: boolean; reviewed: boolean }[];
   escalations: { kind: string; category: string | null; taskId: string | null }[];
   defaults: { questionId: string; text: string | null; approved: boolean }[];
-  spend: { usd: number | null; coverage: string; tokens: number; unpriced: number; limitUsd: number | null; limitTokens: number | null; overshoot: string };
+  spend: { usd: number | null; coverage: string; tokenCoverage: string; tokens: number; unpriced: number; limitUsd: number | null; limitTokens: number | null; overshoot: string };
   integrations: { state: string; reason: string | null; prepared: boolean }[];
   /** XAIBO-PROD-676 (V1M-T17f4b, owner: report only): branches of earlier integrations that wrote a step; Xaibo never deletes them. */
   leftoverBranches: string[]; branchesEarlier: number;
@@ -99,7 +99,7 @@ export function reportFacts(store: MissionStore, runId: string, inputs: { decisi
     tasks, escalations: store.escalations(runId).map((e) => ({ kind: e.kind, category: e.category, taskId: e.taskId })),
     // review H3: the default text shown is the owner's approved text, never the stored row's
     defaults: store.defaults(runId).map((d) => ({ questionId: d.questionId, text: approved.get(d.questionId) ?? null, approved: approved.has(d.questionId) && approved.get(d.questionId) === d.choice })),
-    spend: { usd: sp.amountUsd, coverage: sp.coverage, tokens: sp.tokensKnown, unpriced: sp.unpriced, limitUsd, limitTokens, overshoot },
+    spend: { usd: sp.amountUsd, coverage: sp.coverage, tokenCoverage: sp.tokenCoverage, tokens: sp.tokensKnown, unpriced: sp.unpriced, limitUsd, limitTokens, overshoot },
     leftoverBranches: left.slice(-CEILINGS.reportBranches.max), branchesEarlier: Math.max(0, left.length - CEILINGS.reportBranches.max),
     integrations: store.integrationsOf(runId).map((i) => ({ state: expired ? 'expired' : i.state, reason: i.reason, prepared: !expired && i.state === 'prepared' })),
     latency: lost, ...(launches ? { turns: { overshoot: over, delayMs: delays.length ? Math.max(...delays) : null, missing: Math.max(0, launches - limits.length) } } : {}), complete: !expired && c.complete, mergeEligible: !expired && c.mergeEligible,
@@ -133,7 +133,7 @@ export function renderReport(f: Facts, o: { slug: string; commentary?: string; n
     ...f.integrations.map((i) => '- Integration: ' + enumOf(i.state) + (i.reason ? ' (' + enumOf(i.reason) + ')' : '') + (i.prepared ? ', PR text prepared locally' : '')), '',
     '## Tasks', ...f.tasks.map((t) => '- ' + field(t.id) + ': ' + enumOf(t.state) + (t.checked ? ', checked' : '') + (t.reviewed ? ', reviewed' : '') + (t.blocked ? ', ' + enumOf(t.blocked) : '')), '',
     '## Spend (estimated)', '- Estimated cost: ' + (f.spend.usd === null ? 'unavailable' : '~$' + f.spend.usd.toFixed(2)) + ' of ' + (f.spend.limitUsd === null ? 'unavailable' : '~$' + f.spend.limitUsd.toFixed(2)) + ' (coverage ' + enumOf(f.spend.coverage) + ', ' + f.spend.unpriced + ' launch(es) without a known amount)',
-    '- Tokens: ' + (f.spend.coverage === 'full' ? '' : 'at least ') + f.spend.tokens + ' of ' + (f.spend.limitTokens ?? 'unavailable'), '- Overshoot: ' + f.spend.overshoot, // code review L-5
+    '- Tokens: ' + (f.spend.tokenCoverage === 'full' ? '' : 'at least ') + f.spend.tokens + ' of ' + (f.spend.limitTokens ?? 'unavailable'), '- Overshoot: ' + f.spend.overshoot, // code review L-5
     ...f.latency.map((l) => '- Interruption: ' + (l.detectedToDecidedMs === null ? 'unavailable' : l.detectedToDecidedMs + ' ms to decide') + ', ' + l.stops + ' stop(s), ' + l.unconfirmed + ' unconfirmed, ' + l.survivors + ' survivor(s)'
       // review L5: M20 counts from detection, so the decision time is added to the slowest stop
       + (l.slowestMs === null ? '' : ', slowest stop ' + l.slowestMs + ' ms, ' + ((l.detectedToDecidedMs ?? 0) + l.slowestMs) + ' ms from ' + (l.detectedToDecidedMs === null ? 'decision' : 'detection') + ' (' + ((l.detectedToDecidedMs ?? 0) + l.slowestMs > 5000 ? 'over' : 'within') + ' the 5000 ms target)')),

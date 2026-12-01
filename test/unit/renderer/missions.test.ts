@@ -425,3 +425,23 @@ test('GM-7 review: Retry is offered when the task list failed on its first load'
     onBack: () => {}, onOpenView: () => {}, onStop: () => {}, stopNote: '', onMoreTasks: () => {}, onRetry: () => {} })));
   assert.ok(html.includes('Tasks unavailable.') && html.includes('Retry'), html);
 });
+
+test('XAIBO-PROD-687 MissionPage: tokens say at least unless token coverage is full (report rule, DL-10)', () => {
+  const page = (tokenCoverage?: string) => {
+    const v = parseView(ok(view({ summary: { ...view().summary, spend: { ...view().summary.spend, ...(tokenCoverage === undefined ? {} : { tokenCoverage }) } } })));
+    assert.ok(v, 'parses: ' + tokenCoverage);
+    assert.equal(v.summary.spend.coverage, 'partial', 'cost coverage stays partial');
+    return text(renderToStaticMarkup(createElement(MissionPage, { view: { kind: 'ok', view: v }, tasks: { kind: 'loading' }, onBack: () => {}, onOpenView: () => {}, onStop: () => {}, stopNote: '', onMoreTasks: () => {}, onRetry: () => {} })));
+  };
+  assert.ok(page('partial').includes('Tokens at least 72,000 / 120,000'), page('partial'));
+  const full = page('full');
+  assert.ok(full.includes('Tokens 72,000 / 120,000'), full);
+  assert.ok(!full.includes('Tokens at least'), 'full token coverage is exact');
+  assert.ok(page().includes('Tokens at least'), 'absent coverage is a lower bound');
+  assert.equal(parseView(ok(view({ summary: { ...view().summary, spend: { ...view().summary.spend, tokenCoverage: 'maybe' } } }))), null);
+});
+
+test('XAIBO-PROD-687 DL-25 Approval: focus is applied after the commit, never in an animation frame', () => {
+  const approvalSrc = readFileSync(new URL('../../../src/renderer/missions/Approval.tsx', import.meta.url), 'utf8');
+  assert.ok(!approvalSrc.includes('requestAnimationFrame'));
+});

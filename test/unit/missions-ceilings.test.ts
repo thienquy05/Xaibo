@@ -69,7 +69,7 @@ test('ceiling findingsPending: a tool call arriving with the pending set full is
 });
 
 const facts = (o: Partial<Facts> = {}): Facts => ({ runState: 'running', pauseReason: null, recovered: false, expired: false, keptUntil: null, asOf: 1, tasks: [], escalations: [], defaults: [],
-  spend: { usd: null, coverage: 'unavailable', tokens: 0, unpriced: 0, limitUsd: null, limitTokens: null, overshoot: 'unavailable' }, integrations: [], latency: [],
+  spend: { usd: null, coverage: 'unavailable', tokenCoverage: 'unavailable', tokens: 0, unpriced: 0, limitUsd: null, limitTokens: null, overshoot: 'unavailable' }, integrations: [], latency: [],
   complete: false, mergeEligible: false, audit: [], auditEarlier: 0, leftoverBranches: [], branchesEarlier: 0, packages: [], ...o });
 
 test('ceiling commentaryChars: owner commentary past 2048 characters ends with a cut marker inside the fence; exactly 2048 has none', () => {

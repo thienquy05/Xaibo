@@ -694,6 +694,43 @@ test('C1 integrateNext refusals by code: deps, empty, case-collision, bytes-chan
   noForbidden(d); noForbidden(e); noForbidden(c); noForbidden(h); noForbidden(u); noForbidden(b);
 });
 
+test('XAIBO-PROD-687 DL-8 integrateNext: a folder-level case-fold collision (Docs/a.md on the chain, docs/b.md next) is case-collision', { skip }, async () => {
+  const c = await setup({ tasks: [{ id: 'T1', files: { 'Docs/a.md': 'a\n' } }, { id: 'T2', files: { 'docs/b.md': 'b\n' } }] });
+  mkdirSync(join(c.dir, 'wt-T1', 'Docs'), { recursive: true });
+  mkdirSync(join(c.dir, 'wt-T2', 'docs'), { recursive: true });
+  c.verified(c.tasks[0]!);
+  c.verified(c.tasks[1]!);
+  const cb = ok(await untouched(c, () => c.integ.begin({ runId: c.runId }))).value;
+  ok(await untouched(c, () => c.integ.integrateNext({ runId: c.runId, integrationId: cb, taskId: 'T1' })));
+  assert.deepEqual(await untouched(c, () => c.integ.integrateNext({ runId: c.runId, integrationId: cb, taskId: 'T2' })), { ok: false, code: 'case-collision' });
+  assert.equal(c.m.integrationSteps(cb).length, 1);
+  noForbidden(c);
+});
+
+test('XAIBO-PROD-687 review: a repo that already holds Docs/x.md and docs/y.md (case-sensitive origin) integrates a task editing only Docs/x.md', { skip }, async () => {
+  const c = await setup({ tasks: [{ id: 'T1', files: { 'Docs/x.md': 'x2\n' } }] });
+  // B0 = base + Docs/x.md; main = B1 = B0 + docs/y.md, written with plumbing so a case-insensitive volume can hold both names
+  mkdirSync(join(c.repo, 'Docs'));
+  writeFileSync(join(c.repo, 'Docs', 'x.md'), 'x\n');
+  c.g(c.repo, 'add', 'Docs/x.md');
+  c.g(c.repo, 'commit', '-qm', 'docs x');
+  const b0 = c.g(c.repo, 'rev-parse', 'HEAD');
+  const y = join(c.dir, 'y.md');
+  writeFileSync(y, 'y\n');
+  const yOid = c.g(c.repo, 'hash-object', '-w', '--', y);
+  c.g(c.repo, '-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', '100644,' + yOid + ',docs/y.md');
+  const b1 = c.g(c.repo, 'commit-tree', c.g(c.repo, 'write-tree'), '-p', b0, '-m', 'docs y');
+  c.g(c.repo, 'update-ref', 'refs/heads/main', b1);
+  assert.deepEqual(c.g(c.repo, 'ls-tree', '-r', '--name-only', b1).split('\n').filter((p) => p.endsWith('.md')), ['Docs/x.md', 'docs/y.md'], 'control: the base holds both names');
+  mkdirSync(join(c.dir, 'wt-T1', 'Docs'), { recursive: true });
+  c.verified(c.tasks[0]!, b0); // the task worktree is on B0, so this volume never has to hold both names on disk
+  const integ = createIntegration({ store: c.m, git: GIT!, dataDir: c.data, template: { ...c.template, base: b1 }, target: 'main', doc: c.doc, run: c.spy, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
+  const cb = ok(await untouched(c, () => integ.begin({ runId: c.runId }))).value;
+  ok(await untouched(c, () => integ.integrateNext({ runId: c.runId, integrationId: cb, taskId: 'T1' })));
+  assert.equal(c.m.integrationSteps(cb).length, 1);
+  noForbidden(c);
+});
+
 test('C1 candidate refusals by code: too-large and unsupported-entry trees, candidate-mismatch bytes, a chain changed under the pending candidate, no checks, an authority lost during the canaries', { skip }, async () => {
   const s = await setup();
   const id = await built(s);

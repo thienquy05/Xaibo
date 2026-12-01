@@ -48,7 +48,7 @@ export function createViews(o: { store: MissionStore }) {
   // XAIBO-PROD-678 (code review 3): a list row reads its stored grant once, for spend and for endsAt
   const spend = (runId: string, g = storedGrant(s, runId)) => {
     const sp = s.runSpend(runId);
-    return { usd: sp.amountUsd, coverage: sp.coverage, tokens: sp.tokensKnown, unpriced: sp.unpriced, limitUsd: g?.grant.limits.costUsd ?? null, limitTokens: g?.grant.limits.tokens ?? null };
+    return { usd: sp.amountUsd, coverage: sp.coverage, tokenCoverage: sp.tokenCoverage, tokens: sp.tokensKnown, unpriced: sp.unpriced, limitUsd: g?.grant.limits.costUsd ?? null, limitTokens: g?.grant.limits.tokens ?? null };
   };
   /** XAIBO-PROD-678 (V1M-T17f6, design §6.14.3): when authority ends, as authorize enforces it: the grant expiry, or start + wall time if
    *  earlier; null unless the run may hold authority and its grant is stored. */

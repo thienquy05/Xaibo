@@ -23,7 +23,7 @@ export type CheckRunner = (c: { id: string; snapshotDir: string; timeoutMs: numb
 export interface Identity { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string; principal: string }
 
 /** Review M8: changed paths that look like inputs of the checks themselves (tests, specs, package and tool configs), for T10/review. */
-const CHECK_INPUT = /(^|\/)(test|tests|__tests__|spec|specs)\/|\.(test|spec)\.[A-Za-z0-9]+$|(^|\/)(package\.json|package-lock\.json|tsconfig[^/]*\.json|[^/]*\.config\.[A-Za-z0-9]+|jest[^/]*|vitest[^/]*|\.eslintrc[^/]*|Makefile)$/;
+export const CHECK_INPUT = /(^|\/)(test|tests|__tests__|spec|specs)\/|\.(test|spec)\.[A-Za-z0-9]+$|(^|\/)(package\.json|package-lock\.json|tsconfig[^/]*\.json|[^/]*\.config\.[A-Za-z0-9]+|jest[^/]*|vitest[^/]*|\.eslintrc[^/]*|Makefile)$/;
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
 /** XAIBO-PROD-652 (V1M-T15g): main runs verify over the mission port, so the store calls may answer with a promise. */

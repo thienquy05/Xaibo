@@ -910,6 +910,29 @@ test('C1 rewriteAt: an owner edit between the intent and the rename is kept (edi
   assert.deepEqual(temps(docs), []);
 });
 
+test('XAIBO-PROD-687 DL-10 rewriteAt: an owner removal between the intent and the rename is removed, never recreated, no temp left', { skip }, async () => {
+  const x = await setup();
+  const docs = join(x.repo, 'docs', 'm1'), target = join(docs, 'report.md');
+  const res = rewriteAt({ worktree: x.repo, root: 'docs/m1', denied: [x.data], name: 'report.md', data: '# Report\n\nours\n', accept: new Set([sha256(PLACEHOLDER)]),
+    beforeWrite: () => { rmSync(target); return true; } });
+  assert.equal(res, 'removed');
+  assert.equal(existsSync(target), false, 'the owner removal stands');
+  assert.deepEqual(temps(docs), []);
+});
+
+test('XAIBO-PROD-687 DL-10 tokens are exact when token coverage is full though cost is partial', { skip }, async () => {
+  const x = await setup();
+  const a = launchedAttempt(x, 'T1');
+  // unpriced-model is a cost gap, not a token gap: runSpend keeps tokenCoverage full
+  ok(x.m.endAttempt({ commandId: cmd(), attemptId: a, exit: { code: 0, signal: null }, usage: { ...USAGE_R, coverage: 'partial', gaps: ['unpriced-model'] } as never }));
+  const f = reportFacts(x.m, x.runId, { decisions: [] });
+  assert.ok(!('unavailable' in f));
+  assert.equal(f.spend.coverage, 'partial', 'control: cost coverage is partial');
+  const md = renderReport(f, { slug: 'm1', now: 0 });
+  assert.match(md, /- Tokens: 15 of /);
+  assert.ok(!/- Tokens: at least /.test(md), 'full token coverage is exact');
+});
+
 test('C1 (code review M-3): a failed private write is write-failed with no private copy, the repo report.md is unchanged, and a failed artifact write and checkpoint are recorded', { skip }, async () => {
   const x = await setup();
   x.attempt('T1');

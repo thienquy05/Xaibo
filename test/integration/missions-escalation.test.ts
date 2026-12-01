@@ -66,7 +66,9 @@ async function setup(tasks: T[], o: { decisions?: { id: string; kind: string; qD
   const { grantDigest } = approveWithGrant(m, { runId, inputsDigest, cmd, repoKey });
   ok(m.transitionRun({ commandId: cmd(), runId, to: 'running', actor: 'service' }));
   const doc = { tasks: tasks.map((t) => ({ id: t.id, title: 'Task ' + t.id, role: 'code', tier: t.tier ?? 'small', deps: t.deps ?? [], claims: Object.keys(t.files), acceptance: [], agent: null, tags: [], checks: [] })) } as unknown as TasksDoc;
-  const integ = createIntegration({ store: m, git: GIT!, dataDir: data, template, target: 'main', doc, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
+  // XAIBO-PROD-687: a fresh engine over the same store and options, as after an app restart
+  const mkInteg = () => createIntegration({ store: m, git: GIT!, dataDir: data, template, target: 'main', doc, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
+  const integ = mkInteg();
   const worktree = (t: T, onBase: string) => {
     const wt = join(dir, 'wt-' + t.id + '-' + (++seq));
     mkdirSync(join(wt, 'src'), { recursive: true });
@@ -104,7 +106,7 @@ async function setup(tasks: T[], o: { decisions?: { id: string; kind: string; qD
   };
   const side = (file: string, content: string) => { g(repo, 'checkout', '-qb', 'side' + (++seq)); writeFileSync(join(repo, file), content); g(repo, 'commit', '-qam', 'side'); const h = g(repo, 'rev-parse', 'HEAD'); g(repo, 'checkout', '-q', 'main'); return h; };
   const ownerState = () => [readFileSync(join(repo, '.git', 'index')).toString('hex'), readFileSync(join(repo, '.git', 'HEAD'), 'utf8')];
-  return { dir, repo, base, data, m, s, integ, runId, repoKey, doc, g, verified, side, worktree, grantDigest, ownerState };
+  return { dir, repo, base, data, m, s, integ, mkInteg, runId, repoKey, doc, g, verified, side, worktree, grantDigest, ownerState };
 }
 
 test('a conflict parks even a verified task and its dependents (never an integrator); the chain goes on with independent work; the run is not complete and the owner cannot unpark a blocked dependent (review H1, L6)', { skip }, async () => {
@@ -388,4 +390,66 @@ test('C1 (review H3/M4): measureResolution of a conflict row whose integration b
   const conflictId = ok(x.m.recordConflict({ commandId: cmd(), runId: x.runId, taskId: 'T3', integrationId: foreign, paths: ['src/b.ts'], against: [], dependents: [] })).value.id;
   assert.deepEqual(await untouched(x, () => x.integ.measureResolution({ runId: x.runId, taskId: 'T3', conflictId })), { ok: false, code: 'unmeasurable' });
   assert.equal(x.m.tierLatched(x.runId, 'T3'), false, 'nothing measured, nothing latched');
+});
+
+test('XAIBO-PROD-687 ceiling conflictPathChars: a 1500-character conflict path is recorded cut with a marker and the task parks', { skip }, async () => {
+  const x = await setup([{ id: 'T3', files: { 'src/b.ts': 'b3\n' } }]);
+  x.verified({ id: 'T3', files: { 'src/b.ts': 'b3\n' } });
+  const long = 'src/' + 'p'.repeat(1493) + '.ts';
+  assert.equal(long.length, 1500);
+  const r = x.m.recordConflict({ commandId: cmd(), runId: x.runId, taskId: 'T3', integrationId: 'i-0', paths: [long], against: [], dependents: [] });
+  assert.ok(r.ok, JSON.stringify(r));
+  const stored = (x.m.escalations(x.runId).find((e) => e.kind === 'conflict')?.detail as { paths: string[] }).paths[0]!;
+  assert.equal(stored.length, 1023);
+  assert.ok(stored.endsWith('…'), 'the cut is marked');
+  assert.equal(x.m.task(x.runId, 'T3')?.state, 'parked');
+});
+
+test('XAIBO-PROD-687 ceiling conflictAgainst: 64 contributing ids keep 16 plus againstTotal; a small resolution is recorded large', { skip }, async () => {
+  const x = await setup([{ id: 'T3', files: { 'src/b.ts': 'b3\n' } }]);
+  x.verified({ id: 'T3', files: { 'src/b.ts': 'b3\n' } });
+  const against = Array.from({ length: 64 }, (_, i) => 'T' + 'a'.repeat(70) + String(i).padStart(2, '0'));
+  const r = x.m.recordConflict({ commandId: cmd(), runId: x.runId, taskId: 'T3', integrationId: 'i-0', paths: ['src/b.ts'], against, dependents: [] });
+  assert.ok(r.ok, JSON.stringify(r));
+  const det = x.m.escalations(x.runId).find((e) => e.kind === 'conflict')?.detail as { against: string[]; againstTotal: number };
+  assert.deepEqual([det.against.length, det.againstTotal], [16, 64]);
+  // the contributing set is no longer known in full, so the store cannot prove every task is small
+  assert.equal(ok(x.m.recordResolution({ commandId: cmd(), runId: x.runId, taskId: 'T3', conflictId: r.value.id, tier: 'small', reasons: [], measured: G })).value.tier, 'large');
+  assert.equal(x.m.tierLatched(x.runId, 'T3'), true);
+});
+
+test('XAIBO-PROD-687 review: a resolution made large only by the cut contributing list says contributing-cut in the latch and the escalation', { skip }, async () => {
+  const x = await setup([{ id: 'T3', files: { 'src/b.ts': 'b3\n' } }]);
+  x.verified({ id: 'T3', files: { 'src/b.ts': 'b3\n' } });
+  const against = Array.from({ length: 64 }, (_, i) => 'T' + String(i).padStart(2, '0'));
+  const r = ok(x.m.recordConflict({ commandId: cmd(), runId: x.runId, taskId: 'T3', integrationId: 'i-0', paths: ['src/b.ts'], against, dependents: [] }));
+  assert.equal(ok(x.m.recordResolution({ commandId: cmd(), runId: x.runId, taskId: 'T3', conflictId: r.value.id, tier: 'small', reasons: [], measured: G })).value.tier, 'large');
+  const reason = (x.s.db.prepare('SELECT reason FROM mission_tier_latch WHERE run_id = ? AND task_id = ?').get(x.runId, 'T3') as { reason: string }).reason;
+  assert.ok(reason.includes('contributing-cut'), 'the latch says why: ' + reason);
+  const esc = x.m.escalations(x.runId).find((e) => e.kind === 'large-resolution')?.detail as { reasons: string[] };
+  assert.ok(esc.reasons.includes('contributing-cut'), 'the escalation says why: ' + JSON.stringify(esc));
+});
+
+test('XAIBO-PROD-687 review: a conflict path cut next to an emoji never splits the surrogate pair', { skip }, async () => {
+  const x = await setup([{ id: 'T3', files: { 'src/b.ts': 'b3\n' } }]);
+  x.verified({ id: 'T3', files: { 'src/b.ts': 'b3\n' } });
+  const long = 'a'.repeat(1021) + String.fromCodePoint(0x1F600) + 'b'.repeat(100);
+  ok(x.m.recordConflict({ commandId: cmd(), runId: x.runId, taskId: 'T3', integrationId: 'i-0', paths: [long], against: [], dependents: [] }));
+  const stored = (x.m.escalations(x.runId).find((e) => e.kind === 'conflict')?.detail as { paths: string[] }).paths[0]!;
+  assert.ok(stored.endsWith('…'), 'the cut is marked');
+  assert.ok(stored.length <= 1023, String(stored.length));
+  const last = stored.charCodeAt(stored.length - 2);
+  assert.ok(stored.isWellFormed() && !(last >= 0xD800 && last <= 0xDBFF), 'no lone surrogate before the marker');
+});
+
+test('XAIBO-PROD-687 measureResolution on a freshly created engine (restart) measures', { skip }, async () => {
+  const x = await setup([T1, T3]);
+  x.verified(T1);
+  x.verified(T3, x.side('src/b.ts', 'side\n'));
+  const b = ok(await untouched(x, () => x.integ.begin({ runId: x.runId }))).value;
+  ok(await untouched(x, () => x.integ.integrateNext({ runId: x.runId, integrationId: b, taskId: 'T1' })));
+  assert.deepEqual(await untouched(x, () => x.integ.integrateNext({ runId: x.runId, integrationId: b, taskId: 'T3' })), { ok: false, code: 'conflict' });
+  const conflict = x.m.escalations(x.runId).find((e) => e.kind === 'conflict' && e.taskId === 'T3')!;
+  const fresh = x.mkInteg();
+  ok(await untouched(x, () => fresh.measureResolution({ runId: x.runId, taskId: 'T3', conflictId: conflict.id })));
 });

@@ -79,6 +79,12 @@ test('view and tasks: unknown runs are unavailable; tasks come in approved-docum
   assert.equal(t2.next, null);
 });
 
+test('XAIBO-PROD-687 view: a run with no launches has token coverage unavailable', async () => {
+  const w = await world();
+  const runId = await drafted(w);
+  assert.equal((ok(w.views.view(runId)).summary.spend as { tokenCoverage?: string }).tokenCoverage, 'unavailable');
+});
+
 test('tasks: every dependency the tasks schema allows reaches the view, no cut (D-M-33 item 5)', async () => {
   const w = await world();
   const deps = Array.from({ length: 40 }, (_, i) => 'D' + i);

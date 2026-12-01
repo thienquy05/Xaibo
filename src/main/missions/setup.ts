@@ -96,7 +96,11 @@ export function setupCommands(o: { owner: string; principals: Principals; resour
     "printf '%s\\n' '" + rule + "' | sudo tee " + SUDOERS_FILE + '.tmp >/dev/null',
     'sudo visudo -cf ' + SUDOERS_FILE + '.tmp && sudo chown root:wheel ' + SUDOERS_FILE + '.tmp && sudo chmod 0440 ' + SUDOERS_FILE + '.tmp && sudo mv ' + SUDOERS_FILE + '.tmp ' + SUDOERS_FILE,
   );
-  removal.push('sudo rm -f ' + SUDOERS_FILE, 'sudo rm -rf ' + q(XAIBO_SUPPORT));
+  removal.push('sudo rm -f ' + SUDOERS_FILE,
+    // XAIBO-PROD-687: mission worktrees are locked in their repos; unlock and prune each so no repo keeps a stale locked entry
+    // review L1/L2: only this worktree's admin entry goes (no repo-wide prune), a symlinked entry is skipped, and sh runs it (zsh errors on an empty glob)
+    "sh -c '" + 'for d in "$1"/*/; do [ -L "${d%/}" ] && continue; c=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue; g=$(git -C "$d" rev-parse --absolute-git-dir) || continue; git -C "$d" worktree unlock "$d" 2>/dev/null; sudo rm -rf -- "$d" && case "$g" in "$c"/worktrees/*) rm -rf -- "$g";; esac; done; true' + "' sh " + q(MISSION_ROOT),
+    'sudo rm -rf ' + q(XAIBO_SUPPORT));
   return { setup, removal };
 }
 

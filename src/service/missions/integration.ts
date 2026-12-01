@@ -278,9 +278,11 @@ export function createIntegration(o: {
         const index = new Map<string, string>();
         for (const l of idx.stdout.toString('utf8').split('\0').filter(Boolean)) { const m = /^(\d{6}) ([0-9a-f]+) \d\t(.*)$/s.exec(l); if (m) index.set(m[3]!, m[1] + ' ' + m[2]); }
         const baseMap = new Map(baseTree.map((e) => [e.path, e.mode + ' ' + e.oid]));
-        const folded = new Map([...index.keys()].map((p) => [fold(p), p]));
-        // ponytail: case collisions are compared on whole paths only; folder-level ones (Docs/a vs docs/b) fail closed at
-        // candidate-mismatch on a case-insensitive volume but pass on a case-sensitive one; upgrade by comparing folded folder prefixes
+        // XAIBO-PROD-687 (DL-8): every folder prefix is compared too, so Docs/a on the chain and docs/b next collide
+        const withDirs = (p: string) => p.split('/').map((_, i, a) => a.slice(0, i + 1).join('/'));
+        // review L6: every original casing per fold, so a repo already holding Docs/ and docs/ still takes an edit under either
+        const folded = new Map<string, Set<string>>();
+        for (const x of [...index.keys()].flatMap(withDirs)) { const k = fold(x); folded.set(k, (folded.get(k) ?? new Set()).add(x)); }
         const conflicted = ch.changed.filter((p) => (index.get(p) ?? null) !== (baseMap.get(p) ?? null));
         if (conflicted.length) {
           // V1M-T13 review H1/H2/L6: park the task (verified or not) and every transitive dependent; record the paths and the chain tasks
@@ -295,8 +297,7 @@ export function createIntegration(o: {
         }
         for (const p of ch.changed) {
           if ((index.get(p) ?? null) !== (baseMap.get(p) ?? null)) return { ok: false, code: 'conflict' };
-          const other = folded.get(fold(p));
-          if (other !== undefined && other !== p) return { ok: false, code: 'case-collision' };
+          if (withDirs(p).some((x) => { const seen = folded.get(fold(x)); return seen !== undefined && !seen.has(x); })) return { ok: false, code: 'case-collision' };
         }
         // write the frozen bytes as blobs and prove each object id equals the checked snapshot entry
         const blobs = path.join(dirOf(c.integrationId), 'blobs-' + Date.now());
@@ -350,6 +351,8 @@ export function createIntegration(o: {
     async measureResolution(c: { runId: string; taskId: string; conflictId: string; securityFailed?: boolean }):
       Promise<Ok<{ tier: 'small' | 'large'; reasons: string[]; measured: string }> | Fail> {
       if (!o.authorize().ok) return { ok: false, code: 'authority' };
+      const op = await open(); // XAIBO-PROD-687: a freshly created engine (restart) opens first, as the other ops do
+      if (op) return op;
       const conflict = o.store.escalations(c.runId).find((e) => e.id === c.conflictId && e.kind === 'conflict');
       if (!conflict || conflict.taskId !== c.taskId) return { ok: false, code: 'not-conflicted' };
       const det = conflict.detail as { chainHead?: unknown; against?: unknown; integrationId?: unknown } | null;

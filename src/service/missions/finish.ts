@@ -87,6 +87,8 @@ export function createFinish(o: { store: MissionStore; git: () => string | null;
       }
       let id: string;
       // GM-1 security review 3: work that became ready after the candidate was checked (an owner resolution) supersedes that candidate
+      // ponytail: a forBase supersede parks dependents built on the old chain even when the rebuilt prefix has the same commits; fails
+      // closed (owner unparks); upgrade: park only tasks whose base is absent from the new chain after the rebuild (D-M-53 accepted 6c)
       const superseded = opt.forBase && last && ACTIVE.has(last.state) && last.state !== 'building' ? last : null;
       if (last && ACTIVE.has(last.state) && !superseded) { if (last.state !== 'building') return { ok: true, integrationId: last.id, state: last.state }; id = last.id; }
       else {
