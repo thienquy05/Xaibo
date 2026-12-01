@@ -700,3 +700,30 @@ test('V1M-T18a (code review M1): a takeover refused because an end stop of that 
   assert.deepEqual(r.value.results.map((x) => [x.leaseId, x.stopped, x.code]), [['L1', true, undefined], ['L2', true, undefined]]);
   assert.equal(r.value.takenOver, false, 'the lease was ended, not taken over');
 });
+
+// Gate M round 1 (XAIBO-PROD-682, Codex e1): a reasoned refusal (expiry, threshold) is computed on a running run; nothing waits on runState
+test('GM-3 e1: a refusal with a pause reason reaches onLose at once, without waiting on the run-state read (M20)', async () => {
+  const w = await world();
+  const sup = fakeSupervisor();
+  const lost: string[] = [];
+  const watches = createRunWatches({ port: { cheapCheck: async () => ({ ok: false, code: 'expired', pause: 'expired' }), runState: () => new Promise<never>(() => {}) } as never, supervisor: sup,
+    live: createLiveSpend(), tickMs: 5, onLose: (_runId, why) => { lost.push(why); } });
+  watches.watch(w.runId);
+  await settle(80); watches.unwatch(w.runId);
+  assert.deepEqual(lost, ['expired']);
+});
+
+// Gate M round 1 (XAIBO-PROD-682, Codex e2): "Try Stop again" must never answer durable while the mark is still unsaved
+test('GM-3 e2: a repeated Stop while the stop marks cannot be saved is still not durable; once writable the mark is saved', async () => {
+  const w = await world();
+  const dir = join(w.data, 'ro-gm3');
+  mkdirSync(dir, { mode: 0o700 });
+  const stops = createStopMarks(dir);
+  chmodSync(dir, 0o500);
+  try {
+    assert.equal(stops.add(w.runId), false);
+    assert.equal(stops.add(w.runId), false, 'the repeated Stop retries the save and reports it');
+  } finally { chmodSync(dir, 0o700); }
+  assert.equal(stops.add(w.runId), true);
+  assert.deepEqual(createStopMarks(dir).all(), [w.runId], 'saved once the folder is writable');
+});

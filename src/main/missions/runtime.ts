@@ -65,14 +65,17 @@ export function createMissionRuntime(o: { port: MissionPort; reset: (why: string
     },
     async resume(runId: string, approval: { approvalId: string; grantDigest: string }) {
       if (!sup) return { ok: false as const, code: 'unprovisioned' };
+      // GM-3 re-review: a Stop in flight or a stop mark the journal never took wins before the service is even asked
+      if (stopping.has(runId) || o.stops.all().includes(runId)) return { ok: false as const, code: 'stopped' };
       const before = await o.port.runState(runId).catch(() => null);
-      try { const r = await resumeMissionRun({ port: o.port, supervisor: sup, runId, approval, watches: o.watches }); if (r.ok) o.drive?.(runId); return r; }
+      try { const r = await resumeMissionRun({ port: o.port, supervisor: sup, runId, approval, watches: o.watches, stopped: () => stopping.has(runId) }); if (r.ok && !stopping.has(runId)) o.drive?.(runId); return r; }
       catch (e) { // review L7 / code review 1: only a timed-out resume of a paused run with no stop mark, now running, opens the gate
         const code = e instanceof Error ? e.message : 'failed';
         if (code !== 'timeout' || before !== 'paused' || o.stops.all().includes(runId)) return { ok: false as const, code };
         if ((await o.port.runState(runId).catch(() => null)) !== 'running' || stopping.has(runId)) return { ok: false as const, code: 'timeout' };
         o.watches.watch(runId);
         sup.unblockRun(runId);
+        o.drive?.(runId); // XAIBO-PROD-682 (GM-3 h2): as an answered resume does; the previous drive of a paused run has ended
         return { ok: true as const, value: [] as string[] };
       }
     },

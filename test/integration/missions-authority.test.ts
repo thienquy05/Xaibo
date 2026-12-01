@@ -228,3 +228,10 @@ test('code review M2/H2/L5: the attempt must match the grant (principal, author 
   z.s.db.prepare('UPDATE mission_runs SET schema_version = 99 WHERE id = ?').run(z.runId);
   ok(z.m.reconcileLaunches({ commandId: 'reconcile:z:1', confirmedRuns: [], leasesUnavailable: false, activePrincipals: [] }));
 });
+
+// Gate M round 1 (XAIBO-PROD-682, Codex d1): the watchdog's cheap check sees a policy change too (FR-62: it takes effect immediately)
+test('GM-3 d1: the cheap watchdog check refuses policy-changed when the owner tightens the policy during a launch', async () => {
+  const x = await setup();
+  assert.equal(x.auth('dispatch', { cheap: true }).ok, true, 'control: unchanged policy');
+  assert.deepEqual(x.auth('dispatch', { cheap: true, global: { ...GLOBAL, costUsd: 5 } }), { ok: false, code: 'policy-changed', pause: 'policy-changed' });
+});

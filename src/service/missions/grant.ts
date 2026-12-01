@@ -103,7 +103,8 @@ export function spendCheck(o: { store: MissionStore; runId: string; limits: Gran
 export function authorize(o: {
   store: MissionStore; runId: string; action: Action; attemptId?: string; now: number; admission: Admission; global: Policy | null;
   denied?: string[] | null; verify?: () => { ok: true } | { ok: false; code: string }; resume?: boolean; live?: { usd: number; tokens: number };
-  /** The watchdog's 1 s check (review H3): everything except the expensive input re-hash and the policy recomputation. */
+  /** The watchdog's 1 s check (review H3): everything except the expensive input re-hash (XAIBO-PROD-682: the in-memory policy
+   *  recomputation runs too, so tightening Autonomy pauses a running launch at once, FR-62). */
   cheap?: boolean;
 }): Authorized {
   const run = o.store.run(o.runId);
@@ -132,10 +133,10 @@ export function authorize(o: {
   if (!o.cheap) {
     const v = (o.verify ?? (() => verifyInputs({ store: o.store, runId: o.runId, denied: o.denied ?? null, pause: false })))();
     if (!v.ok) return v.code === 'changed' ? { ok: false, code: 'changed', pause: 'inputs-changed' } : { ok: false, code: 'unavailable', pause: 'inputs-unavailable' };
-    const eff = effectiveNow({ approved: policy, global: o.global, admission: o.admission });
-    if (!eff.ok || sha(policyBytes(eff.policy)) !== grant.policyDigest) return { ok: false, code: 'policy-changed', pause: 'policy-changed' };
-    if ((action === 'dispatch' || action === 'retry') && !eff.dispatch.allowed) return { ok: false, code: 'dispatch' };
   }
+  const eff = effectiveNow({ approved: policy, global: o.global, admission: o.admission }); // GM-3 d1: the cheap check too
+  if (!eff.ok || sha(policyBytes(eff.policy)) !== grant.policyDigest) return { ok: false, code: 'policy-changed', pause: 'policy-changed' };
+  if (!o.cheap && (action === 'dispatch' || action === 'retry') && !eff.dispatch.allowed) return { ok: false, code: 'dispatch' };
   const s = spendCheck({ store: o.store, runId: o.runId, limits: grant.limits, now: o.now, action, write: !o.resume, ...(o.live ? { live: o.live } : {}) });
   if (!s.ok) return s;
   return { ok: true, limits: grant.limits };

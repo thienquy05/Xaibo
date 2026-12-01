@@ -66,8 +66,11 @@ export async function quitMissions(o: { port: Pick<MissionPort, 'runningRuns' | 
 
 /** Code review M1: resume is the store's one transaction behind the real authority check; only then main opens the run gate.
  *  V1M-T15a R6 / review L8: the run's watch is created before the gate opens, so no launch ever runs unwatched. */
-export async function resumeMissionRun(o: { port: Pick<MissionPort, 'resume'>; supervisor: Pick<AuthoritySupervisor, 'unblockRun'>; runId: string; approval: { approvalId: string; grantDigest: string }; watches: Pick<RunWatches, 'watch'> }) {
+export async function resumeMissionRun(o: { port: Pick<MissionPort, 'resume'>; supervisor: Pick<AuthoritySupervisor, 'unblockRun'>; runId: string; approval: { approvalId: string; grantDigest: string }; watches: Pick<RunWatches, 'watch'>;
+  /** XAIBO-PROD-682 (GM-3 h1): an owner Stop pressed while the resume was in flight wins over its reply. */
+  stopped?: () => boolean }) {
   const r = await o.port.resume({ runId: o.runId, approval: o.approval });
+  if (r.ok && o.stopped?.()) return { ok: false as const, code: 'stopped' }; // GM-3 review: never report a resume the Stop overrode
   if (r.ok) { o.watches.watch(o.runId); o.supervisor.unblockRun(o.runId); }
   return r;
 }
@@ -143,7 +146,9 @@ export function createRunWatches(o: { port: Pick<MissionPort, 'cheapCheck' | 'ru
       if (dogs.has(runId)) return;
       dogs.set(runId, createWatchdog({ port: o.port, supervisor: o.supervisor, runId, ...(o.tickMs !== undefined ? { tickMs: o.tickMs } : {}), live: () => o.live.sum(runId), onLose: (why) => {
         dogs.delete(runId);
-        if (why === 'unavailable') { o.onLose(runId, why); return; } // D-M-35: the service itself failed; never wait on it before stopping
+        // D-M-35 / XAIBO-PROD-682 (GM-3 e1): every refusal with a reason was computed on a running run, so it loses authority at once; only
+        // stopped and not-running ask the service whether the run ended (then its leases stop quietly)
+        if (why !== 'stopped' && why !== 'not-running') { o.onLose(runId, why); return; }
         void (async () => {
           const state = await o.port.runState(runId).catch(() => null);
           if (state !== null && TERMINAL.has(state)) {
@@ -242,7 +247,7 @@ export function createStopMarks(dir: string): StopMarks {
   } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') bad = true; } // code review L3: corrupt = every run unknown
   const save = (): boolean => { try { privateDir(dir); atomicWrite(file, JSON.stringify({ schema: 1, runs }), 0o600); fsyncDir(dir); return true; } catch { return false; } };
   return {
-    add(runId) { if (!RUN.test(runId) || runs.includes(runId)) return true; runs = [...runs, runId]; return save(); },
+    add(runId) { if (!RUN.test(runId)) return true; if (!runs.includes(runId)) runs = [...runs, runId]; return save(); }, // GM-3 e2: a repeat retries the save
     remove(runId) { runs = runs.filter((x) => x !== runId); return save(); },
     all: () => [...runs],
     corrupt: () => bad,

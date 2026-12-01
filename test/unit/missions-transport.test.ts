@@ -278,3 +278,57 @@ test('re-review: an owner Stop in flight wins over a timed-out resume fallback',
   assert.ok(!sup.calls.includes('unblock:' + w.runId), 'the gate the owner just closed stays closed: ' + sup.calls.join(','));
   await stopping;
 });
+
+// Gate M round 1 (XAIBO-PROD-682, Codex h2): a resume that committed but answered late restarts the loop like an answered one
+test('GM-3 h2: a timed-out resume that committed restarts the run loop (drive)', async () => {
+  const w = await world();
+  ok(w.m.loseAuthorityJournal({ commandId: cmd(), runId: w.runId, reason: 'threshold', inflight: [] }));
+  const slow = wire(w.local, { delayOps: { resume: 150 } });
+  const sup = fakeSupervisor(w.runId);
+  const drives: string[] = [];
+  const watches = { watch: () => {}, unwatch: () => {}, watching: () => [] as string[] };
+  const rt = createMissionRuntime({ port: slow.remote.port, reset: () => {}, supervisor: sup, pending: createPendingEnds(join(w.data, 'missions')), stops: createStopMarks(join(w.data, 'missions')), live: createLiveSpend(), watches, now: () => w.clock.t, drive: (r: string) => { drives.push(r); } });
+  const run = w.m.run(w.runId);
+  const grantDigest = run && run !== 'unavailable' ? String(run.grantDigest) : '';
+  await rt.resume(w.runId, { approvalId: cmd(), grantDigest });
+  assert.ok(sup.calls.includes('unblock:' + w.runId));
+  assert.deepEqual(drives, [w.runId], 'the run loop restarts');
+});
+
+// Gate M round 1 (XAIBO-PROD-682, Codex h1): an owner Stop wins over a resume reply that arrives after it, timed out or not
+test('GM-3 h1: a resume answered after the owner pressed Stop never reopens the gate or drives the run', async () => {
+  const w = await world();
+  ok(w.m.loseAuthorityJournal({ commandId: cmd(), runId: w.runId, reason: 'threshold', inflight: [] }));
+  const run = w.m.run(w.runId);
+  const grantDigest = run && run !== 'unavailable' ? String(run.grantDigest) : '';
+  const net = wire(w.local, { timeoutMs: 1000, slowMs: 1000, delayOps: { resume: 200 }, holdOps: { requestStop: 600 } });
+  const sup = fakeSupervisor(w.runId);
+  const drives: string[] = [];
+  const watched: string[] = [];
+  const watches = { watch: (r: string) => { watched.push(r); }, unwatch: () => {}, watching: () => [] as string[] };
+  const rt = createMissionRuntime({ port: net.remote.port, reset: () => {}, supervisor: sup, pending: createPendingEnds(join(w.data, 'missions')), stops: createStopMarks(join(w.data, 'missions')), live: createLiveSpend(), watches, now: () => w.clock.t, drive: (r: string) => { drives.push(r); } });
+  const resuming = rt.resume(w.runId, { approvalId: cmd(), grantDigest });
+  await settle(50);
+  const stopping = rt.stop(w.runId);
+  const r = await resuming;
+  assert.ok(!sup.calls.includes('unblock:' + w.runId), 'the gate the owner closed stays closed: ' + sup.calls.join(','));
+  assert.deepEqual([drives, watched], [[], []], 'no drive and no watch after the Stop');
+  assert.deepEqual(r, { ok: false, code: 'stopped' }, 'GM-3 review: the owner is never told the run resumed');
+  await stopping;
+});
+
+// GM-3 re-review: a run with a local stop mark (a Stop the journal never took) is never resumed in the service behind the owner's back
+test('GM-3: a resume of a run with a stop mark is refused before the service is asked; the run stays paused', async () => {
+  const w = await world();
+  ok(w.m.loseAuthorityJournal({ commandId: cmd(), runId: w.runId, reason: 'threshold', inflight: [] }));
+  const run = w.m.run(w.runId);
+  const grantDigest = run && run !== 'unavailable' ? String(run.grantDigest) : '';
+  const stops = createStopMarks(join(w.data, 'm-gm3'));
+  stops.add(w.runId);
+  const sup = fakeSupervisor(w.runId);
+  const watches = { watch: () => {}, unwatch: () => {}, watching: () => [] as string[] };
+  const rt = createMissionRuntime({ port: wire(w.local).remote.port, reset: () => {}, supervisor: sup, pending: createPendingEnds(join(w.data, 'm-gm3')), stops, live: createLiveSpend(), watches, now: () => w.clock.t });
+  assert.deepEqual(await rt.resume(w.runId, { approvalId: cmd(), grantDigest }), { ok: false, code: 'stopped' });
+  const after = w.m.run(w.runId);
+  assert.equal(after !== 'unavailable' && after?.state, 'paused', 'the service never committed a resume');
+});
