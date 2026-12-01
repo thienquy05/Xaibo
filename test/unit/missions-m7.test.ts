@@ -34,9 +34,10 @@ function draft() {
   assert.ok(p.ok, JSON.stringify(p));
   return { home, data, lines: p.configDraft.trimEnd().split('\n').map((l) => l.split('\t')) };
 }
+const macSkip = process.platform !== 'darwin' && 'macOS-only: the launcher needs CommonCrypto and the setup plan pins /usr/bin/sandbox-exec (missions are macOS-only until v1-D)';
 const after = (argv: string[], flag: string) => { const at = argv.indexOf(flag); assert.ok(at >= 0 && argv.indexOf(flag, at + 1) < 0, flag + ' exactly once'); return argv[at + 1]!; };
 
-test('GM-M7/M16: the drafted author and reviewer contracts load only local settings and the inline proof hook; no statusLine, plugin, MCP server or Xaibo helper', () => {
+test('GM-M7/M16: the drafted author and reviewer contracts load only local settings and the inline proof hook; no statusLine, plugin, MCP server or Xaibo helper', { skip: macSkip }, () => {
   const d = draft();
   const contracts = d.lines.filter((l) => l[0] === 'contract');
   assert.deepEqual(contracts.map((l) => l[1]).sort(), ['claude-author', 'claude-reviewer']);

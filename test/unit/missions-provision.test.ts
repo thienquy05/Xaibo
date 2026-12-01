@@ -22,6 +22,7 @@ const NO = { authorSlots: 0, reviewerPrincipal: false, checkPrincipal: false, ve
 const OK_ADMISSION = { authorSlots: 1, reviewerPrincipal: true, checkPrincipal: true, verified: ['claude-code'] };
 const LABELS = ['com.apple.cfprefsd.xpc.agent', 'com.apple.trustd.agent'];
 const SYSTEM_TOOLS = ['/usr/bin/sandbox-exec', '/bin/ls', '/usr/bin/mktemp']; // V1M-T15f: real root-owned macOS binaries, pinned by the draft
+const macSkip = process.platform !== 'darwin' && 'macOS-only: the launcher needs CommonCrypto and the setup plan pins /usr/bin/sandbox-exec (missions are macOS-only until v1-D)'; // the fixture pins the real root-owned check tools
 const CLAUDE_BYTES = Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from('claude-bytes')]);
 
 function files() {
@@ -39,7 +40,7 @@ function files() {
   return { dir, home, data, resources, claude, plan, installed, inspect, read };
 }
 
-test('setupPlan: refuses without the bundled launcher or the pinned Claude; otherwise drafts the config with the D-M-16 caps, the root-owned Claude path, user prefixes and the owner-path order, written 0600, and commands that install both (review 1, 12)', () => {
+test('setupPlan: refuses without the bundled launcher or the pinned Claude; otherwise drafts the config with the D-M-16 caps, the root-owned Claude path, user prefixes and the owner-path order, written 0600, and commands that install both (review 1, 12)', { skip: macSkip }, () => {
   const f = files();
   assert.deepEqual(f.plan(null), { ok: false, code: 'claude-missing' });
   assert.deepEqual(f.plan({ executable: f.claude, version: '0.0.1' }), { ok: false, code: 'claude-version' });
@@ -113,7 +114,7 @@ function world(o: { planFail?: { v: boolean }; confirmMs?: number; holdFirstAdmi
   return { f, p, pv, calls, sent, sups, leases, runtime, dialogs, cfg, advance: (ms: number) => { t += ms; } };
 }
 
-test('ready: no launcher -> needs-setup, no record -> needs-baseline, a changed config or Claude binary -> problems; each still sends NO_ADMISSION and builds no supervisor (review 3, 6, 14)', async () => {
+test('ready: no launcher -> needs-setup, no record -> needs-baseline, a changed config or Claude binary -> problems; each still sends NO_ADMISSION and builds no supervisor (review 3, 6, 14)', { skip: macSkip }, async () => {
   for (const [o, state, problem] of [[{ launcher: false }, 'needs-setup', null], [{}, 'needs-baseline', null], [{ record: true, config: 'other' }, 'problems', 'config-changed'],
     [{ record: true, config: 'none' }, 'problems', 'config-changed'], [{ record: true, exe: 'missing' }, 'problems', 'claude-changed']] as const) {
     const w = world(o as never);
@@ -128,7 +129,7 @@ test('ready: no launcher -> needs-setup, no record -> needs-baseline, a changed 
   }
 });
 
-test('ready with a record: supervisor once from the configured principals, reconcile, then admit with the leased users, and the clean admission is sent (review 2, 7)', async () => {
+test('ready with a record: supervisor once from the configured principals, reconcile, then admit with the leased users, and the clean admission is sent (review 2, 7)', { skip: macSkip }, async () => {
   const w = world({ record: true });
   w.leases.push({ user: 'xaibo-author-1', state: 'active' });
   await w.pv.ready();
@@ -140,7 +141,7 @@ test('ready with a record: supervisor once from the configured principals, recon
   assert.equal(w.runtime.set, 1);
 });
 
-test('a stale lease after a crash: user-level contamination still builds the supervisor so reconcile can sweep it; a global launcher problem builds none (review 2)', async () => {
+test('a stale lease after a crash: user-level contamination still builds the supervisor so reconcile can sweep it; a global launcher problem builds none (review 2)', { skip: macSkip }, async () => {
   let n = 0;
   const w = world({ record: true, admit: (s: any) => (++n === 1 ? { admission: NO, admitted: { author: [], reviewer: [], check: [] }, problems: [{ user: 'xaibo-author-1', code: 'contaminated' }] } : { admission: OK_ADMISSION, admitted: s.principals, problems: [] }) });
   await w.pv.ready();
@@ -154,7 +155,7 @@ test('a stale lease after a crash: user-level contamination still builds the sup
   assert.deepEqual((await g.pv.status()).problems, ['launcher-hash']);
 });
 
-test('baseline: captured from probes, admitted with the candidate, written only after the native confirm; write-once; an unclean probe is refused (review 4, 11)', async () => {
+test('baseline: captured from probes, admitted with the candidate, written only after the native confirm; write-once; an unclean probe is refused (review 4, 11)', { skip: macSkip }, async () => {
   const w = world();
   await w.pv.ready();
   const r = await w.pv.baseline();
@@ -176,7 +177,7 @@ test('baseline: captured from probes, admitted with the candidate, written only 
   assert.equal(readRecord(bad.f.data), null, 'never baseline a contaminated user');
 });
 
-test('facts: null until admitted cleanly with a supervisor and every contract (check included); then contract line digests, managed state, root and the D-M-16 caps (review 9)', async () => {
+test('facts: null until admitted cleanly with a supervisor and every contract (check included); then contract line digests, managed state, root and the D-M-16 caps (review 9)', { skip: macSkip }, async () => {
   const w = world({ record: true });
   await w.pv.ready();
   const f0 = w.pv.facts();
@@ -216,7 +217,7 @@ test('runtime: setSupervisor once; provisioned follows it (review 8)', () => {
   assert.throws(() => rt.setSupervisor({} as never));
 });
 
-test('code review 4: once the pinned copy is installed root-owned, the plan pins to it, so an auto-updated live Claude does not turn missions off', () => {
+test('code review 4: once the pinned copy is installed root-owned, the plan pins to it, so an auto-updated live Claude does not turn missions off', { skip: macSkip }, () => {
   const f = files();
   f.installed.bytes = Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from('installed-copy')]);
   const p = f.plan({ executable: f.claude, version: '9.9.9' });
@@ -227,7 +228,7 @@ test('code review 4: once the pinned copy is installed root-owned, the plan pins
   assert.deepEqual(f.plan(), { ok: false, code: 'claude-changed' }, 're-review 1: a pinned copy that is not a root-owned, non-writable regular file is never trusted');
 });
 
-test('code review 1, 2: reconcile runs once per service generation even when the plan fails; a result from before a restart is never sent or kept', async () => {
+test('code review 1, 2: reconcile runs once per service generation even when the plan fails; a result from before a restart is never sent or kept', { skip: macSkip }, async () => {
   const planFail = { v: false };
   const w = world({ record: true, planFail });
   await w.pv.ready();
@@ -248,7 +249,7 @@ test('code review 1, 2: reconcile runs once per service generation even when the
   assert.equal(g.sups.length, 1);
 });
 
-test('baseline: an early click is a Cancel and starts the 10 s cooldown; an invalid record shows as a problem (review 11, 4)', async () => {
+test('baseline: an early click is a Cancel and starts the 10 s cooldown; an invalid record shows as a problem (review 11, 4)', { skip: macSkip }, async () => {
   const w = world({ confirmMs: 100 });
   await w.pv.ready();
   assert.deepEqual(await w.pv.baseline(), { status: 'cancelled' });
@@ -263,7 +264,7 @@ test('baseline: an early click is a Cancel and starts the 10 s cooldown; an inva
   assert.deepEqual([(await b.pv.status()).state, (await b.pv.status()).problems], ['problems', ['baseline-invalid']]);
 });
 
-test('XAIBO-PROD-651 (V1M-T15f): setupPlan pins sandbox-exec, the check profile (draft written 0600 with the PROFILE bytes), limits and the three canaries; a check tool that is not a root-owned Mach-O refuses check-tools (review H1)', () => {
+test('XAIBO-PROD-651 (V1M-T15f): setupPlan pins sandbox-exec, the check profile (draft written 0600 with the PROFILE bytes), limits and the three canaries; a check tool that is not a root-owned Mach-O refuses check-tools (review H1)', { skip: macSkip }, () => {
   const f = files();
   const p = f.plan();
   assert.ok(p.ok, JSON.stringify(p));
@@ -286,7 +287,7 @@ test('XAIBO-PROD-651 (V1M-T15f): setupPlan pins sandbox-exec, the check profile 
   assert.deepEqual(r, { ok: false, code: 'check-tools' });
 });
 
-test('XAIBO-PROD-651 (V1M-T15f): installed() refuses tampered or foreign mission lines and anything else added (review H2)', async () => {
+test('XAIBO-PROD-651 (V1M-T15f): installed() refuses tampered or foreign mission lines and anything else added (review H2)', { skip: macSkip }, async () => {
   const pair = checkPair({ executable: 'node', args: ['--test'], cwd: '.', timeoutSec: 60 }, '/usr/local/bin/node', sha(CLAUDE_BYTES));
   for (const extra of [pair.cmd + '\n', pair.exe.replace(/\t[^\t]*$/, '\t/') + '\n' + pair.cmd + '\n', 'check-cmd\tunit\tc-ls\t.\n', pair.exe + '\n' + pair.cmd + '\n' + pair.cmd + '\n']) {
     const w = world({ record: true, extra });
@@ -296,7 +297,7 @@ test('XAIBO-PROD-651 (V1M-T15f): installed() refuses tampered or foreign mission
   }
 });
 
-test('XAIBO-PROD-651 (V1M-T15f): checkDraft shows the lines a run still needs and one idempotent install of a complete draft (base + the run first + other installed lines), never an append; problems per check (review H2, L1)', async () => {
+test('XAIBO-PROD-651 (V1M-T15f): checkDraft shows the lines a run still needs and one idempotent install of a complete draft (base + the run first + other installed lines), never an append; problems per check (review H2, L1)', { skip: macSkip }, async () => {
   const k1 = { executable: 'node', args: ['--test'], cwd: '.', timeoutSec: 60 };
   const k2 = { executable: 'node', args: ['--lint'], cwd: 'src', timeoutSec: 60 };
   const old = checkPair({ executable: 'node', args: ['--old'], cwd: '.', timeoutSec: 60 }, '/usr/local/bin/node', sha(CLAUDE_BYTES));
@@ -326,7 +327,7 @@ test('XAIBO-PROD-651 (V1M-T15f): checkDraft shows the lines a run still needs an
   assert.deepEqual(w.pv.checkDraft(many).problems, [{ index: -1, code: 'capacity' }], 'canaries + 30 > 32 check-cmd lines');
 });
 
-test('XAIBO-PROD-651 code review M1 / security review L3: after a tool upgrade the draft carries one exe line per id (the new one) and drops installed pairs bound to the old line; the draft is named by its content', async () => {
+test('XAIBO-PROD-651 code review M1 / security review L3: after a tool upgrade the draft carries one exe line per id (the new one) and drops installed pairs bound to the old line; the draft is named by its content', { skip: macSkip }, async () => {
   const k1 = { executable: 'node', args: ['--test'], cwd: '.', timeoutSec: 60 };
   const stale = checkPair({ executable: 'node', args: ['--old'], cwd: '.', timeoutSec: 60 }, '/usr/local/bin/node', 'f'.repeat(64)); // the hash before the upgrade
   const w = world({ record: true, extra: stale.exe + '\n' + stale.cmd + '\n' });
@@ -340,7 +341,7 @@ test('XAIBO-PROD-651 code review M1 / security review L3: after a tool upgrade t
   assert.ok(r.draftPath!.includes(sha(text).slice(0, 16)), 'the shown name names the content');
 });
 
-test('XAIBO-PROD-651 re-review L-B: writing a new content-named install draft removes the older ones', async () => {
+test('XAIBO-PROD-651 re-review L-B: writing a new content-named install draft removes the older ones', { skip: macSkip }, async () => {
   const w = world({ record: true });
   await w.pv.ready();
   const a = w.pv.checkDraft([{ executable: 'node', args: ['--a'], cwd: '.', timeoutSec: 60 }]);

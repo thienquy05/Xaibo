@@ -76,7 +76,8 @@ const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(f: () => boolean, ms = 3_000) { const end = Date.now() + ms; while (!f() && Date.now() < end) await settle(25); return f(); }
 const startTree = (mode: string) => spawn(mode === 'spoof' ? spoof : tree, mode === 'spoof' ? ['detach', '30'] : mode === 'stopper' ? ['stopper', bin] : [mode, '30'], { stdio: 'ignore', detached: true });
 
-const built = compile(); // at load: the skip decision is made when each test is defined
+const macSkip = process.platform !== 'darwin' && 'macOS-only: the launcher needs CommonCrypto and the setup plan pins /usr/bin/sandbox-exec (missions are macOS-only until v1-D)';
+const built = !macSkip && compile(); // at load: the skip decision is made when each test is defined
 
 before(() => {
   if (!built) return;
@@ -92,7 +93,7 @@ after(() => {
   try { chmodSync(path.join(root, 'secret'), 0o700); } catch { /* gone */ }
   rmSync(root, { recursive: true, force: true });
 });
-const skip = () => !built && 'no C compiler';
+const skip = () => macSkip || (!built && 'no C compiler');
 
 test('probe: identity, its own umask, owner paths readable or not from inside, configured probe sections', { skip: skip() }, () => {
   const r = me(['probe']);

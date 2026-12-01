@@ -52,14 +52,15 @@ function compile(): boolean {
   return true;
 }
 const allWatchers: number[] = []; // code review 3: killed in after() even when a test timed out before its finally
+const macSkip = process.platform !== 'darwin' && 'macOS-only: the launcher needs CommonCrypto and the setup plan pins /usr/bin/sandbox-exec (missions are macOS-only until v1-D)';
 let built = false;
 after(() => {
   for (const pid of allWatchers) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
   if (built) spawnSync(exe, ['kill', 'cleanup'], { env, timeout: 15_000, killSignal: 'SIGKILL' }); // never leave a synthetic tree behind
   rmSync(root, { recursive: true, force: true });
 });
-built = compile(); // code review 6: after cleanup is registered
-const skip = () => !built && 'no C compiler';
+built = !macSkip && compile(); // code review 6: after cleanup is registered
+const skip = () => macSkip || (!built && 'no C compiler');
 const T = '\t';
 const env = { XAIBO_TEST_CONF: conf, HOME: '/nonexistent-home', PATH: '/usr/bin:/bin' };
 
