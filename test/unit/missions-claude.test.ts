@@ -6,8 +6,8 @@
 // live case, never verified here. Synthetic events only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tempDir } from '../helpers/tmp.ts'; // GM-6 h4: removed when the test process exits
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -55,7 +55,7 @@ test('settings: Read(./**), exact 8a Edit/Write per claimed path, dual-form deni
 });
 
 test('pre-launch: symlinks, memory imports, local settings and a .claude link refuse the launch; a clean worktree passes', () => {
-  const mk = () => realpathSync(mkdtempSync(path.join(tmpdir(), 'cwt-')));
+  const mk = () => realpathSync(tempDir('cwt-'));
   const clean = mk();
   mkdirSync(path.join(clean, 'src'));
   writeFileSync(path.join(clean, 'src', 'a.ts'), 'x\n');
@@ -89,7 +89,7 @@ test('pre-launch: symlinks, memory imports, local settings and a .claude link re
 });
 
 test('managed settings state: none, or a digest of every present file (review M1)', () => {
-  const d = realpathSync(mkdtempSync(path.join(tmpdir(), 'cms-')));
+  const d = realpathSync(tempDir('cms-'));
   const cc = path.join(d, 'ClaudeCode');
   const files = [cc, path.join(d, 'com.anthropic.claudecode.plist')];
   assert.equal(managedState(files), 'none');
@@ -178,7 +178,7 @@ test('monitor: init deviations, foreign hooks, tools and writes stop the task; a
 });
 
 function launchKit() {
-  const d = realpathSync(mkdtempSync(path.join(tmpdir(), 'csa-')));
+  const d = realpathSync(tempDir('csa-'));
   const wt = path.join(d, 'wt');
   mkdirSync(path.join(wt, 'src'), { recursive: true });
   writeFileSync(path.join(wt, 'src', 'a.ts'), 'x\n');
@@ -291,7 +291,7 @@ test('hold reports an overlong line instead of splitting it (review M4)', async 
 });
 
 test('readContract: the contract line and env lines as the root config holds them now, with the file digest (review M3)', () => {
-  const d = realpathSync(mkdtempSync(path.join(tmpdir(), 'crc-')));
+  const d = realpathSync(tempDir('crc-'));
   const conf = path.join(d, 'mission-exec.conf');
   writeFileSync(conf, launcherConfig({ root: MISSION_ROOT, ownerPaths: [], daemons: [], nproc: 256,
     contracts: [{ id: 'claude-author', sha256: 'a'.repeat(64), exe: '/usr/local/xaibo/claude', args: authorArgs('0.50'), env: AUTHOR_ENV }] }));
@@ -308,7 +308,7 @@ test('readContract: the contract line and env lines as the root config holds the
 
 test('V1M-T08: bindLaunch for the reviewer role requires the reviewer contract line and no claimed paths; the author line is refused', async () => {
   const { reviewerArgs, REVIEW_SETTINGS_TEMPLATE } = await import('../../src/main/missions/review.ts');
-  const d = realpathSync(mkdtempSync(path.join(tmpdir(), 'crv-')));
+  const d = realpathSync(tempDir('crv-'));
   const wt = path.join(d, 'snap'); mkdirSync(path.join(wt, 'src'), { recursive: true }); writeFileSync(path.join(wt, 'src', 'a.ts'), 'x\n');
   const exe = path.join(d, 'claude'); writeFileSync(exe, 'fake claude binary');
   const launcher = path.join(d, 'mission-exec'); writeFileSync(launcher, 'fake launcher');
@@ -344,14 +344,17 @@ test('V1M-T10 code review: a clean stream reaches onEnd with its reported cost; 
   let cb: Cb | null = null;
   const sup = { launch: (_id: string, c: Cb) => { cb = c; return { ok: true as const, value: { held: { write: () => true, end: () => {} } } }; },
     stop: async () => ({ ok: true as const, value: { stopped: true, elapsedMs: 1, survivors: [] } }) };
-  const ends: { usage: { amountUsd: number | null; basis: string; gaps: string[] } }[] = [];
+  const ends: { usage: { amountUsd: number | null; basis: string; gaps: string[] }; stopped: boolean; stopReason: string | null }[] = [];
   const ev = (o: Record<string, unknown>) => JSON.stringify({ session_id: S, ...o });
   const msgLine = ev({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm1', model: 'fixture', usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
   startAuthor({ ...k.base, supervisor: sup, intentDigest: b.digest, table: TABLE, onStop: () => {}, onEnd: (e) => ends.push(e) });
   const c1 = cb as unknown as Cb;
-  c1.onLine(init({ cwd: k.wt })); c1.onLine(msgLine); c1.onLine(ev({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01 }));
+  // GM-6 h3: a clean stream carries the settings-loaded proof (hook_started + hook_response), so nothing stops it
+  c1.onLine(init({ cwd: k.wt })); c1.onLine(ev({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart:startup' })); c1.onLine(ev({ type: 'system', subtype: 'hook_response', hook_event_name: 'SessionStart' }));
+  c1.onLine(msgLine); c1.onLine(ev({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01 }));
   c1.onExit(0, null);
   assert.deepEqual([ends[0]!.usage.amountUsd, ends[0]!.usage.basis, ends[0]!.usage.gaps], [0.01, 'agent_reported', []]);
+  assert.deepEqual([ends[0]!.stopped, ends[0]!.stopReason], [false, null], 'GM-6 h3: the clean stream ends without a stop');
   startAuthor({ ...k.base, supervisor: sup, intentDigest: b.digest, table: TABLE, onStop: () => {}, onEnd: (e) => ends.push(e) });
   const c2 = cb as unknown as Cb;
   c2.onLine(init({ cwd: k.wt })); c2.onLine(msgLine); c2.onOverflow!(); c2.onPartial!(); c2.onLine(ev({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01 }));

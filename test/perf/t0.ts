@@ -14,7 +14,10 @@ import { addRunningRun, MISSION_LOAD, MISSION_LOAD_NOTES, seedMissions } from '.
 
 /** XAIBO-PROD-669 (V1M-T17c1, D-M-36): a data dir seeded with the declared mission load, and what the app made of it after boot (a running
  *  run is paused by reconciliation at boot; live launches need provisioned principals, T17d). */
-async function missionDir() { const dataDir = path.join(mkdtempSync(path.join(tmpdir(), 'xaibo-perf-missions-')), 'data'); return { dataDir, load: await seedMissions(dataDir) }; }
+async function missionDir() {
+  const dataDir = path.join(mkdtempSync(path.join(tmpdir(), 'xaibo-perf-missions-')), 'data');
+  try { return { dataDir, load: await seedMissions(dataDir) }; } catch (e) { rmSync(path.dirname(dataDir), { recursive: true, force: true }); throw e; } // GM-6 l2
+}
 const missionAfterBoot = (dataDir: string) => ({ declared: MISSION_LOAD, notes: MISSION_LOAD_NOTES, running: query<number>(dataDir, "SELECT count(*) FROM mission_runs WHERE state = 'running'"),
   paused: query<number>(dataDir, "SELECT count(*) FROM mission_runs WHERE state = 'paused'"), journalRows: query<number>(dataDir, 'SELECT count(*) FROM mission_journal') });
 
@@ -225,14 +228,17 @@ export async function liveProbe(o: { missions?: boolean } = {}) {
       m11Hook: stats(m11Hook).p95 <= B.m11, m11File: stats(m11File).p95 <= B.m11,
       m2: Object.values(m2Stats).every((s) => s.p95 <= B.m2), priced, recovery: stats(recovery).p95 <= B.recovery,
     };
+    // GM-6 l1: the mission reconciliation at boot is a check, not just a reported fact
+    const ml = seeded ? (() => { const after = missionAfterBoot(l.dataDir); return { seeded: seeded.load, afterBoot: after, processedAtBoot: after.running === 0 && after.journalRows > seeded.load.journalRows }; })() : null;
+    const all = ml ? { ...checks, missions: ml.processedAtBoot } : checks;
     return {
       metric: 'live', budgetsMs: B, events: m1.length,
       m1: { total: hop('total'), dispatch: hop('dispatch'), toCommit: hop('commit'), commitToDelta: hop('delta'), deltaToPaint: hop('paint') },
       finishing: stats(finishing), settled: { fromStopEmit: stats(settled), fromFinishingPaint: stats(settledAfterFinishing), clock: 'wall' },
       m11: { hook: stats(m11Hook), file: stats(m11File) }, m2: m2Stats, pricedRowShowsEstimate: priced, recovery: { ...stats(recovery), note: `max of ${RECOVERY}` },
       notes: 'M1 is the unloaded serial figure (one event at a time, no burst); M1/M2 during import are T16d. Paint ack = flushSync + 2 rAF, an upper bound.',
-      checks, pass: Object.values(checks).every(Boolean), env: await environment(l.app),
-      ...(seeded ? (() => { const after = missionAfterBoot(l.dataDir); return { missionLoad: { seeded: seeded.load, afterBoot: after, processedAtBoot: after.running === 0 && after.journalRows > seeded.load.journalRows } }; })() : {}), // review 4
+      checks: all, pass: Object.values(all).every(Boolean), env: await environment(l.app),
+      ...(ml ? { missionLoad: ml } : {}), // review 4
     };
   } finally {
     await close(l);
@@ -389,6 +395,7 @@ export async function coldStartProbe(corpus: string, runs: number, o: { missions
     const m13: number[] = [];
     let sameWindow = 0;
     let firstItemMissing = 0;
+    let reconciled = 0; // GM-6 l1: boots after which the run added before them was no longer running
     for (let i = 0; i < runs; i++) {
       if (seeded) await addRunningRun(dataDir, i); // review 1: every measured boot reconciles a running run
       const l = await launch(path.join(root, 'claude'), { dataDir });
@@ -431,6 +438,7 @@ export async function coldStartProbe(corpus: string, runs: number, o: { missions
         }));
         if (ms === null) firstItemMissing++; else m13.push(ms);
       } finally { await close(l); }
+      if (seeded && query<number>(dataDir, "SELECT count(*) FROM mission_runs WHERE state = 'running'") === 0) reconciled++;
     }
     const s = { m12: stats(m12), show: stats(show), m13: stats(m13) };
     // review M3 / G4f-5: the tail adapter swallows read failures without logging, so log silence cannot prove that no read was
@@ -439,11 +447,11 @@ export async function coldStartProbe(corpus: string, runs: number, o: { missions
     const checks = {
       runs: runs >= 20, m12: s.m12.n === runs && s.m12.p95 <= COLD.m12, show: s.show.n === runs && s.show.p95 <= COLD.show,
       m13: s.m13.n === runs && s.m13.p95 <= COLD.m13, sameWindow: sameWindow === runs, rendersWithoutSource: firstItemMissing === 0,
-      noEaccesLogged: !errors.some((x) => x.includes('EACCES')),
+      noEaccesLogged: !errors.some((x) => x.includes('EACCES')), ...(seeded ? { missions: reconciled === runs } : {}),
     };
     return { metric: 'cold-tray-huge', tier: 'T0', runs, budgetsMs: COLD, sessionBytes: statSync(transcript).size, importMs,
       storeBytes: statSync(path.join(dataDir, 'xaibo.db')).size, m12ColdToUsableListMs: s.m12, trayToPaintedMs: s.show, m13SelectToFirstPageMs: s.m13,
-      sameWindow, firstItemMissing, serviceErrors: errors.slice(0, 40), ...(seeded ? (() => { const after = missionAfterBoot(dataDir); return { missionLoad: { seeded, afterBoot: after, runningRunReconciledPerBoot: runs, processedAtBoot: after.running === 0 && after.journalRows >= seeded.journalRows + 5 + runs } }; })() : {}),
+      sameWindow, firstItemMissing, serviceErrors: errors.slice(0, 40), ...(seeded ? (() => { const after = missionAfterBoot(dataDir); return { missionLoad: { seeded, afterBoot: after, runningRunReconciledPerBoot: reconciled, processedAtBoot: after.running === 0 && after.journalRows >= seeded.journalRows + 5 + runs } }; })() : {}),
       notes: 'One import, then each run is a cold launch on the same indexed store with the transcript at mode 000: the selection renders without the source, '
         + 'and no read attempt was logged (no EACCES in the service log). '
         + 'M12 = process creation -> first-usable-page mark (two frames after the first list commit). Tray -> painted = main\'s Date.now at the show call '

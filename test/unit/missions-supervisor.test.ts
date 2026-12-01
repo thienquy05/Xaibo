@@ -7,8 +7,8 @@
 // reconciles journaled leases first. A fake user process table stands in for the launcher (the real one: mission-exec.test.ts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { tempDir } from '../helpers/tmp.ts'; // GM-6 h4: removed when the test process exits
 import path from 'node:path';
 import { createSupervisor, type Held, type HoldOptions } from '../../src/main/missions/supervisor.ts';
 
@@ -23,7 +23,7 @@ const section = (name: string, exit: number, body: string) => 'section\t' + name
 interface Proc { pid: number; path: string; excused?: boolean; unkillable?: boolean; ppid?: number }
 interface Opts { watcher?: 'ready' | 'silent' | 'no-beat' | 'frozen'; dataDir?: string; sweepDelayMs?: number; stopDelayMs?: number; probeFail?: boolean; launchDelayMs?: number; now?: () => number }
 function harness(o: Opts = {}) {
-  const dataDir = o.dataDir ?? mkdtempSync(path.join(tmpdir(), 'msup-'));
+  const dataDir = o.dataDir ?? tempDir('msup-');
   const procs: Record<string, Proc[]> = {};
   const persistent: Record<string, boolean> = {};
   const launches: { user: string; exit: () => void; pid: number; started: boolean }[] = [];
@@ -124,7 +124,7 @@ test('no lease before reconciliation, and a malformed or future lease journal le
   const h = harness();
   assert.deepEqual(await h.sup.acquire({ runId: 'r1', slot: 0, role: 'author' }), { ok: false, code: 'unavailable' });
   for (const body of ['{', JSON.stringify({ schema: 2, leases: [] }), JSON.stringify({ schema: 1, leases: [{ id: 1 }] })]) {
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'msup-'));
+    const dataDir = tempDir('msup-');
     mkdirSync(path.join(dataDir, 'missions'), { mode: 0o700 });
     writeFileSync(path.join(dataDir, 'missions', 'leases.json'), body, { mode: 0o600 });
     const g = harness({ dataDir });

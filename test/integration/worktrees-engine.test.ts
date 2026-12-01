@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { openStore } from '../../src/service/store/db.ts';
 import { Writer } from '../../src/service/store/writer.ts';
@@ -336,6 +337,9 @@ test('EC-111: a successful creation writes nothing outside the worktree root, th
   const s = await setup();
   const walk = (d: string, out: string[] = []) => { for (const n of readdirSync(d)) { const p = join(d, n); out.push(p); if (lstatSync(p).isDirectory()) walk(p, out); } return out; };
   const before = walk(s.dir);
+  // GM-6 k2: path names alone miss an overwrite; every file that existed before keeps its bytes unless it is in an allowed area
+  const digest = (p: string) => createHash('sha256').update(readFileSync(p)).digest('hex');
+  const bytes = new Map(before.filter((p) => lstatSync(p).isFile()).map((p) => [p, digest(p)]));
   const runId = runningRun(s.m);
   const r = await s.engine.create({ commandId: cmd(), runId, taskId: 'T1', template: s.template });
   assert.equal(code(r), 'ok');
@@ -348,6 +352,7 @@ test('EC-111: a successful creation writes nothing outside the worktree root, th
     (p: string) => [join(s.data, 'missions'), join(s.data, 'missions', 'git-home'), join(s.data, 'missions', 'no-hooks')].includes(p)];
   const added = after.filter((p) => !before.includes(p));
   assert.deepEqual(added.filter((p) => !allowed.some((f) => f(p))).map((p) => relative(s.dir, p)), [], 'nothing written outside');
+  assert.deepEqual([...bytes].filter(([p, h]) => !allowed.some((f) => f(p)) && !p.startsWith(join(s.data, 'xaibo.db')) && digest(p) !== h).map(([p]) => relative(s.dir, p)), [], 'GM-6 k2: no existing file outside was overwritten (owner files, .git/config, HEAD, index)');
   assert.deepEqual(readdirSync(s.root), [name], 'only the new worktree in the root');
   assert.ok(added.filter((p) => p.startsWith(join(s.repo, '.git', 'worktrees') + '/')).every((p) => p.startsWith(join(s.repo, '.git', 'worktrees', name))), 'only its own admin dir');
   assert.deepEqual(readdirSync(join(s.data, 'missions', 'git-home')), [], 'the isolated git home stays empty');

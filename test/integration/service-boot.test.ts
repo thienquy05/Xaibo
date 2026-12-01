@@ -117,6 +117,7 @@ test('P5-T09: boot runs retention after the backfill (review H1); a session past
     assert.equal(count(db, 'SELECT count(*) FROM sessions WHERE native_session_id = ?', SESSION), 1, 'file changed since the cutoff: kept');
     assert.equal(removed, 0, 'a run that removed nothing sends nothing');
     utimesSync(s.transcript, new Date(Date.UTC(2026, 0, 2)), new Date(Date.UTC(2026, 0, 2)));
+    db.prepare("DELETE FROM kv WHERE key = 'missions.retention.lastPassAt'").run(); // GM-6 k1: the boot pass already wrote it; only this run may write it now
     await svc.retention();
     assert.equal(count(db, "SELECT count(*) FROM kv WHERE key = 'missions.retention.lastPassAt'"), 1, 'V1M-T17f3: the mission pass runs in the same retention run');
     assert.equal(count(db, 'SELECT count(*) FROM sessions WHERE native_session_id = ?', SESSION), 0);

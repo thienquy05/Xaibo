@@ -71,7 +71,8 @@ test('refusals: link, fifo, nested repository, hard link, foreign owner, non-NFC
 test('git blob ids match git for sha1 and sha256 repositories', () => {
   assert.equal(gitBlobId(Buffer.alloc(0), 'sha1'), 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'); // privacy-scan:allow git's well-known empty blob id
   assert.equal(gitBlobId(Buffer.from('hello\n'), 'sha1'), 'ce013625030ba8dba906f756967f9e9ca394464a'); // privacy-scan:allow git's documented id of "hello\n"
-  assert.match(gitBlobId(Buffer.from('hello\n'), 'sha256'), /^[0-9a-f]{64}$/);
+  // GM-6 i1: git's own id of "hello\n" in a sha256 repository (sha256 of "blob 6\0hello\n"), not just its shape
+  assert.equal(gitBlobId(Buffer.from('hello\n'), 'sha256'), '2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4'); // privacy-scan:allow git's id of "hello\n" (sha256)
 });
 
 test('changes against the base compare mode and object id: edits, new files, exec-bit flips and deletions; gitlinks and attributes refuse (review M6)', () => {
