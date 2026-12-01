@@ -2965,7 +2965,7 @@ Marked at the owner's Gate M approval (2026-12-01, gate SHA `48fd3ee`; evidence,
 
 **V1A-T03 — PTY host in main (EC-69)** — `security-change`.
 - **EC-69** Embedded terminal: exit, resize, Unicode, Ctrl-C, window close — PTY in main survives window close; resize and Unicode correct; Quit warns — **E (v1)**.
-- Build: `src/main/pty/` owns PTYs; argument-array spawns, no shell, reusing P7-T02 tokens and P7-T03 grants; IPC for data, resize, exit; survives window close; Quit warns if any PTY is live; sessions spawned this way are "Controlled here".
+- Build: `src/main/pty/` owns PTYs; argument-array spawns, no shell, reusing P7-T02 tokens and P7-T03 grants; IPC for data, resize, exit; survives window close; Quit warns if any PTY is live; sessions spawned this way become "Controlled here" only after reliable session binding (V1A-T04; design §6.15.2; D-A-06), never at spawn.
 - Files: `src/main/pty/host.ts`, `src/renderer/terminal/` (xterm, addon-fit; output as terminal text, CSP-compatible; WebGL addon deferred), `test/e2e/embedded-terminal.spec.ts`.
 - Test first (E): synthetic echo program; type, resize, Unicode, Ctrl-C (interrupt seen), exit, close/reopen (output continues), Quit (warning, then no orphans). Loop: `npm run build && npm run test:e2e -- test/e2e/embedded-terminal.spec.ts`, MCP check. Deps: V1A-S2-T1, T02.
 

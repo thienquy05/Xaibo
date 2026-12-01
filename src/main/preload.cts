@@ -20,4 +20,7 @@ contextBridge.exposeInMainWorld('xaibo', {
   confirmApply: (request: unknown) => ipcRenderer.invoke('confirm-apply', request) as Promise<unknown>, // XAIBO-PROD-600: kind and preview id only
   launch: (request: unknown) => ipcRenderer.invoke('launch', request) as Promise<unknown>, // XAIBO-PROD-623: options, preview, launch; parsed in main
   mission: (request: unknown) => ipcRenderer.invoke('mission', request) as Promise<unknown>, // XAIBO-PROD-648: run ids only; parsed in main, approve/resume confirmed natively
+  // XAIBO-PROD-689 (V1A-T03b): terminal ops on opaque handles, parsed in main; main's terminal messages, validated by the page
+  pty: (request: unknown) => ipcRenderer.invoke('pty', request) as Promise<unknown>,
+  onPty: (fn: (m: unknown) => void) => { const l = (_e: unknown, m: unknown) => fn(m); ipcRenderer.on('pty', l); return () => { ipcRenderer.removeListener('pty', l); }; },
 });

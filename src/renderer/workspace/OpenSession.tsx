@@ -25,6 +25,7 @@ import { ContextPane } from './context/ContextSection.tsx';
 import { CostPane } from './cost/CostSection.tsx';
 import { Conversation, Files, MarkerNotice, Subagents, Timeline, Tools, type Anchor, type Paged, type SliceFn } from './sections.tsx';
 import { mergeTimeline } from './timeline.ts';
+import { TerminalPanel, useSessionTerminal } from '../terminal/TerminalPanel.tsx';
 import { compactStatus, countText, incompleteReasons, initialAt, liveAction, liveAppend, loadAnchor, loadPages, MARKER_PAGES, reloadPlan, retryRequest, settled, trimWindow, WINDOW_MAX, type PageStart } from './view.ts';
 
 import type { WorkspaceApi } from './workspace-api.ts';
@@ -113,6 +114,8 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
   const activity = useThrottled(changed, SIDE_MS); // review M3: detail, cost and the lists at most once a second
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [section, setSection] = useState<Section>('conversation');
+  const term = useSessionTerminal(row.id); // XAIBO-PROD-689: a terminal main bound to this session (design §6.15.1)
+  const [termFocus, setTermFocus] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [resumeOpts, setResumeOpts] = useState<Options | null>(null); // XAIBO-PROD-627: shown in Details
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -393,8 +396,10 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
         <span className="x-foot-right">
           <button type="button" className="x-btn x-btn-secondary" onClick={() => loadAt('first')}>Go to first turn</button>
           <button type="button" ref={latestRef} className="x-btn x-btn-primary" onClick={() => loadAt('latest')}>Go to latest</button>
+          {term && section !== 'conversation' ? <button type="button" className="x-btn x-btn-secondary" onClick={() => { setSection('conversation'); setTermFocus(true); }}>Show terminal</button> : null}
         </span>
       </div>
+      {term && section === 'conversation' ? <TerminalPanel key={term.handle} info={term} focusHeading={termFocus} onFocused={() => setTermFocus(false)} inert={drawer} /> : null}
       <aside id="session-details" className={`x-drawer${drawer ? ' x-drawer-open' : ''}`} aria-labelledby="session-details-title" hidden={!drawer}>
         <div className="x-pane-head"><h2 id="session-details-title">Session details</h2>
           <button type="button" ref={closeRef} className="x-btn x-btn-quiet x-icon-btn" aria-label="Close details" onClick={() => openDrawer(false)}><Icon id="close" /></button></div>

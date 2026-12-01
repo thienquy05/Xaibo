@@ -78,6 +78,10 @@
   --x-window-min-height: 560px;
   --x-window-default-width: 960px;
   --x-window-default-height: 640px;
+  /* XAIBO-PROD-689 (design §2, D-A-05): terminal theme, identical in both app themes */
+  --x-terminal-bg: #0B1526; --x-terminal-fg: #F4F7FF; --x-terminal-muted: #B9C9E2; --x-terminal-red: #FFACB9; --x-terminal-green: #8DDFC0;
+  --x-terminal-yellow: #FFD166; --x-terminal-blue: #93B8FF; --x-terminal-cyan: #63E6F5; --x-terminal-panel: #1A2E4B; --x-terminal-tint: #2E4164;
+  --x-terminal-line: #B9C9E2;
 }
 
 body {
@@ -908,3 +912,24 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
   .x-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .x-tbody dl { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* XAIBO-PROD-689 (V1A-T03b; design §2 terminal tokens, §6.15.1, D-A-05): the terminal keeps its own dark theme in both app themes
+   (the --x-terminal-* tokens are in the first :root block, the same in both themes).
+   Flat: tinted header and gap, 12 px panel and 8 px output corners, a 1 px terminal-line border, no shadows, no dim opacity. */
+.x-term { margin: 0 var(--x-space-4) var(--x-space-4); padding: var(--x-space-2); color: var(--x-terminal-fg); background: var(--x-terminal-panel); border-radius: var(--x-radius-panel); }
+.x-term-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-1) var(--x-space-2); min-width: 0; }
+.x-term-head h2 { margin: 0; font-size: var(--x-text-body); font-weight: var(--x-weight-strong); color: var(--x-terminal-fg); }
+.x-term-title { font-weight: var(--x-weight-strong); overflow-wrap: anywhere; min-width: 0; }
+.x-term-fact, .x-term-help { color: var(--x-terminal-muted); font-size: var(--x-text-small); }
+.x-term-tools { display: inline-flex; flex-wrap: wrap; gap: var(--x-space-1); margin-left: auto; }
+.x-term .x-term-btn { color: var(--x-terminal-fg); background: transparent; } /* not the page's expanded/selected tint */
+.x-term .x-term-end { color: var(--x-terminal-red); }
+.x-term .x-term-btn:hover { background: var(--x-terminal-tint); }
+.x-term .x-term-btn[aria-disabled="true"] { color: var(--x-terminal-muted); cursor: not-allowed; background: transparent; }
+.x-term .x-term-btn:focus-visible, .x-term-head h2:focus-visible { outline: 2px solid var(--x-terminal-blue); outline-offset: 2px; }
+.x-term-down .x-icon { transform: rotate(90deg); }
+.x-term-up .x-icon { transform: rotate(-90deg); }
+.x-term .x-action-note { color: var(--x-terminal-fg); font-size: var(--x-text-small); }
+.x-term-truncated { margin: var(--x-space-2) 0 0; color: var(--x-terminal-yellow); font-size: var(--x-text-small); }
+/* ponytail: fixed 160 px output; the Resize terminal separator (pointer + Up/Down/Home/End) is V1A-T03c */
+.x-term-out { height: 160px; margin-top: var(--x-space-2); padding: var(--x-space-1); background: var(--x-terminal-bg); border: 1px solid var(--x-terminal-line); border-radius: var(--x-radius-control); overflow: auto; }

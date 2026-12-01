@@ -2,7 +2,8 @@
 // so node:test covers them directly.
 import path from 'node:path';
 
-export const CSP = "default-src 'self'; connect-src 'self'";
+// XAIBO-PROD-689 (D-A-02; T03b design review L8): xterm 6's DOM renderer injects <style> elements; inline style attributes stay blocked.
+export const CSP = "default-src 'self'; connect-src 'self'; style-src 'self'; style-src-elem 'self' 'unsafe-inline'";
 export const APP_ORIGIN = 'app://xaibo';
 const LOOPBACK = new Set(['127.0.0.1', '[::1]']);
 

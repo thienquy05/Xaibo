@@ -6,7 +6,7 @@ import type { MessagePortMain, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { release, userInfo } from 'node:os';
+import { release, tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { installCrashPolicy } from '../shared/crash.ts';
 import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type StartupReply } from '../shared/ipc.ts';
@@ -29,6 +29,8 @@ import { hideWindow, showWindow } from './window.ts';
 import { createRemotePort } from './missions/remote-port.ts';
 import { createPtyHost, nodePtySpawn, psSnapshot, queuedBytes } from './pty/host.ts';
 import { createQuitFlow } from './pty/quit.ts';
+import { createPtyBridge, ptyStubRow } from './pty/bridge.ts';
+import { ptyEnv } from './pty/env.ts';
 import { createMissionRuntime } from './missions/runtime.ts';
 import { createApprovalFlow } from './missions/approve.ts';
 import { createProvision, setupPlan } from './missions/provision.ts';
@@ -316,11 +318,21 @@ function start(dataDir: string) {
   app.on('second-instance', show);
   app.on('activate', show);
   app.on('window-all-closed', () => { /* tray app: keep running */ });
-  // XAIBO-PROD-688 (V1A-T03a): main owns the PTYs. Input stays denied until T03b/T04 bind a terminal to its session (review M4).
+  // XAIBO-PROD-688 (V1A-T03a): main owns the PTYs. Input follows the registered authority (XAIBO-PROD-689): nothing in product
+  // registers a terminal as controlled until T04 binds it to its session, so product input stays denied (review M4).
   const ptys = createPtyHost({
-    spawn: nodePtySpawn, ps: psSnapshot, uuid: randomUUID, inputAllowed: () => false, pending: queuedBytes,
+    spawn: nodePtySpawn, ps: psSnapshot, uuid: randomUUID, inputAllowed: (h) => bridge.inputAllowed(h), pending: queuedBytes,
     kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  });
+  // XAIBO-PROD-689 (V1A-T03b): the renderer's side of the PTYs: opaque handles, bounded ops, End confirmed here (Cancel default).
+  const bridge = createPtyBridge({
+    host: ptys,
+    send: (m) => { if (win && !win.isDestroyed()) win.webContents.send('pty', m); },
+    confirmEnd: async (title, signal) => {
+      show();
+      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', message: 'End this terminal and its child processes? Unsaved work may be lost.', detail: title, buttons: ['Cancel', 'End terminal'], defaultId: 0, cancelId: 0, signal })).response === 1 : false;
+    },
   });
   // Quit (design §6.15.6; review H4, M3): one Cancel-default warning while terminals live, before anything stops; `quitting` (the
   // window really closes) is set only once the quit is confirmed. SIGTERM and OS shutdown cannot answer a dialog: teardown directly.
@@ -334,7 +346,7 @@ function start(dataDir: string) {
       show();
       return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { ...o, signal })).response === 1 : false;
     },
-    admission: (open) => ptys.admission(open),
+    admission: (open) => { ptys.admission(open); if (!open) bridge.abort(); else bridge.reopen(); }, // T03b review L11: End sheets close while Quit runs
     endAll: () => ptys.endAll(),
     // V1M-T15b review H2: the mission stops always finish (bounded by the supervisor budget) before the service is stopped
     shutdown: async () => { quitting = true; await missions.quit().catch(() => null); await supervisor.stop(); },
@@ -542,6 +554,7 @@ function start(dataDir: string) {
   // parsed in startup.ts. XAIBO_LOGIN_ITEM_STUB=1 (every E2E run) keeps it in a file, never the machine's login items.
   const loginItems: LoginItems = trusted.XAIBO_LOGIN_ITEM_STUB === '1' ? stubLoginItems(path.join(app.getPath('logs'), 'login-item-stub.json'))
     : { get: () => app.getLoginItemSettings().openAtLogin, set: (on) => app.setLoginItemSettings({ openAtLogin: on }) };
+  ipcMain.handle('pty', (e, request: unknown) => (win && fromOurWindow(e, win) ? bridge.handle(request) : { ok: false, code: 'invalid' })); // XAIBO-PROD-689
   ipcMain.handle('startup', (e, request: unknown): StartupReply => (fromOurWindow(e, win) ? answerStartup(request, loginItems) : { status: 'failed', code: 'invalid', enabled: null }));
 
   void app.whenReady().then(() => {
@@ -561,6 +574,14 @@ function start(dataDir: string) {
     win.webContents.on('did-start-loading', () => { pageReady = false; });
     win.webContents.on('did-finish-load', () => { pageReady = true; win?.webContents.send('health', supervisor.health); sendPort(); });
     void win.loadURL(dev ? `${dev}/` : `${APP_ORIGIN}/index.html`);
+    // XAIBO-PROD-689 (E2E only; T03b review L7): the test terminal route, honoured only under the XAIBO_E2E marker with an explicit data
+    // dir; /bin/sh bound to the given session row as controlled. The only place a PTY is registered controlled before T04.
+    const stubRow = ptyStubRow(trusted);
+    if (stubRow !== null) {
+      const env = ptyEnv({ trusted, envKeys: [], profile: { default: true } });
+      const r = env.ok ? ptys.start({ file: '/bin/sh', args: ['-i'], cwd: tmpdir(), env: env.env, cols: 80, rows: 24 }) : null;
+      if (r?.ok) bridge.register(r.handle, { title: 'Test terminal', session: stubRow, authority: 'controlled', cols: 80, rows: 24 });
+    }
     forwardPower(powerMonitor, (c) => supervisor.send(c), Date.now); // P3-T12
     supervisor.start();
     log.log('app_ready', { packaged: app.isPackaged, trayReady: tray !== null });
