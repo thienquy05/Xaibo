@@ -8,9 +8,9 @@ Design delta 1 (D-P4-04, 2026-11-14) is applied; DD1-07 ships only after its vis
 
 Design delta 3 rev 2 (Missions, v1-M) **approved by the owner 2026-11-25** and folded into §6.14; it applies from v1-M, after the MVP.
 
-Design delta 4 (v1-A) **proposed, awaiting owner approval**; §6.15 and the explicitly marked v1-A amendments below are proposals until Claude review and owner approval. D-A-01/D-A-02 remain approved setup/spike decisions, not approval of this design.
+Design delta 4 (v1-A) **approved by the owner 2026-12-01**; §6.15 and the marked v1-A amendments are approved design. Implementation and runtime qualification remain separate.
 
-Design delta 5 **Simplify rev 2 — proposed, awaiting owner approval** (2026-12-01). §1.3 is its shared presentation contract; marked DD5 amendments specify the proposed replacements for earlier presentation prose. Until Claude diff-only review and owner approval, the approved baseline remains binding. Delta 4 remains proposed; its presentation now follows DD5. Review mock: `.handoff/ui-simplify-mock.html`.
+Design delta 5 **Simplify rev 2 — approved by the owner 2026-12-01**. §1.3 and marked DD5 amendments replace earlier presentation prose; delta 4 follows DD5. The owner kept visible ownership words on every row: FR-23 is unchanged; no icon-only ownership. Review mock: `.handoff/ui-simplify-mock.html`.
 
 This document specifies the original Xaibo interface for implementation. The approved baseline is recorded in the Gate D record; later delta status is listed above. Binding sources: PRD v1.3 §§3.1, 4.1–4.3, 5.11–5.12, 6.1–6.5, 6.9 and 9.3; the implementation plan's Phase D and Phase 4; later owner-approved decisions where newer. **The newest owner approval wins.** Ordinarily the approved PRD overrides the brief/design; owner decision **D-PD-01 (2026-11-14)** explicitly supersedes the original screen list and its FR-49 navigation interpretation: exactly Dashboard, Session, Agent Map and Settings, with no separate usage/context/cost area. **D-PD-02 (2026-11-14)** makes Agent Map repository-first, with integrations in a separate Agents list on that screen; **D-PD-03 (2026-11-14)** names the Session sections Conversation, Timeline, Tools, Subagents, Files, Context and Cost. All other PRD and original-brief constraints remain binding. These amendments are owner changes, not Gate D approval. A further conflict returns to design review rather than becoming an implementation guess. The current `src/renderer/*.tsx` supplies data and evidence constraints, not a layout to preserve.
 
@@ -51,14 +51,14 @@ The mark is owner-selected refined A / Field lens (§4.1): low fedora, paired ne
 
 The Gate D baseline was document-only. Delta 2 also updates existing renderer presentation and tests under the owner’s end-to-end brief. Its consumers are Phase 4's tokens, status presentation, virtual list, Dashboard and Session UI/tests; Phase 5's session-history/retention features and Dashboard monthly accounting; Phase 6's integration panel inside Agent Map; Phase 7's Session launch/ownership patterns. These are placements, not authorization to implement a later phase early. Delta 2 adds only a pure chart geometry/scaling module with unit tests and changes no data flow, IPC, service, existing pure logic, exports, application config or dependencies; Agent Map and later surfaces remain design-only. Phase 4 imports one bundled stylesheet; later surfaces reuse it. Exactly four areas exist now; a fifth requires a later owner decision and fits the same wrapping navigation pattern. Later notes introduce no hidden area.
 
-### 1.3 Simplify (design delta 5; proposed, awaiting owner approval)
+### 1.3 Simplify (design delta 5; approved by the owner 2026-12-01)
 
-Applies to every shipped surface (§6.0–6.11, §6.14) and proposed terminal/control surfaces (§6.15), including dialogs, menus, empty states and Details. Where older prose specifies repeated labels, outlined status, Apply for search or text universal actions, these marked DD5 rules replace that presentation **only after approval**. Behavior, source authority, bounded fetching, privacy, validation and confirmations remain unchanged. No new service, configuration, export or product feature is proposed. Rev 2 uses the already installed, owner-approved lucide-react (D-A-04); no install is requested. Implementation reaches shared controls/tokens, their screen callers, synthetic fixtures and visual/accessibility tests; this authoring change reaches only this document and the review HTML.
+Applies to every shipped surface (§6.0–6.11, §6.14) and proposed terminal/control surfaces (§6.15), including dialogs, menus, empty states and Details. Where older prose specifies repeated labels, outlined status, Apply for search or text universal actions, these marked DD5 rules replace that presentation **under the owner approval 2026-12-01**. Behavior, source authority, bounded fetching, privacy, validation and confirmations remain unchanged. No new service, configuration, export or product feature is proposed. Rev 2 uses the already installed, owner-approved lucide-react (D-A-04); no install is requested. Implementation reaches shared controls/tokens, their screen callers, synthetic fixtures and visual/accessibility tests; this authoring change reaches only this document and the review HTML.
 
 | Rule | Proposed shared contract |
 |---|---|
-| DD5-01 Exceptions, not defaults | Omit the printed suffix **confirmed** and normal row health **Connected**; retain their evidence glyph and full accessible confidence/health plus Details. Non-default **inferred**, **Probably waiting**, **Unknown**, **unavailable**, **Stale**, **~est**, **Waiting for permission**, **Controlled here**, and dimension-qualified **Detached** remain words beside the claim. Heuristic non-waits read `[state] · inferred` with a dashed evidence glyph and full `heuristic evidence` accessible text/Details; heuristic waits stay **Probably waiting**, never Waiting for permission. Missing evidence never inherits the hidden confirmed default. This changes presentation, never evidence tier or notification eligibility (US-1/US-2, M8, FR-04/55). Ownership has the explicit FR-23 hold below. |
-| DD5-02 Icon button | Real Lucide §4 16 px SVG, shared 24-unit viewBox, stroke 2 (1.75 at 20 px); minimum 32×32 px hit area (36 px in normal toolbar flow), existing radius/control/focus tokens. Accessible name = former action label; add destination context only to disambiguate repeats. SVG aria-hidden. Tooltip has the same label, visible on **hover and keyboard focus**, associated by aria-describedby, dismissible with Escape, persistent while trigger/tooltip is hovered, not a title attribute alone. Use a small inverse bubble: ink background with surface text in light mode, surface background with ink text in dark mode; 12–13 px text, 4–6 px radius, a small pointer and no button border styling, placed above or below the control by default, flipping only when clipped; never cover neighbouring content in the mock. Show at most one tooltip per mock scene and label its caption `tooltip shown on hover/focus`. Focus never requires a mouse. Disabled action and its reason remain readable without hover; use an adjacent reason and a focusable labeled wrapper when native disabled prevents focus. No shrink by opacity. |
+| DD5-01 Exceptions, not defaults | Omit the printed suffix **confirmed** and normal row health **Connected**; retain their evidence glyph and full accessible confidence/health plus Details. Non-default **inferred**, **Probably waiting**, **Unknown**, **unavailable**, **Stale**, **~est**, **Waiting for permission**, **Controlled here**, and dimension-qualified **Detached** remain words beside the claim. Heuristic non-waits read `[state] · inferred` with a dashed evidence glyph and full `heuristic evidence` accessible text/Details; heuristic waits stay **Probably waiting**, never Waiting for permission. Missing evidence never inherits the hidden confirmed default. This changes presentation, never evidence tier or notification eligibility (US-1/US-2, M8, FR-04/55). Ownership retains visible words under FR-23 below. |
+| DD5-02 Icon button | Real Lucide §4 16 px SVG, shared 24-unit viewBox, stroke 2 (1.75 at 20 px); minimum 32×32 px hit area (36 px in normal toolbar flow), existing radius/control/focus tokens. Accessible name = former action label; add destination context only to disambiguate repeats. SVG aria-hidden. Tooltip has the same label, visible on **hover and keyboard focus**, associated by aria-describedby, dismissible with Escape, persistent while trigger/tooltip is hovered, not a title attribute alone. Use a small inverse bubble: ink background with surface text in light mode, explicit light `#F4F7FF` background with dark `#102443` text in dark mode (including terminal tooltips; ≥4.5:1 contrast); 12–13 px text, 4–6 px radius, a small pointer and no button border styling, placed above or below the control by default, flipping only when clipped; never cover neighbouring content in the mock. Show at most one tooltip per mock scene and label its caption `tooltip shown on hover/focus`. Focus never requires a mouse. Disabled action and its reason remain readable without hover; use an adjacent reason and a focusable labeled wrapper when native disabled prevents focus. No shrink by opacity. |
 | DD5-03 Action hierarchy | At most **one filled primary per active view**; none when no meaningful next action. Modal makes background inert and owns that primary. Segmented selections use ink/accent on tint, never a second filled primary (proposes replacing the selected-section fill under D-P4-06). Clickable card/row has one named primary link/button and a distinct sibling Details/More control; no nested interactive elements or repeated Open button. Whole-row hit region preserves text selection and separate actions. |
 | DD5-04 Details | Paths, IDs, origin, normal health, retention and complete provenance go in one **Details drawer**, not repeated row lines. A tooltip can expose a short path but never be the only way to read/copy it. Drawer is a named nonmodal complementary region, 320 px on wide layouts, in-flow below the invoker when narrow; Close/Escape returns focus to the invoker, preserving anchor. Long facts wrap and page within existing bounds. Opening focuses its heading; it never executes a command. Safety previews/request scope are exceptions: affected paths, writes/deletions, destination and consequences stay inspectable **before consent**, in the dialog itself. No unseen drawer may supply consent. |
 | DD5-05 Status and filters | Static lifecycle/status = soft semantic tinted pill + one leading Lucide status icon (12–14 px, status colour) + coloured word, no extra dot, border or button affordance. Pills hug content: inline-flex, width auto, no flex/grid stretch or fixed width; padding ~3×10 px, gap 6 px. Never use a text bullet as a dot. Ownership/reason labels remain inline glyph + words. Ownership icon is not an action. Outlined enclosing shapes denote actionable controls only. Filters use named segmented groups with existing manual arrow/Enter selection semantics; complex filters retain labeled fields and one explicit Apply. |
@@ -69,7 +69,7 @@ Universal actions become icon-only: **Close**, **Back** (including Back to map/l
 
 Rev 2 replaces proposed hand-written icons with real Lucide paths from §4 (D-A-04). First/latest use chevrons-up/chevrons-down in round ghost buttons, never bar-ended arrows (upload/download). One icon per meaning across the app; only the existing logo uses hand-authored pixels. Semantic colour follows §2/§3/§5; wording and safety exceptions above are unchanged.
 
-**PRD check and owner question DD5-Q1 (FR-23).** FR-23 requires the literal ownership badge on every session; it does not explicitly permit replacing its words with an accessible-only name. Proposed target: every row retains a static ownership icon with exact accessible text and hover/focus tooltip (focusable information wrapper, no button semantics); header and Details retain full words. **Pending explicit owner disposition of this PRD interpretation, keep icon + visible Observed externally / Controlled here / Ownership: Detached on every session row, including the mock.** Approval must specifically resolve Q1 before the icon-only variant ships. This is the only unresolved PRD conflict; the simplification does not silently amend FR-23.
+**Owner disposition DD5-Q1 (2026-12-01; FR-23 unchanged).** Keep icon + visible Observed externally / Controlled here / Ownership: Detached on every session row, including the mock. Headers and Details retain full words. The owner kept visible ownership words; no icon-only ownership.
 
 **Honesty exceptions, not owner questions.** US-1 requires evidence confidence, not the literal suffix confirmed: keep evidence glyph + accessible tier on every state and visible inferred/Probably waiting for non-confirmed states. US-16/FR-46/47 require source/time on readings: keep compact source/time **beside each usage/context reading**, including C18, rather than moving all provenance to a drawer. PRD §5.12/US-18/FR-48 require **~**, Estimated cost accessible labeling, known subtotal and priced/eligible counts on partial totals; retain these visibly where the baseline requires them. FR-08/EC content gaps, C26, unavailable model/context/cost, source drift, health loss, partial worktree, missing verification and disabled reasons remain visible. FR-13 **Transcript only, not resumable**, FR-22 concurrency warning, FR-24 Quit warning, FR-25 grants, FR-26 complete write/removal preview and MIS authority/Stop disclosures survive intact. FR-52 expired-detail labels and measured zero values remain. Hiding a whole optional metric is allowed; showing its value without its required qualifications is not.
 
@@ -109,6 +109,22 @@ All names below are CSS custom properties. Light/dark values are selected by OS 
 | `--x-danger-tint` | `#F3E7E9` | `#453E54` |
 | `--x-danger-fg` | `#993744` | `#FFACB9` |
 
+
+**Terminal theme (DD4/DD5, approved by the owner 2026-12-01):** identical in both app themes. Deep navy derives from the dark canvas/ink family; light foregrounds and panel/tint/line reuse dark-theme literals. These closed terminal pairs are additional exceptions to the general neutral composition rule below.
+
+| Token | Light app | Dark app |
+|---|---|---|
+| `--x-terminal-bg` | `#0B1526` | `#0B1526` |
+| `--x-terminal-fg` | `#F4F7FF` | `#F4F7FF` |
+| `--x-terminal-muted` | `#B9C9E2` | `#B9C9E2` |
+| `--x-terminal-red` | `#FFACB9` | `#FFACB9` |
+| `--x-terminal-green` | `#8DDFC0` | `#8DDFC0` |
+| `--x-terminal-yellow` | `#FFD166` | `#FFD166` |
+| `--x-terminal-blue` | `#93B8FF` | `#93B8FF` |
+| `--x-terminal-cyan` | `#63E6F5` | `#63E6F5` |
+| `--x-terminal-panel` | `#1A2E4B` | `#1A2E4B` |
+| `--x-terminal-tint` | `#2E4164` | `#2E4164` |
+| `--x-terminal-line` | `#B9C9E2` | `#B9C9E2` |
 
 Aliases: focus→accent, chart→cyan, selected→tint, inset→canvas. Meaningful foregrounds appear on **canvas/surface/tint**, plus surface text on accent for filled primary buttons and the selected Session section tab (owner decision D-P4-06; pair in §8.2), plus opaque chart marks on the explicitly inventoried translucent-area composite. All text and status glyphs use ink/muted/accent/cyan/success/warning/danger; all meet 4.5:1 even where large text would permit 3:1. Meaningful boundaries/axes/empty-outline/arc tracks use line (≥3:1); focus uses accent and charts cyan. Baseline excludes semantic badge fills; proposed DD5 rev 2 adds only the five tint/foreground pairs and surface-on-success/danger filled actions inventoried in §8.2. No opacity-dimmed disabled fields or overlapping data series. Selection uses ink/accent on tint. The decorative history area uses cyan at 12% fill opacity over surface; the line is opaque cyan at 2 px, and observation dots stay opaque. Both preserve every evidence gap. Baseline labels remain on neutral backgrounds; DD5 rev 2 status words/icon chips may use their matching semantic tint/foreground. In addition to neutral pairs, the opaque chart marks are checked against the composited area below. Runtime opacity is permitted only for this non-informational area, never text, status, axes, tracks or data marks; semantic tints use opaque literals. Neutral gaps separate axes/track outlines from cyan data and control borders from focus; do not rely on cyan-vs-line contrast.
 
@@ -218,7 +234,7 @@ Badges are disclosure buttons named `Show evidence for R2 Repeated tool` (substi
 
 ## 4. Iconography
 
-**Proposed DD5 rev 2 — awaiting owner approval.** Replace earlier hand-written status/navigation/action vectors with Lucide only (lucide-react 1.85.0, owner-approved D-A-04). Real nodes come from `node_modules/lucide-react/dist/esm/icons/<name>.mjs` (follow local alias exports to their canonical module); never redraw or approximate paths. Shared viewBox `0 0 24 24`, fill none, stroke currentColor, round caps/joins; stroke-width 2 at 16 px and 1.75 at 20 px (24 px empty states retain 1.75). SVG is aria-hidden when text/control names supply meaning. Existing §4.1 pixel logo is the sole hand-authored icon exception; preserve its geometry. No other package, vendor marks or emoji icons.
+**DD5 rev 2 — approved by the owner 2026-12-01.** Replace earlier hand-written status/navigation/action vectors with Lucide only (lucide-react 1.85.0, owner-approved D-A-04). Real nodes come from `node_modules/lucide-react/dist/esm/icons/<name>.mjs` (follow local alias exports to their canonical module); never redraw or approximate paths. Shared viewBox `0 0 24 24`, fill none, stroke currentColor, round caps/joins; stroke-width 2 at 16 px and 1.75 at 20 px (24 px empty states retain 1.75). SVG is aria-hidden when text/control names supply meaning. Existing §4.1 pixel logo is the sole hand-authored icon exception; preserve its geometry. No other package, vendor marks or emoji icons.
 
 One icon per meaning across screens; semantic reuse (conversation navigation/count, approval/success) is intentional. Never use target for ownership, a branch for Settings, or bar-ended arrows for conversation navigation. Domain verbs and destructive consent retain words. Historical approved icon meanings/evidence distinctions remain governed by §1.3/§3 until approval. §10 records attribution and license notices.
 
@@ -647,7 +663,7 @@ Cancel/Escape restores Resume. Open in VS Code closes only after a successful su
 
 ### 6.9 Ownership badge (A9)
 
-**Proposed DD5 amendment — §1.3:** Apply §1.3 DD5-Q1: icon-only rows are the proposed target; the reviewable fallback retains exact visible ownership words on **every** session until explicit owner disposition. Headers and Details always show full words. About ownership becomes the information icon with the old accessible name and focus/hover tooltip. Health: Detached and Ownership: Detached remain visibly distinct; unavailable/stale ownership never becomes an external or controlled default. No ownership is inferred from hidden defaults, launch origin or an open terminal.
+**Proposed DD5 amendment — §1.3:** Apply §1.3 DD5-Q1: the owner kept exact visible ownership words on **every** session row (2026-12-01); FR-23 unchanged, no icon-only ownership. Headers and Details always show full words. About ownership becomes the information icon with the old accessible name and focus/hover tooltip. Health: Detached and Ownership: Detached remain visibly distinct; unavailable/stale ownership never becomes an external or controlled default. No ownership is inferred from hidden defaults, launch origin or an open terminal.
 
 Use §3.2 on every session row (Dashboard/attention, Session list/chat, Agent Map leaves, Trash, search, subagent session links and provisional bound result) and header. 16 px icon + exact words; no hover/active state for the static badge. Explanation disclosure `About ownership` reads `Observation does not grant control. Sessions opened in an external terminal are observed externally, including launches from Xaibo.` Before evidence binds a provisional row use `Ownership unavailable — awaiting session evidence`; it is not yet a session. Unknown or stale authority disables control, not observation. Narrow wraps badge as a whole phrase; font never shrinks. Badge is static readable text, with the separate explanation in Tab order; Close explanation restores its trigger. Detached always includes the visible field label `Ownership: Detached`; the separate health field reads `Health: Detached`. Health Detached is never substituted for ownership without authoritative ownership evidence. **Proposed DD4, v1-A:** §6.15.2 defines reliable PTY/channel binding, authority loss and separate child-exit presentation; an open terminal alone never earns Controlled here.
 
@@ -854,9 +870,9 @@ No permission, evidence, reporting or safety requirement needs weakening. Bindin
 
 ### 6.15 Embedded terminal and owned control (v1-A; design delta 4)
 
-**Proposed, awaiting owner approval.** Codex authors; Claude reviews; owner approves. Scope: FR-20..FR-26, FR-55; S-20/S-22/S-30/S-39/S-40; EC-68/69/88/111/112; plan V1A-T02..T07/T09..T11 and approved D-A-01/D-A-02. This delta changes no top-level navigation, collection guarantee or native transcript. Static mock: `.handoff/v1a-t02-mock.html`, synthetic data only, five scenes in each theme at the §2.4 initial outer-size baseline 960×640. Static controls illustrate states, not working agent operations.
+**Approved by the owner 2026-12-01.** Codex authors; Claude reviews; owner approves. Scope: FR-20..FR-26, FR-55; S-20/S-22/S-30/S-39/S-40; EC-68/69/88/111/112; plan V1A-T02..T07/T09..T11 and approved D-A-01/D-A-02. This delta changes no top-level navigation, collection guarantee or native transcript. Static mock: `.handoff/v1a-t02-mock.html`, synthetic data only, five scenes in each theme at the §2.4 initial outer-size baseline 960×640. Static controls illustrate states, not working agent operations.
 
-**Proposed DD5 presentation amendment — §1.3:** all delta-4 subsections below use the shared icon component, tint selectors, §3 tinted status pills, one primary and plain-language Agent protocol copy. Technical ACP references below name the transport only, never a product label. Ownership rows use the Q1 fallback; no approval of delta 4 is implied.
+**Proposed DD5 presentation amendment — §1.3:** all delta-4 subsections below use the shared icon component, tint selectors, §3 tinted status pills, one primary and plain-language Agent protocol copy. Technical ACP references below name the transport only, never a product label. Ownership rows keep visible words under the owner’s 2026-12-01 approval; FR-23 unchanged.
 
 #### 6.15.1 Placement, size and terminal appearance
 
@@ -864,9 +880,9 @@ In Conversation only, the terminal is a bottom row below the transcript utility 
 
 Heading order: `Terminal` → agent/profile/session title → ownership → terminal process state → icon buttons named `Enter terminal`, `Accessible output`, `Hide terminal`, then icon + **End** (accessible `End terminal`). Use launch, file, down-chevron and ended geometry respectively; collapsed Show terminal uses up-chevron. All have focus/hover tooltips. Command+Escape help remains visible. End still opens the existing Cancel-default confirmation. Wrapping is allowed. Input focus is opt-in, never taken by output, spawn or reopen. `Hide terminal` collapses the panel to its heading row with status and `Show terminal`, naming the live terminal. It never terminates, detaches or releases a live reservation. Switching Session sections hides the panel without stopping it; `Show terminal` remains in the utility row and returns to Conversation. Switching sessions never routes keys to a background PTY. Multiple PTYs are reached through their Session records, not another global tab strip.
 
-Use system monospace, body 14/22 px; surface background, ink default foreground, accent cursor with no blink. xterm 6.0.0 DOM renderer, addon-fit and addon-unicode11 (Unicode 11 widths) per D-A-02; no WebGL. CJK and emoji use their measured cell widths, never UI icons. Production keeps external same-origin CSS and `default-src 'self'; connect-src 'self'`; only the approved xterm style requirement adds renderer `style-src 'self' 'unsafe-inline'`. No inline scripts, remote assets, font downloads or new dependency. Escape sequences cannot open URLs, run commands, access files or write clipboard; links remain inert text. Explicit owner Copy uses the existing clipboard action; pasted text targets only the focused, authorized PTY.
+Use system monospace, body 14/22 px; terminal-bg background, terminal-fg default foreground and terminal-blue cursor with no blink in **both** app themes. Separate the block at a glance with a terminal-panel tinted header/gap (8 px inset), rounded 12 px panel / 8 px output corners, and a visible 1 px terminal-line border around the output. Keep it flat with no shadows. Header/help/buttons use terminal-fg/muted/red on terminal-panel; hover uses terminal-tint and focus uses terminal-blue. Terminal appearance remains dark when the page theme changes. xterm 6.0.0 DOM renderer, addon-fit and addon-unicode11 (Unicode 11 widths) per D-A-02; no WebGL. CJK and emoji use their measured cell widths, never UI icons. Production keeps external same-origin CSS and `default-src 'self'; connect-src 'self'`; only the approved xterm style requirement adds renderer `style-src 'self' 'unsafe-inline'`. No inline scripts, remote assets, font downloads or new dependency. Escape sequences cannot open URLs, run commands, access files or write clipboard; links remain inert text. Explicit owner Copy uses the existing clipboard action; pasted text targets only the focused, authorized PTY.
 
-ANSI mapping uses existing §2 tokens only; indices 0–7 and bright 8–15 respectively: **muted, danger, success, warning, accent, danger, cyan, ink** (both banks identical). Bold may use weight 600, never brighter untested colors; no dim opacity, blink or invisible text. Inverse renders as surface-on-ink (swap the default pair). ANSI backgrounds map to a closed set: neutral/blue/cyan/white requests use tint with ink foreground; red/magenta and green/yellow requests also fall back to tint with ink foreground because DD5 semantic badge pairs do not extend the approved terminal ANSI palette. Arbitrary indexed/RGB backgrounds use the same tint/ink pair; arbitrary indexed/RGB foregrounds normalize to ink on surface, or ink on tint when a background is requested. Inverse takes precedence over these color mappings. No arbitrary foreground is combined with a mapped background. Underline/strike retain current approved foreground. Selection uses ink on tint. This reduced palette intentionally sacrifices ANSI color fidelity for contrast; words/output provide meaning. §8.2 inventories every resulting pair. T03 verifies that a Claude Code/Codex permission or choice menu selection stays visible under inverse and background highlighting.
+ANSI uses the §2 terminal tokens only. Indices 0–7 and bright 8–15 respectively: **terminal-muted, terminal-red, terminal-green, terminal-yellow, terminal-blue, terminal-red, terminal-cyan, terminal-fg** on terminal-bg (both banks identical). Bold may use weight 600, never brighter untested colors; no dim opacity, blink or invisible text. Inverse is terminal-bg on terminal-fg, overriding foreground/background requests so selected menus remain visible. Every ANSI background, including arbitrary indexed/RGB, maps to terminal-tint with terminal-fg text; never combine an ANSI foreground with that background. Arbitrary indexed/RGB foregrounds normalize to terminal-fg. Selection uses terminal-fg on terminal-tint, including over inverse text; cursor uses terminal-blue on terminal-bg with terminal-bg glyph inside a block cursor. Underline/strike retain the approved foreground. This reduced palette sacrifices ANSI color fidelity for contrast; output words provide meaning. §8.2 inventories every resulting pair. T03 verifies permission/choice menu visibility under inverse and background highlighting.
 
 #### 6.15.2 Focus, bounded history and authority
 
@@ -1029,7 +1045,7 @@ Proposed DD4 additions (v1-A only); exact visible wording is also the accessible
 | may be partial / Worktree may be partial / Branch retained | Candidate inventory/result/removal preview; qualify exact affected paths |
 | Quit with live terminals? / Cancel / Quit Xaibo | Main-owned warning, Cancel default |
 
-**Proposed DD5 label disposition — §1.3 overrides older placement prose only after approval.** Literal honesty/safety words below stay exact; “moved” never means removed from accessibility or unavailable before consent.
+**Proposed DD5 label disposition — §1.3 overrides older placement prose under the owner approval 2026-12-01.** Literal honesty/safety words below stay exact; “moved” never means removed from accessibility or unavailable before consent.
 
 | Disposition | Labels / destination |
 |---|---|
@@ -1048,7 +1064,7 @@ Proposed DD4 additions (v1-A only); exact visible wording is also the accessible
 
 ### 8.1 Applied screen requirements
 
-**Proposed DD5 additions — §1.3:** every universal icon button keeps its former action name and associated focus/hover tooltip; 16 px SVG, ≥32 px target, unclipped 2 px focus/gap. One exposed tooltip per scene/theme demonstrates its local icon action, including Close, Details and Go to latest. Escape dismisses real tooltips without executing actions; production behavior must be verified. Ownership uses Q1 visible-word fallback, so no new keyboard stop is needed on every static row. If Q1 is explicitly accepted, its focusable informational icon exposes exact Ownership words in a noninteractive tooltip and accessibility tree; never give it button semantics without an action. Cards use one primary link plus sibling actions; Enter opens, Space activates buttons, no nested control. Search updates keep typing focus, discard stale replies and announce once; segmented groups retain manual keyboard activation. Details opens at its heading, Close/Escape restores its exact trigger. Modal bodies retain all consent facts, Cancel default and prior transaction semantics. No text shrinks or clips to meet 1280×800; production retains 320 px reflow/200%/text spacing. Selected section uses approved tint pair already in §8.2. Rev 2 pairs are explicitly added and computed in §8.2. This static authoring task does not certify real keyboard, screen reader, renderer, authority or baseline behavior.
+**Proposed DD5 additions — §1.3:** every universal icon button keeps its former action name and associated focus/hover tooltip; 16 px SVG, ≥32 px target, unclipped 2 px focus/gap. One exposed tooltip per scene/theme demonstrates its local icon action, including Close, Details and Go to latest. Escape dismisses real tooltips without executing actions; production behavior must be verified. Ownership keeps Q1 visible words as approved by the owner 2026-12-01, so no new keyboard stop is needed on every static row; no icon-only ownership. Cards use one primary link plus sibling actions; Enter opens, Space activates buttons, no nested control. Search updates keep typing focus, discard stale replies and announce once; segmented groups retain manual keyboard activation. Details opens at its heading, Close/Escape restores its exact trigger. Modal bodies retain all consent facts, Cancel default and prior transaction semantics. No text shrinks or clips to meet 1280×800; production retains 320 px reflow/200%/text spacing. Selected section uses approved tint pair already in §8.2. Rev 2 pairs are explicitly added and computed in §8.2. This static authoring task does not certify real keyboard, screen reader, renderer, authority or baseline behavior.
 
 
 | Surface | Semantic structure / names (F1–F4) | Focus and reflow verification (F5–F6) |
@@ -1081,14 +1097,16 @@ Proposed DD4 accessibility additions: named terminal region/input and keyboard s
 
 ### 8.2 Closed pair inventory (F7)
 
-WCAG sRGB channels normalized to 0–1, linearization threshold 0.04045, luminance weights 0.2126/0.7152/0.0722, (lighter+.05)/(darker+.05). Test the unrounded result before rounding to 2 decimals. **Baseline 66/66 checks pass: 23 text pairs (including proposed DD4 inverse) + 9 neutral UI/focus/chart pairs + 1 chart/area-composite pair per theme. Proposed rev 2 adds 14 passing checks (7 pairs × 2 themes): 80/80 total.**
+Dark inverse tooltip (including terminal tooltips): foreground `#102443` on background `#F4F7FF`, **14.46:1** (minimum 4.5:1, Pass). The pointer uses the same `#F4F7FF` background; radius and pointer geometry are unchanged.
+
+WCAG sRGB channels normalized to 0–1, linearization threshold 0.04045, luminance weights 0.2126/0.7152/0.0722, (lighter+.05)/(darker+.05). Test the unrounded result before rounding to 2 decimals. **Baseline 66/66 checks pass: 23 general text pairs + 9 neutral UI/focus/chart pairs + 1 chart/area-composite pair per theme. Proposed rev 2 adds 14 passing checks (7 pairs × 2 themes): 80/80 general checks. The separate terminal inventory below adds 20 pairs per app theme (40/40 passing checks); 120/120 total.**
 
 | Foreground | Background | Minimum | Light | Dark | Result |
 |---|---|---:|---:|---:|---|
 | `ink` | `canvas` | 4.5:1 | 13.89:1 | 17.80:1 | Pass / Pass |
 | `ink` | `surface` | 4.5:1 | 15.49:1 | 15.35:1 | Pass / Pass |
-| `ink` | `tint` | 4.5:1 | 12.52:1 | 12.75:1 | Pass / Pass (also proposed DD4 ANSI backgrounds and selection) |
-| `surface` | `ink` | 4.5:1 | 15.49:1 | 15.35:1 | Pass / Pass (proposed DD4 inverse) |
+| `ink` | `tint` | 4.5:1 | 12.52:1 | 12.75:1 | Pass / Pass |
+| `surface` | `ink` | 4.5:1 | 15.49:1 | 15.35:1 | Pass / Pass |
 | `muted` | `canvas` | 4.5:1 | 6.61:1 | 11.37:1 | Pass / Pass |
 | `muted` | `surface` | 4.5:1 | 7.37:1 | 9.80:1 | Pass / Pass |
 | `muted` | `tint` | 4.5:1 | 5.96:1 | 8.15:1 | Pass / Pass |
@@ -1138,7 +1156,32 @@ Minima including rev 2: light text cyan/tint **5.21:1**; dark text accent-fg/acc
 
 Meaningful line/track boundaries and opaque chart data retain neutral gaps. Decorative dividers and the 12% history area carry no independent information. Focus retains 2 px neutral offset. Native OS contrast remains outside these CSS calculations. Verify both-theme logo, rail/top-band switch, 4/2/1 tiles, chart gaps/exact alternatives, focus clearance, text spacing, 200% text and 320 px reflow in the rendered app.
 
-Proposed DD4 terminal pair inventory: both ANSI banks use muted/danger/success/warning/accent/cyan/ink on surface, exactly the existing foreground/surface rows above; ink on tint for selection, accent on surface for cursor, accent ring on neutral backgrounds for focus. ANSI backgrounds use ink on tint (red/magenta/green/yellow fall back to tint because terminal ANSI remains restricted to neutral tint; DD5 badge tints do not extend ANSI permissions); inverse uses surface on ink, **15.49:1 light, 15.35:1 dark**. Recalculated minimum across terminal foregrounds: **6.45:1 light (cyan), 8.25:1 dark (accent)**; selection ink/tint **12.52:1 light, 12.75:1 dark** (rounded; token calculation). Only ink on tint is permitted for mapped ANSI backgrounds, with surface on ink for inverse; no other foreground-on-ANSI-background, dimmed, RGB or bright-color pairs are permitted. ANSI semantics are described by output text, never color alone. This closes the proposed palette, not runtime xterm certification.
+Terminal pair inventory (approved by the owner 2026-12-01): both ANSI banks use the same seven foregrounds below. All ratios are identical in light and dark app themes. Text pairs must reach 4.5:1; the border also exceeds 4.5:1.
+
+| Terminal foreground | Background | Use | Light | Dark |
+|---|---|---|---|---|
+| `muted` `#B9C9E2` | `bg` `#0B1526` | ANSI both banks / default | 10.89:1 | 10.89:1 |
+| `red` `#FFACB9` | `bg` `#0B1526` | ANSI both banks / default | 10.31:1 | 10.31:1 |
+| `green` `#8DDFC0` | `bg` `#0B1526` | ANSI both banks / default | 11.70:1 | 11.70:1 |
+| `yellow` `#FFD166` | `bg` `#0B1526` | ANSI both banks / default | 12.67:1 | 12.67:1 |
+| `blue` `#93B8FF` | `bg` `#0B1526` | ANSI both banks / cursor / focus | 9.17:1 | 9.17:1 |
+| `cyan` `#63E6F5` | `bg` `#0B1526` | ANSI both banks / default | 12.33:1 | 12.33:1 |
+| `fg` `#F4F7FF` | `bg` `#0B1526` | ANSI both banks / default | 17.05:1 | 17.05:1 |
+| `bg` `#0B1526` | `fg` `#F4F7FF` | Inverse | 17.05:1 | 17.05:1 |
+| `fg` `#F4F7FF` | `tint` `#2E4164` | ANSI backgrounds / selection / hover text | 9.53:1 | 9.53:1 |
+| `bg` `#0B1526` | `blue` `#93B8FF` | Block cursor glyph | 9.17:1 | 9.17:1 |
+| `fg` `#F4F7FF` | `panel` `#1A2E4B` | Header/help/controls | 12.75:1 | 12.75:1 |
+| `muted` `#B9C9E2` | `panel` `#1A2E4B` | Header/help/controls | 8.15:1 | 8.15:1 |
+| `red` `#FFACB9` | `panel` `#1A2E4B` | Header/help/controls | 7.72:1 | 7.72:1 |
+| `blue` `#93B8FF` | `panel` `#1A2E4B` | Header/help/controls | 6.86:1 | 6.86:1 |
+| `muted` `#B9C9E2` | `tint` `#2E4164` | Hover controls / focus | 6.09:1 | 6.09:1 |
+| `red` `#FFACB9` | `tint` `#2E4164` | Hover controls / focus | 5.76:1 | 5.76:1 |
+| `blue` `#93B8FF` | `tint` `#2E4164` | Hover controls / focus | 5.13:1 | 5.13:1 |
+| `line` `#B9C9E2` | `bg` `#0B1526` | 1 px boundary | 10.89:1 | 10.89:1 |
+| `line` `#B9C9E2` | `panel` `#1A2E4B` | 1 px boundary | 8.15:1 | 8.15:1 |
+| `line` `#B9C9E2` | `tint` `#2E4164` | 1 px boundary | 6.09:1 | 6.09:1 |
+
+Only the listed terminal pairs are permitted; all backgrounds normalize to tint, inverse overrides ANSI, and selection overrides inverse. No dim/blink or arbitrary RGB pairs. ANSI meaning also appears in output text. Calculations close the palette; runtime xterm/menu qualification remains required.
 
 ### 8.3 Implementation verification boundary
 
@@ -1255,7 +1298,7 @@ Each original brief ID and each amendment requirement has an explicit destinatio
 | DD2-07 | Rev 3, owner approved 2026-11-14, applied: §2.3, §6.0, §10.1; Remove checker trim, bevels, stepped corners, pixel icons, block charts and hard/offset/drop shadows. No replacement ornament. Logo pixels alone remain. All affected surfaces after approval. |
 
 
-Proposed DD4 traceability (all awaiting owner approval):
+DD4 traceability (approved by the owner 2026-12-01):
 
 | ID / scope | Design section / required evidence |
 |---|---|
@@ -1266,7 +1309,7 @@ Proposed DD4 traceability (all awaiting owner approval):
 | DD4-05 S-40, FR-55, EC-112 | §6.15.7: inferred facet, evidence precedence/reset/replay, S15 prerequisite |
 | DD4-06 labels, A11Y, pair inventory | §5.4, §7.2, §8.1–.2; all §2.4 implementation baselines and privacy/egress checks pending |
 
-Proposed DD5 traceability (awaiting Claude review and owner approval):
+DD5 traceability (approved by the owner 2026-12-01):
 
 | ID / requirement | Design / mock coverage |
 |---|---|
@@ -1276,9 +1319,9 @@ Proposed DD5 traceability (awaiting Claude review and owner approval):
 | DD5-04 FR-08/13/23/25/26, EC-76/111 | §1.3 Q1 and honesty exceptions, §6.5/.7/.9/.15.4–.6; Details versus explicit pre-consent paths; Map/Launch/request/Quit specimens |
 | DD5-05 FR-46..48/52, US-16/18 | §1.3, §6.1/.3/.14, §7.2; partial subtotal/priced counts, source/time, unavailable/estimate labels survive; Dashboard/Session/mission specimens |
 | DD5-06 FR-60..72, MIS1..7, EC-133/134 | §6.14 amendment; no-run summary, genuine Needs you, complete report/approval/policy preserved; Missions list/page/Autonomy specimens |
-| DD5-07 FR-20..26/55, EC-68/69/88/111/112 | §6.15 amended but still proposed; terminal toolbar/destination/requests/worktree/Quit; Session/Launch/request/Quit specimens |
+| DD5-07 FR-20..26/55, EC-68/69/88/111/112 | §6.15 approved by the owner 2026-12-01; terminal toolbar/destination/requests/worktree/Quit; Session/Launch/request/Quit specimens |
 | DD5-R2 D-A-04 | §2/§3/§4/§5/§6/§8.2/§10; Lucide map, five semantic tint pairs, success/danger filled actions, measured-only delta badges; nine scenes × both themes |
-| DD5-Q1 FR-23 | §1.3, §6.9, §7.2, §10.3; owner interpretation required for icon-only rows; mock uses visible-word fallback |
+| DD5-Q1 FR-23 | §1.3, §6.9, §7.2, §10.3; owner kept visible ownership words 2026-12-01; FR-23 unchanged; no icon-only ownership |
 
 ## 10. Originality and open points
 
@@ -1343,11 +1386,11 @@ All examples are synthetic: example-app, home-relative `~/projects/example-app`,
 
 | Point / explicit gap | Proposed default / boundary |
 |---|---|
-| DD5 proposal / review | Simplify is proposed, awaiting Claude diff-only review then owner approval. Only design prose and self-contained synthetic mock change; no implementation/baseline update. |
-| DD5-Q1 ownership words | May FR-23 be amended/interpreted to allow exact accessible text + focus/hover tooltip for row ownership, retaining full words in header/Details? Until explicit approval retain icon + visible words on every session. No other PRD conflict identified; honesty and disabled-reason exceptions are retained rather than waived. |
+| DD5 proposal / review | Simplify rev 2 approved by the owner 2026-12-01. Only design prose and self-contained synthetic mock change; no implementation/baseline update. |
+| DD5-Q1 ownership words | Owner kept visible ownership words on every row 2026-12-01; FR-23 unchanged; no icon-only ownership. Headers and Details retain full words. |
 | DD5 verification | Static HTML structure/token/resource checks and whitespace checks pass; 18 fixed 1280×800 specimens (9 scenes × 2 themes), one exposed tooltip each, real Lucide nodes matched against installed modules, and all seven new contrast pairs recomputed in both themes. An offline file-only Playwright visual check was blocked before execution because the tool requires approval and session policy forbids approval. No app, live agent, sudo or network was run. Rendered fit, keyboard/screen-reader/reflow and implementation acceptance remain unverified. |
 | DD5 design tools | UI UX Pro Max local accessibility/interaction lens only. Navy/white base and system fonts override generic generated palettes, fonts and marketing layouts; only the explicit rev 2 semantic tints are added. No Hallmark or modern-web-guidance. |
-| DD4 proposal / review | §6.15 and marked amendments await Claude review then owner approval; static mock is review evidence only. No product/baseline or live-agent check claimed. |
+| DD4 proposal / review | §6.15 and marked amendments approved by the owner 2026-12-01; static mock is review evidence only. No product/baseline or live-agent check claimed. |
 | DD4 original design / tools | Existing navy/white base, flat panels and system fonts; proposed DD5 rev 2 replaces hand-written UI icons with Lucide, preserving the pixel logo. UI UX Pro Max local lens used for focus, keyboard and semantic forms; its generic marketing, font and palette recommendations discarded in favor of binding §2. No Hallmark or modern-web-guidance used. |
 | DD4 capacity and copy cap | 8 PTYs and 2 GiB / 50,000 entries remain setup proposals subject to T03/T10 evidence and owner disposition, not settled performance facts. |
 | DD4 qualification and palette tradeoff | ACP actions stay disabled until verified per operation; S15 gates probe replies. Owner approval includes the reduced ANSI palette and Command+Escape convention; no unresolved layout choice delegated to implementation. |

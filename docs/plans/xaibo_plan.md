@@ -3003,6 +3003,8 @@ Marked at the owner's Gate M approval (2026-12-01, gate SHA `48fd3ee`; evidence,
 
 **V1A-T11 — Terminal program-status source (S-40, FR-55; EC-112)** — `security-change`. Incremental OSC 7501 parsing in main across arbitrary PTY chunk boundaries, explicit byte/field limits, bounded malformed-sequence recovery. Evidence bound to the owned PTY generation; OSC fields never select a session. Parsed once on original ingress, never on display replay. Heuristic tier, always inferred (M8); any hook/report/native-file evidence makes it facet-only, also after reload; no override of newer evidence; reset on program exit or terminal reset; unknown or unsupported states stay Unknown; probe answered only for a version/response S15 recorded. Test first: U (bounds, malformed, oversized, chunking) + I (every EC-112 case: unrelated programs, agent descendants, hook disagreement, silent completion, unresolved permission waits, delay/replay, exit without done, reset). Files: `src/main/pty/`, `src/service/status/`. Deps: V1A-S15-T1, T03, T04.
 
+**V1A-T12 — Apply design delta 5 (Simplify) to the existing screens** — renderer only, owner-approved D-A-05: exceptions-not-defaults, Lucide icon buttons with accessible names and tooltips (`lucide-react` 1.85.0, D-A-04), semantic colour tokens and status pills, one primary per view, Details drawers, the terminal theme. No change to data, IPC or the PRD honesty rules. Test first (E): the affected `visual.spec.ts` baselines regenerated after the owner's look, A11Y checks (icon names, tooltips on focus, targets), the existing E2E suite green. Files: `src/renderer/`, `test/e2e/`. Deps: V1A-T03.
+
 **V1A-T08 — v1-A gate** — GS.
 
 **v1-A gate checklist**
