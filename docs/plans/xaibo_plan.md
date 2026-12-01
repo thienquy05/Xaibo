@@ -216,7 +216,7 @@ Each install needs the owner's go-ahead at phase start, exact versions (`save-ex
 | 2, 3, 5, 6, 7 | none (Phase 3: a packaging helper only if the S3 winner needs one, with approval) | — |
 | D | none | — |
 | 4 | `@tanstack/react-virtual` | on App. C |
-| v1-A | `node-pty`, `@xterm/xterm`, `@xterm/addon-fit` | on App. C |
+| v1-A | `node-pty`, `@xterm/xterm`, `@xterm/addon-fit`; `@xterm/addon-unicode11` (S2 emoji widths) | on App. C; addon-unicode11 owner-approved 2026-12-01 (D-A-02), not on App. C |
 | v1-B | `smol-toml` | on App. C |
 | v1-C | none by default; `@modelcontextprotocol/sdk` only if the owner picks the SDK | on App. C (with hand-written alternative) |
 | v1-D, Public | none (OS toolchains only with approval) | — |
@@ -3011,7 +3011,7 @@ Marked at the owner's Gate M approval (2026-12-01, gate SHA `48fd3ee`; evidence,
 - [ ] MVP regressions green, especially EC-20, EC-76, EC-84 with embedded spawns.
 - [ ] M6 audit attributes by process tree: Xaibo processes (main, service, renderer, forwarder) 0 attempts; agent children (PTY, app-server, ACP) outside the guarantee (P2), reported separately.
 - [ ] Visual baselines for the terminal panel; A11Y: focus-trap escape and labeled controls.
-- [ ] GS complete; licenses recorded for `node-pty`, `@xterm/xterm`, `@xterm/addon-fit`.
+- [ ] GS complete; licenses recorded for `node-pty`, `@xterm/xterm`, `@xterm/addon-fit`, `@xterm/addon-unicode11`.
 - [ ] S2 packaged input/resize/Unicode/Ctrl-C/exit/close-reopen/Quit criteria pass; native load, helper permissions, unpacking and the CSP solution recorded; owner accepted S2 before production work.
 - [ ] T02 has Claude review, owner approval, browser visual/A11Y evidence and affected baselines.
 - [ ] EC-111 interactive/copy cases and EC-112 pass at their classes; affected concurrency, grant, identity and provisional regressions pass.

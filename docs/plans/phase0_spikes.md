@@ -777,7 +777,7 @@ Rule: no qualifying tee returns to the owner for a scope/implementation decision
 | S2-1 | Native module loads in the packaged app; PTY spawns | pass (after the helper fix below); **fail as installed**: `posix_spawnp failed` | runs 1, 7 |
 | S2-2 | Input reaches the program, output returns | pass | run 7 |
 | S2-3 | Unicode: CJK and emoji output, CJK takes 2 cells, Unicode input echoed | pass | run 8 |
-| S2-3b | Emoji takes 2 cells (wcwidth) as shells and agents assume | **fail**: 1 cell. xterm 6.0.0 ships only the Unicode 6 width table (`term.unicode.versions` = ["6"]); Unicode 11 widths are a separate addon | runs 7, 8 |
+| S2-3b | Emoji takes 2 cells (wcwidth) as shells and agents assume | **pass with `@xterm/addon-unicode11` 0.9.0** (owner-approved, D-A-02; active version 11). Without it: fail, 1 cell (xterm 6.0.0 alone ships only the Unicode 6 table) | runs 7, 8 (fail), 9 (pass) |
 | S2-4 | PTY size follows the window (`stty size` = xterm rows/cols) | pass | run 7 |
 | S2-5 | Ctrl-C interrupts the foreground program (`rc=130`, well under the 30 s sleep) | pass | run 7 |
 | S2-6 | Child exit reported with its code (`exit 3` → 3) | pass | run 7 |
@@ -798,7 +798,7 @@ Rule: no qualifying tee returns to the owner for a scope/implementation decision
 4. Teardown must cover descendants and processes on the PTY's terminal, not just the shell's group: a background job survives a group HUP (own process group under job control) and a `nohup` job ignores HUP; pid + start time identity before every signal.
 5. Bash-as-`sh` history expansion (`$!;` → "event not found") is a shell quirk, not a PTY issue; irrelevant to agent launches (no plain shell, V1A-T00).
 
-**2.6 Decision.** Pending the owner's S2 review (plan: owner reviews S2 before any `src/` work). Evidence: checklist runs on the local packaged build (logs in `.cache/s2-run*.log`, local only).
+**2.6 Decision.** Owner accepted S2 on 2026-12-01 (D-A-02) with Claude's recommendations: (1) the product build unpacks the node-pty prebuilds and sets `spawn-helper` executable, failing the build on a wrong mode; (2) install `@xterm/addon-unicode11` 0.9.0 (MIT; added beside App. C by this approval) and activate Unicode 11 widths; (3) CSP option (a): `style-src 'self' 'unsafe-inline'` for the renderer, everything else unchanged, reviewed as a security change at V1A-T03; (4) teardown covers the PTY's terminal and descendants with pid + start-time identity. Final run 9: all 11 criteria pass (S2-1..S2-10, S2-3b). Optional Claude TUI case stays with an owner-started SG block. Evidence: checklist runs on the local packaged build (logs in `.cache/s2-run*.log`, local only).
 
 ## 3. Cross-spike decisions
 

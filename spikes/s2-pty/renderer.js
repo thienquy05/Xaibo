@@ -1,5 +1,5 @@
 // S2 spike renderer: one xterm for the active PTY; window.s2 exposes read-only hooks for the checklist.
-/* global Terminal, FitAddon */
+/* global Terminal, FitAddon, Unicode11Addon */
 'use strict';
 const s2 = { ready: false, active: 0, cols: 0, rows: 0, exits: [], csp: [], lastSeq: new Map() };
 window.s2 = s2;
@@ -7,6 +7,8 @@ document.addEventListener('securitypolicyviolation', (e) => s2.csp.push(`${e.vio
 const term = new Terminal({ scrollback: 5000, fontFamily: 'Menlo, monospace', fontSize: 13, allowProposedApi: true }); // spike: read term.unicode only
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
+term.loadAddon(new Unicode11Addon.Unicode11Addon()); // owner-approved 2026-12-01 (D-A-02): wcwidth-style emoji widths
+term.unicode.activeVersion = '11';
 term.open(document.getElementById('t'));
 fit.fit();
 s2.cols = term.cols; s2.rows = term.rows;
