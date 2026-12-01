@@ -49,7 +49,7 @@ test('approvalDialog: Cancel first and default; repo, slug, limits, checks in th
   assert.ok(d.message.includes('\\u{202E}') && !d.message.includes(RLO), 'bidi controls shown as code points');
   for (const k of Object.keys(GLOBAL)) assert.ok(d.detail.includes(k + ':'), 'every policy key: ' + k);
   assert.ok(d.detail.includes('workers: 2') && !d.detail.includes('workers: "2"'), 'code review 3: escaped once, not re-quoted');
-  assert.ok(d.detail.includes('merge: "small-auto" (changed from the preset)'));
+  assert.ok(d.detail.includes('merge: small-auto (changed from the preset)')); // GM-8: plain words;
   assert.ok(d.message.includes('~$2.5 per launch') && d.detail.includes('Managed settings: none') && d.detail.includes('Principals: 1 author, 1 reviewer, 1 check'));
   assert.ok(d.detail.includes('q1') && d.detail.includes('use tabs') && d.detail.includes('111111111111') && d.detail.includes('mission/nav-tasks'));
   assert.equal(approvalDialog(summary({ questions: Array.from({ length: 80 }, (_, i) => ({ id: 'q' + i, blocking: false, decision: 'answer', text: 'x'.repeat(200) })) }) as never), null);
@@ -280,4 +280,12 @@ test('XAIBO-PROD-657 (re-review N3): only an ok preview is reused, and an approv
   const again = await w.flow.preview(RUN) as { value: { summary: { tasks: number } } };
   assert.equal(again.value.summary.tasks, 3, 'the reload reads the new offer');
   assert.equal((await w.flow.approve(RUN)).status, 'approved', 'the reviewed offer now matches');
+});
+
+// Gate M second review (XAIBO-PROD-686): the native consent's policy lines are plain words for the real policy shape (objects, arrays)
+test('GM-8: approvalDialog shows every policy value in plain words: no braces, brackets or JSON quotes', () => {
+  const d = approvalDialog(summary() as never)!;
+  const policy = d.detail.slice(d.detail.indexOf('Policy:'), d.detail.indexOf('Questions:'));
+  assert.ok(policy.split('\n').length > 5, policy);
+  assert.doesNotMatch(policy, /[{}[\]]|":/, policy);
 });

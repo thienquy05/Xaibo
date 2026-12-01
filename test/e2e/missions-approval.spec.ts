@@ -19,7 +19,9 @@ const SUMMARY = {
   principals: { author: 1, reviewer: 1, check: 1 },
   checks: [{ executable: 'npm', args: ['test'], cwd: '.', timeoutSec: 600 }],
   pins: [{ name: 'npm', path: '/usr/local/bin/npm', sha: 'a'.repeat(64) }],
-  policy: [{ key: 'retries', value: '1', changed: false }, { key: 'workers', value: '1', changed: true }],
+  // GM-8: the real policy shape (objects and arrays as canonical JSON), so the no-JSON assertion below can fail
+  policy: [{ key: 'retries', value: '1', changed: false }, { key: 'workers', value: '1', changed: true }, { key: 'small', value: '{"lines":50,"files":5}', changed: false },
+    { key: 'requiredChecks', value: '[{"executable":"npm","args":["test"],"cwd":".","timeoutSec":600}]', changed: false }, { key: 'merge', value: '"pr-only"', changed: false }],
   questions: [{ id: 'Q1', blocking: false, decision: 'default accepted', text: 'Label case: sentence case' }],
   contracts: [{ role: 'author', digest: 'b'.repeat(64), agent: 'claude-code', pin: null }],
   worktree: { root: '.xaibo/worktrees', base: 'c'.repeat(40), branchPrefix: 'mission/nav-polish' }, claims: { paths: 1 },
@@ -101,6 +103,8 @@ test('Missions approval sheet (GM-EC134): full disclosure, plain words, no grant
   await expect(details).toContainText('"npm" ["test"] in ".", 600 s');
   await expect(details).toContainText('Run by the external verifier, network off.');
   await expect(details).toContainText('workers: 1 (changed from the preset)');
+  await expect(details).toContainText('small: lines 50, files 5'); // GM-8: objects as plain words
+  await expect(details).toContainText('merge: pr-only');
   await expect(details).toContainText('24 h after approval');
   expect(await sheet.innerText()).not.toMatch(/[{}]|":/); // no raw JSON anywhere on the sheet
   await shot(page, 'mission-approve-details');

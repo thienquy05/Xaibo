@@ -12,6 +12,7 @@ import type { ApprovalFacts, ApprovalSummary } from '../../service/missions/appr
 import { CEILINGS } from '../../service/missions/ceilings.ts';
 import type { MissionReply } from '../../shared/ipc.ts';
 import { esc, q, type GrantDialog } from '../grants.ts';
+import { policyWords } from '../../shared/policy-words.ts';
 
 const DETAIL_MAX = 6_000;
 const CLICK_MS = 750;
@@ -40,8 +41,8 @@ export function approvalDialog(s: ApprovalSummary): GrantDialog | null {
     'Binding:', '  Repo: ' + q(s.repoKey), '  Inputs: ' + q(s.inputsDigest), '  Policy: ' + q(s.policyDigest), '  Expires: ' + new Date(s.expiresAt).toISOString(),
     '  Worktrees: root ' + q(s.worktree.root) + ', base ' + q(s.worktree.base) + ', branches ' + q(s.worktree.branchPrefix) + '/<task>', '  Claimed paths: ' + s.claims.paths,
     '  Managed settings: ' + esc(s.managed), '  Principals: ' + s.principals.author + ' author, ' + s.principals.reviewer + ' reviewer, ' + s.principals.check + ' check',
-    // code review 3: the value is already canonical JSON from the service: escaped once, never re-quoted
-    'Policy:', ...s.policy.map((p) => '  ' + p.key + ': ' + esc(p.value) + (p.changed ? ' (changed from the preset)' : '')),
+    // code review 3 / XAIBO-PROD-686: the canonical JSON value from the service in plain words, escaped once, never re-quoted
+    'Policy:', ...s.policy.map((p) => '  ' + p.key + ': ' + esc(policyWords(p.value)) + (p.changed ? ' (changed from the preset)' : '')),
     'Questions:', ...(s.questions.length ? s.questions.map((x) => '  ' + q(x.id) + (x.blocking ? ' (blocking)' : '') + ': ' + x.decision + (x.text === null ? '' : ' ' + q(x.text))) : ['  none']),
     // XAIBO-PROD-651 (security review L2): the binary each check name runs, as the owner-installed line pins it
     'Check executables:', ...(s.pins.length ? s.pins.map((p) => '  ' + q(p.name) + ' -> ' + q(p.path) + ' ' + p.sha.slice(0, 12)) : ['  none']),

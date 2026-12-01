@@ -6,6 +6,7 @@
 // the run (never a second grant). Repository text is React text with bidi controls made visible.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { visible as b } from '../text.ts';
+import { policyWords } from '../../shared/policy-words.ts';
 import { approveOutcome, lockText, parseApproval, stateLabel, type Approval, type ApprovalPreview } from './model.ts';
 
 export type PreviewState = { kind: 'loading' } | { kind: 'failed' } | Approval;
@@ -43,7 +44,7 @@ function DetailsBody({ s, locks }: { s: ApprovalPreview | null; locks: string[] 
       <Lines items={[...s.checks.map((c) => `${q(c.executable)} [${c.args.map(q).join(', ')}] in ${q(c.cwd)}, ${c.timeoutSec} s`), ...s.pins.map((p) => `${q(p.name)} → ${q(p.path)} ${p.sha}`),
         ...(s.checks.length ? ['Run by the external verifier, network off.'] : [])]} />
       <h3>Remaining limits</h3>
-      <Lines items={s.policy.map((p) => `${p.key}: ${p.value}${p.changed ? ' (changed from the preset)' : ''}`)} />
+      <Lines items={s.policy.map((p) => `${p.key}: ${policyWords(p.value)}${p.changed ? ' (changed from the preset)' : ''}`)} /> {/* XAIBO-PROD-686: plain words */}
       {s.narrowed.length > 0 && <><h3>Narrowed</h3><Lines items={s.narrowed} /></>}
       <h3>Disabled</h3><Lines items={s.disabled} />
     </>}
