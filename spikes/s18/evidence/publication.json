@@ -1,0 +1,42 @@
+{
+  "task": "S18-T9",
+  "capability": {
+    "token": "repo + ops + expiry, held by the integrator tool only"
+  },
+  "mergeRule": "small, unescalated, verifier evidence for the exact head, an approving review verdict for the exact head from another family; otherwise PR only (S18-T11 review H5: an adverse verdict never merges)",
+  "matrix": [
+    {
+      "case": "qualifying candidate",
+      "outcome": "merged once, journalled"
+    },
+    {
+      "case": "large / escalated / same-family / unreviewed / stale evidence / adverse verdict",
+      "outcome": "PR only, no merge call"
+    },
+    {
+      "case": "merge reply lost after apply",
+      "outcome": "reconciled on restart, applied once"
+    },
+    {
+      "case": "push dropped before apply",
+      "outcome": "resent with the same intent, applied once"
+    },
+    {
+      "case": "target moved",
+      "outcome": "refused, nothing merged"
+    },
+    {
+      "case": "revoked token",
+      "outcome": "refused"
+    },
+    {
+      "case": "host unreachable at restart",
+      "outcome": "further mutations blocked"
+    }
+  ],
+  "realHostCompatibility": "unavailable (mock only)",
+  "endpoint": "literal loopback http only; redirects refused (S18-T11 review M5)",
+  "limits": [
+    "a refused mutation stays recorded under its intent tag; a retry after the cause is fixed needs a new tag"
+  ]
+}

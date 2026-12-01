@@ -648,6 +648,9 @@ export class Writer {
   /** True from a disk-full commit until the next commit succeeds (EC-44). */
   get diskFull(): boolean { return this.#full; }
 
+  /** XAIBO-PROD-632 (V1M-T01, review M8): true once a failed ROLLBACK left the connection inside a transaction. */
+  get broken(): boolean { return this.#broken; }
+
   /** A live hook delivery (OQ-A1): its own small transaction now, ahead of anything queued; throws on failure. */
   commitLive(batch: Batch): Batch {
     return this.#commit(batch);

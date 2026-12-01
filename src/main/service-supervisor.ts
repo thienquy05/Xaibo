@@ -38,6 +38,10 @@ export interface SupervisorDeps<P> {
   onResumeTarget?(r: Extract<ServiceEvent, { type: 'resumeTarget' }>): void;
   /** G7-3: the service registered main's provisional row. */
   onProvisionalAck?(a: Extract<ServiceEvent, { type: 'provisionalAck' }>): void;
+  /** XAIBO-PROD-647 (V1M-T15b): a validated reply to one mission port call (never a notification). */
+  onMission?(m: Extract<ServiceEvent, { type: 'mission' }>): void;
+  /** XAIBO-PROD-647: the service exited while main lives (mission stops before any respawn). */
+  onExit?(): void;
 }
 
 export class Supervisor<P> {
@@ -50,6 +54,7 @@ export class Supervisor<P> {
     else if (m.type === 'launchInfo') this.#d.onLaunchInfo?.(m);
     else if (m.type === 'resumeTarget') this.#d.onResumeTarget?.(m);
     else if (m.type === 'provisionalAck') this.#d.onProvisionalAck?.(m);
+    else if (m.type === 'mission') this.#d.onMission?.(m);
     else if (m.type === 'notify') this.#d.onNotify?.(m);
   });
   #child: Child<P> | null = null;
@@ -104,6 +109,7 @@ export class Supervisor<P> {
       this.#child = null;
       this.#d.log?.('service_exit', { code });
       if (this.#stopping) return;
+      this.#d.onExit?.();
       if (this.#readyAt !== undefined && this.#d.now() - this.#readyAt >= HEALTHY_RESET_MS) this.#attempt = 0;
       const delayMs = nextDelay(this.#attempt++);
       this.#set('restarting', this.#attempt);

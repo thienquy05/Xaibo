@@ -8,16 +8,22 @@
 // Limit: a grandchild forked (not exec'd) by a child and killed while its parent exits 0 is not seen (root-level
 // tracing would be needed); the audit's fake scripts exec, so none exist here.
 // Run unsandboxed (Seatbelt does not nest). Aggregates only: printed and kept under .cache/gate-audit/.
-//   node scripts/gate-audit.ts [--idle-s 300]
+//   node scripts/gate-audit.ts [--idle-s 300] [--missions]
+// XAIBO-PROD-670 (V1M-T17c2, GM-M6): --missions seeds the T17c1 declared mission load (and a running run) into the data dir first, so
+// the service's mission store, boot reconciliation (both boots) and 2 s report scan run under the profile. Limit (review 3): without
+// provisioned principals main starts no mission children (admission, supervisor, launcher), and those children are not logged, so a kill
+// of one would not be seen here: scripts/mission-audit.ts covers them.
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { DatabaseSync } from 'node:sqlite';
 import { gitStatus, parseNetLog, treeHashes } from '../test/e2e/audit.ts';
+import { addRunningRun, seedMissions } from '../test/perf/missions-load.ts';
 
-const { values } = parseArgs({ options: { 'idle-s': { type: 'string', default: '300' } } });
+const { values } = parseArgs({ options: { 'idle-s': { type: 'string', default: '300' }, missions: { type: 'boolean', default: false } } });
 const IDLE_MS = Number(values['idle-s']) * 1000;
 const REPO = path.resolve(import.meta.dirname, '..');
 const BIN = path.join(REPO, 'release', 'mac-arm64', 'Xaibo.app', 'Contents', 'MacOS', 'Xaibo');
@@ -64,6 +70,19 @@ const controlQuit = await Promise.race([controlClosed, sleep(20_000).then(() => 
 if (!controlQuit) { control.kill('SIGKILL'); await controlClosed; }
 script('claude', 'echo "2.1.319 (Claude Code)"');
 
+const seeded = values.missions ? await seedMissions(dataDir) : null;
+if (seeded) await addRunningRun(dataDir, 0);
+/** What the app made of the seeded load: the running runs were paused at boot (journal rows added, none left running). */
+function missionsAfter(rowsBefore: number) {
+  const db = new DatabaseSync(path.join(dataDir, 'xaibo.db'), { readOnly: true });
+  try {
+    const n = (sql: string) => Number((db.prepare(sql).get() as { n: number }).n);
+    const running = n("SELECT count(*) AS n FROM mission_runs WHERE state = 'running'");
+    const journalRows = n('SELECT count(*) AS n FROM mission_journal');
+    return { running, journalRows, processedAtBoot: running === 0 && journalRows > rowsBefore };
+  } finally { db.close(); }
+}
+const rowsAtLaunch = seeded ? missionsAfter(0).journalRows : 0; // after the added running run, so only the app's own rows count
 const app = launchApp(dataDir, netlog);
 const exited = new Promise<{ code: number | null; signal: string | null }>((res) => app.on('close', (code, signal) => res({ code, signal })));
 
@@ -126,8 +145,9 @@ const result = {
   mainExit: exit, serviceRestarts: count('service_restart'),
   netlog: { parsed: nl.parsed, events: nl.events, nonLoopback: nl.nonLocal },
   repoUnchanged: gitStatus(REPO) === gitBefore, fixtureStoresUnchanged: stores() === storesBefore,
+  ...(seeded ? { missions: { seeded, rowsAtLaunch, ...missionsAfter(rowsAtLaunch) } } : {}),
 };
-const pass = Object.values(reached).every(Boolean) && result.killedServiceDetected && controlDetected && controlQuit && result.childrenKilled === 0 && unexpected.length === 0 && exit?.code === 0 && exit.signal === null
+const pass = (!result.missions || result.missions.processedAtBoot) && Object.values(reached).every(Boolean) && result.killedServiceDetected && controlDetected && controlQuit && result.childrenKilled === 0 && unexpected.length === 0 && exit?.code === 0 && exit.signal === null
   && result.serviceRestarts === 1 && nl.parsed && nl.nonLocal === 0 && result.repoUnchanged && result.fixtureStoresUnchanged;
 const out = path.join(REPO, '.cache', 'gate-audit');
 mkdirSync(out, { recursive: true });

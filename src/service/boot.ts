@@ -32,6 +32,9 @@ import { holdDeletes, resumePurges, spoolResumeDelay } from './history/purge.ts'
 import { retentionScheduler, runRetention, type RetentionResult } from './retention/job.ts';
 import { loadInstallSecret } from '../shared/log.ts';
 import { openStore, type Store } from './store/db.ts';
+import { createMissionStore, type MissionStore } from './missions/journal.ts';
+import { retainMissions } from './missions/report.ts';
+import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
 import { Writer, type Batch } from './store/writer.ts';
 import { loadScopeSalt } from './usage/snapshots.ts';
@@ -79,6 +82,10 @@ export interface Service {
   setupAccess(agent: string): SetupAccess | null;
   /** The login-shell environment read at start; null until read or when it could not be read (no PATH). */
   loginEnv(): LoginEnv | null;
+  /** XAIBO-PROD-648 (V1M-T15c review 2): the roots no mission path may touch (the data folder and every agent store); null until known. */
+  missionDenied(): string[] | null;
+  /** XAIBO-PROD-648: Settings -> Autonomy through the writer; read-only refuses. */
+  setAutonomy(x: unknown): { ok: true; policy: Policy } | { ok: false; problems: PolicyProblem[] };
   /** Catalog session kinds for list badges (P2-T04); empty if the catalog failed to load. */
   kinds(): SessionKind[];
   /** XAIBO-PROD-560 (P6-T03 part 2b): the loaded catalog for Connect route selection; null if it failed to load. */
@@ -129,6 +136,8 @@ export interface Service {
   saveRetention(value: RetentionSetting): SaveRetentionResult;
   /** XAIBO-PROD-572 (P6-T01a slice 3): the owner's sign-in declaration for a synced profile (read, set, clear, account change). */
   signIn(req: SignInRequest): { code: SignInReplyCode; view: SignInView | null; changed: boolean };
+  /** XAIBO-PROD-632 (V1M-T01): the service-owned mission authority store (halted when the store is read-only). */
+  missions: MissionStore;
   stop(): void;
 }
 
@@ -306,6 +315,7 @@ export async function boot(o: BootOptions): Promise<Service> {
   // P4-T10c2: the peak parse lag (parseLagOf) over committed batches that carry records; the writer's queue age uses its
   // own monotonic clock (review L2).
   let parseLag = 0;
+  let missionRef: MissionStore | undefined; // code review L10: the mission store, once created (onDiskFull may fire only after)
   const writer = new Writer(db, {
     onCommit: (b) => {
       const lag = b.file && b.events.length ? parseLagOf(clock(), b.file.mtime) : null;
@@ -313,8 +323,13 @@ export async function boot(o: BootOptions): Promise<Service> {
       price(); feed(b); o.onCommit?.(b);
     },
     // PROD-549: on recovery the remembered gaps are written and the spool is replayed now, not at the backed-off interval
-    onDiskFull: (full) => { o.log?.log('disk_full', { full }); if (!full) { hooks?.intake.recovered(); hooks?.replayNow(); } },
+    onDiskFull: (full) => { o.log?.log('disk_full', { full }); if (full) missionRef?.halt('journal-failed'); else { hooks?.intake.recovered(); hooks?.replayNow(); } },
   });
+  // XAIBO-PROD-632 (V1M-T01, review M8): a full store halts mission authority too; runs that were running pause at startup.
+  const missions: MissionStore = createMissionStore({ db, writer, readOnly, now: clock, onHalt: (reason) => o.log?.log('mission_halt', { reason }) });
+  missionRef = missions;
+  missions.reconcileOnStart();
+  missions.reconcileIntegrations(); // XAIBO-PROD-680 (Gate M GM-1 b2): every run was just paused, so no integration survives a restart active
   const detections: Detection[] = [];
   const reloadPrices = (explicit = true) => {
     try {
@@ -553,8 +568,20 @@ export async function boot(o: BootOptions): Promise<Service> {
       active: (agent, profile, sid) => isActive(engine?.status(agent, profile, sid)?.lifecycle ?? null) }))
       .then((r) => { if (r.sessions || r.trash || r.quota) o.onRemoved?.(); return r; }) // G5b2-2
       .catch((e: unknown) => { o.log?.log('retention_failed', { error: errorCode(e) }); return null; })
+      .then((r) => { retainMissionRuns(); return r; }) // XAIBO-PROD-674 (V1M-T17f3): also after a failed session pass
       .finally(() => { retentionRun = null; });
     return retentionRun;
+  };
+  /** XAIBO-PROD-674 (V1M-T17f3, Q41): ended mission runs expire in the same pass and scheduler (its clock-jump skip included); the
+   *  per-run retention age bounds a clock set ahead. Re-checked here: the session pass awaits, so the service may have stopped
+   *  (design review L7). A failure is logged with a fixed code, never thrown. */
+  const retainMissionRuns = () => {
+    if (readOnly || stopped || !db.isOpen || missions.halted) return;
+    try {
+      const r = retainMissions({ store: missions, dataDir: o.dataDir, now: clock() });
+      if (r.failed) o.log?.log('mission_retention_failed', { error: 'ageing-failed' }); // code review 2
+      if (r.expired.length) o.log?.log('mission_retention', { expired: r.expired.length });
+    } catch (e) { o.log?.log('mission_retention_failed', { error: errorCode(e) }); }
   };
   const scheduler = retentionScheduler({ run: () => { if (!stopped) void retention(); }, delayMs: o.retentionDelayMs ?? RETENTION_DELAY_MS,
     wall: Date.now, mono: () => performance.now(), setTimer: (fn, ms) => setTimeout(fn, ms).unref(), clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),
@@ -564,10 +591,12 @@ export async function boot(o: BootOptions): Promise<Service> {
   void done.then(() => { settled = true; }, () => { settled = true; }); // XAIBO-PROD-590: rescan waits for startup (review M3)
   done.catch(() => undefined); // callers observe it; this only keeps an early failure from being unhandled meanwhile
   return {
-    store, detections, adapters, done, agents,
+    store, detections, adapters, done, agents, missions,
     profiles: () => (synced ? profiles : null),
     setupAccess: (agent) => (bundled ? setupAccess(o.dataDir, bundled, agent, { home: o.home, allowed: o.allowedRoots ?? [], denied: deniedRootsFrom(env) }) : null),
     loginEnv: () => (env.PATH ? env : null),
+    missionDenied: () => { const d = env.PATH ? deniedRootsFrom(env) : null; return d ? [o.dataDir, ...d] : null; },
+    setAutonomy: (x) => (readOnly ? { ok: false, problems: [{ code: 'read-only' }] } : writeAutonomy(writer, x)),
     kinds: () => catalog?.sessionKinds ?? [],
     catalog: () => catalog ?? null,
     models: () => prices?.table.models ?? [],
@@ -645,6 +674,7 @@ export async function boot(o: BootOptions): Promise<Service> {
     signIn: (req) => answerSignIn({ db, writer, readOnly: readOnly || stopped, profile: (id) => (synced ? profiles.some((p) => p.id === id) : null), allow: signInGate }, req, Date.now()),
     stop: () => {
       stopped = true;
+      missions.halt('stopped');
       if (due) clearTimeout(due.timer);
       scheduler.stop();
       clearTimeout(nightly);

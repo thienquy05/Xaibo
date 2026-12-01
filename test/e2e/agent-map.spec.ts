@@ -52,7 +52,7 @@ test('Agent Map: shared worktree, Project override counted once, cwd fallback, k
 
   // the nav link (between Session and Settings) opens Agent Map with its heading focused; roots collapsed
   const links = page.getByRole('navigation', { name: 'Areas' }).getByRole('link');
-  await expect(links).toHaveText(['Dashboard', 'Session', 'Agent Map', 'Settings']);
+  await expect(links).toHaveText(['Dashboard', 'Session', 'Agent Map', 'Settings', 'Missions']); // XAIBO-PROD-656: Missions is the fifth area
   await openMap(page);
   const repo = item(page, /^example-app · Sessions 3$/); // the moved session is not counted here
   await expect(repo).toBeVisible({ timeout: 20_000 });

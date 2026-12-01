@@ -17,6 +17,7 @@ import { claudeProfile } from '../helpers/hook-socket.ts';
 import { close, environment, launch, query, serviceLog, sleep, stats, until, waitForEvent } from './app.ts';
 import { installHelpers } from './emitter.ts';
 import type { ElectronApplication } from '@playwright/test';
+import { addRunningRun, MISSION_LOAD, MISSION_LOAD_NOTES, seedMissions } from './missions-load.ts';
 
 const BOUND_MS = 100;
 const SPOOL_CAP = 50 * (1 << 20); // the forwarder's
@@ -102,10 +103,13 @@ export async function fault(mode: Exclude<Mode, 'up'>, dataDir: string): Promise
   return async () => undefined;
 }
 
-export async function m16Probe(runs: number) {
+export async function m16Probe(runs: number, o: { missions?: boolean } = {}) {
   const modes: Record<string, unknown> = {};
   let env: Awaited<ReturnType<typeof environment>> | undefined;
   let ok = true;
+  let missionLoad: Awaited<ReturnType<typeof seedMissions>> | null = null;
+  let missionAfter: { running: number; journalRows: number } | null = null;
+  let rowsAtLaunch = 0;
   for (const mode of MODES) {
     const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'xm16-')));
     let dataDir = path.join(root, 'data');
@@ -116,7 +120,9 @@ export async function m16Probe(runs: number) {
     mkdirSync(path.join(claude, 'projects'), { recursive: true });
     try {
       if (mode === 'up') {
-        l = await launch(claude);
+        // XAIBO-PROD-671 (V1M-T17c3, GM-M7/M16): with --missions the service holds the T17c1 declared mission load (and reconciles a running run at boot)
+        if (o.missions) { missionLoad = await seedMissions(dataDir); await addRunningRun(dataDir, 0); rowsAtLaunch = Number(query<number>(dataDir, 'SELECT count(*) FROM mission_journal')); }
+        l = await launch(claude, missionLoad ? { dataDir } : {});
         env = await environment(l.app);
         dataDir = l.dataDir;
         profile = await until(() => claudeProfile(dataDir), 30_000);
@@ -142,6 +148,7 @@ export async function m16Probe(runs: number) {
       const overflow = overflowLines(dataDir) - before.overflow;
       // review: proof the fault path ran, not an early exit: up = every run ingested; enospc = the spool was ours, stayed full, took nothing
       const ingested = l ? Number(query<number>(dataDir, 'SELECT count(*) FROM hook_delivery')) : null;
+      if (l && missionLoad) missionAfter = { running: Number(query<number>(dataDir, "SELECT count(*) FROM mission_runs WHERE state = 'running'")), journalRows: Number(query<number>(dataDir, 'SELECT count(*) FROM mission_journal')) };
       const stillFull = mode === 'enospc' ? ownSpool(dataDir) && full(path.join(dataDir, 'spool')) : null;
       const fails = [
         all.some((r) => r.bytes) && 'output bytes',
@@ -153,6 +160,8 @@ export async function m16Probe(runs: number) {
         (mode === 'down' || mode === 'hung') && spooled !== all.length && 'not every run spooled',
         mode === 'enospc' && (!stillFull || spooled !== 0) && 'spool not ours, volume not full, or a record was spooled',
         mode === 'cap' && (spooled !== 0 || overflow === 0) && 'spool grew past its cap or no overflow line',
+        // review 4 (V1M-T17c3): measured with the mission load only if the service took it (running runs paused, journal rows added at boot)
+        mode === 'up' && missionLoad && !(missionAfter && missionAfter.running === 0 && missionAfter.journalRows > rowsAtLaunch) && 'mission load not processed at boot',
       ].filter(Boolean);
       ok &&= fails.length === 0;
       modes[mode] = { baselineTrue: baseline, dispatch: wait, addedWaitP50: wait.p50 - baseline.p50, addedWaitP95: wait.p95 - baseline.p95, forwarderOwnUpperBound: own,
@@ -165,6 +174,7 @@ export async function m16Probe(runs: number) {
     }
   }
   return { metric: 'm16', boundMs: BOUND_MS, runs, modes,
+    ...(missionLoad ? { missionLoad: { declared: MISSION_LOAD, notes: MISSION_LOAD_NOTES, seeded: missionLoad, rowsAtLaunch, afterUp: missionAfter, processedAtBoot: missionAfter?.running === 0 && missionAfter.journalRows > rowsAtLaunch } } : {}),
     notes: 'Added wait = p95(shim via /bin/sh -c) - p95(true via /bin/sh -c), interleaved per mode, serial; the 50-way burst miss is accepted (D-P0-22). '
       + 'Forwarder own time is the direct-spawn wall (exec + SEA startup + run), an upper bound; the in-process deadline is 60 ms after entry. '
       + 'enospc: the spool volume is filled to the byte, and nothing may be spooled. Tee overhead: --only tee --packaged.',

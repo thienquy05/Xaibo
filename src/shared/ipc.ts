@@ -31,7 +31,11 @@ export type ServiceCommand = { v: 1; type: 'quit' | 'wake' | 'port' | 'reloadPri
   /** G7-3: main removes a row it registered for a launch that was then refused before Terminal opened. */
   | { v: 1; type: 'removeProvisional'; key: string }
   /** XAIBO-PROD-626 (P7-T05): main asks for one stored session's resume target (main only; correlated by id). */
-  | { v: 1; type: 'resumeTarget'; id: number; session: number };
+  | { v: 1; type: 'resumeTarget'; id: number; session: number }
+  /** XAIBO-PROD-647 (V1M-T15b): one mission port call on the parent channel (main only; never a renderer port); correlated by id. */
+  | { v: 1; type: 'mission'; id: number; op: MissionOp; args: unknown[] }
+  /** XAIBO-PROD-647: main's admission result (probed in main), used by the service's authority checks. */
+  | { v: 1; type: 'missionAdmission'; admission: MissionAdmission };
 /** service -> main; notify (P3-T11, EC-59) carries only the agent display name, the approved project label (null until
  *  one exists, FR-10) and the wait state. */
 export type NotifyState = 'waiting-for-permission' | 'needs-input';
@@ -52,7 +56,94 @@ export type ServiceEvent =
   /** XAIBO-PROD-626: the reply to main's resumeTarget; null when the session is not stored (never sent to a renderer port). */
   | { v: 1; type: 'resumeTarget'; id: number; target: ResumeTarget | null }
   /** G7-3: the service registered (or updated) main's provisional row; main opens Terminal only after this. */
-  | { v: 1; type: 'provisionalAck'; key: string };
+  | { v: 1; type: 'provisionalAck'; key: string }
+  /** XAIBO-PROD-647: the reply to one mission call (never sent to a renderer port). */
+  | { v: 1; type: 'mission'; id: number; ok: true; value: unknown } | { v: 1; type: 'mission'; id: number; ok: false; code: string };
+
+/** XAIBO-PROD-647 (V1M-T15b; design v2 B, review L9): exactly the mission port operations main may call. The parent channel is the
+ *  authentication: only main holds process.parentPort, and no renderer request type exists for these. */
+export const MISSION_OPS = ['authorize', 'cheapCheck', 'attempt', 'bindAttempt', 'launched', 'unrecordedSpawn', 'unrecordedReviewSpawn', 'abandonAttempt', 'endAttempt', 'recordFinding',
+  'recordReviewIntent', 'transitionReview', 'completeReview', 'decideRound', 'reviewFamily', 'recordCandidateReviewIntent', 'transitionCandidateReview', 'recordCandidateReview',
+  'runState', 'endReview', 'loseAuthority', 'recordAuthorityLost', 'reconcileLaunches', 'requestStop', 'resume', 'runningRuns', 'openRuns', 'reconcileWorktrees',
+  // XAIBO-PROD-648 (V1M-T15c): approval, resume offer, bounded reads and Settings -> Autonomy; main builds every one from parsed ids
+  'approvalOffer', 'approveRun', 'resumeOffer', 'missionList', 'missionView', 'missionTasks', 'missionAudit', 'missionArtifact', 'autonomy', 'setAutonomy',
+  // XAIBO-PROD-649 (V1M-T15d): intake/draft operations
+  'intakeOpen', 'intakeReview', 'intakeQuestions', 'intakeText', 'intakeAnswer', 'intakeDefault', 'intakeApprove', 'intakeClose',
+  // XAIBO-PROD-652 (V1M-T15g): the run loop (main -> service on the parent channel; never in parseMissionAsk)
+  'startRun', 'checkPlan', 'nextAttempt', 'taskLaunched', 'verifyInputs', 'recordCheckEvidence', 'checked', 'verifyFailed',
+  'reviewInputs', 'readBase', 'reviewed', // XAIBO-PROD-653 (V1M-T15h)
+  'integrate', 'candidatePrepare', 'candidateRecord', 'candidateReviewInputs', 'candidateReadBase', 'candidateReviewed', 'integrationPrepare', 'finishRun', // XAIBO-PROD-655 (V1M-T15j)
+  // XAIBO-PROD-651 (V1M-T15f): a run's effective checks, for the lines main shows the owner to install
+  'missionChecks'] as const;
+export type MissionOp = (typeof MISSION_OPS)[number];
+
+/** XAIBO-PROD-648 (V1M-T15c; design v2 F): what the renderer may ask main for. Run ids only: no digest, facts, path, command or verdict
+ *  ever comes from the renderer; numbers are bounded safe integers; a settings policy is plain JSON (parsePolicy in the service decides). */
+export type MissionAsk = { op: 'list'; cursor: number | null; limit: number } | { op: 'view'; runId: string } | { op: 'tasks'; runId: string; cursor: number; limit: number }
+  | { op: 'audit'; runId: string; after: number | null; limit: number } | { op: 'artifact'; runId: string; name: 'prd' | 'plan' | 'tasks'; offset: number }
+  // XAIBO-PROD-657 (V1M-T16b): approvalPreview is read only (main's offer summary for the approval sheet; never a grant)
+  | { op: 'approve' | 'resume' | 'stop' | 'approvalPreview'; runId: string } | { op: 'autonomy' } | { op: 'setAutonomy'; policy: unknown }
+  // XAIBO-PROD-649 (V1M-T15d): a slug only for open (main picks the folder natively); intake ids are the service's uuids; no digest
+  | { op: 'intakeOpen'; slug: string } | { op: 'intakeReview' | 'intakeApprove' | 'intakeClose'; intakeId: string } | { op: 'intakeQuestions'; intakeId: string; cursor: number }
+  | { op: 'intakeText'; intakeId: string; name: 'prd' | 'plan' | 'tasks'; offset: number } | { op: 'intakeAnswer'; intakeId: string; questionId: string; text: string }
+  | { op: 'intakeDefault'; intakeId: string; questionId: string }
+  // XAIBO-PROD-650 (V1M-T15e): provisioning status, the owner-confirmed baseline and a recheck; no arguments
+  | { op: 'missionSetup' | 'missionSetupBaseline' | 'missionSetupRecheck' | 'missionContainment' }
+  // XAIBO-PROD-651 (V1M-T15f): the check lines a run still needs (a run id only; main computes the lines and the install command)
+  | { op: 'missionChecks'; runId: string };
+export type MissionReply = { status: 'ok'; value: unknown } | { status: 'refused'; code: string } | { status: 'locked'; locks: string[] } | { status: 'cancelled' }
+  | { status: 'approved' } | { status: 'resumed' } | { status: 'unknown' } | { status: 'invalid'; problems: { code: string; at?: string }[] };
+const RUN_ID = /^[\x21-\x7e]{1,128}$/;
+export function parseMissionAsk(x: unknown): MissionAsk | null {
+  if (typeof x !== 'object' || x === null || Array.isArray(x) || Object.getPrototypeOf(x) !== Object.prototype) return null;
+  const m = x as Record<string, unknown>;
+  const keys = (...k: string[]) => Object.keys(m).length === k.length + 1 && k.every((n) => Object.hasOwn(m, n)) && Object.hasOwn(m, 'op');
+  const id = typeof m.runId === 'string' && RUN_ID.test(m.runId);
+  const n = (v: unknown, min: number, max: number) => Number.isSafeInteger(v) && (v as number) >= min && (v as number) <= max;
+  switch (m.op) {
+    case 'list': return keys('cursor', 'limit') && (m.cursor === null || n(m.cursor, 0, Number.MAX_SAFE_INTEGER)) && n(m.limit, 1, 50) ? { op: 'list', cursor: m.cursor as number | null, limit: m.limit as number } : null;
+    case 'view': case 'approve': case 'resume': case 'stop': case 'missionChecks': case 'approvalPreview': return keys('runId') && id ? { op: m.op, runId: m.runId as string } : null;
+    case 'tasks': return keys('runId', 'cursor', 'limit') && id && n(m.cursor, 0, 4096) && n(m.limit, 1, 50) ? { op: 'tasks', runId: m.runId as string, cursor: m.cursor as number, limit: m.limit as number } : null;
+    case 'audit': return keys('runId', 'after', 'limit') && id && (m.after === null || n(m.after, 0, Number.MAX_SAFE_INTEGER)) && n(m.limit, 1, 50) ? { op: 'audit', runId: m.runId as string, after: m.after as number | null, limit: m.limit as number } : null;
+    case 'artifact': return keys('runId', 'name', 'offset') && id && (m.name === 'prd' || m.name === 'plan' || m.name === 'tasks') && n(m.offset, 0, 1 << 20) ? { op: 'artifact', runId: m.runId as string, name: m.name, offset: m.offset as number } : null;
+    case 'autonomy': return keys() ? { op: 'autonomy' } : null;
+    case 'missionSetup': case 'missionSetupBaseline': case 'missionSetupRecheck': case 'missionContainment': return keys() ? { op: m.op } : null; // XAIBO-PROD-654: the evidence run
+    case 'intakeOpen': return keys('slug') && typeof m.slug === 'string' && /^[a-z0-9][a-z0-9-]{0,57}$/.test(m.slug) ? { op: 'intakeOpen', slug: m.slug } : null;
+    case 'intakeReview': case 'intakeApprove': case 'intakeClose': return keys('intakeId') && uuid(m.intakeId) ? { op: m.op, intakeId: m.intakeId as string } : null;
+    case 'intakeQuestions': return keys('intakeId', 'cursor') && uuid(m.intakeId) && n(m.cursor, 0, 1000) ? { op: 'intakeQuestions', intakeId: m.intakeId as string, cursor: m.cursor as number } : null;
+    case 'intakeText': return keys('intakeId', 'name', 'offset') && uuid(m.intakeId) && (m.name === 'prd' || m.name === 'plan' || m.name === 'tasks') && n(m.offset, 0, 1 << 20) ? { op: 'intakeText', intakeId: m.intakeId as string, name: m.name, offset: m.offset as number } : null;
+    case 'intakeAnswer': return keys('intakeId', 'questionId', 'text') && uuid(m.intakeId) && typeof m.questionId === 'string' && RUN_ID.test(m.questionId) && typeof m.text === 'string' && m.text.length >= 1 && m.text.length <= 2000
+      ? { op: 'intakeAnswer', intakeId: m.intakeId as string, questionId: m.questionId, text: m.text } : null;
+    case 'intakeDefault': return keys('intakeId', 'questionId') && uuid(m.intakeId) && typeof m.questionId === 'string' && RUN_ID.test(m.questionId) ? { op: 'intakeDefault', intakeId: m.intakeId as string, questionId: m.questionId } : null;
+    case 'setAutonomy': return keys('policy') && typeof m.policy === 'object' && m.policy !== null && missionJson(m.policy, 16 * 1024) ? { op: 'setAutonomy', policy: m.policy } : null;
+    default: return null;
+  }
+}
+export interface MissionAdmission { authorSlots: number; reviewerPrincipal: boolean; checkPrincipal: boolean; verified: string[] }
+export const MISSION_ARGS_MAX = 64 * 1024;
+export const MISSION_VALUE_MAX = 256 * 1024;
+const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+/** Plain JSON only (no prototype keys anywhere, bounded depth), within max serialized characters. */
+export function missionJson(x: unknown, max: number): boolean {
+  const walk = (v: unknown, depth: number): boolean => {
+    if (depth > 32) return false;
+    if (v === null || typeof v === 'boolean' || typeof v === 'string') return true;
+    if (typeof v === 'number') return Number.isFinite(v);
+    if (Array.isArray(v)) return v.every((e) => walk(e, depth + 1));
+    if (typeof v !== 'object' || Object.getPrototypeOf(v) !== Object.prototype && Object.getPrototypeOf(v) !== null) return false;
+    return Object.keys(v).every((k) => !BAD_KEYS.has(k) && walk((v as Record<string, unknown>)[k], depth + 1));
+  };
+  if (!walk(x, 0)) return false;
+  try { return JSON.stringify(x).length <= max; } catch { return false; }
+}
+const parseAdmission = (x: unknown): MissionAdmission | null => {
+  if (typeof x !== 'object' || x === null || Array.isArray(x)) return null;
+  const a = x as Record<string, unknown>;
+  if (Object.keys(a).sort().join() !== 'authorSlots,checkPrincipal,reviewerPrincipal,verified') return null;
+  if (!Number.isSafeInteger(a.authorSlots) || (a.authorSlots as number) < 0 || (a.authorSlots as number) > 8 || typeof a.reviewerPrincipal !== 'boolean' || typeof a.checkPrincipal !== 'boolean') return null;
+  if (!Array.isArray(a.verified) || a.verified.length > 8 || !a.verified.every((v) => typeof v === 'string' && AGENT_ID.test(v))) return null;
+  return { authorSlots: a.authorSlots as number, reviewerPrincipal: a.reviewerPrincipal, checkPrincipal: a.checkPrincipal, verified: [...a.verified as string[]] };
+};
 /** XAIBO-PROD-621 (P7-T04, design §6.7): one catalog agent for main's launch flow. executable: as found (absolute), null when
  *  not detected; names: the catalog's executable names; launch: the bundled template or the disabled reason. */
 export interface LaunchAgentInfo {
@@ -229,6 +320,11 @@ export function parseServiceCommand(x: unknown): ServiceCommand | null {
     return exactKeys(m, ['v', 'type', 'id', 'ask', 'binding']) && typeof m.binding === 'string' && BINDING.test(m.binding) ? { v: 1, type: 'applyConfirm', id: m.id, ask, binding: m.binding } : null;
   }
   if (m.type === 'launchInfo') return exactKeys(m, ['v', 'type', 'id']) && count(m.id) ? { v: 1, type: 'launchInfo', id: m.id } : null;
+  if (m.type === 'mission') { // XAIBO-PROD-647: shape and size only; the store validates content
+    return exactKeys(m, ['v', 'type', 'id', 'op', 'args']) && count(m.id) && oneOf(MISSION_OPS, m.op) && Array.isArray(m.args) && m.args.length <= 2 && missionJson(m.args, MISSION_ARGS_MAX)
+      ? { v: 1, type: 'mission', id: m.id, op: m.op, args: [...m.args as unknown[]] } : null;
+  }
+  if (m.type === 'missionAdmission') { const admission = parseAdmission(m.admission); return exactKeys(m, ['v', 'type', 'admission']) && admission ? { v: 1, type: 'missionAdmission', admission } : null; }
   if (m.type === 'resumeTarget') return exactKeys(m, ['v', 'type', 'id', 'session']) && count(m.id) && count(m.session) && (m.session as number) > 0 ? { v: 1, type: 'resumeTarget', id: m.id, session: m.session as number } : null;
   if (m.type === 'provisional') { const row = parseProvisionalRow(m.row); return exactKeys(m, ['v', 'type', 'row']) && row ? { v: 1, type: 'provisional', row } : null; }
   if (m.type === 'removeProvisional') return exactKeys(m, ['v', 'type', 'key']) && uuid(m.key) ? { v: 1, type: 'removeProvisional', key: m.key } : null;
@@ -253,6 +349,11 @@ export function parseServiceEvent(x: unknown): ServiceEvent | null {
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: 'apply', id: m.id, result } : null;
   }
   if (m?.type === 'provisionalAck') return exactKeys(m, ['v', 'type', 'key']) && uuid(m.key) ? { v: 1, type: 'provisionalAck', key: m.key } : null;
+  if (m?.type === 'mission') { // XAIBO-PROD-647
+    if (!count(m.id)) return null;
+    if (m.ok === true) return exactKeys(m, ['v', 'type', 'id', 'ok', 'value']) && missionJson(m.value, MISSION_VALUE_MAX) ? { v: 1, type: 'mission', id: m.id, ok: true, value: m.value } : null;
+    return m.ok === false && exactKeys(m, ['v', 'type', 'id', 'ok', 'code']) && typeof m.code === 'string' && /^[a-z-]{1,32}$/.test(m.code) ? { v: 1, type: 'mission', id: m.id, ok: false, code: m.code } : null;
+  }
   if (m?.type === 'resumeTarget') {
     const target = m.target === null ? null : parseResumeTarget(m.target);
     return exactKeys(m, ['v', 'type', 'id', 'target']) && count(m.id) && (m.target === null || target) ? { v: 1, type: 'resumeTarget', id: m.id, target } : null;

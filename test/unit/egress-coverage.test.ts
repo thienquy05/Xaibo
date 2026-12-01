@@ -8,8 +8,8 @@ import { EGRESS } from '../../src/shared/egress.ts';
 
 const root = join(import.meta.dirname, '..', '..');
 
-test('the registry lists the Phase 1 egress paths', () => {
-  assert.deepEqual(EGRESS.map((e) => e.id).sort(), ['diagnostics', 'error-records', 'logs', 'test-artifacts', 'usage-account']);
+test('the registry lists the shipped egress paths (V1M-T02 adds mission-artifacts; GM-2 mission-report)', () => {
+  assert.deepEqual(EGRESS.map((e) => e.id).sort(), ['diagnostics', 'error-records', 'logs', 'mission-artifacts', 'mission-report', 'test-artifacts', 'usage-account']);
 });
 
 test('each registered path has a canary test', () => {

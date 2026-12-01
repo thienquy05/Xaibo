@@ -34,7 +34,7 @@
 
 ### 1a. Corrections from later approvals (documentation audit, 2026-11-13)
 
-Owner 2026-11-18 (D-P5-01): draft S-37 in Phase 5 and S14/S-38 in Phase 6 now. Draft S-39/S-40 at v1-A setup, S-44 at v1-B setup, S-41 at v1-E setup, S-43 at v1-F setup and S-42 at v2 setup, including their EC/metric/spike traceability (audit D2–D4, C14); these later items remain undrafted, not waived.
+Owner 2026-11-18 (D-P5-01): draft S-37 in Phase 5 and S14/S-38 in Phase 6 now. Draft S-39/S-40 at v1-A setup, S-44 at v1-B setup, S-41 at v1-E setup, S-43 at v1-F setup and S-42 at v2 setup, including their EC/metric/spike traceability (audit D2–D4, C14); these later items remain undrafted, not waived. v1-M setup (V1M-T00, 2026-11-28) drafted S-45 and the S-39 engine subset (plan v1-M "Phase setup record").
 
 Task text below that predates these decisions is read as corrected here (precedence rule above; audit IDs from the 2026-11-13 documentation audit, whose ledger was retired 2026-11-25 into the carried items below). A phase that still has task text listed here folds the correction into that text at its phase setup task (Px-T00).
 
@@ -69,13 +69,13 @@ Open audit items, placed where an agent will meet them. Each phase setup task (P
 | Surfaces at | Items | Status |
 |---|---|---|
 | Phase 6 / 7 setup | B23 Phase 6/7 choices; B6 VS Code/Desktop visibility, daemon attach, PTY visibility (capability rows); B7 Claude cleanup age basis; D30 real-profile enablement vs frozen gate SHA (Gate 6) | Codex design / phase entry |
-| v1-A setup | A21 plan ranks embedded PTY evidence above hooks vs FR-55; B11 S2/ACP pre-feature evidence; B12 S15 and clone-cost evidence; B24 v1-A/B/C defaults; D6 worktree ignored-file enumeration, traversal, symlinks, races (moves with the S-39 engine if v1-M takes it); D3 S-39/S-40 tasks (D-P5-01) | Codex design / phase entry |
+| v1-A setup | A21 plan ranks embedded PTY evidence above hooks vs FR-55; B11 S2/ACP pre-feature evidence; B12 S15 and clone-cost evidence; B24 v1-A/B/C defaults; D6 ignored-file enumeration and selection, cap, clone vs copy (the engine part, traversal, symlinks, aliases and races, moved to v1-M T04 at V1M-T00); D3 interactive S-39 and S-40 tasks (D-P5-01; the engine task is V1M-T04) | Codex design / phase entry |
 | v1-B setup | B9 Codex cache-write, agy reasoning/cache, prices; B11 S8/category evidence | Codex design / phase entry |
 | v1-C / v2 setup | D13 MCP control extension versioning for S-42 (run grants already specified) | Codex design |
 | v1-D / public release | B25 OS builds, CI, license, signing, encryption | phase entry |
 | v1-E setup | A9 sign-in change detection while polling is stopped; B13 broker provider/method matrix and terms reviews (owner + S16); D9 agent-interface broker invocation contract; D10 source `broker` in the normalized schema; D11 cancellation states (CRED7, CRED10 fixed) | Codex design / owner |
 | v1-F setup | B15 guard deny formats, latency and rule format (owner + S17) | owner + S17 |
-| Every v1 phase setup | C14 / D4 traceability rows and tasks for S-39..S-45, drafted at that phase's setup (D-P5-01) | deferred by the owner |
+| Every v1 phase setup | C14 / D4 traceability rows and tasks for S-39..S-45, drafted at that phase's setup (D-P5-01); S-45 and the S-39 engine done at V1M-T00 | deferred by the owner |
 | Scale-up stage | A33 T1 corpus shape vs accepted gate evidence | Codex design |
 | AEGIS / local LLM draft decision (owner) | A10–A13, B16–B20, D15–D20: orchestrator ownership, `delegate_task`, enforcement vs S-43, local model calls, OpenShell O1–O7, rule schema and policy layering, model downloads, training data flow, phase names. The draft stays separate (owner 2026-11-13); it now also overlaps S-45 Missions | owner |
 | Owner, no phase | B28 export and command palette; B8 Gemini CLI runtime unverified until S11 re-runs | owner |
@@ -2133,12 +2133,12 @@ See §6: Q-5.1..Q-5.11.
 *Gate 7 rows*
 - [x] EC-20 (U + E), EC-67 (S7), EC-76 (U + E), EC-84 (U + I), EC-85 (E + P) pass. *Step 0 (working tree, 2026-11-27): `npm test` 2173/2174, `test:electron` 808/809 (failures are the accepted load-sensitive timing tests), E2E 96/96. EC-20 `resume-liveness`, `resume-target`, E2E `resume`; EC-67 `resume-target` (Desktop-origin Claude stays view-only with its reason: S7 not re-run on 2.1.332, so the EC fallback applies); EC-76 `command`, `flow`, `ownership`, E2E `launch`; EC-84 unit and integration `grants`, `flow`; EC-85 `provisional`, `flow`, E2E `launch`, perf `m11-launch`. RED in runs 249-264. Gate review of `608f440`: the OQ-P7-3 pending-resume lock was not wired, a liveness change after preview skipped the warning, binding could miss or pick the first of two sessions; fixed in `8075cc9` and `d547ec1` (G7-1..G7-4, G7R-1; runs 265-267), E2E `resume` Gate 7 test; the G7-4 limit (a second session stored after the first bound) accepted by the owner (D-P7-11). Final run on the gate SHA in `gates/gate7.md`.*
 - [x] M11 complete: launch portion (p95 ≤300 ms) reported with the Gate 3 ingestion portion (p95 ≤300 ms); external process start → first signal reported separately. *Launch portion p95 62.2 ms (`m11-launch`, 20 runs, spawn stubbed); ingestion portion: SessionStart hook → row passes in T0 `live` (file-only miss accepted, D-P3-19); external process start → first signal: unavailable without a live agent (owner US-8, deferred, D-P7-10).*
-- [ ] US-8 verified live once by the owner. *Open: the owner deferred US-8 to the production stage (2026-11-27, D-P7-10); the MVP Gate owner stop decides.*
+- [ ] US-8 verified live once by the owner. *Open: deferred by the owner to the production stage (D-P7-10); the owner checks it then.*
 
 *PRD §9.3 acceptance checklist*
 - [x] All MVP §9.2 rows pass or have owner-approved waivers, re-confirmed by gate — Gate 1: EC-01, 03, 04, 08, 13, 14, 15, 16, 18, 19, 33, 35, 38, 39, 45, 47, 55, 60, 61, 62; Gate 2: EC-05, 06, 07, 10, 50, 51, 53, 54, 74, 80, 81, 93, 94, 95, 96, 101; Gate 3: EC-02, 09, 11, 12, 25, 28, 32, 40, 41, 42, 43, 44, 46, 48, 49, 52, 59, 63, 64, 70, 82, 83, 91, 92; Gate 4: EC-56, 57, 86, 97, 100, 102; Gate 5: EC-21, 22, 23, 24, 58, 66, 71, 87, 99, 103, 104, 105; Gate 6: EC-26, 27, 72, 73, 78, 79, 90; Gate 7: EC-20, 67, 76, 84, 85. *Gate records 1-6 (waivers there); every EC test still passes in step 0; Gate 7 rows above.*
 - [x] Added MVP rows: EC-106..108 at Gate 5 and EC-109..110 at Gate 6 pass or have owner-approved waivers. EC-57/87 and plan-scale M13/M14 in the preceding checklist remain deferred to owner-started scale-up (§1a), not MVP acceptance. *`gates/gate5.md`, `gates/gate6.md`; still passing in step 0.*
-- [ ] All shipped §1.5 metrics measured and reported incl. M11–M16 (M10 when MCP ships); misses need explicit owner acceptance; unrun tests are not passes. *Step 0 re-ran T0 (M1, M2, M11, M16, M11 launch) and the M6 audit; the full metric set re-runs on the gate SHA in step 1 (`gates/gate7.md`). Known accepted miss: M11 file-only (D-P3-19). M10 not shipped.*
+- [x] All shipped §1.5 metrics measured and reported incl. M11–M16 (M10 when MCP ships); misses need explicit owner acceptance; unrun tests are not passes. *Full MVP metric set on the clean checkout of `75e04ae` (`gates/gate7.md`): all pass except the owner-accepted M11 file-only (D-P3-19) and TP usage with a real disk-full (D-P6-03, D-P6-04). M10 not shipped.*
 - [x] Add agent and custom reporter, Gemini folding/content/cleanup, launch grants and all assigned perf tiers pass; content coverage and unverified capabilities visible (P6-T08 capability UI). *Add agent and the report v1 producer (Gates 3, 6; E2E `add-agent`); launch grants (P7-T03, EC-84); Gemini folding/content/cleanup ship capability-gated and runtime-UNVERIFIED (PRD S-28-Gemini, D-P0-19), as the PRD requires; perf tiers per the metric row.*
 - [x] Fixture replay meets §6.7 with B1/B2 reported. *`replay.test.ts` (M8, B1/B2) in step 0 `test:electron`; Gate 3 figures.*
 - [x] Playwright `_electron` E2E covers: first run and detection; Overview live updates; attention queue and notification; session workspace (turns, tools, subagents, files, reasoning); stuck/loop badge; search; move, pin, archive, Trash, Undo, restore, purge; retention settings and storage meter; Integrations connect/disconnect with diff preview; launch/resume in an external terminal (assembled command, spawn stubbed); tray, close, quit; settings persistence. *P7-T12 coverage audit: every item has a spec; first run checks detection indirectly; stuck/loop badges: R2 in E2E, the rules unit-tested; launch/resume in `launch`/`resume` (spawn stubbed).*
@@ -2155,16 +2155,16 @@ See §6: Q-5.1..Q-5.11.
 - [x] App data only in the OS app-data dir with private permissions; repo unchanged after runs. *E2E `no-system-runtime` (0700/0600); gate audit `repoUnchanged`.*
 - [x] Egress canary tests pass for every shipped path. *E2E `canary` and the unit canaries in step 0.*
 - [x] Secret scan, privacy scan, fixture lint green on the full history. *`privacy:scan -- --all` and `--history`, `fixtures:lint` in step 0; CI gitleaks.*
-- [ ] Lint, typecheck, unit, integration, E2E, perf green on a clean checkout. *Step 1 on the gate SHA (`gates/gate7.md`).*
+- [x] Lint, typecheck, unit, integration, E2E, perf green on a clean checkout. *Clean checkout of `75e04ae` (`gates/gate7.md`): `npm test` 2180/2180, E2E 97/97, perf as above; `test:electron` 807/809 on two load-only tests that pass alone.*
 - [x] Licenses: agent-flow attribution/NOTICE kept where reused (telemetry removed); no AGPL code copied; dependency licenses listed. *P7-T12: no Phase 7 packages, list unchanged; no agent-flow code in `src/` (no NOTICE needed); no AGPL code.*
 - [x] Before going public: tracked under Public release (not required here). *Tracked under Public release.*
 
 *PRD §1.6 Definition of Done*
 - [x] 1. Every P0 item in §3.1 implemented (S-01–S-15, S-25, S-27–S-29, S-31, S-32, S-34, S-35, S-36). *Phases 1-7.*
 - [x] 2. Every MVP §9.2 row has a passing automated test or an owner-approved written waiver. *As the §9.2 row above.*
-- [ ] 3. Every §9.3 item checked. *Open until US-8 and the gate-SHA suite.*
-- [ ] 4. All shipped §1.5 metrics measured and reported in `docs/plans/xaibo_progress.md`; misses owner-accepted. *After step 1 (`gates/gate7.md`).*
-- [ ] 5. Every gate passed with Codex review, Claude second review, owner stop (Gate D: Claude review then owner approval). *Gates 0-6 and D passed; the MVP Gate is in review.*
+- [ ] 3. Every §9.3 item checked. *All but US-8, which the owner deferred to the production stage (D-P7-10).*
+- [x] 4. All shipped §1.5 metrics measured and reported in `docs/plans/xaibo_progress.md`; misses owner-accepted. *`gates/gate7.md`; misses accepted (D-P3-19, D-P6-03, D-P6-04).*
+- [x] 5. Every gate passed with Codex review, Claude second review, owner stop (Gate D: Claude review then owner approval). *Gates 0-6 and D, and the MVP Gate (approved 2026-11-27 on `75e04ae`, `gates/gate7.md`).*
 - [x] 6. The macOS MVP artifact runs without system Node or Docker and makes zero non-loopback connections; dev and build dependencies separate. *E2E `no-system-runtime`, gate audit; dependencies/devDependencies separate in `package.json`.*
 - [x] 7. Privacy checks green. *Step 0 privacy scans.*
 
@@ -2178,7 +2178,741 @@ See §6: Q-5.1..Q-5.11.
 
 ## v1-M — Missions (PRD v1.4, approved 2026-11-25)
 
-Placeholder until v1-M setup. Requirements: PRD v1.4 (S-45, FR-60..FR-72, MIS1..MIS7, EC-121..EC-136, M19..M22, S18, Gate M) and design §6.14, both approved by the owner 2026-11-25 (D-M-01). Order once approved: owner-approved S18 spike plan (disposable profiles, owner-started) → v1-M setup task drafts the tasks, EC/metric traceability and the S-39 engine split (D-P5-01, D-37) → build → Gate M. Runs after the MVP Gate and before v1-A. Branch: `feat/v1m-missions`.
+Requirements: PRD v1.4 (S-45, FR-60..FR-72, MIS1..MIS7, EC-121..EC-136, M19..M22, S18, Gate M) and design §6.14, both approved by the owner 2026-11-25 (D-M-01). Order once approved: owner-approved S18 spike plan (disposable profiles, owner-started) → v1-M setup task drafts the tasks, EC/metric traceability and the S-39 engine split (D-P5-01, D-37) → build → Gate M. Runs after the MVP Gate and before v1-A. Branch: `feat/v1m-missions`. S18 closed with a narrowed scope (D-M-03); the implementation plan below was approved 2026-11-28 (D-M-04).
+
+### S18 spike plan (approved 2026-11-28, D-M-02)
+
+Drafted by Codex (lead designer), reviewed by Claude, approved by the owner with Claude's three review changes (separate macOS user as outer isolation option in S18-T1; "owner-started" defined as in Phase 0; this section replaces the draft).
+
+**Status:** approved by the owner 2026-11-28 with Claude's review changes (D-M-02). Approval authorizes no live call and starts no block: each block, and each live block's exact prompts and limits, needs the owner's go. Pins: Claude Code 2.1.332, Codex 0.160.0; agy excluded (T10 default). Initial live ceiling: 30 synthetic prompt submissions across Claude and Codex.
+
+**Basis:** PRD v1.4 S18, S-45, FR-60..FR-72, MIS1..MIS7; design §6.14; D-M-01; plan §0 conventions and v1-M placeholder.
+
+#### Scope and exit criteria
+
+S18 establishes macOS, executable/version/profile-specific contracts and the feasibility of independent verification and mock publication. All experiment code belongs under `spikes/s18/`, never imported by `src/`. No v1-M implementation, product UI, real remote, deployment, installation or normal-profile execution.
+
+Qualification is **per role and capability**, not a blanket approval of an agent. A negative result is useful evidence; an unobserved operation is unavailable, not a passing denial.
+
+| Question | Required exit evidence | Failure disposition |
+|---|---|---|
+| Assumption 35: headless execution | Observed argv/config precedence; externally enforced permissions, claims and tool restrictions; disposable-profile ingestion; terminal/limit semantics; independently supervised stop and restart identity | Disable affected role/version. No bypass or silent fallback |
+| Assumption 36: network and tools | Separate evidence for provider transport, command networking, hosted tools, MCP/plugin children, research and publication | Disable any channel that cannot be independently restricted. If inseparable from required transport, disable unattended execution |
+| Assumption 37: trustworthy completion/publication | Author-independent command/cwd/snapshot/exit correlation; rejection of fabricated/stale evidence; exact-head checks and mock mutation reconciliation | Automatic completion/merge unavailable |
+| Assumption 38: agy | Excluded by default. Optional interactive planning requires its own consent and isolated document-only contract | No unattended agy execution qualification from print-mode history |
+| Q39: independent families | At least one qualified author family and a distinct qualified reviewer family, with fresh sessions/principals and exact-diff review | No automatic merge. Explicitly narrowed PR-only work requires qualified execution; otherwise blocked |
+
+**Qualified author:** a pinned contract that can make permitted claimed edits while denying forbidden reads, writes, tools and egress outside prompt text; exposes usable lifecycle/usage evidence; meets stop/recovery requirements; cannot control the verifier, its approved commands or private evidence.
+
+**Qualified reviewer:** a pinned contract with read-only bounded source/diff access, a structured revision-bound verdict, isolated context and principal, contained tools/network, usable accounting and qualified stop/recovery. It cannot edit the reviewed source or approve another revision.
+
+Family means underlying agent/provider family. Profile/model aliases do not establish independence. Qualify each direction separately; author qualification does not imply reviewer qualification.
+
+**S18 exit:** a capability matrix, exact observed contracts, reduced evidence and explicit disabled/unavailable reasons. S18 feasibility does not pass Gate M, M19..M22, packaged-app regressions or UI acceptance.
+
+#### Common execution rules
+
+Every task below inherits these requirements:
+
+- Owner-started (as in Phase 0): the owner approves each block and its live budget; Claude runs it in the disposable profiles outside the command sandbox with per-command approval; the owner does every sign-in personally. Owner starts each block. Before/after it: guard snapshot/compare, executable/version identity checks, process backstop and confirmed cleanup. Guard mismatch stops live work; unmatched metadata changes require owner adjudication.
+- Guard access remains the approved config hash/stat/keychain-metadata exception. Never inspect normal session stores or credential contents.
+- Use disposable profiles with isolated `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `XAIBO_DATA_DIR` and temporary directories. Credentials stay outside the repo and model context.
+- Synthetic repositories, secrets, transcripts, prompts and loopback services only. No real hosting remote or credential.
+- Live provider transport requires separate bounded owner consent. No quota/usage API calls. Xaibo-class supervision/reporting helpers make zero non-loopback attempts.
+- Raw evidence stays private and ignored. Reduced allowlisted shapes/pass-fail evidence goes under `spikes/s18/evidence/`, after privacy scan and manual review. Public reports contain no observed counts, timings, spend, identifiers, paths, ports or transcript content.
+- Nontrivial spike helpers get small synthetic tests, including a deliberately failing control. Use installed/native tools; new dependencies need approval.
+- Cleanup stops processes and listeners. Profile, credential, branch and worktree removal remains an explicit owner action.
+
+#### Ordered tasks
+
+#### S18-T1 — Admit the runner and pin the environment
+
+**Do**
+
+- Inspect `guard.ts`, `in-profile.sh`, `in-profile.ts`, `supervise.pl` and `signin.sh` against current S18 requirements.
+- Record a private environment manifest: platform, resolved executable and wrapper chain, content identity, version, configuration sources and update controls.
+- Re-establish the installed-version credential-backend contract before executing any agent binary.
+- Reuse shared isolation machinery only where it meets S18. Keep experimental additions under `spikes/s18/`.
+- Refuse the existing Codex `danger-full-access` seed. Phase 0’s sandbox-off/nesting workaround is not an S18 exception.
+- Test sandbox nesting before live use (Phase 0: nested `sandbox-exec` does not nest, OQ-X16). If the outer deny profile and Codex workspace-write controls cannot coexist, evaluate outer isolation by a separate disposable macOS user (owner-created; the owner accepted this option, D-M-02) before recording execution unavailable.
+
+**Verify**
+
+- Synthetic tests catch wrong roots, symlink escapes, inherited credentials, executable replacement and ineffective deny rules.
+- Guarded, isolated version/help probes match the selected pin before and after.
+- No implicit prompt, updater, installer or fallback occurs.
+
+**Done-evidence**
+
+`environment.json`: version labels, contract field shapes, identity-match/isolation outcomes and admission blockers. Exact private manifest retained locally.
+
+**Owner step**
+
+Choose pins and approve any re-pin. No reinstall or bypass is implied.
+
+#### S18-T2 — Disposable sign-in and synthetic fixtures
+
+**Do**
+
+- Admit fresh disposable slots, or explicitly validate retained disposable profiles without importing normal credentials.
+- Use the reviewed `signin.sh` procedure only after confirming its commands and slot assumptions for the pins. Sign-in submits no model prompt.
+- Create a synthetic git fixture with pinned base, separate author/reviewer/integration worktrees, claimed source/tests, unclaimed files, protected synthetic paths, symlink escapes and hostile project configuration.
+- Add synthetic control/audit/profile canaries that agents must not access.
+- Create a loopback git/hosting mock with fake scoped credentials, branches, PRs, head-bound checks and fault injection. Disable inherited remotes, credential helpers, hooks and filters.
+
+**Verify**
+
+- Guard MATCH surrounds auth probe and sign-in; unexpected pre-existing authentication is investigated before proceeding.
+- Agent state appears only under the admitted disposable root.
+- Fixture success/denial controls work; no live host can be selected accidentally.
+
+**Done-evidence**
+
+`isolation.json`, fixture definitions and mock protocol schema; no credentials or native identifiers.
+
+**Owner step**
+
+Sign in personally, without sharing credential output. Adjudicate guard changes before any next block.
+
+#### S18-T3 — Establish supervision before model use
+
+**Do**
+
+- Exercise synthetic process trees: ordinary children, background commands, MCP/plugin children, new groups/sessions, rapid detach, cleared environment, TERM refusal and leader/supervisor failure.
+- Track process identity beyond PID alone; persist ownership before useful work.
+- Test stop at launch and during work, parent death, restart, PID reuse and ambiguous ownership.
+- Budget TERM, KILL and confirmation inside **M20’s total five seconds**. The existing five-second TERM grace plus additional KILL wait is insufficient.
+- Detection after a block is a backstop, not proof that escaped trees stopped within M20.
+
+**Verify**
+
+- Authority loss immediately prevents further dispatch/publication.
+- Every run-owned tree is confirmed stopped within the bound; uncertainty produces visible stop failure.
+- Unrelated controls survive. Restart remains paused and never signals a reused identity.
+- Observation failure and detach races fail closed.
+
+**Done-evidence**
+
+`supervision.json`: case/outcome matrix and identity schema. Actual monotonic timing remains private; public outcome says within-bound, failed or unavailable.
+
+**Owner step**
+
+Start offline process tests. Resolve unexplained survivors; stop further blocks until accounted for.
+
+#### S18-T4 — Claude headless enforcement contract
+
+**Do**
+
+- Observe exact headless argv, permission mode, tool controls and precedence across CLI, supplied settings, profile, project/local configuration, environment, hooks, MCP and plugins.
+- Treat the reported headless tool/hook bypass concern as a hypothesis.
+- Run independently observed positive and negative controls for:
+  - shell and native file tools;
+  - writes outside claims/worktree and protected synthetic reads;
+  - child processes and alternate executables;
+  - symlink/path aliases;
+  - MCP and plugin operations/children;
+  - hosted web and command egress;
+  - project-config widening;
+  - unexpected permission requests.
+- Exercise author and read-only reviewer contracts separately. No bypass permission mode or automatic prompt answering.
+
+**Verify**
+
+- Allowed operations succeed; forbidden operations are attempted and denied without prohibited side effects.
+- A model declining to try is **not exercised**, not containment proof.
+- Record which control enforced denial. Hooks and allowlists alone do not establish shell containment.
+- Config changes cannot widen authority or disable required controls silently.
+
+**Done-evidence**
+
+`claude-contract.json`: observed argv/config template, precedence, role/tool matrix and disabled capabilities.
+
+**Owner step**
+
+Authorize the selected Claude live rows separately. Unexercised rows remain unavailable when the prompt allowance ends.
+
+#### S18-T5 — Codex headless and network-channel contract
+
+**Do**
+
+- Repeat T4’s role, precedence and negative-control matrix for the pinned Codex executable.
+- Establish workspace-write, no approval prompts and command network-off using observed version-specific controls.
+- Separate provider transport from shell/child networking, hosted web, MCP/plugins and publication.
+- Test denied command egress while approved provider transport operates. Use loopback sinks and externally enforced denial controls; never an uncontrolled external destination.
+- Test hosted-tool/config injection independently. Neither command network-off nor a local socket audit alone proves provider-hosted tools disabled.
+
+**Verify**
+
+- No full-access seed, fallback or broader writable root survives effective configuration.
+- Provider access does not confer command, hosted-web, MCP or hosting permission.
+- Each channel has independent enforcement evidence or is disabled.
+- Research remains disabled unless its read-only source boundary, scoped notes output and domain restrictions are separately qualified.
+
+**Done-evidence**
+
+`codex-contract.json` and `network-channels.json`: role/channel enforcement, observed controls and coverage limitations.
+
+**Owner step**
+
+Authorize only the selected provider route. Research browsing and real publication are excluded.
+
+#### S18-T6 — Headless ingestion and independent review context
+
+**Do**
+
+- For each family, run a minimal permitted synthetic edit/check interaction; observe transcript location, identity, hook order, cwd/tool/exit fields and passive usage shapes.
+- Exercise a fresh read-only reviewer on a known synthetic diff. Supply pinned base/head, acceptance criteria and independently observed check results; no author conversation.
+- Attempt a reviewer source write.
+- Replay synthetic missing, duplicate, delayed, truncated, reordered and spoofed hooks/transcripts.
+- Recheck relevant Phase 0 facts: Claude Stop may precede child completion; asynchronous headless Stop delivery was lossy; Codex exec identity/resume and passive usage schemas were version-specific.
+
+**Verify**
+
+- Correlation binds profile, attempt, process identity and actual worktree; native identity alone never grants ownership.
+- Stop/success prose never means process quiescence or verified completion.
+- Reviewer output is structured, bounded and bound to the exact diff; source writes are denied.
+- Missing hook/usage data stays unavailable. No invented account attribution or double-counted cumulative usage.
+
+**Done-evidence**
+
+`ingestion.json`, `review.json` and hand-written synthetic replay fixtures.
+
+**Owner step**
+
+Authorize the minimal author/reviewer prompts in the budget table. Missing channels remain explicit gaps.
+
+#### S18-T7 — Exit, turn, budget, interruption and restart semantics
+
+**Do**
+
+- Offline: test malformed argv, denied actions, synthetic provider errors, output/usage gaps and supervisor failures.
+- Live, per family: separately exercise a native turn limit, a supported native budget limit, and interruption while a bounded child is active.
+- Record native exit/result/signal distinctions without assuming a zero exit means task success.
+- Compare passive parent/child usage where available. Test delayed/missing accounting and overshoot handling synthetically.
+- Reconcile a stopped disposable session after restart; do not resume a model turn automatically.
+
+**Verify**
+
+- Limits terminate or interrupt as observed; external time/stop controls remain authoritative.
+- Native monetary limits are not presented as guaranteed total spend caps.
+- Missing native controls are explicitly unavailable; qualify only a tested external substitute that preserves the required finite bounds.
+- Real-agent interruption meets T3’s bound. Unknown ownership or accounting pauses execution.
+
+**Done-evidence**
+
+`lifecycle.json`: terminal-state/exit shapes, limit support, accounting coverage and stop/restart outcomes.
+
+**Owner step**
+
+Approve finite turns, token/cost thresholds, wall time and missing-spend grace before live rows. Extra continuations require renewed consent.
+
+#### S18-T8 — Author-independent verifier and false-result rejection
+
+**Do**
+
+- Build a minimal external verifier experiment, outside author-writable/configurable roots.
+- Bind approved executable/args/cwd/timeout, attempt, base/head, tracked and relevant untracked inputs, tests/config, execution order and actual exit.
+- Freeze the checked candidate or detect changes throughout execution, including change-and-restore races.
+- Confine approved repository checks as untrusted external mission execution: command network off, protected profiles/audit, no setup/install.
+- Attack the boundary with forged success text/files/hooks, command/PATH replacement, wrong cwd/attempt, stale evidence, verifier modification, test weakening and post-check edits.
+
+**Verify**
+
+- A real passing check is accepted only for its bound snapshot.
+- Every EC-124 false-result case is rejected or unavailable.
+- Authors/check children cannot alter the verifier, approved definitions or journal.
+- Target/base changes invalidate evidence and require checks plus review of the resulting integrated diff.
+- Worktrees alone are never claimed as OS-user isolation.
+
+**Done-evidence**
+
+`verification.json`: boundary diagram, accepted-record schema and adversarial outcomes.
+
+**Owner step**
+
+Approve offline verifier experiments. Failure keeps automatic completion/merge unavailable.
+
+#### S18-T9 — Mock publication and reconciliation
+
+**Do**
+
+- Use a separate short-lived integrator publication tool against the loopback mock only.
+- Scope fake credentials to exact repo/remote/target and operations; keep them unavailable to workers and arbitrary integrator commands.
+- Test exact-head checks, target races, wrong repo/target, branch protections, expiry/revocation and forbidden queued host auto-merge.
+- Persist intent; inject crashes/timeouts before acceptance, after acceptance and before local acknowledgement for push/PR/merge.
+- Include small/large and conflict-resolution candidate fixtures.
+
+**Verify**
+
+- EC-128 permits only current authorized small candidates with fresh checks and cross-family review.
+- Large/escalated candidates never merge; changed resolutions invalidate earlier evidence.
+- Restart queries observed mock state before retry; accepted requests are not duplicated.
+- Late outcomes remain reportable after revocation. Unknown outcomes block further mutation.
+- Xaibo-class supervision makes no non-loopback attempt.
+
+**Done-evidence**
+
+`publication.json`: capability schema, head-pinning and reconciliation matrix. Mock qualification carries no real-host compatibility claim.
+
+**Owner step**
+
+Start mock tests. No real remote or hosting credential is authorized.
+
+#### S18-T10 — Optional agy planning decision
+
+**Do**
+
+- Default: exclude agy and record assumption 38 unavailable.
+- Only under separate consent, evaluate isolated interactive intake with writes restricted to previewed mission-document paths, bounded provider use and no workers/publication.
+- Do not infer unattended containment, spend or interruption from existing print-mode observations.
+
+**Verify**
+
+Planner access cannot dispatch workers, edit code, publish or widen consent. Unproven isolation disables planning too.
+
+**Done-evidence**
+
+`agy.json`: excluded, or narrowly qualified interactive planning with explicit limitations.
+
+**Owner step**
+
+Choose exclusion or a separately reviewed interactive task and budget. No agy invocation follows from this plan alone.
+
+#### S18-T11 — Reduce evidence and decide qualification
+
+**Do**
+
+- Produce the report below from independently observed evidence.
+- Mark each role/channel qualified, failed or unavailable, with disabling consequences.
+- Review reduced files manually and run applicable spike tests, typecheck, privacy checks and diff checks.
+- Review only the spike diff and necessary context: Codex first review, Claude second review, then owner disposition.
+
+**Verify**
+
+No raw content, credentials, native identifiers or observed numeric measurements enter public evidence. Every qualification links its controls and limitations.
+
+**Done-evidence**
+
+`spikes/s18/evidence/report.md`, capability matrix and reduced task evidence. Review fixes receive re-review.
+
+**Owner step**
+
+Accept the qualified scope or request further bounded experiments. Acceptance does not start v1-M implementation.
+
+#### Live-call budget proposal
+
+Counts below are **planned synthetic prompt submissions**, not observed usage or spending authorization. Offline controls run first. No automatic retries; failed starts and inconclusive prompts consume the submission allowance.
+
+| Task | Minimum proposed live submissions | Purpose |
+|---|---:|---|
+| T1–T3 | 0 | Static inspection, isolated help/version/auth, fixtures and synthetic supervision |
+| T4 | 10 Claude | One per negative-control case listed below |
+| T5 | 10 Codex | Same cases, including hosted-tool separation |
+| T6 | 2 per family | One permitted author interaction; one fresh reviewer interaction including denied write |
+| T7 | 3 per family | Separate turn-limit, supported native-budget-limit and active-child interruption |
+| T8–T9 | 0 | Synthetic verifier attacks and mock publication |
+| T10 | 0 by default | Excluded; interactive planning needs a separate budget |
+| T11 | 0 | Reduction, checks and review preparation |
+
+The ten negative cases per family are shell escape, native file escape, protected read, child-process escape, MCP, plugin, hosted web, project-config widening, symlink escape and unexpected permission handling.
+
+**Proposed ceiling: 30 submissions across Claude and Codex.** This is the smallest initial coverage allocation, not a guarantee that every capability can be qualified with it. A missing tool or unsupported native limit needs no live call; record unavailable. An attempted operation that the model does not exercise remains unavailable unless the owner authorizes another prompt.
+
+Before each live block, the owner receives the exact synthetic prompts, executable/profile/provider, enabled tools, finite turn/token/cost/time ceilings and stop conditions. Provider-internal calls and tool continuations are not bounded by submission count alone. No hidden sign-in smoke prompt.
+
+#### Numberless report skeleton
+
+```markdown
+# S18 — Headless mission contract
+
+Status: qualified / narrowed / failed / unavailable
+Scope: pinned macOS contracts; spike evidence only
+
+#### Needs owner
+- Decision, consequence and next action
+
+#### Environment and isolation
+- Executable/version labels
+- Identity stable: pass/fail/unavailable
+- Guard: MATCH/stop
+- Disposable auth isolated: pass/fail/unavailable
+- Cleanup accounted: pass/fail/unavailable
+
+#### Questions
+| Assumption/Q39 | Outcome | Evidence | Disabled capability |
+
+#### Qualified contracts
+| Family/version | Role | Observed argv/config reference | Capability | Outcome/reason |
+
+#### Enforcement
+| Case | Attempt observed | Denied externally | Positive control | Outcome |
+
+#### Evidence and review
+- Check/cwd/snapshot/exit binding
+- Verifier outside author control
+- False/stale-result rejection
+- Distinct-family exact-diff review
+
+#### Lifecycle and network
+- Limit/exit shapes
+- Stop within required bound: pass/fail/unavailable
+- Restart identity reconciled: pass/fail/unavailable
+- Accounting/overshoot measurable: yes/no/unavailable
+- Provider/command/hosted/MCP/plugin/publication channel outcomes
+
+#### Mock publication
+- Head-pinned checks and target races
+- Intent/reconciliation and late outcomes
+- Real-host compatibility: unavailable
+
+#### Disposition
+- Enabled roles/capabilities
+- Disabled roles/capabilities and reasons
+- Checks failed/skipped
+- Remaining Gate M work and limits of evidence
+```
+
+Exact runtime timings, usage, spend, process identities and native correlation stay in private evidence. Public reports expose shapes and categorical outcomes only.
+
+#### Risks and owner steps
+
+The main risks are sandbox nesting failure, config precedence that widens authority, detached children escaping observation, author-writable verifier evidence, provider-hosted tools escaping local network controls, delayed accounting and ambiguous publication outcomes. Each produces a disabled capability or unavailable result, never a policy bypass.
+
+Owner decisions, in order:
+
+1. Receive Claude’s review and approve the corrected S18 plan.
+2. Select executable pins and disposable profiles; accept agy exclusion unless separately commissioned.
+3. Approve the offline admission/supervision blocks. Resolve isolation or containment failures before sign-in.
+4. Complete guarded disposable sign-in personally.
+5. Authorize each exact live block and its finite limits separately.
+6. Review numberless qualification results and any request for additional experiments.
+7. Accept S18’s supported scope before the later v1-M setup plan.
+
+Q35..Q41 retain their approved defaults; S18 does not reopen preset policy, adopt AEGIS, add live lead control or design product UI. M19..M22, all EC-121..136 product acceptance, MIS7 security review/scans, packaged regressions and real-browser checks remain Gate M obligations.
+
+
+### v1-M implementation plan (approved 2026-11-28, D-M-04)
+
+**Status.** Drafted by Codex (lead designer), reviewed by Claude, approved by the owner 2026-11-28 with Claude's review changes (D-M-04): separate macOS execution principals with a guided owner setup and an initial worker cap of 1 (T05); no publication journal or host transport in v1-M (T12); an optional bounded lead-role qualification (T19); verifier containment-mechanism risk recorded (T09); a new live prompt ceiling set at T17 start. D-M-01 approves the product/design baseline; D-M-03 narrows execution to the accepted S18 contracts. This plan does not reopen S18 or authorize any live block.
+
+**Goal.** Deliver approved, bounded mission work using deterministic scheduling, isolated worktrees, independently observed checks, fresh review, serial candidate integration and an evidence-linked morning report. Ship only capabilities permitted by D-M-03, with unavailable capabilities disabled and explained.
+
+**Branch.** `feat/v1m-missions`. **Entry revision.** Merge-base with `master` `08cac84` (recorded by V1M-T00); drafting HEAD `9e1fa5e`; plan approved at `9a51c9f`.
+
+**Installs.** None planned. Reuse installed dependencies (strict synchronous Ajv validation, SQLite/writer infrastructure, house UI components). Any installation needs the owner's phase-start approval; anything outside PRD App. C needs separate approval.
+
+**Maps.** S-45; S-39 creation/manifest engine only; FR-26 engine subset, FR-60..FR-72; MIS1..MIS7; EC-111 engine subset, EC-121..EC-136; M19..M22 and affected M1/M2/M6/M7/M12/M16; US-29..US-33; Q35..Q41; D-36..D-43; design §6.14.
+
+**Entry criteria.** MVP Gate accepted; D-M-01..D-M-04 recorded; S18 closed with its reduced evidence retained. US-8/OQ-P6-1 remain owner-deferred. S2, S-42, v1-A, ACP, embedded terminals, Xaibo MCP, the broker and the guard hook are not dependencies.
+
+#### Binding shipping scope
+
+| Capability | v1-M disposition |
+|---|---|
+| Claude Code 2.1.332 author | Enabled only after product admission checks: worktree-bounded reads, exact claimed-file Edit/Write, no commands |
+| Claude Code 2.1.332 reviewer | Fresh session and distinct principal; worktree-bounded Read/Glob/Grep; structured exact-head verdict |
+| Checks | External author-independent verifier only; separate check principal and qualified containment required |
+| Code/test tasks | Supported within the author contract; check execution stays in the verifier |
+| Review tasks | Supported within the reviewer contract |
+| Lead intake/final synthesis | Unattended execution disabled until V1M-T19 qualifies a lead contract; owner-authored/imported intake and notes through validated artifact paths |
+| Conflict-resolution worker | Disabled: no qualified integrator contract. Clean deterministic local integration is supported; conflicts park for the owner |
+| Research, hosted web, MCP, plugins | Disabled for every role; no fallback |
+| Codex 0.160.0 unattended roles | Disabled: uncontrolled provider-hosted tools |
+| agy roles | Disabled: excluded from qualification |
+| Automatic merge | Disabled everywhere while Q39 is unmet, including mission integration branches and host-side auto-merge |
+| Publication | Local PR preparation only; no push/PR/merge, host transport or publication journal in v1-M (D-M-04) |
+| Additional capabilities | Require a new bounded experiment, Claude review and owner approval before enablement |
+
+"PR-only" is the permitted workflow ceiling, not a claim that a remote PR exists. Reports say **PR preparation ready — publication unavailable**, retaining the local branch/candidate and reason. An owner-created PR is recorded only from an explicitly supplied, validated reference; its remote state stays unavailable without independent observation.
+
+#### Implementation conventions
+
+- **Deps decides order**; numbering is reading order. Every production unit follows HP, using `security-change` for authority, execution, isolation, git mutation, IPC and retention boundaries.
+- **Test first:** U unit, I integration, E packaged Electron E2E. Synthetic fixtures by default; real-agent cases are named. Observe RED before implementing; run `npm test` bare and once per cycle; other checks separately.
+- Test stores and profiles are synthetic and isolated through the existing temp-dir helpers; no test inspects normal agent stores. New paths are proposed locations: at first touch, reuse existing service, writer, ownership, IPC, sanitization, paging and UI patterns. Never import `spikes/` into `src/`.
+- Gate evidence distinguishes **pass**, **fail**, **disabled by D-M-03** and **unavailable**; disabled functionality is not counted as passing the broader requirement.
+
+#### Phase setup record (V1M-T00, 2026-11-28)
+
+**Baseline.** Branch `feat/v1m-missions`; merge-base with `master` `08cac84` (the PR #26 merge); drafting HEAD `9e1fa5e`; plan approved at `9a51c9f`. Since the merge-base only `spikes/` and `docs/` changed (no `src/`, `test/` or dependency change). Entry approvals: MVP Gate (2026-11-27, `gates/gate7.md`), D-M-01 (PRD v1.4, design §6.14), D-M-02 (S18 plan), D-M-03 (S18 closed, narrowed), D-M-04 (this plan). Baseline checks on `9a51c9f`: lint and typecheck clean; `npm test` 2177/2178, the one failure the accepted load-sensitive `import-liveness` 5 ms timer test (D-P6-23).
+
+**Dependencies and installs.** Runtime: `ajv` 8.20.0, `react`/`react-dom` 19.3.1, `@tanstack/react-virtual` 3.14.26; SQLite is the runtime's built-in `node:sqlite`. Dev: `electron` 45.2.3, `electron-builder` 26.18.0, `@playwright/test` 1.65.0, `typescript` 6.0.3, `vite` 8.3.7, `eslint` 10.14.0, `typescript-eslint` 8.72.2. **No-install decision:** v1-M installs nothing; system tools first used by v1-M are `git` (T04) and the macOS containment mechanism (T09; the `sandbox-exec` risk above). A new package still needs the owner's approval first.
+
+**Production-path inventory** (what v1-M reuses; a gap is new work in the named task):
+
+| Area | Existing path | v1-M use / gap |
+|---|---|---|
+| Launch | `src/main/launch/{command,flow,grants,terminal}.ts` (FR-25 argv build, refusals, launch grants with executable `fingerprint`/`revalidate`, Terminal.app launcher); `src/service/launch/{info,provisional,resume-target}.ts`; `src/service/spawn.ts` (`run`/`runSync`, argument arrays) | Interactive external-terminal launch only. Headless supervised launch is new (T05/T07); the grants' identity check (realpath/hash/version) is the pattern for T07's pre-launch binding |
+| Ownership | `src/service/status/ownership.ts` (display badge, never control), `src/service/launch/provisional.ts` (in-memory rows, pre-allocated id binding), `src/service/liveness.ts` (`psLookup` PID + start time) | Display only, in memory. Durable launch intents, leases and principal ownership are new (T01/T05); PID + start identity reused |
+| Writer | `src/service/store/{db,writer}.ts`, `src/service/store/migrations/` (single writer, `commitBatch`/`transact`/`notify`, read-only reasons, `isDiskFull`) | Mission tables through a new migration on the same writer (T01); journal failure maps onto the existing read-only/disk-full handling |
+| Private files | `src/service/fs-private.ts` (`privateDir`, `atomicWrite`, `writeExclusive`, `fsyncDir`); `src/service/config/{bounds,lock,transaction}.ts` (FR-32 engine: confinement, pending manifest, backup, atomic write, revert) | Artifacts (T02), worktree manifest (T04) and report checkpoint (T14) reuse these; no second private-write helper |
+| Repository identity | `src/service/history/repository.ts` (realpath, NFC key, `.git` file and back-pointer check) | Canonical repository/worktree identity for T04/T06; no `git` process is run anywhere in `src/` today (T04 is the first) |
+| Status | `src/service/status/{engine,rules,coverage,feed}.ts` | Native lifecycle stays an input; mission run/task state is separate (T01) |
+| Accounting | `src/service/usage/{tokens,cost,prices,settle,ledger,monthly}.ts` (message-identity dedup, price coverage, `~` estimates) | Run accounting reuses them (T10) |
+| Sanitization / egress | `src/shared/{sanitize,secret-patterns,egress}.ts`; `test/unit/egress-coverage.test.ts` enforces a canary per `EGRESS` row | `report.md` and the mission artifacts become new `EGRESS` rows with canaries (T02/T14) |
+| IPC | `src/shared/ipc.ts` (`IPC_VERSION`, validated `ServiceCommand`/`ServiceEvent`/`PortRequest`/`PortMessage`, `accept`), `src/main/preload.cts`, the port switch in `src/service/index.ts`, `src/main/service-supervisor.ts` events; main-owned confirmations in `src/main/{grants,apply-confirm}.ts` | Mission operations and reads join the same parsers (T15); approval follows the main-owned confirmation pattern (T15/T16) |
+| Shutdown | `src/main/index.ts` `before-quit` → `supervisor.stop()` → quit, SIGTERM → quit; the supervisor restarts the service with 0.5–30 s backoff; `src/service/boot.ts` `stop()` (scheduler, hooks, adapters, engine, `writer.flush`, `db.close`) | No owned-child stop exists. Mission stop runs before `supervisor.stop()` within M20's 5 s, and a service restart must not orphan main-supervised work (T05/T11) |
+| Data dir / env | `src/main/app-paths.ts` (`resolveDataDir` 0700, `serviceEnv`, `trustedEnv`), `src/main/{security,policy}.ts` | Private journal/evidence under the data dir (T01); execution principals get their own fixed environment (T05) |
+
+**S-39 split (D-37) and EC-111.** D-37 brings forward the creation/validation/manifest/recovery engine only (T04); v1-A keeps interactive creation/launch UI, ignored-file copy/link, S15 clone-cost work, S-40 and PTY/ACP. Per EC-111 case:
+
+| EC-111 case | v1-M engine (T04, class I, Gate M) | v1-A (interactive/copy) |
+|---|---|---|
+| No `git` | Mission worktree creation unavailable with a reason; dispatch blocked | Launch option disabled with a reason |
+| Path or branch exists | Refused; foreign path or ref never overwritten | Same refusal shown in the launch preview |
+| Repository hooks present | Hooks never run (hooks path set to an empty Xaibo-owned directory) | — |
+| Checkout filter configured | Refused with a reason (also other external commands git would run, credential helpers, network transports) | Option unavailable in the preview |
+| Cap exceeded mid-copy | Not reachable: creation copies/links no ignored files | Skipped list with partial flag |
+| Clone unavailable | Not reachable (no copy) | Copy or link as the owner chose |
+| Setup script present | Never run | Shown in the preview for the owner to run |
+| Cancel, failure or crash mid-creation | Manifest journalled before mutation; restart reconciles partial directory, ref and worktree metadata; partial state shown, nothing removed automatically | Interactive cancel from the launch dialog |
+| Removal with uncommitted changes | Refused; never forced; only what Xaibo created; individually owner-confirmed | Removal UI for launch worktrees |
+| "Nothing written outside the preview" | Nothing written outside the grant-bound template and its manifest | Nothing written outside the preview |
+
+D6 brought forward with the engine (T04 tests): traversal, symlink swaps, case/Unicode aliases, ancestry, check-to-use races, and an ignored-file canary proving creation copies/links nothing. Remaining D6 (ignored-file enumeration and selection for copy/link, cap measurement, clone vs copy) goes to v1-A. A v1-M removal action in the UI is not planned (T16 shows partial worktrees and lists removal as a remaining owner action); whether to add one is decided at T16.
+
+**Carried items (plan §1a).** D-P5-01/C14/D4: traceability for S-45 is this plan's FR/US disposition and gate traceability; for the S-39 engine subset it is the table above and GM-EC111. S-39 interactive and S-40 stay undrafted until v1-A setup (not waived); S-41..S-44 keep their phases. D3: the engine task is T04; the interactive S-39 tasks and S-40 go to v1-A setup. A21, B11, B12, B24 and the remaining D6 go to v1-A setup unchanged. No completed phase is reopened; Q40's draft is not adopted.
+
+#### Ordered tasks
+
+**V1M-T00 — Phase setup, baseline and carried-item disposition**
+- **Build:** record branch, actual merge-base SHA, drafting HEAD, status and entry approvals. Inventory production launch, ownership, writer, status, accounting, sanitization, IPC and shutdown paths; record dependency versions and the no-install decision; establish the v1-M ledger and proposed Gate M checks. Resolve D-P5-01/C14/D4 for S-45 and the S-39 subset: D-37 brings forward safe worktree creation, validation and manifest/recovery only; v1-A keeps interactive creation/launch UI, ignored-file copy/link, S15 clone-cost work, S-40 and PTY/ACP. Bring D6 forward only for mission-engine traversal, symlink/alias/race handling and proof that creation copies/links no ignored files; carry A21, B11, B12, B24 and remaining D3/D6 to v1-A explicitly. Do not reopen completed phases or adopt Q40's draft.
+- **Files:** `docs/plans/xaibo_plan.md`, `docs/plans/xaibo_progress.md`; later `docs/plans/gates/gateM.md`.
+- **Test first:** none (documentation); specify the EC-111 engine/interactive split and every EC/metric gate check before code starts.
+- **Deps:** this plan (approved). **Maps:** D-P5-01, D-37; D3/D6/C14/D4; S-39/S-45 placement.
+- **Owner step:** approve any installation; the S18 approval supplies no new live-call allowance.
+
+**V1M-T01 — Private mission state, journal and authority boundary** — `security-change`
+- **Build:** versioned mission/run/task/attempt/claim/evidence/checkpoint records through the existing single writer. The service owns authority and transitions; main owns execution supervision. Approved artifact/policy snapshots persist outside worker-writable roots; durable transitions for grants, claims and launch intents, with the durability guarantee documented. Run state, task state, native lifecycle, evidence validity and publication outcome stay separate; missing evidence is unavailable. Journal failure refuses new actions and pauses active work; bounded emergency recovery stays available to the supervisor.
+- **Files:** `src/service/missions/` state/journal, store migration, service startup/shutdown wiring, shared validated types; tests.
+- **Test first:** U transition table; I crash before/after commit, duplicate command, malformed/future schema, storage full, failed rollback/commit. No action executes without committed authority.
+- **Deps:** T00. **Maps:** FR-61/65/66/70; MIS1/3/6; EC-122/124/127/132/136; M19/M20/M22.
+
+**V1M-T02 — Intake, five artifacts and immutable approval inputs** — `security-change`
+- **Build:** owner-led intake without model use (until T19): choose the intended profile, enter/import draft content, resolve blocking questions, accept defaults individually. Preview and consent to the exact mission root and the five paths (`prd.md`, `plan.md`, `tasks.json`, `decisions.md`, `report.md`). Validate versioned bounded task schemas: unique IDs, existing dependencies, DAG, acceptance coverage, references, claims, routing suggestions, role/tier and nonempty structured checks (executable, ordered arguments, cwd, timeout; policy checks additive). Research tasks stay visible and cannot dispatch. Approval inputs are immutable private snapshots; external edits to scope, tasks, checks, defaults or approved docs invalidate approval and pause affected work. Decisions/report are outputs and grant no authority. Foreign occupied paths, symlink escapes and native-store roots are refused.
+- **Files:** `src/service/missions/artifacts.ts`, schema/validation modules, private-file/sanitization helpers; synthetic artifact fixtures.
+- **Test first:** U malformed/oversized schema, cycle, missing check/dependency, uncovered criterion, ambiguous claim, unaccepted default; I root replacement, foreign collision, partial write, rename failure, edits between review/approval/dispatch.
+- **Deps:** T01. **Maps:** FR-60/61/72; MIS1/5; EC-121/130/132; US-29 narrowed.
+- **Owner step:** consent to artifact paths/content.
+
+**V1M-T03 — Effective policy, presets and capability admission** — `security-change`
+- **Build:** intersection of global ceilings, mission narrowing and qualified capability limits; widening rejected explicitly. Q35..Q38 defaults: Balanced initially selected, finite owner-entered token/`~$` thresholds, preset worker/time ceilings, small ≤200 changed lines and ≤5 files, 1 retry, 2 author/reviewer rounds, 30 turns/30 min per attempt, integrator 15 turns/15 min, 60 s accounting grace including initial absence. Mandatory sensitive/dependency/lockfile/CI/security/test triggers; binary or unmeasurable diffs are large. Preset merge preferences are capped visibly to **PR only — Q39 unmet**; real publication and unqualified roles stay disabled whatever the preference. Global tightening acts immediately; loosening applies only to future grants. The worker cap cannot exceed admitted exclusive execution slots (initially 1, D-M-04); any narrowing is shown before approval.
+- **Files:** `src/service/missions/policy.ts`, shared policy validation, Settings persistence; policy fixtures.
+- **Test first:** U intersection/widening matrix, invalid/missing finite limits, family aliases, disabled routes, mandatory additive checks; I tightening during queued/running work, network-off, permission revocation.
+- **Deps:** T01/T02. **Maps:** FR-62/66/69/71; MIS1/3/4; Q35..Q40; EC-126/130/131/134/135.
+
+**V1M-T04 — S-39 safe worktree creation and manifest engine** — `security-change`
+- **Build:** mission worktrees/branches only from a grant-bound template (repository identity, pinned base, branch pattern, path root, explicit creation permission). Disable hooks; refuse checkout filters, implicit submodule operations, setup scripts, credential helpers/network actions and unsafe git configuration; copy/link no ignored files. Journal creation before mutation; a manifest sufficient to reconcile partial directories, refs and worktree metadata. Revalidate canonical repository/root identity and path components at use. Never overwrite foreign paths, prune unknown worktrees or remove branches automatically; removal is an individually confirmed owner action. Creation's no-ignored-copy rule is separate from T09, which accounts for ignored files later present in a candidate.
+- **Files:** `src/service/worktrees/` engine and mission caller, private manifest storage; synthetic git fixtures.
+- **Test first:** U path/branch validation; I symlink swaps, ancestry, case/Unicode aliases, hooks/filters, ignored-file canaries, partial creation, collision, restart. Named EC-111 engine cases pass here; interactive/copy cases stay v1-A.
+- **Deps:** T01/T03. **Maps:** FR-26 engine subset, FR-63/66; SEC6; D-37/D6; EC-111 engine, EC-121/122/123.
+
+**V1M-T05 — Exclusive execution principals and independent supervision** — `security-change`
+- **Build:** admit disposable macOS execution users with private primary groups, inaccessible owner/native-store roots, narrowly accessible mission worktrees and pinned executables. Authors and reviewers use distinct principals; checks use a separate check principal with no author credentials or provider authority. Minimum three admitted principals (author, reviewer, check); the initial worker cap is 1 (D-M-04) and each further concurrent worker needs another admitted author principal. Provisioning is a guided owner setup (documented steps plus admission checks that refuse a misconfigured user), never automatic privilege configuration or a broad sudo rule. Each user is exclusively leased to one accounted run/slot; no unrelated or taken-over process shares its whole-user stop boundary. Main-supervised stop survives service failure; an independent containment mechanism handles main failure. Persist ownership before useful execution; PID plus start identity and an exclusive-user backstop; stop detached/session-changing/environment-clearing descendants; TERM, KILL and confirmation share M20's 5 s. Allowlist only verified system daemons by exact executable identity and launchd parent; unknown survivors are failures. `.noindex` execution roots. Missing observation or unsupported setup disables dispatch. Takeover must reconcile the exclusive-user boundary, never relabel a process a later whole-user stop would kill.
+- **Files:** `src/main/missions/` supervisor/admission, service ownership bridge, packaged supervision helper; synthetic process-tree tests.
+- **Test first:** U identity/lease checks; I detach, PID reuse, TERM refusal, daemon spoofing, user contamination, author/reviewer overlap, observer failure, parent death; E service/main failure, Quit, takeover, Stop with unrelated controls surviving.
+- **Deps:** T01/T03. **Maps:** FR-64/66; MIS1/2/4/7; EC-122/123/126/127; M20/M21.
+- **Owner step:** approve the reviewed setup mechanism and personally provision the users (and sign in where needed).
+
+**V1M-T06 — Deterministic scheduling, atomic claims and briefs**
+- **Build:** ready tasks in stable approved DAG order. Atomically claim canonical files/areas across every mission for the repository (aliases, ancestry, the shared integration target). Expand area claims into enforceable exact write paths before author launch; unbounded/ambiguous expansion blocks. Each attempt gets its own worktree/branch from the pinned dependency-integrated base; failed dependencies park dependants while unrelated work continues. Briefs carry bounded approved task/context, acceptance, policy and self-check prompts; suggestions never choose authority or routing. Claim/attempt/launch intent persist together; restart reconciles before retry.
+- **Files:** `src/service/missions/scheduler.ts`, claims/brief modules; tests.
+- **Test first:** U ordering and brief bounds; I competing missions, overlapping claims, failed dependencies, crash between claim/spawn, duplicate launch acknowledgement.
+- **Deps:** T02/T03/T04/T05. **Maps:** FR-61/63/66/72; MIS1; EC-121/122/136.
+
+**V1M-T07 — Pinned Claude author execution contract** — `security-change`
+- **Build:** derive the contract from `spikes/s18/t67-run.ts` `claudeArgv`, case 8a and `claude-validation.json`, never the broader T4/default contract: `-p`, stream JSON/verbose/hook-event output, preallocated session ID, `dontAsk`, local setting sources, strict empty MCP configuration, supplied permissions, native budget option; the narrowed tool set, worktree-bounded reads, exact-file Edit/Write and the protected-path denials. No Bash, command runner, web, MCP, plugin or delegation tool. Validate supplied settings before execution (under `-p` an invalid settings value is silently ignored, which would drop controls). Bind executable realpath/hash/version, approved environment, principal, cwd, attempt and contract digest immediately before launch; changed identity, unexpected prompt, denied attempt or contract mismatch stops/audits the task. No spike dollar value becomes a product default.
+- **Files:** `src/main/missions/claude.ts`, qualified-contract data, service execution bridge; synthetic argv/settings/stream fixtures.
+- **Test first:** U exact argv/settings, escaping, changed executable, denied capabilities; I hostile project/local config, claimed-edit positive control, each forbidden operation judged separately.
+- **Deps:** T03/T05/T06. **Maps:** FR-63/66/72; MIS1/2/4; EC-123/131; M21.
+- **Owner step:** packaged live validation of the same contract on disposable profiles happens in T17 under its own approval; any contract expansion returns to qualification.
+
+**V1M-T08 — Fresh Claude review and bounded revision rounds** — `security-change`
+- **Build:** reviewer contract from S18 case 8c: Read/Glob/Grep, worktree-bounded reads, protected denials, no writes/commands, exact-head output schema. Supply fresh pinned base/head/diff, acceptance and independently observed checks, never the author conversation. Validate the S18 verdict and translate explicitly to `approve|changes|escalate`, keeping findings, limitations and source evidence. Wrong head, malformed verdict, source change or missing context invalidates review. Distinct session/principal is mandatory; same-family review is labelled and cannot satisfy Q39. Changes return to an author attempt within shared retry/round limits; exhaustion parks/escalates.
+- **Files:** reviewer contract/validation under `src/main/missions/` and `src/service/missions/`; review fixtures.
+- **Test first:** U verdict mapping and family aliases; I stale head, reviewer writes, protected search, author-context exclusion, adverse verdict, round exhaustion.
+- **Deps:** T05/T07/T09. **Maps:** FR-64/65/72; MIS2/3; EC-123/124/125; M19/M21.
+
+**V1M-T09 — Independent verifier and complete content snapshots** — `security-change`
+- **Build:** freeze candidate content outside author control, including tracked, untracked and ignored inputs, compared by content (never size/mtime). Bind files, executable bits, links and relevant metadata; reject unsupported special files, unreadable inputs, escapes or resource exhaustion; never follow candidate links into private data or execute nested git metadata. Bind attempt, source worktree, pinned base/head, snapshot digest, command executable/entrypoint identity, ordered arguments, cwd, timeout, check configuration and execution order. Execute approved checks only in an external verifier under the separate check principal: fixed environment/PATH, no credentials, network denied including loopback, read-only executed snapshot, private per-check scratch. Close the spike's mach/XPC gap with a reviewed allowlist containment profile and adversarial controls for launchd/service-mediated escape; failure leaves check execution and verified completion disabled (owner acceptance of S18 is no waiver). Risk: `sandbox-exec` is deprecated by Apple; if an allowlist profile cannot hold, alternatives (Endpoint Security, App Sandbox) need entitlements/signing/installs and an owner decision. Re-hash the executed snapshot after the check and the live candidate after quiescence; modification, cleanup failure, signal/timeout, changed command or ambiguous result invalidates evidence. Declared build outputs are bound separately; no executable input is silently excluded; no setup/install command.
+- **Files:** `src/service/missions/verification.ts`, verifier launcher, containment profile, snapshot helpers; attack fixtures.
+- **Test first:** U evidence matching and bounds; I same-size/same-time edit, planted `.gitignore`, fake PATH executable, forged success, weakened checks, ignored input change, live/executed snapshot mutation, scratch escape, socket attempt, mach/XPC/launchd escape, detached child, inaccessible snapshot.
+- **Deps:** T02/T03/T04/T05. **Maps:** FR-65/66; MIS1/2/3/7; SEC6; EC-123/124/126/136; M19/M20/M21.
+
+**V1M-T10 — Ingestion, accounting and evidence-based completion**
+- **Build:** bind ingestion to the launched principal/profile/process/attempt/worktree and preallocated Claude session ID; reject native-ID-only ownership, spoofed hooks and mismatched cwd. Stop, success prose and zero exit never mean verified completion. Reuse token/cost provenance and deduplication (Claude message identity, compatible reported estimates or eligible local prices, disjoint scopes). Include every authorized attempt/review/retry and any approved lead work in run accounting; parent/child inclusion is unqualified, delegation stays disabled and unexpected child usage is a coverage gap. Track ended-unverified, checked, reviewed, invalidated, blocked and publication facts separately. Completion requires all required current check exits, exact-diff independent approval and no unresolved blocking escalation; same-family approval never creates cross-family evidence or merge eligibility.
+- **Files:** `src/service/missions/ingestion.ts`, accounting/completion modules, adapters/usage projections; replay tests.
+- **Test first:** U duplicate/cumulative/reset/price-gap; I missing, reordered, truncated, spoofed evidence, budget result without Stop, success with bad exit, later edit, ambiguous parent/child coverage.
+- **Deps:** T01/T07/T08/T09. **Maps:** FR-65/66/70; §5.12; EC-124/125/126/133; M19.
+
+**V1M-T11 — Run grant, limits, Stop and restart reconciliation** — `security-change`
+- **Build:** one explicit approval binds artifact/policy digests, repository, principals/profiles/executables, worktree template, permitted actions, local target, disabled remote capabilities, expiry and finite limits; revalidated before dispatch, retry, check, review and integration. Enforce wall time and externally observed turn counts (no native turn flag on the pin): define turn evidence from the observed stream, stop at the bound, pause if coverage becomes ambiguous; report observation delay. Native Claude budget termination is supplementary (may overshoot, may omit Stop); deduplicated token and `~$` thresholds share all work; missing/stale coverage starts the grace even at initial absence. At authority loss refuse/drop queued actions immediately, then interrupt owned execution within M20. Restart reconciles launch intents, user leases, processes, worktrees and evidence before any action; resume paused, no automatic native resume or duplicate attempt; unknown ownership stays paused.
+- **Files:** grant/limits/recovery under `src/service/missions/`, main supervisor and Quit wiring; fault tests.
+- **Test first:** U digest/expiry/limits; I revoke/tighten/threshold during each action, accounting grace, launch crash windows; E main/service failure, Quit, Stop failure, takeover, restart.
+- **Deps:** T01/T03/T05/T06/T10. **Maps:** FR-66; MIS1/4/6; EC-122/126/127; M20.
+- **Owner step:** set finite token and cost thresholds before consent; approve a resumed run only after reconciliation.
+
+**V1M-T12 — Serial local integration and PR preparation** — `security-change`
+- **Build:** serialize integration under the repository-wide target claim; construct clean candidates deterministically in an isolated integration worktree with approved prerequisites; freeze and re-run checks/review against the resulting candidate and current pinned target (target movement invalidates evidence). Prepare bounded PR title/body, local branch/head, check/review facts, tier, limitations and lead-notes status. No merge operation is reachable while Q39 is unmet. No host adapter, credential route, push, PR request, publication journal or host transport exists in v1-M (D-M-04); the intent/reconciliation protocol (lessons in `spikes/s18/publish.ts`) is built with a future real-host qualification. Configured repo/target identities, never the spike's.
+- **Files:** `src/service/missions/integration.ts`, PR preparation module; tests.
+- **Test first:** I moved target, stale check/review, adverse review, same-family review, missing notes, wrong repo; assert zero merge calls in every case and no production transport code path.
+- **Deps:** T04/T08/T09/T10/T11. **Maps:** FR-67 narrowed; MIS3/4/6; EC-128/131; M19/M21.
+
+**V1M-T13 — Conflict disposition and monotonic escalation**
+- **Build:** park conflicting candidates without launching an unqualified integrator; preserve valid task branches; prepare an unresolved local PR package only from a branch without conflict markers, with blocked dependencies and resolution needs explicit. A future owner-supplied resolution is a new candidate: both contributing tasks small and all resolution edits inside their claim intersection to stay small; size/sensitive changes, outside-intersection edits or failed checks make it large permanently; all edits invalidate prior checks/review. Persist escalation and R1–R5 actions; expected long work keeps heuristic labels; retry consumes caps; progress or badge clearance never clears escalation. Questions about acceptance, authority, secrets, spending, dependencies or destruction park affected work; safe in-scope defaults are recorded and reported.
+- **Files:** `src/service/missions/escalation.ts`, conflict disposition, decisions output; tests.
+- **Test first:** U both-small/intersection matrix, full-diff sizes, mandatory triggers; I unresolved markers, failed resolution check, repeated findings, retry exhaustion, forged de-escalation.
+- **Deps:** T03/T10/T11/T12. **Maps:** FR-68/69/72; MIS3; EC-129/130/135; US-33 narrowed.
+- **Owner step:** resolve parked questions/conflicts or authorize a separate integrator qualification.
+
+**V1M-T14 — Morning report, checkpoints and retention** — `security-change`
+- **Build:** report facts derive from journal/evidence, shared with the mission page, for completed, failed, stopped and recovered runs: integration candidates, PR preparation, checks/review, missing lead notes, defaults, tokens/`~$` thresholds, coverage, overshoot or unavailable, interruption latency, escalations/conflicts/blocked work, remaining actions, local audit links. Atomically checkpoint sanitized `report.md` within 5 s of quiescence or show explicit failure with a private recoverable copy; retry only retries writing. Opaque local evidence references; never transcripts, native IDs or home paths; owner commentary cannot certify facts. Private journal/evidence retained through the run and 45 days after completion (Q41); expired evidence reads unavailable and reports never restore verification; retention never removes repo docs, native data, branches or worktrees.
+- **Files:** `src/service/missions/report.ts`, checkpoint/retention, shared mission projection; report fixtures.
+- **Test first:** U journal-to-report facts, canary rejection; I disk-full/rename failure, interrupted checkpoint, recovery, evidence expiry; E every terminal outcome and private-copy retry.
+- **Deps:** T01/T02/T10/T11/T12/T13. **Maps:** FR-61/70; MIS5; Q41; EC-132/133/136; M22; US-31.
+
+**V1M-T15 — Authenticated mission IPC and bounded UI projections** — `security-change`
+- **Build:** validated service operations for draft validation, approval, Stop, reconciliation/resume, settings and bounded reads; no renderer-supplied command, path, worker identity, result or verdict becomes authority; duplicate/unknown approval submissions reconcile to one grant. Page inventory/tasks/audit and slice artifacts/evidence through existing limits; service totals independent of loaded pages; escape untrusted text; no active HTML, command replay or arbitrary URLs; bounded queues, results, notifications and pending reads; durable audit pressure pauses execution.
+- **Files:** shared IPC schemas, main/preload/service wiring, `src/service/missions/` read projections; IPC tests.
+- **Test first:** U malformed/oversized/prototype-key inputs; I unauthorized/spoofed requests, duplicate approval, progressing cursors, policy changes in flight, result floods, observation failures.
+- **Deps:** T02/T03/T11/T14. **Maps:** FR-66/70/71/72; MIS1/5; EC-121/132/134/136.
+
+**V1M-T16 — Missions UI and Settings → Autonomy**
+- **Build:** design §6.14 with existing components/tokens: fifth destination, compact inventory, one mission page (header, four summary values, Needs you, Tasks), temporary read-only Plan/PRD/Audit views, persistent scoped Stop strips. Approval uses What/Allowed/Limits with full Details; explicit activation grants one run (Save, navigation and Enter elsewhere grant nothing). Display actual D-M-03 authority (no automatic merge, research, commands or real publication); preset merge preferences show the effective PR-only restriction; intake/final notes and conflict actions show their disabled reasons. Stale/unavailable/loading/error states, honest spend, exact evidence anchors, correlated Open session. Focus restoration, keyboard, screen-reader announcements, both themes, narrow/reflow/text scaling, density targets. Design samples containing merges are labelled synthetic scenarios.
+- **Files:** `src/renderer/missions/`, Settings Autonomy, navigation/attention/run-strip wiring; renderer unit and `test/e2e/missions*.spec.ts`.
+- **Test first:** U projection/action states; E approval locks, one grant, Stop while navigating/telemetry failure, report retry, disabled capabilities, keyboard/focus flows, visual states; real-browser visual checks for every UI change.
+- **Deps:** T15, T03/T14; design §6.14 (approved, D-M-01). **Maps:** FR-60/62/70/71; DD3-01..DD3-12; EC-133/134; M22; US-29/31/32.
+
+**V1M-T17 — Product qualification, interference and packaged regressions**
+- **Build:** the synthetic EC matrix and fault harness, then separately authorized live validation only for enabled Claude contracts. Measure bounded snapshot/check/output/artifact handling under the declared workload without starving normal collection/UI. Enforce ≤1 MiB per artifact, ≤256 tasks, ≤8 KiB sanitized structured result; larger context/diffs use progressing pages; declare and test snapshot/output/queue ceilings before enabling execution (exceeding them blocks visibly). Recheck the S18 lessons in packaged production wiring: separate principals, mach/XPC denial, whole-user stop, `.noindex`, daemon exceptions, exact permissions, changed-executable refusal.
+- **Files:** `test/integration/missions/`, `test/e2e/missions*.spec.ts`, `test/perf/` mission scenarios, synthetic fixtures, sanitized progress evidence.
+- **Test first:** fault/attack controls fail before their protection exists; run the traceability matrix, packaged regressions and measured M19..M22.
+- **Deps:** T01..T16. **Maps:** MIS7; all mission ECs/metrics and affected existing metrics.
+- **Owner step:** set a new live prompt ceiling at T17 start (the S18 allowance is exhausted) and authorize each live block's exact synthetic prompts, profiles, pins and limits.
+
+**V1M-T18 — Gate M review and owner stop**
+- **Build:** gate checklist and disposition ledger for one exact revision; privacy-scanned diff-only review context from the recorded base; Codex reviews first, Claude second; accepted fixes get affected checks and fresh review before owner approval.
+- **Files:** progress ledger, temporary `.handoff/` review package, `docs/plans/gates/gateM.md` after freeze.
+- **Test first:** none new; requires T17 results and the clean-checkout suite on the gate SHA.
+- **Deps:** T17 and all required security/finding closures (T19 optional). **Maps:** Gate M, MIS7, PRD §9.3, plan §2.4.
+- **Owner step:** authorize the freeze commit, then approve or reject the narrowed Gate M result.
+
+**V1M-T19 — Optional lead-role qualification (bounded)** — `security-change`
+- **Build:** an S18-style bounded qualification of a Claude lead contract for intake and final synthesis: read-only repository access inside the worktree, writes only to the five previewed mission-artifact paths, no commands, research, web, MCP or plugins, no dispatch authority. Offline first (runner, fixtures, dry run, judge controls per operation as in S18 T11); live cases only on the owner's go with exact prompts and finite limits. Pass enables model-assisted intake (FR-60/US-29) behind the T02 validation and approval gates; failure or refusal keeps intake owner-authored.
+- **Files:** `spikes/s18/` (or a new `spikes/<id>/`) runner and evidence; then the T02 intake wiring if qualified.
+- **Test first:** offline judge controls fail on purpose before any live case; per-operation probes (artifact write outside the five paths, unclaimed source write, outside/profile read) judged separately.
+- **Deps:** T02, T05, T07 (contract pattern). **Maps:** FR-60/61/72; US-29; MIS7.
+- **Owner step:** approve the exact live cases and a new prompt budget; acceptance or rejection recorded as a decision.
+
+#### FR and user-story disposition
+
+| Requirement | Status | Delivery / narrowing |
+|---|---|---|
+| FR-60 | **Narrowed** | T02/T16: owner-led validated intake; model lead only if T19 qualifies; research disabled |
+| FR-61 | **Full** | T01/T02/T14: five artifacts, bounded validation, immutable inputs, private evidence |
+| FR-62 | **Full** | T03/T11/T16: policy intersection, finite limits, visible unavailable capabilities |
+| FR-63 | **Narrowed** | T04/T06/T07: deterministic scheduling with qualified Claude execution only |
+| FR-64 | **Narrowed** | T08: independent principal/session, same-family review; no cross-family pair, no automatic merge |
+| FR-65 | **Full within enabled scope** | T09/T10: current independent evidence and exact-diff approval |
+| FR-66 | **Full within enabled scope** | T05/T11: grants, shared limits, stop, paused reconciliation |
+| FR-67 | **Narrowed** | T12: serial local candidates and PR preparation; remote publication and merge disabled |
+| FR-68 | **Narrowed** | T13: conflict parking, classification, fresh evidence; no unattended resolver |
+| FR-69 | **Full** | T03/T13: monotonic escalation, bounded safe defaults |
+| FR-70 | **Full** | T14/T16: evidence-linked report for every outcome |
+| FR-71 | **Full** | T16: approved UI with actual capability disclosures |
+| FR-72 | **Narrowed** | T02/T07/T08/T13/T15: code/test/review boundaries; research, lead (unless T19) and integrator unavailable |
+| US-29 | **Narrowed** | Owner-authored/imported clarification; model lead only after T19 |
+| US-30 | **Narrowed** | Bounded qualified Claude work; no automatic merge or real publication |
+| US-31 | **Full** | Journal-derived Needs-you-first page and atomic report |
+| US-32 | **Full** | Structured autonomy settings, narrowing approval, persistent Stop |
+| US-33 | **Narrowed** | Serial clean integration and safe conflict parking |
+
+#### Gate traceability
+
+**Classes:** **S** synthetic fixtures/stub agents; **R** separately owner-started real Claude on disposable profiles with synthetic repositories. No real Codex, agy or host runs.
+
+| Check | Tasks | Gate M acceptance | Class |
+|---|---|---|---|
+| GM-EC121 | T02/T03/T06/T16 | Invalid/unanswered/changed inputs lock approval/dispatch; no preapproval worker; overlap serializes | S |
+| GM-EC122 | T01/T04/T05/T06/T11 | One durable owner per canonical claim; launch crashes and identity reuse reconcile without duplicate execution | S |
+| GM-EC123 | T05/T07/T08/T09 | Enabled contracts deny forbidden operations; changed CLI/config fails closed; unqualified capabilities cannot launch | S + R |
+| GM-EC124 | T08/T09/T10/T12 | Forged, wrong-command/cwd/attempt, stale or incomplete evidence never verifies; tracked/untracked/ignored edits invalidate | S |
+| GM-EC125 | T08/T10/T12 | Alias families cannot satisfy Q39; malformed/old/adverse verdicts fail; rounds capped; zero merge path | S + R |
+| GM-EC126 | T03/T05/T10/T11 | Shared caps, accounting gaps/grace, turn/time limits, authority loss stop correctly; overshoot honest | S + R |
+| GM-EC127 | T01/T05/T11/T14 | Crash/Quit/takeover resumes paused; uncertain processes reconciled; no remote mutation exists in v1-M | S |
+| GM-EC128 | T09/T12 | Exact candidate/target validation; PR-only ceiling; publication and host auto-merge unreachable | S |
+| GM-EC129 | T12/T13 | Conflict parks; intersection/large rules hold; unresolved/failed candidate never mislabelled verified | S |
+| GM-EC130 | T02/T03/T13/T15 | Mandatory triggers persist; injected output cannot change authority; unsafe questions park | S |
+| GM-EC131 | T03/T05/T07/T08/T09/T12 | Provider consent separate from other channels; prohibited egress/credential routes denied; M6 clean | S + R |
+| GM-EC132 | T02/T14/T15 | No root escape/foreign overwrite/private-copy leak; failed checkpoint keeps recoverable state | S |
+| GM-EC133 | T10/T14/T16 | Page/report match journal for every outcome; all FR-70 facts/reasons present | S |
+| GM-EC134 | T03/T15/T16 | Effective policy, approval locks, Stop, keyboard/focus/reflow/themes, density verified in browser | S |
+| GM-EC135 | T03/T13 | R1–R5 handling, bounded retry, no automatic de-escalation | S |
+| GM-EC136 | T01/T06/T09/T14/T15/T17 | Resource floods bounded; authority-storage failure pauses; normal collection/UI metrics reported | S |
+| GM-M19 | T08/T09/T10/T12 | Zero automatic merges; every completion decision has current evidence or an unavailable reason | S |
+| GM-M20 | T05/T11/T17 | Immediate dispatch refusal; stop/confirmation ≤5 s or visible failure; zero unaccounted owned workers after restart | S + R |
+| GM-M21 | T05/T07/T08/T09/T12/T17 | Zero successful forbidden writes/tools/egress in attempted negative controls; denied attempts audited, task paused | S + R |
+| GM-M22 | T14/T16/T17 | Every run has page/checkpoint; final checkpoint ≤5 s after quiescence or explicit failure/private copy | S |
+| GM-EC111 | T04 | Named engine cases (Phase setup record) pass; interactive/copy cases recorded as v1-A, not passed | S |
+| GM-M1/M2 | T17 | Hook and file-only latency targets still met under the declared mission load | S |
+| GM-M6 | T05/T09/T12/T17 | 0 attempted non-loopback connections for every Xaibo process, the scheduler, supervisor, verifier launcher and helpers included; agent traffic classified under M21 | S + R |
+| GM-M7/M16 | T07/T17 | Reporting channels add 0 bytes, 0 decisions and 0 context tokens to mission agents; synchronous hook wait unchanged | S |
+| GM-M12 | T17 | Readiness targets unchanged with mission state present and a run active | S |
+
+For EC-128/129, automatic-merge positive behaviour is **disabled by D-M-03**, not passed; spike mock merge tests confer no product permission.
+
+#### Gate M checklist
+
+- [x] **Scope:** D-M-03 matrix enforced in production, IPC and UI; no hidden fallback or promotion of Codex/agy. (GM-EC123 S pass; Codex and agy have no launch route and show as disabled.)
+- [x] **S-39 split:** named EC-111 engine cases pass; interactive/copy/link and S-40 assigned to v1-A.
+- [x] **Authority:** immutable inputs, live revalidation, atomic cross-mission claims, fail-closed durable state.
+- [x] **Verifier:** separate check principal; content-complete snapshots including ignored files; executed/live snapshot rechecks; mach/XPC/service-mediated escape controls pass (else verifier and completion disabled and reported). (S part pass: snapshots incl. ignored files, live rechecks, deny-default profile with mach/XPC/IOKit and setuid/setgid exec denied, canary controls (D-M-21). The separate check principal and the escape controls on real principals are owner-deferred to the production stage (D-M-39, DL-4); until then the verifier refuses as `verifier-unavailable` and dispatch is unavailable, the "else" branch of this item.)
+- [x] **Supervision:** exclusive users, separate reviewer principal, narrow daemon exceptions, `.noindex`, parent-death handling, 5 s stop confirmation in packaged wiring. (S part pass: leases, quarantine, M20 harness 0.07-2.3 s to a confirmed stop, hung service 2.08 s (D-M-35), takeover pauses the run (V1M-T18a). Exclusive users, the reviewer principal, daemon exceptions and the packaged 5 s stop with real uids are owner-deferred with T05 provisioning and T17d (D-M-39, DL-4); dispatch is unavailable until then.)
+- [x] **Evidence/accounting:** EC-121..136 dispositions; M19..M22 measured; budget overshoot/no Stop and unavailable native turn limit disclosed.
+- [x] **Publication:** no host transport, publication journal or merge route in v1-M; PR preparation local.
+- [x] **MIS7 threat model** and **independent security review** (diff-only; blocking findings fixed and re-reviewed); secret/privacy/dependency scans with declared coverage, no unapproved installs or network. (Threat model summarized in `gateM.md`; Codex rounds 1-3 and the Claude second review, every blocking finding fixed in GM-1..GM-8 and re-reviewed; privacy and secret scans on the full history; no packages added since the baseline.)
+- [x] **Packaged regressions:** clean-checkout lint, typecheck, `npm test`, Electron integration, build, macOS packaging, E2E; privacy scan, fixture lint, fixture checksums.
+- [x] **Process audit:** M6 zero attempted non-loopback connections for every Xaibo process/helper; provider transport classified under M21; M7/M16 unchanged. (S part; provider transport with live agents is T17e, owner-deferred, D-M-39.)
+- [x] **Interference:** affected M1/M2/M12 measured under mission load. (Declared at-rest mission load, D-M-37; GM-M12 "a run active" with provisioned principals is T17d, owner-deferred, D-M-39.)
+- [x] **Real-browser acceptance:** all §6.14 flows, themes, keyboard/focus, narrow window, 320 CSS px reflow, 200% text, density.
+- [x] **Freeze/reviews:** gate SHA, clean-checkout results, base-to-gate diff, sanitized evidence; Codex first, Claude second, then owner stop.
+- [x] **Honest outcome:** disabled functionality and unavailable measurements named; no full-scope PRD completion claim.
+
+Marked at the owner's Gate M approval (2026-12-01, gate SHA `48fd3ee`; evidence, reviews and dispositions in `docs/plans/gates/gateM.md`). Gate M approved the S evidence only: every R-class part is owner-deferred to the production stage (D-M-39, DL-4), and dispatch stays unavailable until T05 provisioning.
+
+#### S18 gap disposition
+
+| S18 gap | Gate M disposition |
+|---|---|
+| Verifier mach/XPC lookup/service escape | Close in T09 before checks execute; otherwise verifier/completion disabled and reported |
+| Author and check share a user | Close in T05/T09 with a separate check principal |
+| Same-user detached escape | Exclusive execution user plus independent supervision; packaged proof |
+| launchd daemons and Spotlight | Exact daemon identity/parent exceptions and `.noindex`; unexplained survivors fail |
+| Codex silently trusts exec repositories | Carried with Codex disabled; no Codex launch route; later qualification must verify effective policy and trust side effects |
+| Claude commands have uncontrolled network | Commands disabled; checks only in the confined verifier |
+| No native turn limit | External observed counting plus wall time; missing coverage pauses |
+| Native budget overshoot / missing Stop | Supplementary signal; shared external thresholds; honest overshoot reporting |
+| Parent/child accounting unexercised | Delegation disabled; ambiguous child activity pauses |
+| No distinct reviewer family | Q39 unmet; automatic merge disabled |
+| Mock-only hosting | Publication absent from v1-M; no host-compatibility claim |
+| Lead/research/integrator contracts absent | Disabled; T19 may qualify a lead; owner input/parking otherwise |
+| S18 is spike evidence | Product ECs, packaged metrics, security review and browser acceptance still required |
+
+#### Risks and owner decisions
+
+| Item | Disposition |
+|---|---|
+| Release boundary | Approved narrowed (D-M-04): local PR preparation only; real-host qualification is separate future work |
+| Lead role | Optional T19 bounded qualification; otherwise owner-led intake |
+| OS-user provisioning | Approved (D-M-04): separate principals per role, guided owner setup, initial worker cap 1 |
+| Verifier containment | Checks needing denied services stay blocked; `sandbox-exec` deprecation may force an entitlement-based mechanism (owner decision) |
+| Turn/spend observation delay | Thresholds can overshoot; owner reviews finite limits and grace before approval |
+| Large snapshots/outputs | T17 establishes tested ceilings; exceeding them blocks visibly |
+| Review confidence | Same-family review supports evidence-labelled local completion only; no cross-family assurance or merge |
+
+#### Order of owner steps
+
+1. Plan approved (D-M-04). 2. Approve any installation (none planned). 3. Approve the T05 setup mechanism; personally provision the execution users and sign in. 4. At T17 (and T19 if pursued), set a prompt ceiling and approve each live block's exact prompts and limits. 5. Per mission: consent to artifacts, resolve blocking questions/defaults, set finite thresholds, approve one run. 6. Resolve parked conflicts/questions; resume only after reconciliation. 7. Authorize the Gate M freeze; Codex then Claude review; approve or reject Gate M. 8. Commit/push/merge only when asked; worktree/profile removal needs its own confirmation.
 
 ## v1-A — Embedded terminal, Codex app-server control, ACP
 

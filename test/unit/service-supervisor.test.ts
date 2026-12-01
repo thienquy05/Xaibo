@@ -184,3 +184,19 @@ test('P6-T08a: grant events go to onGrant only, never to onNotify', () => {
   assert.deepEqual(grants, [{ v: 1, type: 'grant', id: 3, result: { status: 'granted' } }]);
   assert.deepEqual(notes, []);
 });
+
+// XAIBO-PROD-647 (V1M-T15b): mission replies go to onMission only; a service exit while main lives calls onExit (Stop before respawn).
+test('V1M-T15b: mission events go to onMission only; an unexpected exit calls onExit', () => {
+  const missions: unknown[] = [], notes: unknown[] = [];
+  let exits = 0;
+  const child = new FakeChild(1);
+  const sup = new Supervisor<{ n: number }>({ fork: () => child, channel: () => ({ port1: { n: 1 }, port2: { n: 2 } }), onHealth: () => {}, setTimer: () => 0, clearTimer: () => {},
+    now: () => 0, quitMs: 1, onNotify: (n) => notes.push(n), onMission: (m) => missions.push(m), onExit: () => { exits++; } });
+  sup.start();
+  child.emit('message', { v: 1, type: 'mission', id: 3, ok: true, value: 'running' });
+  child.emit('message', { v: 1, type: 'mission', id: 4, ok: 'yes' }); // invalid: dropped
+  assert.deepEqual(missions, [{ v: 1, type: 'mission', id: 3, ok: true, value: 'running' }]);
+  assert.deepEqual(notes, []);
+  child.emit('exit', 1);
+  assert.equal(exits, 1);
+});

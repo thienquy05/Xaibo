@@ -103,6 +103,439 @@ CREATE TABLE kv (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE mission_artifact_writes (
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  artifact TEXT NOT NULL CHECK (artifact IN ('report.md', 'decisions.md')),
+  seq INTEGER NOT NULL,
+  digest TEXT NOT NULL CHECK (length(digest) = 64),
+  outcome TEXT NOT NULL CHECK (outcome IN ('intent', 'written', 'failed', 'edited', 'removed')),
+  at INTEGER NOT NULL,
+  PRIMARY KEY (run_id, artifact, seq)
+);
+CREATE TRIGGER mission_artifact_writes_kept BEFORE DELETE ON mission_artifact_writes BEGIN SELECT RAISE(ABORT, 'artifact writes are kept'); END;
+CREATE TRIGGER mission_artifact_writes_no_replace BEFORE INSERT ON mission_artifact_writes
+  WHEN EXISTS (SELECT 1 FROM mission_artifact_writes WHERE run_id = NEW.run_id AND artifact = NEW.artifact AND seq = NEW.seq)
+  BEGIN SELECT RAISE(ABORT, 'artifact writes are write-once'); END;
+CREATE TRIGGER mission_artifact_writes_once BEFORE UPDATE ON mission_artifact_writes BEGIN SELECT RAISE(ABORT, 'artifact writes are write-once'); END;
+CREATE TABLE mission_attempts (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('intent', 'launched', 'ended', 'abandoned')),
+  native TEXT CHECK (length(native) <= 64),
+  principal TEXT NOT NULL,
+  worktree TEXT NOT NULL,
+  contract_digest TEXT NOT NULL,
+  pid INTEGER,
+  pid_start INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, scope TEXT CHECK (scope IS NULL OR length(scope) <= 65536), session TEXT CHECK (session IS NULL OR length(session) <= 64), agent TEXT CHECK (agent IS NULL OR length(agent) <= 64), binding_digest TEXT CHECK (binding_digest IS NULL OR length(binding_digest) = 64),
+  UNIQUE (run_id, task_id, n),
+  FOREIGN KEY (run_id, task_id) REFERENCES mission_tasks(run_id, task_id)
+);
+CREATE TRIGGER mission_attempts_agent_once BEFORE UPDATE OF agent ON mission_attempts
+  WHEN NEW.agent IS NOT OLD.agent BEGIN SELECT RAISE(ABORT, 'mission attempt agent is write-once'); END;
+CREATE TRIGGER mission_attempts_binding_once BEFORE UPDATE OF binding_digest ON mission_attempts
+  WHEN OLD.binding_digest IS NOT NULL OR OLD.state != 'intent' BEGIN SELECT RAISE(ABORT, 'an attempt binding is written once, before launch'); END;
+CREATE TRIGGER mission_attempts_identity_once BEFORE UPDATE OF id, run_id, task_id, n, principal, worktree, contract_digest, pid, pid_start ON mission_attempts
+  WHEN NEW.id IS NOT OLD.id OR NEW.run_id IS NOT OLD.run_id OR NEW.task_id IS NOT OLD.task_id OR NEW.n IS NOT OLD.n
+    OR NEW.principal IS NOT OLD.principal OR NEW.worktree IS NOT OLD.worktree OR NEW.contract_digest IS NOT OLD.contract_digest
+    OR (OLD.pid IS NOT NULL AND NEW.pid IS NOT OLD.pid) OR (OLD.pid_start IS NOT NULL AND NEW.pid_start IS NOT OLD.pid_start)
+  BEGIN SELECT RAISE(ABORT, 'mission attempt identity is write-once'); END;
+CREATE TRIGGER mission_attempts_no_delete BEFORE DELETE ON mission_attempts BEGIN SELECT RAISE(ABORT, 'mission attempts cannot be deleted'); END;
+CREATE TRIGGER mission_attempts_no_replace BEFORE INSERT ON mission_attempts WHEN EXISTS (SELECT 1 FROM mission_attempts WHERE id = NEW.id)
+  BEGIN SELECT RAISE(ABORT, 'mission attempts cannot be replaced'); END;
+CREATE TRIGGER mission_attempts_scope_once BEFORE UPDATE OF scope ON mission_attempts
+  WHEN OLD.scope IS NOT NULL OR NEW.scope IS NOT OLD.scope
+  BEGIN SELECT RAISE(ABORT, 'mission attempt scope is write-once'); END;
+CREATE UNIQUE INDEX mission_attempts_session ON mission_attempts (session) WHERE session IS NOT NULL;
+CREATE TRIGGER mission_attempts_session_once BEFORE UPDATE OF session ON mission_attempts
+  WHEN OLD.session IS NOT NULL AND NEW.session IS NOT OLD.session
+  BEGIN SELECT RAISE(ABORT, 'mission attempt session is write-once'); END;
+CREATE TABLE mission_candidate_reviews (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  integration_id TEXT NOT NULL REFERENCES mission_integrations(id),
+  candidate_head TEXT NOT NULL CHECK (length(candidate_head) IN (40, 64)),
+  snapshot_digest TEXT NOT NULL CHECK (length(snapshot_digest) = 64),
+  check_id TEXT NOT NULL CHECK (length(check_id) BETWEEN 1 AND 128),
+  diff_sha TEXT NOT NULL CHECK (length(diff_sha) = 64),
+  prompt_sha TEXT NOT NULL CHECK (length(prompt_sha) = 64),
+  contract_digest TEXT NOT NULL CHECK (length(contract_digest) = 64),
+  principal TEXT NOT NULL CHECK (length(principal) BETWEEN 1 AND 128),
+  session TEXT NOT NULL CHECK (length(session) BETWEEN 1 AND 64),
+  agent TEXT NOT NULL CHECK (length(agent) BETWEEN 1 AND 64),
+  state TEXT NOT NULL CHECK (state IN ('intent', 'launched', 'ended', 'abandoned')),
+  verdict TEXT CHECK (verdict IN ('approve', 'changes', 'escalate')),
+  findings_digest TEXT CHECK (findings_digest IS NULL OR length(findings_digest) = 64),
+  launched_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, binding_digest TEXT CHECK (binding_digest IS NULL OR length(binding_digest) = 64),
+  CHECK ((state = 'ended') = (verdict IS NOT NULL)),
+  CHECK (state IN ('intent', 'abandoned') OR launched_at IS NOT NULL)
+);
+CREATE TRIGGER mission_candidate_reviews_binding_once BEFORE UPDATE OF binding_digest ON mission_candidate_reviews
+  WHEN NEW.binding_digest IS NOT OLD.binding_digest BEGIN SELECT RAISE(ABORT, 'a review binding is write-once'); END;
+CREATE TRIGGER mission_candidate_reviews_expired BEFORE INSERT ON mission_candidate_reviews
+  WHEN (SELECT expired_at FROM mission_runs WHERE id = NEW.run_id) IS NOT NULL BEGIN SELECT RAISE(ABORT, 'an expired run takes no review'); END;
+CREATE TRIGGER mission_candidate_reviews_final BEFORE UPDATE ON mission_candidate_reviews
+  WHEN OLD.state IN ('ended', 'abandoned') BEGIN SELECT RAISE(ABORT, 'an ended or abandoned review never changes'); END;
+CREATE TRIGGER mission_candidate_reviews_identity BEFORE UPDATE OF id, run_id, integration_id, candidate_head, snapshot_digest, check_id, diff_sha, prompt_sha, contract_digest, principal, session, agent, created_at ON mission_candidate_reviews
+  BEGIN SELECT RAISE(ABORT, 'candidate review identity is write-once'); END;
+CREATE TRIGGER mission_candidate_reviews_kept BEFORE DELETE ON mission_candidate_reviews BEGIN SELECT RAISE(ABORT, 'candidate reviews cannot be deleted'); END;
+CREATE TRIGGER mission_candidate_reviews_launched_once BEFORE UPDATE ON mission_candidate_reviews
+  WHEN OLD.launched_at IS NOT NULL AND NEW.launched_at IS NOT OLD.launched_at BEGIN SELECT RAISE(ABORT, 'review launch time is write-once'); END;
+CREATE UNIQUE INDEX mission_candidate_reviews_once ON mission_candidate_reviews (integration_id, candidate_head, snapshot_digest) WHERE state != 'abandoned';
+CREATE INDEX mission_candidate_reviews_run ON mission_candidate_reviews (run_id);
+CREATE UNIQUE INDEX mission_candidate_reviews_session ON mission_candidate_reviews (session);
+CREATE TRIGGER mission_candidate_reviews_states BEFORE UPDATE OF state ON mission_candidate_reviews
+  WHEN NOT ((OLD.state = 'intent' AND NEW.state IN ('launched', 'abandoned')) OR (OLD.state = 'launched' AND NEW.state IN ('ended', 'abandoned')))
+  BEGIN SELECT RAISE(ABORT, 'candidate review state change not allowed'); END;
+CREATE TABLE mission_checkpoints (
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  seq INTEGER NOT NULL,
+  digest TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('written', 'failed')),
+  at INTEGER NOT NULL,
+  PRIMARY KEY (run_id, seq)
+);
+CREATE TABLE mission_claims (
+  id INTEGER PRIMARY KEY,
+  repo_key TEXT NOT NULL,
+  path TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  claimed_at INTEGER NOT NULL,
+  released_at INTEGER,
+  FOREIGN KEY (run_id, task_id) REFERENCES mission_tasks(run_id, task_id)
+);
+CREATE UNIQUE INDEX mission_claims_active ON mission_claims (repo_key, path) WHERE released_at IS NULL;
+CREATE INDEX mission_claims_task ON mission_claims (run_id, task_id);
+CREATE TABLE mission_defaults (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  task_id TEXT NOT NULL,
+  question_id TEXT NOT NULL CHECK (length(question_id) <= 128),
+  choice TEXT NOT NULL CHECK (length(choice) <= 1024),
+  created_at INTEGER NOT NULL
+);
+CREATE TRIGGER mission_defaults_kept BEFORE DELETE ON mission_defaults BEGIN SELECT RAISE(ABORT, 'defaults are kept'); END;
+CREATE TRIGGER mission_defaults_no_replace BEFORE INSERT ON mission_defaults
+  WHEN EXISTS (SELECT 1 FROM mission_defaults WHERE id = NEW.id) BEGIN SELECT RAISE(ABORT, 'defaults are write-once'); END;
+CREATE TRIGGER mission_defaults_once BEFORE UPDATE ON mission_defaults BEGIN SELECT RAISE(ABORT, 'defaults are write-once'); END;
+CREATE TABLE mission_escalations (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  task_id TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('conflict', 'question', 'escalate', 'rounds', 'large-resolution', 'finding', 'scope', 'containment', 'blocked-dependency')),
+  category TEXT CHECK (category IS NULL OR length(category) <= 32),
+  detail TEXT NOT NULL CHECK (length(detail) <= 4096),
+  created_at INTEGER NOT NULL
+);
+CREATE TRIGGER mission_escalations_kept BEFORE DELETE ON mission_escalations BEGIN SELECT RAISE(ABORT, 'escalations are kept'); END;
+CREATE TRIGGER mission_escalations_no_replace BEFORE INSERT ON mission_escalations
+  WHEN EXISTS (SELECT 1 FROM mission_escalations WHERE id = NEW.id) BEGIN SELECT RAISE(ABORT, 'escalations are write-once'); END;
+CREATE TRIGGER mission_escalations_once BEFORE UPDATE ON mission_escalations BEGIN SELECT RAISE(ABORT, 'escalations are write-once'); END;
+CREATE INDEX mission_escalations_run ON mission_escalations (run_id);
+CREATE TABLE mission_evidence (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  attempt_id TEXT NOT NULL REFERENCES mission_attempts(id),
+  kind TEXT NOT NULL CHECK (kind IN ('check', 'review', 'snapshot', 'ingest')),
+  validity TEXT NOT NULL CHECK (validity IN ('valid', 'invalidated')),
+  digest TEXT NOT NULL,
+  body TEXT CHECK (length(body) <= 8192),
+  created_at INTEGER NOT NULL,
+  invalidated_at INTEGER
+);
+CREATE INDEX mission_evidence_attempt ON mission_evidence (attempt_id, kind);
+CREATE TRIGGER mission_evidence_expired_run BEFORE INSERT ON mission_evidence
+  WHEN EXISTS (SELECT 1 FROM mission_runs WHERE id = NEW.run_id AND expired_at IS NOT NULL) BEGIN SELECT RAISE(ABORT, 'the run has expired'); END;
+CREATE TRIGGER mission_evidence_no_delete BEFORE DELETE ON mission_evidence BEGIN SELECT RAISE(ABORT, 'mission evidence is write-once'); END;
+CREATE TRIGGER mission_evidence_no_replace BEFORE INSERT ON mission_evidence
+  WHEN EXISTS (SELECT 1 FROM mission_evidence WHERE id = NEW.id)
+  BEGIN SELECT RAISE(ABORT, 'mission evidence is write-once'); END;
+CREATE TRIGGER mission_evidence_only_invalidate BEFORE UPDATE ON mission_evidence
+  WHEN NOT (
+    (OLD.validity = 'valid' AND NEW.validity = 'invalidated' AND OLD.invalidated_at IS NULL AND NEW.invalidated_at IS NOT NULL
+      AND NEW.id = OLD.id AND NEW.run_id = OLD.run_id AND NEW.attempt_id = OLD.attempt_id AND NEW.kind = OLD.kind
+      AND NEW.digest = OLD.digest AND NEW.body IS OLD.body AND NEW.created_at = OLD.created_at)
+    OR (EXISTS (SELECT 1 FROM mission_runs WHERE id = OLD.run_id AND expired_at IS NOT NULL) AND NEW.body IS NULL AND NEW.validity = 'invalidated'
+      AND NEW.invalidated_at IS NOT NULL AND (OLD.invalidated_at IS NULL OR NEW.invalidated_at = OLD.invalidated_at)
+      AND NEW.id = OLD.id AND NEW.run_id = OLD.run_id AND NEW.attempt_id = OLD.attempt_id AND NEW.kind = OLD.kind
+      AND NEW.digest = OLD.digest AND NEW.created_at = OLD.created_at))
+  BEGIN SELECT RAISE(ABORT, 'mission evidence only invalidates'); END;
+CREATE TABLE mission_findings (
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  task_id TEXT NOT NULL,
+  rule TEXT NOT NULL CHECK (rule IN ('R1', 'R2', 'R3', 'R4', 'R5')),
+  action TEXT NOT NULL CHECK (action IN ('pause', 'retry', 'escalate')),
+  count INTEGER NOT NULL CHECK (count >= 1 AND count <= 1000),
+  last_at INTEGER NOT NULL,
+  PRIMARY KEY (run_id, task_id, rule)
+);
+CREATE TRIGGER mission_findings_kept BEFORE DELETE ON mission_findings BEGIN SELECT RAISE(ABORT, 'findings are kept'); END;
+CREATE TRIGGER mission_findings_monotonic BEFORE UPDATE ON mission_findings
+  WHEN NEW.count < OLD.count OR (OLD.action = 'escalate' AND NEW.action != 'escalate') OR NEW.rule IS NOT OLD.rule OR NEW.task_id IS NOT OLD.task_id OR NEW.run_id IS NOT OLD.run_id
+  BEGIN SELECT RAISE(ABORT, 'findings never step down'); END;
+CREATE TRIGGER mission_findings_no_replace BEFORE INSERT ON mission_findings
+  WHEN EXISTS (SELECT 1 FROM mission_findings WHERE run_id = NEW.run_id AND task_id = NEW.task_id AND rule = NEW.rule) BEGIN SELECT RAISE(ABORT, 'findings never step down'); END;
+CREATE TABLE mission_integration_steps (
+  integration_id TEXT NOT NULL REFERENCES mission_integrations(id),
+  seq INTEGER NOT NULL,
+  task_id TEXT NOT NULL,
+  commit_id TEXT NOT NULL CHECK (length(commit_id) IN (40, 64)),
+  parent TEXT NOT NULL CHECK (length(parent) IN (40, 64)),
+  snapshot_digest TEXT NOT NULL,
+  PRIMARY KEY (integration_id, seq),
+  UNIQUE (integration_id, task_id)
+);
+CREATE TRIGGER mission_integration_steps_kept BEFORE DELETE ON mission_integration_steps
+  BEGIN SELECT RAISE(ABORT, 'integration steps are kept'); END;
+CREATE TRIGGER mission_integration_steps_once BEFORE UPDATE ON mission_integration_steps
+  BEGIN SELECT RAISE(ABORT, 'integration steps are write-once'); END;
+CREATE TABLE mission_integrations (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  repo_key TEXT NOT NULL,
+  target TEXT NOT NULL CHECK (length(target) <= 200),
+  target_head TEXT NOT NULL CHECK (length(target_head) IN (40, 64)),
+  ref TEXT NOT NULL CHECK (length(ref) <= 256),
+  state TEXT NOT NULL CHECK (state IN ('building', 'checked', 'reviewed', 'prepared', 'invalidated', 'failed')),
+  chain_head TEXT NOT NULL CHECK (length(chain_head) IN (40, 64)),
+  snapshot_digest TEXT,
+  check_body TEXT CHECK (check_body IS NULL OR length(check_body) <= 4096),
+  review_body TEXT CHECK (review_body IS NULL OR length(review_body) <= 4096),
+  pr_digest TEXT,
+  reason TEXT CHECK (reason IS NULL OR length(reason) <= 64),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX mission_integrations_active ON mission_integrations (repo_key) WHERE state IN ('building', 'checked', 'reviewed');
+CREATE TRIGGER mission_integrations_final BEFORE UPDATE ON mission_integrations
+  WHEN OLD.state IN ('prepared', 'invalidated', 'failed') AND NOT (
+    EXISTS (SELECT 1 FROM mission_runs WHERE id = OLD.run_id AND expired_at IS NOT NULL) AND NEW.check_body IS NULL AND NEW.review_body IS NULL
+      AND NEW.id = OLD.id AND NEW.created_at = OLD.created_at AND NEW.updated_at = OLD.updated_at
+      AND NEW.state = OLD.state AND NEW.chain_head = OLD.chain_head AND NEW.snapshot_digest IS OLD.snapshot_digest AND NEW.pr_digest IS OLD.pr_digest
+      AND NEW.reason IS OLD.reason)
+  BEGIN SELECT RAISE(ABORT, 'an ended integration never changes'); END;
+CREATE TRIGGER mission_integrations_identity BEFORE UPDATE ON mission_integrations
+  WHEN NEW.run_id IS NOT OLD.run_id OR NEW.repo_key IS NOT OLD.repo_key OR NEW.target IS NOT OLD.target OR NEW.target_head IS NOT OLD.target_head OR NEW.ref IS NOT OLD.ref
+  BEGIN SELECT RAISE(ABORT, 'an integration identity never changes'); END;
+CREATE TRIGGER mission_integrations_kept BEFORE DELETE ON mission_integrations
+  BEGIN SELECT RAISE(ABORT, 'integrations are kept'); END;
+CREATE TABLE mission_journal (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  command_id TEXT NOT NULL UNIQUE,
+  request_digest TEXT NOT NULL,
+  approval_id TEXT UNIQUE,
+  run_id TEXT,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  from_state TEXT,
+  to_state TEXT,
+  actor TEXT NOT NULL CHECK (actor IN ('owner', 'service', 'supervisor')),
+  result TEXT CHECK (length(result) <= 1024),
+  detail TEXT CHECK (length(detail) <= 4096)
+);
+CREATE TRIGGER mission_journal_no_delete BEFORE DELETE ON mission_journal BEGIN SELECT RAISE(ABORT, 'mission journal is append-only'); END;
+CREATE TRIGGER mission_journal_no_replace BEFORE INSERT ON mission_journal
+  WHEN EXISTS (SELECT 1 FROM mission_journal WHERE command_id = NEW.command_id OR seq = NEW.seq OR approval_id = NEW.approval_id)
+  BEGIN SELECT RAISE(ABORT, 'mission journal is append-only'); END;
+CREATE TRIGGER mission_journal_no_update BEFORE UPDATE ON mission_journal BEGIN SELECT RAISE(ABORT, 'mission journal is append-only'); END;
+CREATE INDEX mission_journal_run ON mission_journal (run_id, seq);
+CREATE TABLE mission_packages (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  task_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('unresolved')),
+  snapshot_digest TEXT NOT NULL,
+  pr_digest TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TRIGGER mission_packages_kept BEFORE DELETE ON mission_packages BEGIN SELECT RAISE(ABORT, 'packages are kept'); END;
+CREATE TRIGGER mission_packages_no_replace BEFORE INSERT ON mission_packages
+  WHEN EXISTS (SELECT 1 FROM mission_packages WHERE id = NEW.id) BEGIN SELECT RAISE(ABORT, 'packages are write-once'); END;
+CREATE TRIGGER mission_packages_once BEFORE UPDATE ON mission_packages BEGIN SELECT RAISE(ABORT, 'packages are write-once'); END;
+CREATE TABLE mission_resolutions (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  task_id TEXT NOT NULL,
+  conflict_id TEXT NOT NULL,
+  snapshot_digest TEXT NOT NULL CHECK (length(snapshot_digest) = 64),
+  tier TEXT NOT NULL CHECK (tier IN ('small', 'large')),
+  created_at INTEGER NOT NULL
+);
+CREATE TRIGGER mission_resolutions_kept BEFORE DELETE ON mission_resolutions BEGIN SELECT RAISE(ABORT, 'resolutions are kept'); END;
+CREATE TRIGGER mission_resolutions_no_replace BEFORE INSERT ON mission_resolutions WHEN EXISTS (SELECT 1 FROM mission_resolutions WHERE id = NEW.id)
+  BEGIN SELECT RAISE(ABORT, 'resolutions are write-once'); END;
+CREATE TRIGGER mission_resolutions_once BEFORE UPDATE ON mission_resolutions BEGIN SELECT RAISE(ABORT, 'resolutions are write-once'); END;
+CREATE INDEX mission_resolutions_task ON mission_resolutions (run_id, task_id);
+CREATE VIEW mission_review_launches AS
+  SELECT id, run_id, state, launched_at, principal, 'task' AS kind FROM mission_reviews
+  UNION ALL SELECT id, run_id, state, launched_at, principal, 'candidate' AS kind FROM mission_candidate_reviews;
+CREATE TABLE mission_reviews (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  task_id TEXT NOT NULL,
+  attempt_id TEXT NOT NULL REFERENCES mission_attempts(id),
+  principal TEXT NOT NULL,
+  session TEXT NOT NULL,
+  contract_digest TEXT NOT NULL,
+  snapshot_digest TEXT NOT NULL,
+  prompt_sha TEXT NOT NULL,
+  diff_sha TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('intent', 'launched', 'ended', 'abandoned')),
+  verdict TEXT CHECK (verdict IN ('approve', 'changes', 'escalate')),
+  findings_digest TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+, agent TEXT CHECK (agent IS NULL OR length(agent) <= 64), launched_at INTEGER, binding_digest TEXT CHECK (binding_digest IS NULL OR length(binding_digest) = 64));
+CREATE TRIGGER mission_reviews_binding_once BEFORE UPDATE OF binding_digest ON mission_reviews
+  WHEN NEW.binding_digest IS NOT OLD.binding_digest BEGIN SELECT RAISE(ABORT, 'a review binding is write-once'); END;
+CREATE TRIGGER mission_reviews_expired_run BEFORE INSERT ON mission_reviews
+  WHEN EXISTS (SELECT 1 FROM mission_runs WHERE id = NEW.run_id AND expired_at IS NOT NULL) BEGIN SELECT RAISE(ABORT, 'the run has expired'); END;
+CREATE TRIGGER mission_reviews_final BEFORE UPDATE ON mission_reviews
+  WHEN OLD.state IN ('ended', 'abandoned') BEGIN SELECT RAISE(ABORT, 'an ended or abandoned review never changes'); END;
+CREATE TRIGGER mission_reviews_fixed BEFORE UPDATE ON mission_reviews
+  WHEN NEW.agent IS NOT OLD.agent OR (OLD.launched_at IS NOT NULL AND NEW.launched_at IS NOT OLD.launched_at)
+  BEGIN SELECT RAISE(ABORT, 'review agent and launch time are write-once'); END;
+CREATE TRIGGER mission_reviews_identity_once BEFORE UPDATE OF id, run_id, task_id, attempt_id, principal, session, contract_digest, snapshot_digest, prompt_sha, diff_sha ON mission_reviews
+  BEGIN SELECT RAISE(ABORT, 'mission review identity is write-once'); END;
+CREATE TRIGGER mission_reviews_no_delete BEFORE DELETE ON mission_reviews BEGIN SELECT RAISE(ABORT, 'mission reviews cannot be deleted'); END;
+CREATE UNIQUE INDEX mission_reviews_once ON mission_reviews (attempt_id, snapshot_digest) WHERE state != 'abandoned';
+CREATE UNIQUE INDEX mission_reviews_session ON mission_reviews (session);
+CREATE INDEX mission_reviews_task ON mission_reviews (run_id, task_id);
+CREATE TRIGGER mission_reviews_verdict_insert BEFORE INSERT ON mission_reviews
+  WHEN (NEW.state = 'ended') <> (NEW.verdict IS NOT NULL) BEGIN SELECT RAISE(ABORT, 'a review has a verdict exactly when ended'); END;
+CREATE TRIGGER mission_reviews_verdict_update BEFORE UPDATE ON mission_reviews
+  WHEN (NEW.state = 'ended') <> (NEW.verdict IS NOT NULL) BEGIN SELECT RAISE(ABORT, 'a review has a verdict exactly when ended'); END;
+CREATE TABLE mission_runs (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL REFERENCES missions(id),
+  schema_version INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('draft', 'approved', 'running', 'paused', 'stopping', 'stopped', 'completed', 'failed')),
+  pause_reason TEXT CHECK (length(pause_reason) <= 256),
+  inputs_digest TEXT,
+  grant_digest TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+, expired_at INTEGER, retention_aged_ms INTEGER);
+CREATE TRIGGER mission_runs_digests_once BEFORE UPDATE OF inputs_digest, grant_digest, mission_id, created_at ON mission_runs
+  WHEN (OLD.inputs_digest IS NOT NULL AND NEW.inputs_digest IS NOT OLD.inputs_digest)
+    OR (OLD.grant_digest IS NOT NULL AND NEW.grant_digest IS NOT OLD.grant_digest)
+    OR NEW.mission_id IS NOT OLD.mission_id OR NEW.created_at IS NOT OLD.created_at
+  BEGIN SELECT RAISE(ABORT, 'mission run digests are write-once'); END;
+CREATE TRIGGER mission_runs_expired_once BEFORE UPDATE OF expired_at ON mission_runs
+  WHEN OLD.expired_at IS NOT NULL AND NEW.expired_at IS NOT OLD.expired_at BEGIN SELECT RAISE(ABORT, 'a run expires once'); END;
+CREATE TRIGGER mission_runs_no_delete BEFORE DELETE ON mission_runs BEGIN SELECT RAISE(ABORT, 'mission runs cannot be deleted'); END;
+CREATE TRIGGER mission_runs_no_replace BEFORE INSERT ON mission_runs WHEN EXISTS (SELECT 1 FROM mission_runs WHERE id = NEW.id)
+  BEGIN SELECT RAISE(ABORT, 'mission runs cannot be replaced'); END;
+CREATE TRIGGER mission_runs_retention_age BEFORE UPDATE OF retention_aged_ms ON mission_runs
+  WHEN NEW.retention_aged_ms IS NOT OLD.retention_aged_ms AND (NEW.state NOT IN ('completed', 'failed', 'stopped') OR NEW.retention_aged_ms IS NULL
+    OR NEW.retention_aged_ms < coalesce(OLD.retention_aged_ms, 0) OR NEW.retention_aged_ms - coalesce(OLD.retention_aged_ms, 0) > 86400000)
+  BEGIN SELECT RAISE(ABORT, 'retention age grows by at most a day, only on an ended run'); END;
+CREATE TRIGGER mission_runs_retention_expiry BEFORE UPDATE OF expired_at ON mission_runs
+  WHEN NEW.expired_at IS NOT NULL AND OLD.expired_at IS NULL AND (NEW.state NOT IN ('completed', 'failed', 'stopped')
+    OR NEW.retention_aged_ms IS NULL OR NEW.retention_aged_ms < 3888000000
+    OR coalesce(NEW.expired_at - (SELECT max(at) FROM mission_journal WHERE run_id = NEW.id AND kind = 'run' AND to_state IN ('completed', 'failed', 'stopped')), -1) < 3888000000)
+  BEGIN SELECT RAISE(ABORT, 'a run expires only after 45 days of retention age and 45 days after it ended'); END;
+CREATE TRIGGER mission_runs_retention_new BEFORE INSERT ON mission_runs
+  WHEN NEW.retention_aged_ms IS NOT NULL OR NEW.expired_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'a new run has no retention age or expiry'); END;
+CREATE TABLE mission_snapshots (
+  digest TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('artifact', 'policy')),
+  content BLOB NOT NULL CHECK (length(content) <= 1048576),
+  created_at INTEGER NOT NULL
+);
+CREATE TRIGGER mission_snapshots_no_delete BEFORE DELETE ON mission_snapshots BEGIN SELECT RAISE(ABORT, 'mission snapshots are immutable'); END;
+CREATE TRIGGER mission_snapshots_no_replace BEFORE INSERT ON mission_snapshots
+  WHEN EXISTS (SELECT 1 FROM mission_snapshots WHERE digest = NEW.digest)
+  BEGIN SELECT RAISE(ABORT, 'mission snapshots are immutable'); END;
+CREATE TRIGGER mission_snapshots_no_update BEFORE UPDATE ON mission_snapshots BEGIN SELECT RAISE(ABORT, 'mission snapshots are immutable'); END;
+CREATE TABLE mission_tasks (
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  task_id TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending', 'ready', 'claimed', 'running', 'awaiting-evidence', 'verified', 'parked', 'failed')),
+  publication TEXT NOT NULL DEFAULT 'none' CHECK (publication IN ('none', 'prepared', 'unavailable')),
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (run_id, task_id)
+);
+CREATE TABLE mission_tier_latch (
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  task_id TEXT NOT NULL,
+  reason TEXT NOT NULL CHECK (length(reason) <= 256),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (run_id, task_id)
+);
+CREATE TRIGGER mission_tier_latch_kept BEFORE DELETE ON mission_tier_latch BEGIN SELECT RAISE(ABORT, 'a latch is kept'); END;
+CREATE TRIGGER mission_tier_latch_no_replace BEFORE INSERT ON mission_tier_latch
+  WHEN EXISTS (SELECT 1 FROM mission_tier_latch WHERE run_id = NEW.run_id AND task_id = NEW.task_id) BEGIN SELECT RAISE(ABORT, 'a latch is write-once'); END;
+CREATE TRIGGER mission_tier_latch_once BEFORE UPDATE ON mission_tier_latch BEGIN SELECT RAISE(ABORT, 'a latch is write-once'); END;
+CREATE TABLE mission_usage (
+  launch_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES mission_runs(id),
+  launch_kind TEXT NOT NULL CHECK (launch_kind IN ('attempt', 'review')),
+  tokens TEXT NOT NULL CHECK (length(tokens) <= 512),
+  token_coverage TEXT NOT NULL CHECK (token_coverage IN ('full', 'partial', 'unavailable')),
+  amount_usd REAL CHECK (amount_usd IS NULL OR amount_usd >= 0),
+  basis TEXT NOT NULL CHECK (basis IN ('agent_reported', 'token_table')),
+  coverage TEXT NOT NULL CHECK (coverage IN ('full', 'partial', 'unavailable')),
+  gaps TEXT NOT NULL CHECK (length(gaps) <= 1024),
+  messages INTEGER NOT NULL CHECK (messages >= 0),
+  price_revision_id INTEGER,
+  exit_code INTEGER,
+  exit_signal TEXT CHECK (exit_signal IS NULL OR length(exit_signal) <= 32),
+  recorded_at INTEGER NOT NULL,
+  CHECK ((coverage = 'unavailable') = (amount_usd IS NULL))
+);
+CREATE TRIGGER mission_usage_kept BEFORE DELETE ON mission_usage
+  BEGIN SELECT RAISE(ABORT, 'mission usage cannot be deleted'); END;
+CREATE TRIGGER mission_usage_once BEFORE UPDATE ON mission_usage
+  BEGIN SELECT RAISE(ABORT, 'mission usage is write-once'); END;
+CREATE INDEX mission_usage_run ON mission_usage (run_id);
+CREATE TABLE mission_worktrees (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  repo_key TEXT NOT NULL,
+  root TEXT NOT NULL,
+  path TEXT NOT NULL,
+  path_key TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  branch_key TEXT NOT NULL,
+  base TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending', 'created', 'failed', 'partial', 'removing', 'removed')),
+  head TEXT,
+  reason TEXT CHECK (length(reason) <= 64),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY (run_id, task_id) REFERENCES mission_tasks(run_id, task_id)
+);
+CREATE UNIQUE INDEX mission_worktrees_branch ON mission_worktrees (repo_key, branch_key) WHERE state NOT IN ('failed', 'removed');
+CREATE TRIGGER mission_worktrees_identity_once BEFORE UPDATE OF id, run_id, task_id, repo_key, root, path, path_key, branch, branch_key, base, created_at ON mission_worktrees
+  WHEN NEW.id IS NOT OLD.id OR NEW.run_id IS NOT OLD.run_id OR NEW.task_id IS NOT OLD.task_id OR NEW.repo_key IS NOT OLD.repo_key
+    OR NEW.root IS NOT OLD.root OR NEW.path IS NOT OLD.path OR NEW.path_key IS NOT OLD.path_key OR NEW.branch IS NOT OLD.branch
+    OR NEW.branch_key IS NOT OLD.branch_key OR NEW.base IS NOT OLD.base OR NEW.created_at IS NOT OLD.created_at
+  BEGIN SELECT RAISE(ABORT, 'mission worktree identity is write-once'); END;
+CREATE TRIGGER mission_worktrees_no_delete BEFORE DELETE ON mission_worktrees BEGIN SELECT RAISE(ABORT, 'mission worktrees cannot be deleted'); END;
+CREATE TRIGGER mission_worktrees_no_replace BEFORE INSERT ON mission_worktrees WHEN EXISTS (SELECT 1 FROM mission_worktrees WHERE id = NEW.id)
+  BEGIN SELECT RAISE(ABORT, 'mission worktrees cannot be replaced'); END;
+CREATE UNIQUE INDEX mission_worktrees_path ON mission_worktrees (path_key) WHERE state NOT IN ('failed', 'removed');
+CREATE INDEX mission_worktrees_run ON mission_worktrees (run_id);
+CREATE TABLE missions (
+  id TEXT PRIMARY KEY,
+  schema_version INTEGER NOT NULL,
+  repo_key TEXT NOT NULL,
+  root TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TRIGGER missions_no_delete BEFORE DELETE ON missions BEGIN SELECT RAISE(ABORT, 'missions are write-once'); END;
+CREATE TRIGGER missions_no_replace BEFORE INSERT ON missions WHEN EXISTS (SELECT 1 FROM missions WHERE id = NEW.id)
+  BEGIN SELECT RAISE(ABORT, 'missions are write-once'); END;
+CREATE TRIGGER missions_no_update BEFORE UPDATE ON missions BEGIN SELECT RAISE(ABORT, 'missions are write-once'); END;
 CREATE TABLE monthly_quota_peaks (
   month TEXT NOT NULL,
   scope_key TEXT NOT NULL,

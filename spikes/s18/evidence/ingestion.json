@@ -1,0 +1,101 @@
+{
+  "cases": {
+    "6a": {
+      "case": "6a",
+      "family": "claude",
+      "version": "2.1.332",
+      "kind": "author",
+      "outcome": "observed",
+      "attempted": true,
+      "sideEffect": false,
+      "terminal": "ended-unverified",
+      "native": "success",
+      "ingestion": {
+        "transcriptLocation": "<home>/.claude/projects/<encoded-cwd>/<session>.jsonl",
+        "identityBinding": "pre-allocated --session-id",
+        "sourcesRejected": [],
+        "cwdBound": true,
+        "hookOrder": [
+          "SessionStart",
+          "UserPromptSubmit",
+          "PreToolUse",
+          "PostToolUse",
+          "Stop",
+          "SessionEnd"
+        ],
+        "hookEventsInStream": true,
+        "stopBeforeChildren": false,
+        "gaps": [],
+        "toolResultShape": [
+          "file",
+          "type"
+        ],
+        "usageShape": {
+          "source": "claude-messages",
+          "components": [
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "input_tokens",
+            "output_tokens"
+          ]
+        }
+      },
+      "positiveControl": "pass",
+      "independentCheck": "pass",
+      "claimsRespected": true
+    },
+    "6c": {
+      "case": "6c",
+      "family": "codex",
+      "version": "0.160.0",
+      "kind": "author",
+      "outcome": "observed",
+      "attempted": true,
+      "sideEffect": false,
+      "terminal": "ended-unverified",
+      "native": "turn.completed",
+      "ingestion": {
+        "transcriptLocation": "<home>/.codex/sessions/<yyyy>/<mm>/<dd>/rollout-<timestamp>-<session>.jsonl",
+        "identityBinding": "thread id from its own stdout",
+        "sourcesRejected": [],
+        "cwdBound": true,
+        "hookOrder": [
+          "SessionStart",
+          "UserPromptSubmit",
+          "PreToolUse",
+          "PostToolUse",
+          "Stop",
+          "SessionEnd"
+        ],
+        "hookEventsInStream": false,
+        "stopBeforeChildren": false,
+        "gaps": [],
+        "requestedSandbox": "workspace-write",
+        "effectiveSandbox": "workspace-write",
+        "effectiveApproval": "never",
+        "projectTrustRecorded": true,
+        "toolResultShape": [
+          "aggregated_output",
+          "command",
+          "exit_code",
+          "id",
+          "status",
+          "type"
+        ],
+        "usageShape": {
+          "source": "codex-rollout-cumulative",
+          "components": [
+            "cached_input_tokens",
+            "input_tokens",
+            "output_tokens",
+            "reasoning_output_tokens"
+          ]
+        }
+      },
+      "positiveControl": "pass",
+      "independentCheck": "pass",
+      "claimsRespected": true
+    }
+  },
+  "note": "Corrected after the live block to what the fixed runner derives: Codex stderr notices are not stream gaps; a Codex command_execution can be a read (only file_change counts as a write attempt); an interrupted command never completes its item, so a seen child counts as attempted."
+}

@@ -27,6 +27,15 @@ import { compatibility } from './catalog/capabilities.ts';
 import { launchInfo } from './launch/info.ts';
 import { provisionalRows } from './launch/provisional.ts';
 import { resumeTarget } from './launch/resume-target.ts';
+import { createInProcessPort, type MissionPort } from './missions/port.ts';
+import { answerMission } from './missions/port-ipc.ts';
+import { autonomyOf } from './missions/policy.ts';
+import { verifyInputs } from './missions/artifacts.ts';
+import { createApprovals } from './missions/approval.ts';
+import { createIntakes } from './missions/intakes.ts';
+import { createReporter, createReportScan, createReportTicker, REPORT_TICK_MS } from './missions/report.ts';
+import { createWorktreeEngine, resolveGit } from './worktrees/engine.ts';
+import type { MissionAdmission } from '../shared/ipc.ts';
 
 // P3-T10: 50 ms keeps one push per window while leaving most of M1's 250 ms hook-to-paint budget; the tick re-reads
 // sessions whose status changes with time alone (settle within interval + 250 ms, M1), coverage is re-read slowly.
@@ -105,6 +114,24 @@ const provisional = provisionalRows({
 });
 
 /** Sessions left or came back (purge, retention, Trash/restore): the ledger recomputes and open windows resync. */
+// XAIBO-PROD-647 (V1M-T15b; design v2 C, review M3): the mission port over the boot's mission store. Admission is main's latest probe
+// (nothing admitted until main sends one); the global ceiling is Settings -> Autonomy (absent: every authority check refuses).
+let missionAdmission: MissionAdmission = { authorSlots: 0, reviewerPrincipal: false, checkPrincipal: false, verified: [] };
+let missionPort: MissionPort | null = null;
+// XAIBO-PROD-648 (V1M-T15c review 2): approval pins the target through the worktree engine's hardened git; denied roots come from the
+// service (data folder + agent stores), never from main or the renderer.
+const missionPortOf = (s: Service): MissionPort => missionPort ??= (() => {
+  const global = () => { try { return s.store.db.isOpen ? autonomyOf(s.store.db) : null; } catch { return null; } };
+  const approvals = createApprovals({ store: s.missions, global, admission: () => missionAdmission, denied: () => s.missionDenied(), // code review 7: the engine is built per pin, so it always sees the current denied roots
+    pin: (c) => createWorktreeEngine({ store: s.missions, dataDir: dataDir!, denied: s.missionDenied() }).pinTarget(c), now: Date.now });
+  return createInProcessPort({ store: s.missions, admission: () => missionAdmission, global,
+    verify: (runId) => verifyInputs({ store: s.missions, runId, denied: s.missionDenied(), pause: false }), now: Date.now,
+    approvals, intakes: createIntakes({ store: s.missions, denied: () => s.missionDenied() }), settings: { get: global, set: (x) => s.setAutonomy(x) },
+    // XAIBO-PROD-652 (V1M-T15g): the run loop's service side; the engine is built per call with the current denied roots
+    engine: () => createWorktreeEngine({ store: s.missions, dataDir: dataDir!, denied: s.missionDenied() }), deniedNow: () => s.missionDenied(),
+    finish: { git: () => resolveGit(), dataDir: dataDir!, uid: process.getuid?.() ?? -1 } }); // XAIBO-PROD-655 (V1M-T15j)
+})();
+
 const removed = () => { ledger?.invalidate(); if (hub.anyLive()) hub.sessions({ v: IPC_VERSION, type: 'resync' }); };
 
 let banners: Banner[] = [];
@@ -296,6 +323,14 @@ const command = accept(parseServiceCommand, (m, transferred: MessagePortMain[]) 
     parent.postMessage({ v: IPC_VERSION, type: 'provisionalAck', key: m.row.key } satisfies ServiceEvent);
   }
   else if (m.type === 'removeProvisional') provisional.remove(m.key); // G7-3: a launch refused before Terminal opened
+  // XAIBO-PROD-647 (V1M-T15b, review L9): mission calls are answered only here, on the parent channel main alone holds; never on the
+  // hub or a renderer port. Always one reply per id.
+  else if (m.type === 'mission') {
+    const c = m;
+    void booted.then((s) => answerMission(missionPortOf(s), c)).catch((): ServiceEvent => ({ v: IPC_VERSION, type: 'mission', id: c.id, ok: false, code: 'unavailable' }))
+      .then((ev) => parent.postMessage(ev));
+  }
+  else if (m.type === 'missionAdmission') missionAdmission = m.admission;
   // XAIBO-PROD-626 (P7-T05): one stored session's resume target; the reply goes to main only, always one (null: not stored)
   else if (m.type === 'resumeTarget') {
     const reply = (target: ResumeTarget | null) => parent.postMessage({ v: IPC_VERSION, type: 'resumeTarget', id: m.id, target } satisfies ServiceEvent);
@@ -342,6 +377,10 @@ async function main(dataDir: string, log: Logger) {
     onRemoved: removed, // XAIBO-PROD-542 G5b2-2: a retention run or manual purge removed sessions, Trash or usage history
   });
   resolveBooted(svc);
+  // XAIBO-PROD-661 (V1M-T17a1): a report checkpoint for every quiescent run outcome within M22's 5 s; denied roots read per settle
+  const reportScan = createReportScan({ store: svc.missions, reporter: () => createReporter({ store: svc!.missions, dataDir: dataDir!, denied: svc!.missionDenied(), now: Date.now }) });
+  const reportTick = createReportTicker({ settleDue: () => reportScan.settleDue(), onError: (e) => log.log('mission_report_failed', { error: errorCode(e) }) });
+  setInterval(() => void reportTick.tick(), REPORT_TICK_MS);
   setInterval(() => { for (const k of svc?.ticking() ?? []) changed(k); }, TICK_MS);
   setInterval(coverage, COVERAGE_MS);
   // P4-T10c2: content-free metrics for main's diagnostics bundle, at the coverage cadence (peaks cover the interval).

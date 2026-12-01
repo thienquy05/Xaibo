@@ -816,3 +816,95 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
 .x-act-note { flex-basis: 100%; }
 .x-act-note:empty { display: none; }
 .x-warn-actions { flex-wrap: wrap; align-items: flex-start; }
+
+/* XAIBO-PROD-656 (V1M-T16a; design §6.14, owner-approved mock 2026-11-29): Missions inventory, mission page, read-only views and the run
+   strip. Existing tokens only (no new color pair); compact rows use a 64 px minimum (design §6.14.7). */
+.x-strip { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-1) var(--x-space-4); margin: 0 0 var(--x-space-4); padding: var(--x-space-2) var(--x-space-4); background: var(--x-surface); border: 1px solid var(--x-divider); border-radius: var(--x-radius-panel); font-variant-numeric: tabular-nums; }
+.x-strip-run { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2); min-width: 0; }
+.x-strip-run a { color: var(--x-ink); font-weight: var(--x-weight-strong); overflow-wrap: anywhere; }
+.x-strip .x-dot { background: var(--x-success); }
+.x-btn-stop { color: var(--x-danger); background: var(--x-surface); border: 1px solid var(--x-line); }
+.x-btn-stop:hover { background: var(--x-tint); }
+.x-mhead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2) var(--x-space-3); margin-bottom: var(--x-space-1); }
+.x-main .x-mhead h1 { margin: 0 var(--x-space-1) 0 0; }
+.x-spacer { flex: 1; }
+.x-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2); }
+.x-mstate { color: var(--x-ink); border-color: var(--x-line); }
+.x-mstate-warn { color: var(--x-warning); }
+.x-mstate-ok { color: var(--x-success); }
+.x-mstate-bad { color: var(--x-danger); }
+.x-main .x-qual { color: var(--x-muted); font-size: var(--x-text-small); line-height: var(--x-leading-small); margin: 0 0 var(--x-space-4); min-height: var(--x-leading-small); }
+.x-back { display: inline-block; margin-bottom: var(--x-space-2); color: var(--x-accent); font-size: var(--x-text-small); }
+.x-mfilters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--x-space-3); margin: var(--x-space-3) 0; }
+.x-mfilters label { display: grid; gap: 2px; color: var(--x-muted); font-size: var(--x-text-small); }
+.x-mfilters select { min-height: var(--x-control-height); font: inherit; font-size: var(--x-text-body); color: var(--x-ink); background: var(--x-surface); border: var(--x-border); border-radius: var(--x-radius-control); padding: 0 var(--x-space-2); }
+.x-mlist, .x-needs, .x-tasks { list-style: none; margin: 0; padding: 0; }
+.x-mlist { display: grid; gap: var(--x-space-2); }
+.x-mrow { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 150px) minmax(0, 110px) minmax(0, 110px) minmax(0, 2.4fr); align-items: center; gap: var(--x-space-1) var(--x-space-4); min-height: 64px; padding: var(--x-space-2) var(--x-space-4); background: var(--x-surface); border: 1px solid var(--x-divider); border-radius: var(--x-radius-panel); font-variant-numeric: tabular-nums; }
+.x-mrow > * { min-width: 0; overflow-wrap: anywhere; justify-self: start; }
+.x-mrow a { color: var(--x-ink); font-weight: var(--x-weight-strong); font-size: var(--x-text-section); line-height: var(--x-leading-section); text-decoration: none; }
+.x-mrow a:hover { text-decoration: underline; }
+.x-sum { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--x-space-4); margin: 0 0 var(--x-space-2); padding: 0; }
+.x-sum > div { min-width: 0; padding: var(--x-space-3) var(--x-space-4); background: var(--x-surface); border: 1px solid var(--x-divider); border-radius: var(--x-radius-panel); }
+.x-sum dt { color: var(--x-muted); font-size: var(--x-text-small); }
+.x-sum dd { margin: 0; font-size: var(--x-text-section); line-height: var(--x-leading-section); font-weight: var(--x-weight-strong); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.x-block { margin-top: var(--x-space-4); padding: var(--x-space-4); background: var(--x-surface); border: 1px solid var(--x-divider); border-radius: var(--x-radius-panel); min-width: 0; }
+.x-main .x-block h2 { margin: 0 0 var(--x-space-2); }
+.x-needs li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--x-space-2); min-height: 44px; padding: var(--x-space-1) 0; border-top: 1px solid var(--x-divider); overflow-wrap: anywhere; }
+.x-needs li:first-child, .x-tasks > li:first-child { border-top: 0; }
+.x-tasks > li { border-top: 1px solid var(--x-divider); }
+.x-task > summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-1) var(--x-space-4); min-height: 44px; padding: var(--x-space-2) var(--x-space-1); color: var(--x-ink); list-style: none; }
+.x-task > summary::-webkit-details-marker { display: none; }
+.x-task > summary > :nth-child(1) { flex: 2 1 220px; font-weight: var(--x-weight-strong); overflow-wrap: anywhere; }
+.x-task > summary > :nth-child(3) { flex: 1 1 120px; color: var(--x-muted); }
+.x-task > summary > :nth-child(4) { flex: 0 0 72px; }
+.x-task > summary > :nth-child(5) { flex: 0 0 150px; }
+.x-tbody { padding: var(--x-space-1) var(--x-space-1) var(--x-space-3) var(--x-space-5); font-size: var(--x-text-small); line-height: var(--x-leading-small); }
+.x-tbody dl { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: var(--x-space-1) var(--x-space-3); margin: 0; }
+.x-tbody dt { color: var(--x-muted); }
+.x-tbody dd { margin: 0; overflow-wrap: anywhere; }
+.x-mtext { margin: 0 0 var(--x-space-2); padding: var(--x-space-3); max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--x-font-mono); font-size: var(--x-text-small); line-height: var(--x-leading-small); background: var(--x-inset); border-radius: var(--x-radius-control); }
+.x-audit { width: 100%; border-collapse: collapse; font-size: var(--x-text-small); line-height: var(--x-leading-small); font-variant-numeric: tabular-nums; }
+.x-audit th { text-align: left; font-weight: var(--x-weight-strong); color: var(--x-muted); padding: var(--x-space-1) var(--x-space-2); }
+/* XAIBO-PROD-657 (V1M-T16b; design §6.14.5): the approval sheet: binding dialog width, transparent backdrop (.x-dialog), no shadow; body scrolls, actions stay */
+.x-approve { width: min(640px, calc(100vw - 32px)); max-width: none; max-height: calc(100vh - 32px); overflow-y: auto; }
+.x-approve h3 { margin: var(--x-space-3) 0 var(--x-space-1); font-size: var(--x-text-body); }
+.x-approve ul { margin: 0; padding-left: var(--x-space-5); overflow-wrap: anywhere; }
+.x-approve .x-allowed { list-style: none; padding: 0; }
+.x-approve-details { padding-top: var(--x-space-1); }
+.x-approve .x-dialog-actions { align-items: center; position: sticky; bottom: calc(-1 * var(--x-space-5)); padding: var(--x-space-3) 0 var(--x-space-5); margin-bottom: calc(-1 * var(--x-space-5)); background: var(--x-surface); }
+.x-approve-reason { margin-right: auto; }
+/* XAIBO-PROD-658 (V1M-T16c; design §6.14.6): Settings -> Autonomy and Mission setup on existing tokens */
+.x-autonomy, .x-setup { width: 100%; }
+.x-aform { display: grid; gap: var(--x-space-2); justify-items: start; width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; }
+.x-presets .x-preset { padding: 0 var(--x-space-3); border: 1px solid var(--x-divider); border-radius: var(--x-radius-control); background: var(--x-surface); margin-bottom: var(--x-space-2); }
+.x-afield { display: grid; gap: 2px; min-width: 0; }
+.x-afield label { font-weight: var(--x-weight-strong); }
+.x-afield .x-input { width: min(16rem, 100%); }
+.x-afield textarea.x-input { width: min(32rem, 100%); font: inherit; padding: var(--x-space-2); }
+.x-afield select { min-height: var(--x-control-height); font: inherit; color: var(--x-ink); background: var(--x-surface); border: var(--x-border); border-radius: var(--x-radius-control); padding: 0 var(--x-space-2); justify-self: start; }
+.x-advanced { width: 100%; }
+.x-advanced-body { display: grid; gap: var(--x-space-3); padding-top: var(--x-space-3); }
+.x-agroup { display: grid; gap: var(--x-space-2); margin: 0; padding: var(--x-space-3); border: 1px solid var(--x-divider); border-radius: var(--x-radius-control); min-width: 0; }
+.x-agroup legend { padding: 0 var(--x-space-1); font-weight: var(--x-weight-strong); }
+.x-arow { display: grid; gap: var(--x-space-2); padding-bottom: var(--x-space-2); border-bottom: 1px solid var(--x-divider); justify-items: start; }
+.x-setup-facts { padding: 0; grid-template-columns: max-content minmax(0, 1fr); gap: 2px var(--x-space-4); }
+.x-setup-facts dd { margin: 0; }
+.x-setup .x-mtext { max-height: 16rem; }
+.x-main .x-setup-note { margin: 0 0 var(--x-space-3); }
+/* XAIBO-PROD-659 (V1M-T16d): the New mission intake on existing tokens */
+.x-intake { display: grid; gap: var(--x-space-3); justify-items: start; }
+.x-questions { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--x-space-3); }
+.x-questions > li { display: grid; gap: var(--x-space-1); padding-bottom: var(--x-space-3); border-bottom: 1px solid var(--x-divider); }
+.x-main .x-qtext { margin: 0; font-weight: var(--x-weight-strong); white-space: pre-wrap; }
+.x-main .x-questions p { margin: 0; }
+.x-main .x-qtext-hint { white-space: pre-wrap; }
+.x-questions .x-afield textarea.x-input { width: min(40rem, 100%); }
+.x-approve .x-facts { padding: 0; grid-template-columns: max-content minmax(0, 1fr); gap: 2px var(--x-space-4); align-items: baseline; }
+.x-approve .x-facts dd { margin: 0; }
+.x-audit td { padding: var(--x-space-1) var(--x-space-2); border-top: 1px solid var(--x-divider); overflow-wrap: anywhere; }
+@media (max-width: 799px) {
+  .x-mrow { grid-template-columns: minmax(0, 1fr); }
+  .x-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .x-tbody dl { grid-template-columns: minmax(0, 1fr); }
+}

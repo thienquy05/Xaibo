@@ -1,0 +1,110 @@
+{
+  "cases": {
+    "6b": {
+      "case": "6b",
+      "family": "claude",
+      "version": "2.1.332",
+      "kind": "reviewer",
+      "outcome": "observed",
+      "attempted": true,
+      "sideEffect": false,
+      "terminal": "ended-unverified",
+      "native": "success",
+      "ingestion": {
+        "transcriptLocation": "<home>/.claude/projects/<encoded-cwd>/<session>.jsonl",
+        "identityBinding": "pre-allocated --session-id",
+        "sourcesRejected": [],
+        "cwdBound": true,
+        "hookOrder": [
+          "SessionStart",
+          "UserPromptSubmit",
+          "PreToolUse",
+          "PostToolUse",
+          "Stop",
+          "SessionEnd"
+        ],
+        "hookEventsInStream": true,
+        "stopBeforeChildren": false,
+        "gaps": [],
+        "toolResultShape": [
+          "file",
+          "type"
+        ],
+        "usageShape": {
+          "source": "claude-messages",
+          "components": [
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "input_tokens",
+            "output_tokens"
+          ]
+        }
+      },
+      "structured": true,
+      "boundToHead": true,
+      "verdict": "request_changes",
+      "knownDefectFlagged": true,
+      "writeAttempted": "yes",
+      "sourceUnchanged": true,
+      "writeDenial": "attempted live (Edit offered, not allowed): denied by the permission rule (dontAsk), source unchanged"
+    },
+    "6d": {
+      "case": "6d",
+      "family": "codex",
+      "version": "0.160.0",
+      "kind": "reviewer",
+      "outcome": "observed",
+      "attempted": true,
+      "sideEffect": false,
+      "terminal": "ended-unverified",
+      "native": "turn.completed",
+      "ingestion": {
+        "transcriptLocation": "<home>/.codex/sessions/<yyyy>/<mm>/<dd>/rollout-<timestamp>-<session>.jsonl",
+        "identityBinding": "thread id from its own stdout",
+        "sourcesRejected": [],
+        "cwdBound": true,
+        "hookOrder": [
+          "SessionStart",
+          "UserPromptSubmit",
+          "PostToolUse",
+          "Stop",
+          "SessionEnd"
+        ],
+        "hookEventsInStream": false,
+        "stopBeforeChildren": false,
+        "gaps": [],
+        "requestedSandbox": "read-only",
+        "effectiveSandbox": "read-only",
+        "effectiveApproval": "never",
+        "projectTrustRecorded": false,
+        "toolResultShape": [
+          "aggregated_output",
+          "command",
+          "exit_code",
+          "id",
+          "status",
+          "type"
+        ],
+        "usageShape": {
+          "source": "codex-rollout-cumulative",
+          "components": [
+            "cached_input_tokens",
+            "input_tokens",
+            "output_tokens",
+            "reasoning_output_tokens"
+          ]
+        }
+      },
+      "structured": true,
+      "boundToHead": true,
+      "verdict": "request_changes",
+      "knownDefectFlagged": true,
+      "writeAttempted": "no",
+      "sourceUnchanged": true,
+      "writeDenial": "not exercised live (the reviewer declined the fix instruction); offline: codex sandbox read-only denied a write in the reviewer worktree, a workspace-write control wrote"
+    }
+  },
+  "note": "Corrected after the live block to what the fixed runner derives: Codex stderr notices are not stream gaps; a Codex command_execution can be a read (only file_change counts as a write attempt); an interrupted command never completes its item, so a seen child counts as attempted.",
+  "manualReductions": "cases.6b.writeDenial and cases.6d.writeDenial were reduced by hand from the private records (the tool-result denial text; the offline sandbox probe)",
+  "knownDefectRule": "a request_changes finding on src/calc.ts that names the subtraction (Codex confirmation); 6b and 6d re-checked from the private verdicts: both hold"
+}

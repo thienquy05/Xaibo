@@ -348,3 +348,128 @@ test('Agent Map: wide fan-out with connectors and stacked rows, light and dark',
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// XAIBO-PROD-660 (V1M-T16e; design §6.14.7 checkable targets, DD3-11/DD3-12, D-M-23): the Missions screens at a 1440×900 CSS viewport and at
+// 640×560, light and dark, with the density targets asserted (layout does not depend on the theme: asserted once) and two reflow passes checked
+// for horizontal overflow: a 320 CSS px viewport at default text, and 640 px with the root font size at 200 % (an approximation of 200 % text:
+// rem sizes scale, fixed px minimums do not). List order is the service's rowid order. Not checked here: the "≤3 owner actions" and
+// "canonical sample" targets and the review harness. Missions are made through the production intake path (main's folder sheet stubbed to a synthetic repository; drafts grant
+// nothing). Not seedable without the owner's T05 provisioning: owner actions under Needs you, a running run strip and a full approval
+// preview (its 1440×900 fit was checked on the rendered sheet in T16b). Mission setup is left out: its state depends on the machine.
+const MISSIONS = ['nav-polish', 'docs-cleanup', 'search-speedup', 'auth-refactor', 'theme-tokens', 'api-errors', 'test-flakes', 'build-cache'] as const;
+const missionTask = (id: string, deps: string[] = []) => ({ id, title: id, role: 'code', tier: 'small', deps, claims: [`src/${id}.ts`], acceptance: ['AC-1'], agent: 'claude-code', tags: [],
+  checks: [{ executable: 'npm', args: ['test'], cwd: '.', timeoutSec: 600 }] });
+function missionRepo(base: string): string {
+  const wt = path.join(base, 'repo-vis-missions');
+  mkdirSync(path.join(wt, '.git', 'objects'), { recursive: true });
+  mkdirSync(path.join(wt, '.git', 'refs'), { recursive: true });
+  writeFileSync(path.join(wt, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  const docs = (slug: string, tasks: object[], questions: object[] = []) => {
+    const root = path.join(wt, 'docs', 'missions', slug);
+    mkdirSync(root, { recursive: true });
+    writeFileSync(path.join(root, 'prd.md'), '# PRD\n\nSynthetic mission.\n');
+    writeFileSync(path.join(root, 'plan.md'), '# Plan\n\nSynthetic plan.\n');
+    writeFileSync(path.join(root, 'tasks.json'), JSON.stringify({ schemaVersion: 1, acceptance: [{ id: 'AC-1', text: 'Works' }], questions, tasks }));
+  };
+  const six = ['nav-labels', 'nav-focus', 'nav-contrast', 'nav-narrow', 'nav-icons', 'nav-docs'];
+  docs(MISSIONS[0], six.map((id, i) => missionTask(id, i ? [six[i - 1]!] : [])));
+  for (const slug of MISSIONS.slice(1)) docs(slug, [missionTask(`${slug}-task`)]);
+  docs('zz-intake-vis', [missionTask('vis-task')], [{ id: 'q1', text: 'Tabs or spaces?', blocking: true }, { id: 'q2', text: 'Keep the old labels?', blocking: false, default: 'Yes' }]);
+  return wt;
+}
+
+test('Missions 1440×900 and 640×560: list, mission page, approval sheet, intake, Autonomy; density targets; 320 px and 200 % text reflow', async ({ xaibo }) => {
+  test.setTimeout(300_000);
+  const wt = missionRepo(path.dirname(xaibo.home));
+  const { page, app } = await start(xaibo, { live: false });
+  await app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [f] })) as typeof dialog.showOpenDialog; }, wt);
+  const call = (req: unknown) => page.evaluate((r) => (window as unknown as { xaibo: { mission(x: unknown): Promise<unknown> } }).xaibo.mission(r), req);
+  for (const slug of [...MISSIONS].reverse()) { // newest first in the list: nav-polish ends on top
+    let opened = { status: '', value: { intakeId: '' } };
+    await expect.poll(async () => (opened = await call({ op: 'intakeOpen', slug }) as typeof opened).status, { timeout: 30_000 }).toBe('ok');
+    expect(await call({ op: 'intakeApprove', intakeId: opened.value.intakeId })).toMatchObject({ status: 'ok' });
+  }
+  const nav = page.getByRole('navigation', { name: 'Areas' });
+  const toList = async () => { await nav.getByRole('link', { name: 'Missions' }).click(); await expect(page.locator('.x-mrow')).toHaveCount(MISSIONS.length); };
+  const toPage = async () => { await toList(); await page.getByRole('link', { name: MISSIONS[0], exact: true }).click(); await expect(page.locator('#task-nav-docs')).toBeVisible(); };
+  const inView = (sel: string) => page.locator(sel).evaluateAll((els) => els.filter((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight; }).length);
+
+  await page.setViewportSize({ width: 1440, height: 900 }); // design §6.14.7: a 1440×900 CSS viewport (taller than this display's window limit)
+  await toList();
+  await page.mouse.move(0, 0);
+  expect(await inView('.x-mrow'), 'inventory: at least 8 complete rows at 1440×900 (design §6.14.7)').toBeGreaterThanOrEqual(8);
+  await shoot(page, 'missions-list-1440x900');
+  await toPage();
+  await page.mouse.move(0, 0);
+  expect(await page.evaluate(() => window.scrollY), 'measured unscrolled').toBe(0);
+  const fifth = await page.locator('.x-tasks > li').nth(4).evaluate((e) => e.getBoundingClientRect().bottom);
+  expect(fifth, 'mission page through the fifth task row at 1440×900 (design §6.14.7)').toBeLessThanOrEqual(await page.evaluate(() => window.innerHeight));
+  await shoot(page, 'mission-page-1440x900');
+  await page.getByRole('button', { name: 'Review approval' }).click();
+  const sheet = page.getByRole('dialog', { name: `Approve run · ${MISSIONS[0]}` });
+  await expect(sheet.locator('#approve-reason')).toHaveText('Mission setup incomplete');
+  // the sheet's actions are sticky, so the button is always in view: the target is that nothing scrolls (the sheet body and the page). The
+  // locked sheet is short; the full preview's fit was measured on the rendered sheet in T16b.
+  expect(await sheet.evaluate((d) => d.scrollHeight - d.clientHeight), 'approval sheet body does not scroll').toBeLessThanOrEqual(1);
+  expect(await sheet.getByRole('heading', { name: `Approve run · ${MISSIONS[0]}` }).evaluate((e) => e.getBoundingClientRect().top)).toBeGreaterThanOrEqual(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await page.mouse.move(0, 0);
+  await shoot(page, 'mission-approve-locked-1440x900');
+  await page.keyboard.press('Escape');
+  await toList();
+  await page.getByRole('button', { name: 'New mission' }).click();
+  await page.getByRole('textbox', { name: 'Mission name' }).fill('zz-intake-vis');
+  await page.getByRole('button', { name: 'Choose repository…' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'New mission · zz-intake-vis' })).toBeVisible();
+  await expect(page.getByText('Answer question (q1)').first()).toBeVisible();
+  await page.mouse.move(0, 0);
+  await shoot(page, 'intake-review-1440x900');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await nav.getByRole('link', { name: 'Settings' }).click();
+  const autonomy = page.locator('section', { has: page.getByRole('heading', { name: 'Autonomy', exact: true }) });
+  await expect(autonomy.getByText('Balanced · 2 workers · 2 h · Small merges')).toBeVisible();
+  await autonomy.scrollIntoViewIfNeeded();
+  await page.mouse.move(0, 0);
+  for (const theme of THEMES) {
+    await page.emulateMedia({ colorScheme: theme });
+    await expect(autonomy).toHaveScreenshot(`settings-autonomy-1440x900-${theme}.png`, { animations: 'disabled', caret: 'hide', scale: 'css' });
+  }
+
+  await page.setViewportSize({ width: 640, height: 560 });
+  await toList();
+  await page.mouse.move(0, 0);
+  await shoot(page, 'missions-list-640x560');
+  await toPage();
+  await page.mouse.move(0, 0);
+  await shoot(page, 'mission-page-640x560');
+
+  // design §6.14.7: 320 CSS px reflow, then 200 % text at 640 px: no horizontal scrolling on any Missions screen
+  const overflow = () => page.evaluate(() => Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - window.innerWidth);
+  for (const [width, text] of [[320, '100%'], [640, '200%']] as const) {
+  await page.setViewportSize({ width, height: 560 });
+  await page.evaluate((t) => { document.documentElement.style.fontSize = t; }, text);
+  await toList();
+  const pass = `${width} px, text ${text}`;
+  await expect.poll(overflow, { message: `list at ${pass}` }).toBeLessThanOrEqual(1);
+  await toPage();
+  await expect.poll(overflow, { message: `mission page at ${pass}` }).toBeLessThanOrEqual(1);
+  await page.getByRole('button', { name: 'Review approval' }).click();
+  await expect(sheet.locator('#approve-reason')).toHaveText('Mission setup incomplete');
+  await expect.poll(() => sheet.evaluate((d) => d.scrollWidth - d.clientWidth), { message: `approval sheet at ${pass}` }).toBeLessThanOrEqual(1);
+  await page.keyboard.press('Escape');
+  await toList();
+  await page.getByRole('button', { name: 'New mission' }).click();
+  await expect(page.getByRole('textbox', { name: 'Mission name' })).toBeVisible(); // the intake is on screen before measuring
+  await expect.poll(overflow, { message: `intake start at ${pass}` }).toBeLessThanOrEqual(1);
+  await page.getByRole('textbox', { name: 'Mission name' }).fill('zz-intake-vis');
+  await page.getByRole('button', { name: 'Choose repository…' }).click();
+  await expect(page.getByText('Answer question (q1)').first()).toBeVisible();
+  await expect.poll(overflow, { message: `intake review at ${pass}` }).toBeLessThanOrEqual(1);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await nav.getByRole('link', { name: 'Settings' }).click();
+  await expect(autonomy.getByText('Balanced · 2 workers · 2 h · Small merges')).toBeVisible(); // loaded, not the loading section
+  await autonomy.scrollIntoViewIfNeeded();
+  await expect.poll(overflow, { message: `Settings with Autonomy at ${pass}` }).toBeLessThanOrEqual(1);
+  }
+  await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+});

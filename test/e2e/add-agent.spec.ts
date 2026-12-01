@@ -174,6 +174,7 @@ test('Add agent: Import catalog entry imports a synthetic entry once, then refus
   await page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Agent Map' }).click();
   await page.getByRole('button', { name: 'Add agent' }).click();
   const imp = page.getByRole('button', { name: 'Import catalog entry' });
+  await expect(imp).not.toHaveAttribute('aria-disabled', 'true', { timeout: 20_000 }); // Gate M: the button ignores presses while collection starts
   await imp.press('Enter');
   const body = page.locator('[aria-labelledby="add-agent-step"]');
   await expect(body).toContainText('Imported synthagent. Restart Xaibo to list it; importing grants nothing.', { timeout: 20_000 });

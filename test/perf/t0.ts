@@ -10,6 +10,16 @@ import path from 'node:path';
 import { claudeProfile, deliver } from '../helpers/hook-socket.ts';
 import { agyRoot, close, environment, firstPage, launch, query, serviceLog, sidOf, sleep, stats, until, waitForEvent } from './app.ts';
 import type { Launched } from './app.ts';
+import { addRunningRun, MISSION_LOAD, MISSION_LOAD_NOTES, seedMissions } from './missions-load.ts';
+
+/** XAIBO-PROD-669 (V1M-T17c1, D-M-36): a data dir seeded with the declared mission load, and what the app made of it after boot (a running
+ *  run is paused by reconciliation at boot; live launches need provisioned principals, T17d). */
+async function missionDir() {
+  const dataDir = path.join(mkdtempSync(path.join(tmpdir(), 'xaibo-perf-missions-')), 'data');
+  try { return { dataDir, load: await seedMissions(dataDir) }; } catch (e) { rmSync(path.dirname(dataDir), { recursive: true, force: true }); throw e; } // GM-6 l2
+}
+const missionAfterBoot = (dataDir: string) => ({ declared: MISSION_LOAD, notes: MISSION_LOAD_NOTES, running: query<number>(dataDir, "SELECT count(*) FROM mission_runs WHERE state = 'running'"),
+  paused: query<number>(dataDir, "SELECT count(*) FROM mission_runs WHERE state = 'paused'"), journalRows: query<number>(dataDir, 'SELECT count(*) FROM mission_journal') });
 
 const EVENTS = 100;
 const BUDGET_MS = 2000;
@@ -94,7 +104,7 @@ const rowShows = (page: Page, cwd: string, text: string, timeout: number) => pag
   return null;
 }, { cwd, text, timeout });
 
-export async function liveProbe() {
+export async function liveProbe(o: { missions?: boolean } = {}) {
   const claude = mkdtempSync(path.join(tmpdir(), 'xaibo-perf-claude-'));
   const codex = mkdtempSync(path.join(tmpdir(), 'xaibo-perf-codex-'));
   const project = path.join(claude, 'projects', PROJECT);
@@ -112,7 +122,12 @@ export async function liveProbe() {
   });
   const { rollout, codexIdentity } = codexRollout(codex, 3, '/tmp/xaibo-fixture/perf-codex');
 
-  const l = await launch(claude, { codex, env: { XAIBO_PERF_TRACE: '1' } });
+  let seeded: Awaited<ReturnType<typeof missionDir>> | null = null;
+  let l: Launched;
+  try { // review 3: no seeded dir left behind when seeding or the launch throws
+    seeded = o.missions ? await missionDir() : null;
+    l = await launch(claude, { codex, env: { XAIBO_PERF_TRACE: '1' }, ...(seeded ? { dataDir: seeded.dataDir } : {}) });
+  } catch (e) { if (seeded) rmSync(path.dirname(seeded.dataDir), { recursive: true, force: true }); throw e; }
   try {
     const profile = await until(() => claudeProfile(l.dataDir), 30_000);
     await until(() => existsSync(path.join(l.dataDir, 'run', 'token')), 30_000);
@@ -213,18 +228,23 @@ export async function liveProbe() {
       m11Hook: stats(m11Hook).p95 <= B.m11, m11File: stats(m11File).p95 <= B.m11,
       m2: Object.values(m2Stats).every((s) => s.p95 <= B.m2), priced, recovery: stats(recovery).p95 <= B.recovery,
     };
+    // GM-6 l1: the mission reconciliation at boot is a check, not just a reported fact
+    const ml = seeded ? (() => { const after = missionAfterBoot(l.dataDir); return { seeded: seeded.load, afterBoot: after, processedAtBoot: after.running === 0 && after.journalRows > seeded.load.journalRows }; })() : null;
+    const all = ml ? { ...checks, missions: ml.processedAtBoot } : checks;
     return {
       metric: 'live', budgetsMs: B, events: m1.length,
       m1: { total: hop('total'), dispatch: hop('dispatch'), toCommit: hop('commit'), commitToDelta: hop('delta'), deltaToPaint: hop('paint') },
       finishing: stats(finishing), settled: { fromStopEmit: stats(settled), fromFinishingPaint: stats(settledAfterFinishing), clock: 'wall' },
       m11: { hook: stats(m11Hook), file: stats(m11File) }, m2: m2Stats, pricedRowShowsEstimate: priced, recovery: { ...stats(recovery), note: `max of ${RECOVERY}` },
       notes: 'M1 is the unloaded serial figure (one event at a time, no burst); M1/M2 during import are T16d. Paint ack = flushSync + 2 rAF, an upper bound.',
-      checks, pass: Object.values(checks).every(Boolean), env: await environment(l.app),
+      checks: all, pass: Object.values(all).every(Boolean), env: await environment(l.app),
+      ...(ml ? { missionLoad: ml } : {}), // review 4
     };
   } finally {
     await close(l);
     rmSync(claude, { recursive: true, force: true });
     rmSync(codex, { recursive: true, force: true });
+    if (seeded) rmSync(path.dirname(seeded.dataDir), { recursive: true, force: true });
   }
 }
 
@@ -349,7 +369,7 @@ const COLD = { m12: 1500, show: 300, m13: 300 };
 const HUGE_SID = '00000000-0000-4000-8000-0000000e1502';
 const HUGE_CWD = '/tmp/xaibo-fixture/p1502';
 
-export async function coldStartProbe(corpus: string, runs: number) {
+export async function coldStartProbe(corpus: string, runs: number, o: { missions?: boolean } = {}) {
   if (process.getuid?.() === 0) throw new Error('run as a normal user: as root mode 000 blocks no read'); // review M3
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'xaibo-perf-cold-')));
   const project = path.join(root, 'claude', 'projects', '-tmp-xaibo-fixture-huge');
@@ -358,6 +378,7 @@ export async function coldStartProbe(corpus: string, runs: number) {
   const transcript = path.join(project, `${HUGE_SID}.jsonl`);
   const dataDir = path.join(root, 'data');
   try {
+    const seeded = o.missions ? await seedMissions(dataDir) : null; // XAIBO-PROD-669: before the first boot, kept for every cold launch
     const first = await launch(path.join(root, 'claude'), { dataDir });
     let env: Awaited<ReturnType<typeof environment>>;
     let importMs: number | null;
@@ -374,7 +395,9 @@ export async function coldStartProbe(corpus: string, runs: number) {
     const m13: number[] = [];
     let sameWindow = 0;
     let firstItemMissing = 0;
+    let reconciled = 0; // GM-6 l1: boots after which the run added before them was no longer running
     for (let i = 0; i < runs; i++) {
+      if (seeded) await addRunningRun(dataDir, i); // review 1: every measured boot reconciles a running run
       const l = await launch(path.join(root, 'claude'), { dataDir });
       try {
         const page = await firstPage(l);
@@ -415,6 +438,7 @@ export async function coldStartProbe(corpus: string, runs: number) {
         }));
         if (ms === null) firstItemMissing++; else m13.push(ms);
       } finally { await close(l); }
+      if (seeded && query<number>(dataDir, "SELECT count(*) FROM mission_runs WHERE state = 'running'") === 0) reconciled++;
     }
     const s = { m12: stats(m12), show: stats(show), m13: stats(m13) };
     // review M3 / G4f-5: the tail adapter swallows read failures without logging, so log silence cannot prove that no read was
@@ -423,11 +447,11 @@ export async function coldStartProbe(corpus: string, runs: number) {
     const checks = {
       runs: runs >= 20, m12: s.m12.n === runs && s.m12.p95 <= COLD.m12, show: s.show.n === runs && s.show.p95 <= COLD.show,
       m13: s.m13.n === runs && s.m13.p95 <= COLD.m13, sameWindow: sameWindow === runs, rendersWithoutSource: firstItemMissing === 0,
-      noEaccesLogged: !errors.some((x) => x.includes('EACCES')),
+      noEaccesLogged: !errors.some((x) => x.includes('EACCES')), ...(seeded ? { missions: reconciled === runs } : {}),
     };
     return { metric: 'cold-tray-huge', tier: 'T0', runs, budgetsMs: COLD, sessionBytes: statSync(transcript).size, importMs,
       storeBytes: statSync(path.join(dataDir, 'xaibo.db')).size, m12ColdToUsableListMs: s.m12, trayToPaintedMs: s.show, m13SelectToFirstPageMs: s.m13,
-      sameWindow, firstItemMissing, serviceErrors: errors.slice(0, 40),
+      sameWindow, firstItemMissing, serviceErrors: errors.slice(0, 40), ...(seeded ? (() => { const after = missionAfterBoot(dataDir); return { missionLoad: { seeded, afterBoot: after, runningRunReconciledPerBoot: reconciled, processedAtBoot: after.running === 0 && after.journalRows >= seeded.journalRows + 5 + runs } }; })() : {}),
       notes: 'One import, then each run is a cold launch on the same indexed store with the transcript at mode 000: the selection renders without the source, '
         + 'and no read attempt was logged (no EACCES in the service log). '
         + 'M12 = process creation -> first-usable-page mark (two frames after the first list commit). Tray -> painted = main\'s Date.now at the show call '
