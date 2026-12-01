@@ -17,6 +17,8 @@ import { createReporter, renderReport, reportFacts, retainMissions, createReport
 import { acceptDefault } from '../../src/service/missions/escalation.ts';
 import { renderDecisions } from '../../src/service/missions/artifacts.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { canaries } from '../helpers/canary.ts';
+import { rewriteAt } from '../../src/service/missions/artifacts.ts';
 import { approveWithGrant, bindFirst } from '../helpers/mission-grant.ts';
 
 const GIT = resolveGit();
@@ -721,4 +723,64 @@ test('M20 (V1M-T17b1 re-review L1): an attempt ended by a restart reconcile coun
   ok(m2.reconcileLaunches({ commandId: cmd(), confirmedRuns: [x.runId], leasesUnavailable: false, activePrincipals: [] }));
   const md = renderReport(reportFacts(m2, x.runId, { decisions: [] }) as never, { slug: 'm1', now: 0 });
   assert.match(md, /Turns past the per-attempt limit: at least 2 \(longest observation delay 900 ms\); unavailable for 1 attempt\(s\)/);
+});
+
+// Gate M round 1 (XAIBO-PROD-681, Codex c1): a mission created in the app has no report.md (the owner wrote prd, plan and tasks only)
+test('GM-2 c1: a report.md that was never created is created exclusively by the first checkpoint and owned afterwards; after a landed write an owner removal stays final', { skip }, async () => {
+  const x = await setup();
+  const docs = join(x.repo, 'docs', 'm1'), repoReport = join(docs, 'report.md');
+  rmSync(repoReport); // no placeholder: the UI intake writes nothing (D-M-15)
+  x.attempt('T1');
+  const r1 = await x.reporter().checkpoint({ runId: x.runId, slug: 'm1' });
+  assert.deepEqual([r1.ok, r1.code], [true, 'written']);
+  assert.ok(readFileSync(repoReport, 'utf8').includes('Needs you'));
+  assert.equal(statSync(repoReport).nlink, 1, 'the temp link is gone');
+  assert.deepEqual(readdirSync(docs).filter((n) => n.endsWith('.tmp')), [], 'no temp left');
+  const again = await x.reporter(x.mk()).checkpoint({ runId: x.runId, slug: 'm1' });
+  assert.equal(again.code, 'written', 'owned after a restart');
+  rmSync(repoReport);
+  const rm = await x.reporter().checkpoint({ runId: x.runId, slug: 'm1' });
+  assert.deepEqual([rm.ok, rm.code], [false, 'removed'], 'after a landed write a removal is the owner\'s and final');
+  assert.equal(existsSync(repoReport), false, 'never recreated');
+});
+
+// Gate M round 1 (XAIBO-PROD-681, Codex g1): the report is an egress path of its own (src/shared/egress.ts mission-report)
+test('canary: mission-report', { skip }, async () => {
+  for (const [id, canary] of Object.entries(canaries())) {
+    const x = await setup();
+    x.attempt('T1');
+    const r = await x.reporter().checkpoint({ runId: x.runId, slug: canary }); // the slug is rendered through field() like every free-text fact
+    assert.deepEqual([r.ok, r.code], [true, 'written'], id + ': the repo copy is our new report, not the old placeholder (review F2)');
+    assert.ok(readFileSync(r.private!, 'utf8').includes('# Report: [withheld]'), id + ': the slug is rendered, withheld');
+    const files = [join(x.repo, 'docs', 'm1', 'report.md'), r.private!];
+    assert.ok(files.every((f) => existsSync(f)), id + ': both copies written');
+    for (const f of files) assert.ok(!readFileSync(f, 'utf8').includes(canary), id + ' reached ' + (f === r.private ? 'the private copy' : 'the repo report'));
+  }
+});
+
+test('GM-2 review F1: a created report.md whose directory fsync failed after the link is still ours (written), so a later owner removal stays final', { skip }, async () => {
+  const x = await setup();
+  const docs = join(x.repo, 'docs', 'm1'), repoReport = join(docs, 'report.md');
+  rmSync(repoReport);
+  x.attempt('T1');
+  const restore = failFs('openSync', (a) => a[0] === docs, 'EIO'); // only fsyncDir opens the mission folder itself
+  let r;
+  try { r = await x.reporter().checkpoint({ runId: x.runId, slug: 'm1' }); } finally { restore(); }
+  assert.deepEqual([r.ok, r.code], [true, 'written'], 'the link landed: the file is ours');
+  assert.ok(existsSync(repoReport));
+  rmSync(repoReport);
+  const rm = await x.reporter().checkpoint({ runId: x.runId, slug: 'm1' });
+  assert.deepEqual([rm.ok, rm.code], [false, 'removed'], 'never recreated after the owner removed it');
+});
+
+test('GM-2 review F3: a report.md that appears between the read and the create is the owner\'s: edited, untouched, no temp left', { skip }, async () => {
+  const x = await setup();
+  const docs = join(x.repo, 'docs', 'm1'), target = join(docs, 'report.md');
+  rmSync(target);
+  const res = rewriteAt({ worktree: x.repo, root: 'docs/m1', denied: [x.data], name: 'report.md', data: '# Report\n\nours\n', accept: new Set(), create: true,
+    beforeWrite: () => { writeFileSync(target, 'owner\n'); return true; } });
+  assert.equal(res, 'edited');
+  assert.equal(readFileSync(target, 'utf8'), 'owner\n');
+  assert.equal(statSync(target).nlink, 1);
+  assert.deepEqual(temps(docs), []);
 });

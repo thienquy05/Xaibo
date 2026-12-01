@@ -241,8 +241,11 @@ export function createReporter(o: { store: MissionStore; dataDir: string; denied
     // the latest written digest (or the approval baseline before any write) plus every intent recorded after it (a write that may have landed)
     return new Set([lastWritten < 0 ? baseline : w[lastWritten]!.digest, ...w.slice(lastWritten + 1).filter((x) => x.outcome === 'intent').map((x) => x.digest)]);
   };
+  // XAIBO-PROD-681 (Gate M GM-2 c1): a mission created in the app has no report.md until the first checkpoint creates it; once one of
+  // our writes landed (or the owner edited or removed it) a missing file is the owner's removal and stays final
   const writeRepo = (runId: string, inputs: { worktree: string; root: string }, data: string, digest: string): Code =>
     rewriteAt({ worktree: inputs.worktree, root: inputs.root, denied: o.denied, name: 'report.md', data, accept: accepted(runId),
+      create: !o.store.artifactWrites(runId, 'report.md').some((x) => x.outcome === 'written' || x.outcome === 'edited' || x.outcome === 'removed'),
       beforeWrite: () => o.store.recordArtifactWrite({ commandId: 'report-intent:' + runId + ':' + digest.slice(0, 16) + ':' + o.now(), runId, artifact: 'report.md', digest, outcome: 'intent' }).ok });
   const finish = (runId: string, digest: string, c: Code, priv: string | null) => {
     const outcome = c === 'written' ? 'written' : c === 'edited' ? 'edited' : c === 'removed' ? 'removed' : 'failed';

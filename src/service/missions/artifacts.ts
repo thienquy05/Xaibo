@@ -367,8 +367,9 @@ export function sweepTemps(dir: string, name: string): void {
 
 /** V1M-T14 code review M-2: the one hardened rewrite of a mission-owned file (report): locate (resolved root, denied stores, no
  *  symlinked components), readSafe (no links, FIFOs or hard links), textProblem on the whole text, the file must hash to an accepted
- *  digest, beforeWrite records intent, and the target is re-hashed just before the rename (an owner edit in between is never overwritten). */
-export function rewriteAt(o: { worktree: string; root: string; denied: string[] | null; name: Name; data: string; accept: Set<string>; beforeWrite: () => boolean }):
+ *  digest, beforeWrite records intent, and the target is re-hashed just before the rename (an owner edit in between is never overwritten).
+ *  With create (XAIBO-PROD-681), a target that does not exist is created by link, never rename, so a file that appears meanwhile stays. */
+export function rewriteAt(o: { worktree: string; root: string; denied: string[] | null; name: Name; data: string; accept: Set<string>; beforeWrite: () => boolean; create?: boolean }):
   'written' | 'edited' | 'removed' | 'path' | 'text' | 'write-failed' | 'unavailable' {
   const l = locate(o.worktree, o.root, o.denied);
   if ('ok' in l) return 'path';
@@ -376,7 +377,22 @@ export function rewriteAt(o: { worktree: string; root: string; denied: string[] 
   sweepTemps(l.abs, o.name); // XAIBO-PROD-661 (EC-132, review L10): our own orphaned temps only
   const target = path.join(l.abs, o.name);
   let cur: string;
-  try { cur = sha(readSafe(target)); } catch (e) { return errno(e) === 'ENOENT' ? 'removed' : 'write-failed'; }
+  try { cur = sha(readSafe(target)); } catch (e) {
+    if (errno(e) !== 'ENOENT') return 'write-failed';
+    if (!o.create) return 'removed';
+    // XAIBO-PROD-681 (Gate M GM-2 c1): never created (no write of ours landed): created exclusively, so a file that appears meanwhile is the owner's
+    if (!o.beforeWrite()) return 'unavailable';
+    // ponytail: a crash between the link and the caller's 'written' row leaves only an intent row, so an owner removal before the next
+    // checkpoint is recreated once (Xaibo's own report, no owner data lost); so is a placeholder the non-production intake write left
+    const tmp = path.join(l.abs, `.${o.name}.${randomUUID()}.tmp`);
+    let linked = false;
+    try {
+      writeExclusive(tmp, o.data, 0o644);
+      try { linkSync(tmp, target); linked = true; } finally { try { unlinkSync(tmp); } catch { /* gone */ } }
+      fsyncDir(l.abs);
+    } catch (e2) { return linked ? 'written' : errno(e2) === 'EEXIST' ? 'edited' : 'write-failed'; } // GM-2 review F1: a landed link is ours
+    return 'written';
+  }
   if (!o.accept.has(cur)) return 'edited';
   if (!o.beforeWrite()) return 'unavailable';
   try {

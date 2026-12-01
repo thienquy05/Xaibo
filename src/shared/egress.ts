@@ -7,5 +7,6 @@ export const EGRESS = [
   { id: 'error-records', what: 'uncaught exceptions and rejections as error-code log entries; no crash reporter', test: 'test/unit/diagnostics.test.ts' },
   { id: 'test-artifacts', what: 'text written under test-results/, through sanitize(); no screenshots, videos or traces', test: 'test/unit/diagnostics.test.ts' },
   { id: 'mission-artifacts', what: 'V1M-T02: the five consented mission docs in the target repo; secrets and private identifiers rejected, not masked', test: 'test/integration/missions-artifacts.test.ts' },
+  { id: 'mission-report', what: 'GM-2 (V1M-T14): report.md checkpoints in the target repo and the private copy: journal facts only, free text through field() (secret-shaped values withheld)', test: 'test/integration/missions-report.test.ts' },
   { id: 'usage-account', what: 'usage, context and cost snapshots (P3-T15): no account identifiers, emails or credentials; the Codex marker is a salted HMAC', test: 'test/integration/usage-account-canary.test.ts' },
 ] as const;
