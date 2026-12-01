@@ -128,7 +128,7 @@ test('XAIBO-PROD-687 uninstall unlocks mission worktrees and removes only their 
 
 // XAIBO-PROD-687 review L1/L2: the uninstall line really runs (sudo stubbed) against a temp mission root in a synthetic repository
 const GIT = resolveGit();
-// The shell text stays constant: the temp root is only ever passed as an argument (CodeQL: no command built from paths)
+// No shell command string is built in this test: the generated script is written to a temp file and run as sh <file> <root> (CodeQL)
 function uninstallScript(): string {
   const { removal } = setupCommands({ owner: 'owner', principals: P, resources: '/Applications/Xaibo.app/Contents/Resources', configDraft: '/tmp/xaibo-draft.conf' });
   const line = removal.find((c) => c.includes('worktree'));
@@ -165,7 +165,9 @@ test('XAIBO-PROD-687 review uninstall: removes only the locked mission worktree 
   rmSync(join(dir, 'other'), { recursive: true, force: true }); // an unrelated worktree on an unmounted volume
   symlinkSync(join(repo, 'keep'), join(root, 'evil'));
   const admin = join(repo, '.git', 'worktrees');
-  const r = spawnSync('/bin/sh', ['-c', uninstallScript(), 'sh', root], { env, encoding: 'utf8', timeout: 30_000 });
+  const file = join(dir, 'uninstall.sh');
+  writeFileSync(file, uninstallScript());
+  const r = spawnSync('/bin/sh', [file, root], { env, encoding: 'utf8', timeout: 30_000 });
   assert.deepEqual({
     status: r.status,
     w1Gone: !existsSync(join(root, 'w1')),
@@ -179,10 +181,11 @@ test('XAIBO-PROD-687 review uninstall: an empty mission root exits 0 under sh an
   const { dir, env } = sandbox();
   const root = join(dir, 'missions.noindex');
   mkdirSync(root);
-  const script = uninstallScript();
-  const sh = spawnSync('/bin/sh', ['-c', script, 'sh', root], { env, encoding: 'utf8', timeout: 30_000 });
+  const file = join(dir, 'uninstall.sh');
+  writeFileSync(file, uninstallScript());
+  const sh = spawnSync('/bin/sh', [file, root], { env, encoding: 'utf8', timeout: 30_000 });
   assert.equal(sh.status, 0, sh.stdout + sh.stderr);
   if (!existsSync('/bin/zsh')) { t.diagnostic('zsh not available: zsh part skipped'); return; }
-  const zsh = spawnSync('/bin/zsh', ['-f', '-c', 'sh -c "$1" sh "$2"', 'zsh', script, root], { env, encoding: 'utf8', timeout: 30_000 });
+  const zsh = spawnSync('/bin/zsh', ['-f', '-c', 'sh "$1" "$2"', 'zsh', file, root], { env, encoding: 'utf8', timeout: 30_000 });
   assert.equal(zsh.status, 0, 'the owner pastes the line into zsh: ' + zsh.stdout + zsh.stderr);
 });
