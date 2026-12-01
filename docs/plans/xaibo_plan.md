@@ -2863,20 +2863,22 @@ For EC-128/129, automatic-merge positive behaviour is **disabled by D-M-03**, no
 
 #### Gate M checklist
 
-- [ ] **Scope:** D-M-03 matrix enforced in production, IPC and UI; no hidden fallback or promotion of Codex/agy.
-- [ ] **S-39 split:** named EC-111 engine cases pass; interactive/copy/link and S-40 assigned to v1-A.
-- [ ] **Authority:** immutable inputs, live revalidation, atomic cross-mission claims, fail-closed durable state.
-- [ ] **Verifier:** separate check principal; content-complete snapshots including ignored files; executed/live snapshot rechecks; mach/XPC/service-mediated escape controls pass (else verifier and completion disabled and reported).
-- [ ] **Supervision:** exclusive users, separate reviewer principal, narrow daemon exceptions, `.noindex`, parent-death handling, 5 s stop confirmation in packaged wiring.
-- [ ] **Evidence/accounting:** EC-121..136 dispositions; M19..M22 measured; budget overshoot/no Stop and unavailable native turn limit disclosed.
-- [ ] **Publication:** no host transport, publication journal or merge route in v1-M; PR preparation local.
-- [ ] **MIS7 threat model** and **independent security review** (diff-only; blocking findings fixed and re-reviewed); secret/privacy/dependency scans with declared coverage, no unapproved installs or network.
-- [ ] **Packaged regressions:** clean-checkout lint, typecheck, `npm test`, Electron integration, build, macOS packaging, E2E; privacy scan, fixture lint, fixture checksums.
-- [ ] **Process audit:** M6 zero attempted non-loopback connections for every Xaibo process/helper; provider transport classified under M21; M7/M16 unchanged.
-- [ ] **Interference:** affected M1/M2/M12 measured under mission load.
-- [ ] **Real-browser acceptance:** all §6.14 flows, themes, keyboard/focus, narrow window, 320 CSS px reflow, 200% text, density.
-- [ ] **Freeze/reviews:** gate SHA, clean-checkout results, base-to-gate diff, sanitized evidence; Codex first, Claude second, then owner stop.
-- [ ] **Honest outcome:** disabled functionality and unavailable measurements named; no full-scope PRD completion claim.
+- [x] **Scope:** D-M-03 matrix enforced in production, IPC and UI; no hidden fallback or promotion of Codex/agy. (GM-EC123 S pass; Codex and agy have no launch route and show as disabled.)
+- [x] **S-39 split:** named EC-111 engine cases pass; interactive/copy/link and S-40 assigned to v1-A.
+- [x] **Authority:** immutable inputs, live revalidation, atomic cross-mission claims, fail-closed durable state.
+- [x] **Verifier:** separate check principal; content-complete snapshots including ignored files; executed/live snapshot rechecks; mach/XPC/service-mediated escape controls pass (else verifier and completion disabled and reported). (S part pass: snapshots incl. ignored files, live rechecks, deny-default profile with mach/XPC/IOKit and setuid/setgid exec denied, canary controls (D-M-21). The separate check principal and the escape controls on real principals are owner-deferred to the production stage (D-M-39, DL-4); until then the verifier refuses as `verifier-unavailable` and dispatch is unavailable, the "else" branch of this item.)
+- [x] **Supervision:** exclusive users, separate reviewer principal, narrow daemon exceptions, `.noindex`, parent-death handling, 5 s stop confirmation in packaged wiring. (S part pass: leases, quarantine, M20 harness 0.07-2.3 s to a confirmed stop, hung service 2.08 s (D-M-35), takeover pauses the run (V1M-T18a). Exclusive users, the reviewer principal, daemon exceptions and the packaged 5 s stop with real uids are owner-deferred with T05 provisioning and T17d (D-M-39, DL-4); dispatch is unavailable until then.)
+- [x] **Evidence/accounting:** EC-121..136 dispositions; M19..M22 measured; budget overshoot/no Stop and unavailable native turn limit disclosed.
+- [x] **Publication:** no host transport, publication journal or merge route in v1-M; PR preparation local.
+- [x] **MIS7 threat model** and **independent security review** (diff-only; blocking findings fixed and re-reviewed); secret/privacy/dependency scans with declared coverage, no unapproved installs or network. (Threat model summarized in `gateM.md`; Codex rounds 1-3 and the Claude second review, every blocking finding fixed in GM-1..GM-8 and re-reviewed; privacy and secret scans on the full history; no packages added since the baseline.)
+- [x] **Packaged regressions:** clean-checkout lint, typecheck, `npm test`, Electron integration, build, macOS packaging, E2E; privacy scan, fixture lint, fixture checksums.
+- [x] **Process audit:** M6 zero attempted non-loopback connections for every Xaibo process/helper; provider transport classified under M21; M7/M16 unchanged. (S part; provider transport with live agents is T17e, owner-deferred, D-M-39.)
+- [x] **Interference:** affected M1/M2/M12 measured under mission load. (Declared at-rest mission load, D-M-37; GM-M12 "a run active" with provisioned principals is T17d, owner-deferred, D-M-39.)
+- [x] **Real-browser acceptance:** all §6.14 flows, themes, keyboard/focus, narrow window, 320 CSS px reflow, 200% text, density.
+- [x] **Freeze/reviews:** gate SHA, clean-checkout results, base-to-gate diff, sanitized evidence; Codex first, Claude second, then owner stop.
+- [x] **Honest outcome:** disabled functionality and unavailable measurements named; no full-scope PRD completion claim.
+
+Marked at the owner's Gate M approval (2026-12-01, gate SHA `48fd3ee`; evidence, reviews and dispositions in `docs/plans/gates/gateM.md`). Gate M approved the S evidence only: every R-class part is owner-deferred to the production stage (D-M-39, DL-4), and dispatch stays unavailable until T05 provisioning.
 
 #### S18 gap disposition
 
