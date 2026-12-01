@@ -2,7 +2,7 @@
 
 | Item | Value |
 |---|---|
-| Status | Research note. Section 4 is a **proposed PRD delta, awaiting owner approval**; nothing here binds until the owner approves it (AGENTS.md precedence) |
+| Status | Research note. Section 4 was **accepted by the owner on 2026-12-01 except P-3 (deferred)** and is carried into PRD v1.5 (progress D-POL-01). The PRD, not this note, is binding |
 | Read date | Every source below was read on **2026-12-01** |
 | Method | Vendor primary sources only: terms, usage policies, CLI docs, official announcements and help/FAQ pages. Social-media posts were used only as leads to find these pages. No agent was run, nothing was signed in to, no real agent store was read |
 | Quotes | Verbatim. A quote shown as a fragment ("…") was cut by the fetch tool's length limit; the cut text was not reconstructed |
@@ -120,9 +120,9 @@ Leads not read: grok.com/news titles announcing subscription use inside OpenCode
 
 No vendor text names passive reading of local transcripts. Xaibo's MVP basis stays the owner's own files on the owner's own machine, read under the existing zero-network rules.
 
-## 4. Proposed PRD delta (proposed, awaiting owner approval)
+## 4. PRD delta (owner accepted 2026-12-01, except P-3)
 
-None of the items below is approved. Items marked **[changes build]** would alter what gets built, so they wait for an explicit owner decision before any plan or code change.
+Accepted and carried into PRD v1.5: P-1, P-2, P-4, P-5, P-6, P-7. **P-3 is deferred** by the owner; mission sign-in stays as built. Items marked **[changes build]** still need their own owner decision before any plan or code change.
 
 - **P-1 agy stays observe and owner-launch only in v1-M, for qualification reasons.** Keep "agy roles: Disabled" (plan v1-M scope table, D-M-03). Correct the recorded reason: Google's terms permit headless and subagent use of the unmodified CLI, so the exclusion rests on missing S18 qualification (MIS2/MIS4), not on a vendor prohibition. Any future agy role must run the unmodified \`agy\` with its own sign-in through supported interfaces, and never as "a raw model proxy". "Never driven" as a permanent rule is an owner choice the terms do not require; recommendation: keep it disabled until qualified, not permanently.
 - **P-2 Credential rule for every vendor (CRED addition).** Xaibo never reads, copies, stores, forwards or proxies any agent's subscription OAuth tokens or session credentials. Each agent authenticates itself inside its own unmodified binary. This restates what existing CRED rules and §5.9 already do; the proposal is to name all five vendors and cite §2 of this note.

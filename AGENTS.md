@@ -2,7 +2,7 @@
 
 Loaded by Codex and Claude Code at session start. These are the stable project rules; details live in:
 
-- `docs/PRD.md`: source of truth. The binding version is v1.4 (v1.1 approved at Gate 0, 2026-11-10; the v1.2 and v1.3 deltas approved by the owner 2026-11-13; the v1.4 Missions delta approved 2026-11-25). Later deltas bind only once the owner approves them. Read the relevant section before changing anything.
+- `docs/PRD.md`: source of truth. The binding version is v1.5 (v1.1 approved at Gate 0, 2026-11-10; the v1.2 and v1.3 deltas approved by the owner 2026-11-13; the v1.4 Missions delta approved 2026-11-25; the v1.5 agent-calling-policy delta accepted 2026-12-01). Later deltas bind only once the owner approves them. Read the relevant section before changing anything.
 - **Precedence when docs disagree:** the newest owner approval wins: the approved PRD baseline, then later owner-approved decisions (progress decision log, gate records) where newer, then the plan. Drafts and unmerged PR deltas never override an approval.
 - `docs/plans/xaibo_plan.md`: implementation plan. `docs/plans/xaibo_progress.md`: live status and decisions.
 - `docs/process/HARNESS_PROCESS.md`: the process.
