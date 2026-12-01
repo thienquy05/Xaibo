@@ -569,3 +569,38 @@ test('GM-1: candidateIntact on a fresh integration instance (no begin in this pr
   s.g(s.repo, 'branch', '-f', s.m.integration(id)!.ref, s.base);
   assert.deepEqual(await fresh.candidateIntact(id), { ok: true, value: false });
 });
+
+// GM-7 review 1: a git failure while reading a ref is its own code, never "the branch is missing/moved"
+test('GM-7 review: candidateIntact reports git-failed when reading the target times out', { skip }, async () => {
+  const s = await setup();
+  const id = await built(s);
+  const run: typeof realRun = (file, args, ro) => (args.includes('refs/heads/main^{commit}')
+    ? Promise.resolve({ code: null, signal: 'SIGKILL', stdout: Buffer.alloc(0), timedOut: true, overflow: false, error: false }) : realRun(file, args, ro));
+  const fresh = createIntegration({ store: s.m, git: GIT!, dataDir: s.data, template: s.template, target: 'main', doc: s.doc, run, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
+  assert.deepEqual(await fresh.candidateIntact(id), { ok: false, code: 'git-failed' });
+});
+
+// GM-7 re-review: a git failure reading the integration branch is git-failed everywhere, and the step that hit it ends the integration
+const timingOut = (match: string, after = 0): typeof realRun => { let n = 0; return (file, args, ro) => (args.some((a) => a === match) && ++n > after
+  ? Promise.resolve({ code: null, signal: 'SIGKILL', stdout: Buffer.alloc(0), timedOut: true, overflow: false, error: false }) : realRun(file, args, ro)); };
+test('GM-7 re-review: prepare reports git-failed (not ref-moved) when reading the integration branch times out', { skip }, async () => {
+  const s = await setup();
+  const id = await built(s);
+  const into = join(s.dir, 'mroot', 'snapshots');
+  mkdirSync(into, { recursive: true, mode: 0o700 });
+  const p = ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })).value;
+  const chk = ok(await s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit'], canaries: canaryOk, results: [clean('unit')] })).value;
+  ok(s.candReview(id, s.m.integration(id)!.chainHead, { checkId: chk.checkId, snapshotDigest: p.snapshotDigest }));
+  const fresh = createIntegration({ store: s.m, git: GIT!, dataDir: s.data, template: s.template, target: 'main', doc: s.doc, run: timingOut('refs/heads/' + s.m.integration(id)!.ref + '^{commit}'), allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
+  assert.deepEqual(await fresh.prepare({ runId: s.runId, integrationId: id, slug: 'm1', notes: null }), { ok: false, code: 'git-failed' });
+});
+
+test('GM-7 re-review: a step whose branch read times out after the journal moved ends the integration failed git-failed', { skip }, async () => {
+  const s = await setup();
+  s.verified(s.tasks[0]!);
+  const ref = 'mission/m1/_integration-' + s.runId.slice(0, 8);
+  const fresh = createIntegration({ store: s.m, git: GIT!, dataDir: s.data, template: s.template, target: 'main', doc: s.doc, run: timingOut('refs/heads/' + ref + '^{commit}', 1), allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
+  const id = ok(await fresh.begin({ runId: s.runId })).value; // begin's own read of the branch is the first, answered
+  assert.deepEqual(await fresh.integrateNext({ runId: s.runId, integrationId: id, taskId: 'T1' }), { ok: false, code: 'git-failed' });
+  assert.deepEqual([s.m.integration(id)!.state, s.m.integration(id)!.reason], ['failed', 'git-failed'], 'never left building with the branch behind the journal');
+});

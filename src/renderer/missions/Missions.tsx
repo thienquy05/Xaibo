@@ -108,7 +108,7 @@ export function MissionPage(p: { view: ViewState; tasks: TasksState; onBack(): v
         {v.actions.stop && <button type="button" className="x-btn x-btn-stop" aria-label={p.stopName ?? `Stop ${nameOf(v)} run`} disabled={p.stopNote === STOPPING} onClick={p.onStop}>Stop</button>}
       </div>
       <p className="x-qual" aria-live="polite">{[p.stopNote || p.note || (v.pauseReason ? `Paused: ${v.pauseReason}` : ''), old].filter(Boolean).join(' · ')}</p>
-      {old && <p className="x-row-actions"><button type="button" className="x-btn x-btn-secondary" onClick={p.onRetry}>Retry</button></p>}
+      {(old || lastKnown(p.tasks) || p.tasks.kind === 'failed') && <p className="x-row-actions"><button type="button" className="x-btn x-btn-secondary" onClick={p.onRetry}>Retry</button></p>}
       <dl className="x-sum">
         <div><dt>PR ready</dt><dd>{v.summary.prepared}</dd></div>
         <div><dt>Needs you</dt><dd>{v.summary.needsYou}</dd></div>

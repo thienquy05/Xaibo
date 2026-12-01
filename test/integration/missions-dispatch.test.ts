@@ -482,3 +482,16 @@ test('GM-4 review M1: a routing-parked task the owner returns to ready is parked
   assert.equal(s.m.task(s.runId, 'T2')?.state, 'parked', 'parked again');
   assert.ok((r.parked ?? []).some((p) => p.id === 'T2' && p.reason === 'agent-disabled'), 'review L1: reported to main: ' + JSON.stringify(r));
 });
+
+// Gate M round 2 (XAIBO-PROD-685, Codex b3 remainder): reuse needs the target where it was pinned too, not only the candidate branch
+test('GM-7 b3: a prepared integration whose target branch moved or was deleted is not reused: integrate refuses target-moved', { skip }, async () => {
+  for (const change of ['move', 'delete'] as const) {
+    const s = await setup();
+    const p = await toPrepared(s);
+    assert.equal((ok(await s.port.integrate(s.runId) as { ok: boolean } & Record<string, unknown>) as unknown as { state: string }).state, 'prepared', change + ': untouched, reused');
+    if (change === 'move') { s.g(s.repo, 'commit', '--allow-empty', '-qm', 'owner work'); s.g(s.repo, 'branch', '-f', 'mission/m1', 'HEAD'); } else s.g(s.repo, 'branch', '-D', 'mission/m1');
+    const r = await s.port.integrate(s.runId) as { ok: boolean; code?: string; state?: string };
+    assert.deepEqual([r.ok, r.code], [false, 'target-moved'], change + ': ' + JSON.stringify(r));
+    assert.equal(s.m.integration(p.id)!.state, 'prepared', change + ': the old PR text stays as it was');
+  }
+});

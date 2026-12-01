@@ -6,12 +6,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { psLines } from './ps.ts';
 
 const U = 'xaibo-s18';
 const as = (argv: string[]) => spawnSync('/usr/bin/sudo', ['-n', '-u', U, ...argv], { cwd: '/', encoding: 'utf8' });
 const ruled = as(['/usr/bin/true']).status === 0;
 const DAEMONS = new Set(['/usr/sbin/distnoted', '/usr/sbin/cfprefsd', '/usr/libexec/secd', '/usr/libexec/trustd', '/usr/libexec/lsd']); // launchd's per-user daemons
-const userProcs = () => { const r = spawnSync('/bin/ps', ['-U', U, '-o', 'ppid=,comm=,command='], { encoding: 'utf8' }); return r.stdout.split('\n').filter((l) => { const t = l.trim().split(/\s+/); return t.length >= 2 && !(t[0] === '1' && DAEMONS.has(t[1]!)); }); };
+const userProcs = () => { const r = spawnSync('/bin/ps', ['-U', U, '-o', 'ppid=,comm=,command='], { encoding: 'utf8' }); return psLines(r).filter((l) => { const t = l.trim().split(/\s+/); return t.length >= 2 && !(t[0] === '1' && DAEMONS.has(t[1]!)); }); };
 const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 test('S18-T3 as xaibo-s18: the detached, env-cleared, new-session grandchild is stopped with the whole user within 5 s; the owner\'s process survives', { skip: !ruled && 'no sudoers rule for xaibo-s18' }, async () => {

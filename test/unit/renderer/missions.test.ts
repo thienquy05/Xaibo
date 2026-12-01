@@ -393,7 +393,8 @@ test('GM-5 f3: a failed refresh keeps the last good data marked stale with its r
   assert.ok(stale.includes('Stop'), 'Stop stays available');
   assert.ok(stale.includes('Tasks: last known'), 'the task list says so too');
   const fresh = page({ kind: 'ok', view: V, seenAt: seen, stale: false });
-  assert.ok(!fresh.includes('Last known') && !fresh.includes('Retry'), 'current data has no qualifier');
+  assert.ok(!fresh.includes('Last known ·'), 'current page facts have no qualifier');
+  assert.ok(fresh.includes('Retry'), 'GM-7: the stale task list still offers Retry');
 });
 
 test('GM-5 review: a stale view without a read time still says Last known (never silently current)', () => {
@@ -407,4 +408,20 @@ test('GM-5 re-review: the Retry focus restore waits a frame (React 19 applies th
   const src = readFileSync(new URL('../../../src/renderer/missions/Missions.tsx', import.meta.url), 'utf8');
   const retry = src.slice(src.indexOf('onRetry={() => void loadRun(runId, false)'), src.indexOf('onRetry={() => void loadRun(runId, false)') + 260);
   assert.match(retry, /\.then\(\(\) => requestAnimationFrame\(/, retry);
+});
+
+test('GM-7 f3: Retry is offered when only the task list is stale', () => {
+  const V = parseView(ok(view()))!;
+  const html = text(renderToStaticMarkup(createElement(MissionPage, { view: { kind: 'ok', view: V, seenAt: Date.now(), stale: false }, tasks: { kind: 'ok', total: 0, next: null, items: [], seenAt: Date.now() - 60_000, stale: true },
+    onBack: () => {}, onOpenView: () => {}, onStop: () => {}, stopNote: '', onMoreTasks: () => {}, onRetry: () => {} })));
+  assert.ok(html.includes('Tasks: last known'), html);
+  assert.ok(html.includes('Retry'), 'a Retry for the stale task list');
+  assert.ok(!html.includes('Last known ·'), 'the page facts themselves are current');
+});
+
+test('GM-7 review: Retry is offered when the task list failed on its first load', () => {
+  const V = parseView(ok(view()))!;
+  const html = text(renderToStaticMarkup(createElement(MissionPage, { view: { kind: 'ok', view: V, seenAt: Date.now(), stale: false }, tasks: { kind: 'failed' },
+    onBack: () => {}, onOpenView: () => {}, onStop: () => {}, stopNote: '', onMoreTasks: () => {}, onRetry: () => {} })));
+  assert.ok(html.includes('Tasks unavailable.') && html.includes('Retry'), html);
 });

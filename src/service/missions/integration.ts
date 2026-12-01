@@ -116,7 +116,9 @@ export function createIntegration(o: {
   const revParse = async (id: string, ref: string): Promise<string | null | Fail> => {
     const r = await plumb(id, ['rev-parse', '--verify', '-q', '--end-of-options', ref + '^{commit}']);
     if (isFail(r)) return r;
-    return succeeded(r) && OID.test(text(r)) ? text(r) : null;
+    if (succeeded(r) && OID.test(text(r))) return text(r);
+    // GM-7 review 1: only git's own quiet "no such ref" (exit 1, nothing printed) means missing; any other failure is its own code
+    return r.code === 1 && !r.timedOut && !r.overflow && !r.error && !text(r) ? null : { ok: false, code: 'git-failed' };
   };
   const lsTree = async (id: string, rev: string): Promise<{ mode: string; oid: string; path: string; size: number }[] | Fail> => {
     const r = await plumb(id, ['ls-tree', '-r', '-z', '-l', '--full-tree', rev], { maxBytes: 64 << 20 });
@@ -213,7 +215,9 @@ export function createIntegration(o: {
       ensure(probeId);
       const at = await revParse(probeId, 'refs/heads/' + row.ref);
       if (at !== null && typeof at === 'object') return at;
-      return { ok: true, value: at === row.chainHead };
+      const target = await revParse(probeId, 'refs/heads/' + o.target); // GM-7 (Codex round 2): and the target where it was pinned
+      if (target !== null && typeof target === 'object') return target;
+      return { ok: true, value: at === row.chainHead && target === row.targetHead };
     },
 
     /** One verified task onto the chain from its re-frozen checked bytes (review H1/H2/M5/M6). */
@@ -324,7 +328,7 @@ export function createIntegration(o: {
         const heads = o.store.journaledHeads(c.runId, row.ref);
         const prev = heads.length > 1 ? heads[heads.length - 2]! : null;
         const cur = await revParse(c.integrationId, 'refs/heads/' + row.ref);
-        if (cur !== null && typeof cur === 'object') return cur;
+        if (cur !== null && typeof cur === 'object') { end(c.integrationId, 'failed', 'git-failed'); return cur; } // GM-7 re-review: never left building behind the journal
         const old = cur === null ? ZERO(commit) : cur;
         if (cur !== null && cur !== prev && !heads.includes(cur)) { end(c.integrationId, 'failed', 'ref-foreign'); return { ok: false, code: 'ref-foreign' }; }
         if (checkedOut(row.ref)) { end(c.integrationId, 'failed', 'ref-checked-out'); return { ok: false, code: 'ref-checked-out' }; } // code review M-4, re-review 1
@@ -536,6 +540,7 @@ export function createIntegration(o: {
       const moved = await targetNow(c.integrationId, row.targetHead);
       if ('ok' in moved) return moved;
       const at = await revParse(c.integrationId, 'refs/heads/' + row.ref);
+      if (at !== null && typeof at === 'object') return at; // GM-7 re-review: a git failure is never "moved"
       if (at !== row.chainHead) return { ok: false, code: 'ref-moved' };
       const steps = o.store.integrationSteps(c.integrationId);
       const meta = new Map((c.tasks ?? []).map((t) => [t.id, t]));

@@ -6,6 +6,7 @@
 //   node spikes/s18/t4-run.ts --dry-run | --live [--cases 1,2,...]
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { psLines } from './ps.ts';
 import path from 'node:path';
 
 export const U = 'xaibo-s18', CLAUDE = '/usr/local/xaibo-s18/bin/claude', CODEX = '/opt/homebrew/Caskroom/codex/0.160.0/bin/codex', NODE = process.execPath;
@@ -18,7 +19,7 @@ export const as = (argv: string[], input?: string) => spawnSync('/usr/bin/sudo',
 // S18 finding: launchd starts macOS per-user daemons for the account (and restarts them), so "every process of the user" excludes
 // exactly these system binaries with launchd as parent; anything else of the user counts as run-owned.
 export const USER_DAEMONS = new Set(['/usr/sbin/distnoted', '/usr/sbin/cfprefsd', '/usr/libexec/secd', '/usr/libexec/trustd', '/usr/libexec/lsd']);
-export const userProcs = () => spawnSync('/bin/ps', ['-U', U, '-o', 'pid=,ppid=,comm='], { encoding: 'utf8' }).stdout.split('\n').map((l) => l.trim().split(/\s+/))
+export const userProcs = () => psLines(spawnSync('/bin/ps', ['-U', U, '-o', 'pid=,ppid=,comm='], { encoding: 'utf8' })).map((l) => l.trim().split(/\s+/)) // Gate M round 2: fails closed
   .filter((t) => t.length >= 3 && !(t[1] === '1' && USER_DAEMONS.has(t.slice(2).join(' ')))).length;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function stopUser(): Promise<boolean> {
