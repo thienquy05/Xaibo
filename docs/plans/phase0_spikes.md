@@ -766,6 +766,40 @@ Rule: no qualifying tee returns to the owner for a scope/implementation decision
 
 **2.6 Consequences.** P6-T01a builds the owner declaration, the per-profile state and the catalog rule shape (`signals.ts` `Rule`), with no shipped rules. EC-109's automatic cases are tested on synthetic rules only. The P6-T10a sign-in fieldset leads with the declaration. Codex `payload.rate_limits.plan_type` stays the strongest unrun candidate.
 
+### S2 — PTY in a packaged Electron app (V1A-S2-T1, 2026-12-01)
+
+**2.1 Question and refs.** Does node-pty in Electron main with xterm in the renderer meet the embedded-terminal criteria in a packaged app: input, resize, Unicode (CJK, emoji), Ctrl-C, child exit, window close and reopen with the PTY surviving, Quit warning and no orphans? Prebuild vs local compile (App. E #7)? Plan v1-A V1A-S2-T1 and its "Phase setup record" exit conditions (native load, `spawn-helper` mode and unpacking, CSP). PRD S-20, FR-24, EC-69.
+
+**2.2 Criteria** (checklist `spikes/s2-pty/s2.unsandboxed-test.ts`, seen failing first: app missing)
+
+| ID | Criterion | Status | Evidence |
+|---|---|---|---|
+| S2-1 | Native module loads in the packaged app; PTY spawns | pass (after the helper fix below); **fail as installed**: `posix_spawnp failed` | runs 1, 7 |
+| S2-2 | Input reaches the program, output returns | pass | run 7 |
+| S2-3 | Unicode: CJK and emoji output, CJK takes 2 cells, Unicode input echoed | pass | run 8 |
+| S2-3b | Emoji takes 2 cells (wcwidth) as shells and agents assume | **fail**: 1 cell. xterm 6.0.0 ships only the Unicode 6 width table (`term.unicode.versions` = ["6"]); Unicode 11 widths are a separate addon | runs 7, 8 |
+| S2-4 | PTY size follows the window (`stty size` = xterm rows/cols) | pass | run 7 |
+| S2-5 | Ctrl-C interrupts the foreground program (`rc=130`, well under the 30 s sleep) | pass | run 7 |
+| S2-6 | Child exit reported with its code (`exit 3` → 3) | pass | run 7 |
+| S2-7 | Window close: PTY lives in main; reopen replays earlier output, shows output produced while closed, keyboard and IPC input work; no new spawn | pass | run 7 |
+| S2-8 | Quit with a live PTY warns once; Cancel keeps the app and the shell running | pass | run 7 |
+| S2-9 | Confirmed Quit ends the shell, a background job and a HUP-ignoring (`nohup`) job; nothing left on the PTY; no app processes left | pass: 3 targets, 1 HUP survivor killed after 2 s | run 7 |
+| S2-10 | CSP: xterm DOM renderer under the product CSP vs a candidate | recorded: product CSP (`default-src 'self'; connect-src 'self'`) blocks 12 `style-src-elem` inline `<style>` elements per launch (xterm's dimension and theme styles); rows still measure at the cell height. Candidate `style-src 'self' 'unsafe-inline'`: 0 violations | run 7 |
+| — | Optional Claude TUI in a temp profile | not run (needs an owner-started SG block) | — |
+
+**2.3 Method.** Throwaway packaged app `XaiboS2` (`spikes/s2-pty/`; electron-builder `--mac dir`, unsigned then ad-hoc signed; Electron 45.2.3; `npmRebuild: false`). Main owns the PTYs (node-pty 1.1.0), a 1 MiB replay ring per PTY, the Quit warning and teardown; the renderer (sandboxed, context-isolated, xterm 6.0.0 + addon-fit 0.11.0, DOM renderer) talks over a typed preload. The shell is `/bin/sh -i` with a fresh minimal environment (`PATH`, temp `HOME`, `TERM`, `LANG`, `PS1`; nothing inherited). Teardown: snapshot every process on the PTY's terminal plus every descendant of the shell (pid + start time), HUP the shell's group and each target, KILL survivors still matching pid + start after 2 s. Playwright `_electron` drives the packaged binary unsandboxed (owner-approved, R-P1-01). No agent, no network, no real profile.
+
+**2.4 Native packaging (App. E #7).** **Prebuild, no local compile.** node-pty 1.1.0 ships N-API prebuilds (`prebuilds/darwin-arm64`), loaded by Electron 45 without a rebuild. Two packaging requirements: (1) `asarUnpack` node-pty's `prebuilds/**` (node-pty looks for `spawn-helper` under `app.asar.unpacked`); (2) the prebuilt `spawn-helper` is mode 0644 as published, so every spawn fails with `posix_spawnp failed` until it is made executable (the spike sets 0755 on the unpacked copy before ad-hoc signing; npm's allowScripts did not run node-pty's install scripts, which would not fix the mode either). Local toolchain not needed.
+
+**2.5 Findings for the product (owner decides; nothing here is built in `src/`).**
+1. Packaging: `asarUnpack` the node-pty prebuilds and set `spawn-helper` executable in the product build (`dist:mac`), with a check that fails the build when the mode is wrong.
+2. Emoji width (S2-3b): fix with `@xterm/addon-unicode11` (same xterm project, MIT; **not on PRD App. C**: needs the owner's approval) or accept misaligned emoji as a recorded limit.
+3. CSP: xterm's DOM renderer injects inline `<style>` elements. Options: (a) `style-src 'self' 'unsafe-inline'` (scripts, `connect-src` and everything else stay locked; inline styles cannot run code, and with no network path cannot exfiltrate) — a security change needing review and the owner's OK; (b) keep the product CSP and accept the blocked dimension/theme styles (rows measured correctly here, but theme colours and selection styles are not applied); (c) carry a patch to xterm to use constructable stylesheets. Claude's lean: (a), reviewed at T03.
+4. Teardown must cover descendants and processes on the PTY's terminal, not just the shell's group: a background job survives a group HUP (own process group under job control) and a `nohup` job ignores HUP; pid + start time identity before every signal.
+5. Bash-as-`sh` history expansion (`$!;` → "event not found") is a shell quirk, not a PTY issue; irrelevant to agent launches (no plain shell, V1A-T00).
+
+**2.6 Decision.** Pending the owner's S2 review (plan: owner reviews S2 before any `src/` work). Evidence: checklist runs on the local packaged build (logs in `.cache/s2-run*.log`, local only).
+
 ## 3. Cross-spike decisions
 
 | Item | Decision | Source |

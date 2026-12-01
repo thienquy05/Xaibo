@@ -1,0 +1,29 @@
+{
+  "appId": "local.xaibo.spike-s2",
+  "productName": "XaiboS2",
+  "electronVersion": "45.2.3",
+  "electronDist": "node_modules/electron/dist",
+  "directories": {
+    "output": "dist/spike-s2"
+  },
+  "extraMetadata": {
+    "main": "spikes/app/build/s2-pty/main.js"
+  },
+  "files": [
+    "package.json",
+    "spikes/app/package.json",
+    "spikes/app/build/s2-pty/**",
+    "!spikes/app/build/s2-pty/*test*",
+    "spikes/s2-pty/*.html",
+    "spikes/s2-pty/*.css",
+    "spikes/s2-pty/renderer.js"
+  ],
+  "asarUnpack": [
+    "node_modules/node-pty/prebuilds/**"
+  ],
+  "npmRebuild": false,
+  "mac": {
+    "target": "dir",
+    "identity": null
+  }
+}
