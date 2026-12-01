@@ -4,7 +4,7 @@
 // copy. Everything except the top .git is frozen, ignored files included; links, special files, nested repositories, hard links,
 // foreign owners, aliases and non-NFC names are refused. Changes against the base compare (mode, git object id).
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, opendirSync, openSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { CEILINGS } from './ceilings.ts';
 
@@ -49,13 +49,26 @@ export function freeze(o: { worktree: string; into: string; allowedUids: number[
   return r;
 }
 
+/** XAIBO-PROD-683 (Gate M GM-4 c3): one folder's names, read incrementally and refused past `room` entries before the whole listing is
+ *  ever held; sorted once bounded. null when unreadable. */
+function listBounded(dir: string, room: number): string[] | 'too-large' | null {
+  const names: string[] = [];
+  let d;
+  try { d = opendirSync(dir); } catch { return null; }
+  try { for (let e = d.readSync(); e; e = d.readSync()) { if (names.length >= room) return 'too-large'; names.push(e.name); } } catch { return null; } finally { d.closeSync(); }
+  return names.sort();
+}
+
 function freezeInto(dir: string, o: { worktree: string; allowedUids: number[]; oidFormat: OidFormat }, limits: { maxEntries: number; maxBytes: number }): { ok: true; snapshot: Snapshot } | Fail {
   const entries: Entry[] = [];
   const keys = new Set<string>();
   let bytes = 0, count = 0;
   const walk = (rel: string): string | null => {
     let names: string[];
-    try { names = readdirSync(path.join(o.worktree, rel)).sort(); } catch { return 'unreadable'; }
+    const l = listBounded(path.join(o.worktree, rel), limits.maxEntries - count + (rel ? 0 : 1)); // +1: the top .git is not counted
+    if (l === null) return 'unreadable';
+    if (l === 'too-large') return 'too-large';
+    names = l;
     for (const n of names) {
       const r = rel ? rel + '/' + n : n;
       if (!rel && n === '.git') continue;
@@ -113,11 +126,12 @@ export function load(dir: string, oidFormat: OidFormat): Snapshot | null {
 
 function scan(dir: string, oidFormat: OidFormat): Entry[] | null {
   const entries: Entry[] = [];
-  let bytes = 0;
+  let bytes = 0, seen = 0; // GM-4 c3: folders count against the entry ceiling too
   const walk = (rel: string): boolean => {
-    let names: string[];
-    try { names = readdirSync(path.join(dir, rel)).sort(); } catch { return false; }
+    const names = listBounded(path.join(dir, rel), SNAP_LIMITS.maxEntries - seen);
+    if (!Array.isArray(names)) return false;
     for (const n of names) {
+      if (++seen > SNAP_LIMITS.maxEntries) return false;
       const r = rel ? rel + '/' + n : n;
       let st;
       try { st = lstatSync(path.join(dir, r)); } catch { return false; }

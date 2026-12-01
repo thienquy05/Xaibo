@@ -91,3 +91,20 @@ test('V1M-T12 review H2: a .gitattributes among the snapshot entries is refused 
   const e = (p: string) => ({ path: p, kind: 'file' as const, size: 1, sha256: '', oid: 'a'.repeat(40) });
   assert.deepEqual(changes({ dir: '/x', digest: 'd', entries: [e('src/a.ts'), e('sub/.gitattributes')] }, []), { problem: 'attributes' });
 });
+
+// Gate M round 1 (XAIBO-PROD-683, Codex c3): a huge folder never sits in memory whole before the entry ceiling refuses it
+test('GM-4 c3: freeze and rehash read folders incrementally (never a whole listing); a folder over the entry ceiling is too-large', async () => {
+  const fs = (await import('node:fs')).default;
+  const { syncBuiltinESMExports } = await import('node:module');
+  const wt = tree();
+  const orig = fs.readdirSync;
+  (fs as unknown as { readdirSync: unknown }).readdirSync = () => { throw new Error('a whole listing was read'); };
+  syncBuiltinESMExports();
+  try {
+    const s = ok(freeze({ worktree: wt, into: mk(), allowedUids: [me], oidFormat: 'sha1' })).snapshot;
+    assert.equal(rehash(s.dir, 'sha1'), s.digest);
+  } finally { (fs as unknown as { readdirSync: unknown }).readdirSync = orig; syncBuiltinESMExports(); }
+  const big = mk();
+  for (let i = 0; i < 6; i++) writeFileSync(path.join(big, 'f' + i), 'x');
+  assert.deepEqual(freeze({ worktree: big, into: mk(), allowedUids: [me], oidFormat: 'sha1', limits: { maxEntries: 5, maxBytes: 1 << 20 } }), { ok: false, code: 'too-large' });
+});

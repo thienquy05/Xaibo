@@ -525,3 +525,19 @@ test('GM-1: an active integration of a run that ended (stopped) frees the reposi
   ok<string>(begin(b, 'mission/m1/_integration-b'), 'the slot is free once run a ended');
   assert.equal(s.m.integration(ia)?.state, 'failed');
 });
+
+// Gate M round 1 (XAIBO-PROD-683, Codex a1/a2): the command-id bound and the byte-counted evidence ceiling
+test('GM-4 a1: command ids up to 512 printable characters are accepted; longer ones are refused', async () => {
+  const s = await setup();
+  const inputsDigest = inputs(s.m);
+  assert.equal(code(s.m.createRun({ commandId: 'c'.repeat(300), repoKey: REPO, root: 'docs/missions/m1', taskIds: ['t1'], inputsDigest })), 'ok');
+  assert.equal(code(s.m.createRun({ commandId: 'd'.repeat(513), repoKey: REPO, root: 'docs/missions/m2', taskIds: ['t1'], inputsDigest })), 'invalid');
+});
+
+test('GM-4 a2: the 8 KiB evidence ceiling counts bytes: a multibyte body over 8192 bytes is refused although it has fewer than 8192 characters', async () => {
+  const s = await setup();
+  const euro = String.fromCharCode(0x20ac); // 3 bytes in UTF-8
+  assert.equal(code(s.m.recordEvidence({ commandId: cmd(), attemptId: 'a-none', kind: 'check', digest: G, body: euro.repeat(3000) })), 'invalid');
+  assert.notEqual(code(s.m.recordEvidence({ commandId: cmd(), attemptId: 'a-none', kind: 'check', digest: G, body: euro.repeat(2000) })), 'invalid', 'control: 6000 bytes');
+  assert.equal(code(s.m.completeReview({ commandId: cmd(), reviewId: 'r-none', verdict: 'approve', findingsDigest: G, body: euro.repeat(3000) })), 'invalid');
+});

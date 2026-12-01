@@ -74,7 +74,9 @@ const REGULAR = new Set(['100644', '100755']);
 const ancestors = (p: string) => { const s = p.split('/'); return s.slice(0, -1).map((_, i) => s.slice(0, i + 1).join('/')); };
 type Expansion = { ok: true; keys: string[]; writePaths: string[] } | { ok: false; reason: string; fatal?: true; pattern?: string };
 
-export function createScheduler(o: { store: MissionStore; engine: Engine; runId: string; doc: TasksDoc; template: Template; limits: { turns: number; minutes: number }; workers: number; integratedBase: (deps: string[]) => string | null }) {
+export function createScheduler(o: { store: MissionStore; engine: Engine; runId: string; doc: TasksDoc; template: Template; limits: { turns: number; minutes: number }; workers: number; integratedBase: (deps: string[]) => string | null;
+  /** XAIBO-PROD-683 (Gate M GM-4 d2, FR-63): a park reason when the task's routed or suggested agent may not run it; null when it may. */
+  route?: (t: Task) => string | null }) {
   const { store, runId, doc, template } = o;
   const byId = new Map(doc.tasks.map((t) => [t.id, t]));
   const order = topoOrder(doc);
@@ -170,6 +172,7 @@ export function createScheduler(o: { store: MissionStore; engine: Engine; runId:
         if (t.deps.some((d) => byId.get(d) && !dispatchable(byId.get(d)!))) why = 'dep-not-dispatchable';
         else if (t.deps.some((d) => stateOf(d) === 'parked' || stateOf(d) === 'failed')) why = 'dependency';
         else if (st === 'pending' && !buildBrief({ doc, task: t, writePaths: t.claims, limits: o.limits }).ok) why = 'brief-too-large'; // review L3
+        if (!why) why = o.route?.(t) ?? null; // GM-4 review M1: the counter-keyed park, so an owner unpark is never replayed away
         if (why) {
           if (!park(prefix, id, why)) return { ok: false, code: 'failed' };
           parked.push({ id, reason: why });

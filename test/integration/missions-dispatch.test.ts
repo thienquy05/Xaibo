@@ -31,7 +31,8 @@ const CANARY_IDS = ['canary-run', 'canary-write', 'canary-read'];
 const task = (id: string, o: Record<string, unknown> = {}) => ({ id, title: 'Task ' + id, role: 'code', tier: 'small', deps: [], claims: ['src/' + id.toLowerCase() + '.ts'], acceptance: ['AC-1'],
   agent: 'claude-code', tags: [], checks: [CHECK], ...o });
 
-async function setup(o: { expired?: boolean; chain?: boolean } = {}) {
+async function setup(o: { expired?: boolean; chain?: boolean; ids?: [string, string]; t2?: Record<string, unknown> } = {}) {
+  const [I1, I2] = o.ids ?? ['T1', 'T2'];
   const dir = realpathSync(tempDir('xdp-'));
   const env = { PATH: '/usr/bin:/bin', HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
   mkdirSync(env.HOME);
@@ -54,11 +55,11 @@ async function setup(o: { expired?: boolean; chain?: boolean } = {}) {
   const engine = createWorktreeEngine({ store: m, dataDir: data, denied });
   const repoKey = (resolveRepository(repo) as { key: string }).key;
   const template = { repoKey, repoTop: repo, base, branchPrefix: 'mission/m1-tasks', root, create: true as const };
-  const tasks = JSON.stringify({ schemaVersion: 1, acceptance: [{ id: 'AC-1', text: 'works' }], questions: [], tasks: [task('T1'), task('T2', o.chain ? { deps: ['T1'] } : {})] });
+  const tasks = JSON.stringify({ schemaVersion: 1, acceptance: [{ id: 'AC-1', text: 'works' }], questions: [], tasks: [task(I1, { claims: ['src/t1.ts'] }), task(I2, { claims: ['src/t2.ts'], ...(o.chain ? { deps: [I1] } : {}), ...(o.t2 ?? {}) })] });
   const snap = { schema: 1, profile: 'claude-code', repoKey, worktree: repo, slug: 'm1', root: 'docs/missions/m1', prd: '# PRD\n', plan: '# Plan\n', tasks, digests: {}, decisions: [] };
   const inputsDigest = (m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode(JSON.stringify(snap)) }) as { value: string }).value;
   const templateDigest = (m.putSnapshot({ commandId: cmd(), kind: 'policy', content: new TextEncoder().encode(JSON.stringify(canon(template))) }) as { value: string }).value;
-  const { runId } = (m.createRun({ commandId: cmd(), repoKey, root: 'docs/missions/m1', taskIds: ['T1', 'T2'], inputsDigest }) as { value: { runId: string } }).value;
+  const { runId } = (m.createRun({ commandId: cmd(), repoKey, root: 'docs/missions/m1', taskIds: [I1, I2], inputsDigest }) as { value: { runId: string } }).value;
   const { grant } = approveWithGrant(m, { runId, inputsDigest, cmd, repoKey, now: o.expired ? clock.t - 9 * 3600_000 : clock.t,
     grant: { template: templateDigest, contracts: { author: AUTHOR, reviewer: 'd'.repeat(64), check: CHECKD } } });
   const port = createInProcessPort({ store: m, admission: ADMISSION, global: () => GLOBAL, verify: () => ({ ok: true }), now: () => clock.t, engine: () => engine, denied,
@@ -447,4 +448,37 @@ test('GM-1 b3: a prepared integration whose candidate branch was deleted or move
     assert.equal(v.summary.prepared, 0, change + ': the stale prepared integration is not counted');
     assert.ok(!v.needs.some((n) => n.kind === 'review-pr'), change + ': no Review PR for a branch that moved or is gone');
   }
+});
+
+// Gate M round 1 (XAIBO-PROD-683, Codex d2): routing applies at dispatch; no silent fallback to Claude (FR-63)
+test('GM-4 d2: a task whose suggested agent is not effective parks agent-disabled before dispatch and never runs as Claude', { skip }, async () => {
+  const s = await setup({ t2: { agent: 'codex' } });
+  ok(await s.port.startRun(s.runId) as { ok: boolean });
+  const n = ok(await s.port.nextAttempt({ runId: s.runId, principal: 'xaibo-author-1' }) as { ok: boolean } & Record<string, unknown>) as unknown as { taskId: string };
+  assert.equal(n.taskId, 'T1');
+  assert.equal(s.m.task(s.runId, 'T2')?.state, 'parked');
+  assert.ok(JSON.stringify(s.m.journal(s.runId)).includes('agent-disabled'));
+});
+
+// Gate M round 1 (XAIBO-PROD-683, Codex a1): composite command ids with a 64-character task id fit the command-id bound
+test('GM-4 a1: a task with a 64-character id dispatches (intent recorded)', { skip }, async () => {
+  const long = 'T' + 'x'.repeat(63);
+  const s = await setup({ ids: [long, 'T2'] });
+  ok(await s.port.startRun(s.runId) as { ok: boolean });
+  const n = ok(await s.port.nextAttempt({ runId: s.runId, principal: 'xaibo-author-1' }) as { ok: boolean } & Record<string, unknown>) as unknown as { taskId: string };
+  assert.equal(n.taskId, long);
+});
+
+// GM-4 review M1: an owner unpark of a routing-parked task must not let a replayed park leave it ready (it would run as Claude)
+test('GM-4 review M1: a routing-parked task the owner returns to ready is parked again by the next dispatch, never dispatched as Claude', { skip }, async () => {
+  const s = await setup({ t2: { agent: 'codex' } });
+  ok(await s.port.startRun(s.runId) as { ok: boolean });
+  ok(await s.port.nextAttempt({ runId: s.runId, principal: 'xaibo-author-1' }) as { ok: boolean });
+  assert.equal(s.m.task(s.runId, 'T2')?.state, 'parked');
+  const run = s.m.run(s.runId) as { grantDigest: string };
+  ok(s.m.ownerTransitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T2', to: 'ready', approval: { approvalId: cmd(), grantDigest: run.grantDigest } }));
+  const r = await s.port.nextAttempt({ runId: s.runId, principal: 'xaibo-author-1' }) as { ok: boolean; taskId?: string; parked?: { id: string; reason: string }[] };
+  assert.notEqual(r.taskId, 'T2');
+  assert.equal(s.m.task(s.runId, 'T2')?.state, 'parked', 'parked again');
+  assert.ok((r.parked ?? []).some((p) => p.id === 'T2' && p.reason === 'agent-disabled'), 'review L1: reported to main: ' + JSON.stringify(r));
 });

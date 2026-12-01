@@ -8,7 +8,7 @@ import { approvedInputs } from './artifacts.ts';
 import { checkIds } from './checks.ts';
 import { storedGrant, type Action, type Authorized } from './grant.ts';
 import type { MissionStore } from './journal.ts';
-import { effectiveChecks, effectiveNow, policyBytes, type Admission, type Policy } from './policy.ts';
+import { agentFor, effectiveChecks, effectiveNow, policyBytes, type Admission, type Policy } from './policy.ts';
 import { createScheduler } from './scheduler.ts';
 import { isObj } from '../../shared/ipc.ts';
 import { dispatchable, type TasksDoc } from './tasks.ts';
@@ -157,7 +157,10 @@ export function createDispatch(o: { store: MissionStore; engine: () => Engine; a
       const engine = o.engine();
       const prefix = 'loop:' + runId;
       const sched = createScheduler({ store: s, engine, runId, doc: st.doc, template: st.template, limits: st.grant.limits.attempt, workers: st.grant.limits.workers,
-        integratedBase: (deps) => s.integratedBase(runId, deps) });
+        integratedBase: (deps) => s.integratedBase(runId, deps),
+        // XAIBO-PROD-683 (Gate M GM-4 d2, FR-63): routing applies at dispatch: a route or suggestion to an agent that is not effective parks
+        // agent-disabled; an effective agent other than the qualified Claude contract (D-M-03) parks agent-unqualified; never Claude instead
+        route: (t) => { const a = agentFor(t, st.policy); return 'disabled' in a ? 'agent-disabled' : a.agent === 'claude-code' ? null : 'agent-unqualified'; } });
       const p = sched.promote(prefix);
       if (!p.ok) return p;
       let prep = await sched.prepare({ prefix });
@@ -168,7 +171,7 @@ export function createDispatch(o: { store: MissionStore; engine: () => Engine; a
         && t.deps.every((d) => s.task(runId, d)?.state === 'verified') && s.integratedBase(runId, t.deps) === null);
       if (!prep.ok && prep.code === 'none-ready' && o.integrateBase && waits()) {
         const b = await o.integrateBase(runId);
-        if (!b.ok) return { ok: false, code: b.code ?? 'failed', parked: prep.parked };
+        if (!b.ok) return { ok: false, code: b.code ?? 'failed', parked: [...p.value.parked, ...(prep.parked ?? [])] };
         const p2 = sched.promote(prefix);
         if (!p2.ok) return p2;
         const before = prep.parked ?? [];
@@ -177,7 +180,8 @@ export function createDispatch(o: { store: MissionStore; engine: () => Engine; a
       }
       if (!prep.ok) {
         const open = st.doc.tasks.some((t) => OPEN.has(s.task(runId, t.id)?.state ?? ''));
-        return { ok: false, code: prep.code === 'none-ready' && !open ? 'idle' : prep.code, parked: prep.parked };
+        // GM-4 review L1: promote's parks (routing, dependencies) reach main too
+        return { ok: false, code: prep.code === 'none-ready' && !open ? 'idle' : prep.code, parked: [...p.value.parked, ...(prep.parked ?? [])] };
       }
       const ci = sched.commitIntent({ prefix, taskId: prep.taskId, worktreeId: prep.worktreeId, scope: prep.scope, principal, contractDigest: st.grant.contracts.author });
       if (!ci.ok) return ci;
@@ -220,7 +224,7 @@ export function createDispatch(o: { store: MissionStore; engine: () => Engine; a
 
     /** Review L11: the service names the command, forces the kind and checks the body against its own rows before the store records it. */
     async recordCheckEvidence(c: unknown): Promise<Result<string>> {
-      if (!isObj(c) || typeof c.digest !== 'string' || !HEX64.test(c.digest) || typeof c.body !== 'string' || c.body.length > 8192 || sha(c.body) !== c.digest) return invalid;
+      if (!isObj(c) || typeof c.digest !== 'string' || !HEX64.test(c.digest) || typeof c.body !== 'string' || Buffer.byteLength(c.body) > 8192 || sha(c.body) !== c.digest) return invalid; // GM-4 a2: bytes
       const a = current(c.attemptId, 'running');
       if (failed(a)) return a;
       if (a.state !== 'ended') return { ok: false, code: 'not-ended' };

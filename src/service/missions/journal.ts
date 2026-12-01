@@ -26,6 +26,8 @@ export const MAX_SNAPSHOT_BYTES = 1 << 20;
 const MAX_TEXT = 1024;
 const MAX_REASON = 256;
 const MAX_BODY = CEILINGS.evidenceBytes.max;
+/** XAIBO-PROD-683 (Gate M GM-4 a1): command ids are composite (prefix, run, task, worktree ids), so they get their own bound. */
+const CMD = /^[\x21-\x7e]{1,512}$/;
 const MAX_ITEMS = 256;
 const MAX_EVIDENCE = 64;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -119,7 +121,7 @@ export function createMissionStore(o: MissionStoreOptions) {
 
   function act<T>(commandId: string, request: Record<string, unknown>, body: (d: DatabaseSync) => Entry<T>): Result<T> {
     if (halted) return { ok: false, code: 'halted' };
-    if (!str(commandId)) return INVALID;
+    if (typeof commandId !== 'string' || !CMD.test(commandId)) return INVALID;
     const digest = sha(JSON.stringify(request));
     const r = write((d) => {
       const prior = d.prepare('SELECT request_digest, result FROM mission_journal WHERE command_id = ?').get(commandId) as { request_digest: string; result: string } | undefined;
@@ -599,7 +601,7 @@ export function createMissionStore(o: MissionStoreOptions) {
     },
 
     recordEvidence(c: { commandId: string; attemptId: string; kind: EvidenceKind; digest: string; body?: string }): Result<string> {
-      if (!str(c.attemptId) || !EVIDENCE_KINDS.includes(c.kind) || !HEX64.test(c.digest) || (c.body !== undefined && !text(c.body, MAX_BODY))) return INVALID;
+      if (!str(c.attemptId) || !EVIDENCE_KINDS.includes(c.kind) || !HEX64.test(c.digest) || (c.body !== undefined && !(text(c.body, MAX_BODY) && Buffer.byteLength(c.body) <= MAX_BODY))) return INVALID; // GM-4 a2: bytes
       return act(c.commandId, { kind: 'evidence', attemptId: c.attemptId, evidenceKind: c.kind, digest: c.digest, body: c.body ?? null }, (d) => {
         const a = d.prepare('SELECT run_id, state FROM mission_attempts WHERE id = ?').get(c.attemptId) as { run_id: string; state: AttemptState } | undefined ?? refuse('not-found');
         if (c.kind === 'check' && a.state !== 'ended') refuse('invalid'); // V1M-T09 review H1: checks only verify an attempt that has ended
@@ -703,7 +705,7 @@ export function createMissionStore(o: MissionStoreOptions) {
     /** The verdict. Only an approval on the snapshot of a still-valid check of the same attempt becomes review evidence (review H4);
      *  changes and escalate stay on the review row (L4). */
     completeReview(c: { commandId: string; reviewId: string; verdict: 'approve' | 'changes' | 'escalate'; findingsDigest: string; body?: string }): Result<{ evidenceId?: string }> {
-      if (!str(c.reviewId) || !['approve', 'changes', 'escalate'].includes(c.verdict) || !HEX64.test(c.findingsDigest) || (c.body !== undefined && !text(c.body, MAX_BODY))
+      if (!str(c.reviewId) || !['approve', 'changes', 'escalate'].includes(c.verdict) || !HEX64.test(c.findingsDigest) || (c.body !== undefined && !(text(c.body, MAX_BODY) && Buffer.byteLength(c.body) <= MAX_BODY))
         || (c.verdict === 'approve') !== (c.body !== undefined)) return INVALID;
       return act(c.commandId, { kind: 'review-verdict', reviewId: c.reviewId, verdict: c.verdict, findingsDigest: c.findingsDigest, body: c.body ?? null }, (d) => {
         const r = d.prepare('SELECT run_id, attempt_id, snapshot_digest, state, agent FROM mission_reviews WHERE id = ?').get(c.reviewId) as { run_id: string; attempt_id: string; snapshot_digest: string; state: string; agent: string | null } | undefined ?? refuse('not-found');
