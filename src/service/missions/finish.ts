@@ -19,6 +19,7 @@ type Fail = { ok: false; code: string };
 type Engine = ReturnType<typeof createWorktreeEngine>;
 const OPEN = new Set(['pending', 'ready', 'claimed', 'running', 'awaiting-evidence']);
 const ACTIVE = new Set(['building', 'checked', 'reviewed']);
+const IN_FLIGHT = new Set(['claimed', 'running', 'awaiting-evidence']); // XAIBO-PROD-680: states with a process or worktree in use
 const PAGE_BYTES = 192 * 1024;
 const ID = /^[\x21-\x7e]{1,128}$/;
 const fail = (code: string): Fail => ({ ok: false, code });
@@ -55,15 +56,17 @@ export function createFinish(o: { store: MissionStore; git: () => string | null;
 
   return {
     /** Review M2/M4: idle and at least one verified task; resumes the run's open integration by its state; a rejected candidate refuses. */
-    async integrate(runId: unknown): Promise<{ ok: true; integrationId: string; state: string } | Fail> {
+    /** XAIBO-PROD-680 (Gate M GM-1 b1): forBase (service-internal, from dispatch; the port op never passes it) builds the chain a waiting
+     *  dependent needs while nothing is in flight; it never reuses a prepared integration and never extends a checked one. */
+    async integrate(runId: unknown, opt: { forBase?: boolean } = {}): Promise<{ ok: true; integrationId: string; state: string } | Fail> {
       if (typeof runId !== 'string' || !ID.test(runId)) return fail('invalid');
       const auth = o.authorize(runId, 'integrate-local');
       if (!auth.ok) return auth;
       const c = ctx(runId);
       if (!c) return fail('unavailable');
       const states = c.st.doc.tasks.map((t) => s.task(runId, t.id)?.state ?? '');
-      if (states.some((x) => OPEN.has(x))) return fail('not-idle');
-      if (!states.includes('verified')) return fail('nothing');
+      if (states.some((x) => (opt.forBase ? IN_FLIGHT : OPEN).has(x))) return fail('not-idle');
+      if (!states.includes('verified') || (opt.forBase && !states.some((x) => x === 'pending' || x === 'ready'))) return fail('nothing');
       const last = s.integrationsOf(runId).at(-1);
       // code review H1 / security M3: a prepared or rejected integration stands only while it still covers the verified work unchanged
       const verified = c.st.doc.tasks.filter((t) => s.task(runId, t.id)?.state === 'verified').map((t) => t.id);
@@ -71,21 +74,38 @@ export function createFinish(o: { store: MissionStore; git: () => string | null;
         const st = s.integrationSteps(id);
         return verified.every((t) => st.some((x) => x.taskId === t)) && st.every((x) => s.taskCheck(runId, x.taskId)?.snapshotDigest === x.snapshotDigest);
       };
-      if (last && last.state === 'prepared' && unchanged(last.id)) return { ok: true, integrationId: last.id, state: 'prepared' };
+      if (!opt.forBase && last && last.state === 'prepared' && unchanged(last.id)) {
+        const intact = await c.i.candidateIntact(last.id);
+        if (!intact.ok) return intact;
+        if (intact.value) return { ok: true, integrationId: last.id, state: 'prepared' };
+        // GM-1 b3: the prepared branch was moved or deleted: rebuild on a new integration ref (begin still needs the target at the base)
+      }
       const rejected = last && ((last.state === 'invalidated' && (last.reason === 'check-failed' || last.reason === 'adverse-review')) || (last.state === 'failed' && last.reason === 'review-no-verdict'));
       if (last && rejected && unchanged(last.id)) {
         s.recordEscalation({ commandId: 'candidate-rejected:' + last.id, runId, kind: 'escalate', category: last.reason === 'check-failed' ? 'candidate-check' : 'candidate-review', detail: { integrationId: last.id } });
         return fail('candidate-rejected');
       }
       let id: string;
-      if (last && ACTIVE.has(last.state)) { if (last.state !== 'building') return { ok: true, integrationId: last.id, state: last.state }; id = last.id; }
-      else { const b = await c.i.begin({ runId }); if (!b.ok) return b; id = b.value; }
+      // GM-1 security review 3: work that became ready after the candidate was checked (an owner resolution) supersedes that candidate
+      const superseded = opt.forBase && last && ACTIVE.has(last.state) && last.state !== 'building' ? last : null;
+      if (last && ACTIVE.has(last.state) && !superseded) { if (last.state !== 'building') return { ok: true, integrationId: last.id, state: last.state }; id = last.id; }
+      else {
+        if (superseded) {
+          c.i.releaseCandidate(superseded.id);
+          const e = s.endIntegration({ commandId: 'superseded:' + superseded.id, integrationId: superseded.id, to: 'failed', reason: 'superseded' });
+          if (!e.ok) return e;
+        }
+        const b = await c.i.begin({ runId }); if (!b.ok) return b; id = b.value;
+      }
       const steps = new Set(s.integrationSteps(id).map((x) => x.taskId));
       // T15j re-review M: a newly verified task joins the chain; a candidate a stopped finish left pending is stale (inside the leg lock no
       // check of it runs, and a record needs the pending entry and its frozen head)
       if (verified.some((t) => !steps.has(t))) c.i.releaseCandidate(id);
       for (const t of integrationOrder(c.st.doc)) {
-        if (steps.has(t) || s.task(runId, t)?.state !== 'verified') continue;
+        const ts = s.task(runId, t)?.state;
+        if (steps.has(t)) continue;
+        // GM-1 code review 1: a build-only chain is a prefix of the order: it stops at the first task still to be done (integrateNext would refuse 'order')
+        if (ts !== 'verified') { if (opt.forBase && ts !== 'parked' && ts !== 'failed') break; continue; }
         const r = await c.i.integrateNext({ runId, integrationId: id, taskId: t });
         if (!r.ok) return r;
       }

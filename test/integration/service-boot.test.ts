@@ -14,6 +14,7 @@ import { openStore } from '../../src/service/store/db.ts';
 import { suppressedPage } from '../../src/service/history/tools.ts';
 import { loadInstallSecret } from '../../src/shared/log.ts';
 import { count, FIXTURES, until } from '../helpers/claude-profile.ts';
+import { approveWithGrant } from '../helpers/mission-grant.ts';
 
 const SESSION = '00000000-0000-4000-8000-000000001000';
 // Known locations limited to the temp home, so no agent installed on this machine is ever probed.
@@ -321,4 +322,29 @@ test('review M (code): stopping the service during a manual purge ends it betwee
   } finally {
     again.stop();
   }
+});
+
+// Gate M round 1 (XAIBO-PROD-680, Codex b2): an integration the last process left active is failed at boot, freeing the repository
+test('GM-1 b2: boot fails an active integration left by the last process as interrupted', async () => {
+  const s = setup();
+  const svc = await boot({ dataDir: s.dataDir, home: s.home, catalog, intervalMs: 60_000 });
+  await svc.done;
+  const m = svc.missions;
+  let n = 0;
+  const c = () => 'gm1-b2-' + (++n);
+  const inputsDigest = (m.putSnapshot({ commandId: c(), kind: 'artifact', content: new TextEncoder().encode('gm1 inputs') }) as { value: string }).value;
+  const repoKey = 'repo:synthetic';
+  const { runId } = (m.createRun({ commandId: c(), repoKey, root: 'docs/missions/m1', taskIds: ['T1'], inputsDigest }) as { value: { runId: string } }).value;
+  approveWithGrant(m, { runId, inputsDigest, cmd: c, repoKey });
+  assert.ok(m.transitionRun({ commandId: c(), runId, to: 'running', actor: 'service' }).ok);
+  const b = m.beginIntegration({ commandId: c(), runId, repoKey, target: 'mission/m1', targetHead: 'a'.repeat(40), ref: 'mission/m1/_integration-x' });
+  assert.ok(b.ok, JSON.stringify(b));
+  svc.stop();
+  const again = await boot({ dataDir: s.dataDir, home: s.home, catalog, intervalMs: 60_000 });
+  try {
+    await again.done;
+    const row = again.missions.integration((b as { value: string }).value);
+    assert.equal(row?.state, 'failed');
+    assert.equal(row?.reason, 'interrupted');
+  } finally { again.stop(); }
 });

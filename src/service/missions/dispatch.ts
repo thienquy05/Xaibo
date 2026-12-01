@@ -11,7 +11,7 @@ import type { MissionStore } from './journal.ts';
 import { effectiveChecks, effectiveNow, policyBytes, type Admission, type Policy } from './policy.ts';
 import { createScheduler } from './scheduler.ts';
 import { isObj } from '../../shared/ipc.ts';
-import type { TasksDoc } from './tasks.ts';
+import { dispatchable, type TasksDoc } from './tasks.ts';
 import { CEILINGS } from './ceilings.ts';
 import { parseTemplate, type createWorktreeEngine, type Template } from '../worktrees/engine.ts';
 
@@ -45,7 +45,9 @@ export function loadStored(s: MissionStore, runId: string, denied: string[] | nu
 }
 
 export function createDispatch(o: { store: MissionStore; engine: () => Engine; authorize: (runId: string, action: Action) => Authorized; global: () => Policy | null;
-  admission: () => Admission; denied: () => string[] | null; verify: (runId: string) => { ok: true } | { ok: false; code: string }; now: () => number }) {
+  admission: () => Admission; denied: () => string[] | null; verify: (runId: string) => { ok: true } | { ok: false; code: string }; now: () => number;
+  /** XAIBO-PROD-680 (Gate M GM-1 b1): builds the local integration chain a waiting dependent needs (finish.integrate forBase). */
+  integrateBase?: (runId: string) => Promise<{ ok: boolean; code?: string }> }) {
   const s = o.store;
   const trees = new Map<string, { mode: string; oid: string; path: string }[]>(); // ponytail: 8 attempts in memory; a restart lists again
   const stored = (runId: string) => loadStored(s, runId, o.denied());
@@ -158,7 +160,21 @@ export function createDispatch(o: { store: MissionStore; engine: () => Engine; a
         integratedBase: (deps) => s.integratedBase(runId, deps) });
       const p = sched.promote(prefix);
       if (!p.ok) return p;
-      const prep = await sched.prepare({ prefix });
+      let prep = await sched.prepare({ prefix });
+      // XAIBO-PROD-680 (Gate M GM-1 b1, design review 1): the only work left waits for its dependency-integrated base (pending, or ready
+      // after a restart or a failed build): build the local chain (never a candidate) while nothing is in flight, then retry once
+      const waits = () => !st.doc.tasks.some((t) => ['claimed', 'running', 'awaiting-evidence'].includes(s.task(runId, t.id)?.state ?? '')) && st.doc.tasks.some((t) =>
+        dispatchable(t) && t.role !== 'review' && t.deps.length > 0 && ['pending', 'ready'].includes(s.task(runId, t.id)?.state ?? '')
+        && t.deps.every((d) => s.task(runId, d)?.state === 'verified') && s.integratedBase(runId, t.deps) === null);
+      if (!prep.ok && prep.code === 'none-ready' && o.integrateBase && waits()) {
+        const b = await o.integrateBase(runId);
+        if (!b.ok) return { ok: false, code: b.code ?? 'failed', parked: prep.parked };
+        const p2 = sched.promote(prefix);
+        if (!p2.ok) return p2;
+        const before = prep.parked ?? [];
+        prep = await sched.prepare({ prefix });
+        if (!prep.ok) prep = { ...prep, parked: [...before, ...(prep.parked ?? [])] };
+      }
       if (!prep.ok) {
         const open = st.doc.tasks.some((t) => OPEN.has(s.task(runId, t.id)?.state ?? ''));
         return { ok: false, code: prep.code === 'none-ready' && !open ? 'idle' : prep.code, parked: prep.parked };

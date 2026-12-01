@@ -31,7 +31,7 @@ const CANARY_IDS = ['canary-run', 'canary-write', 'canary-read'];
 const task = (id: string, o: Record<string, unknown> = {}) => ({ id, title: 'Task ' + id, role: 'code', tier: 'small', deps: [], claims: ['src/' + id.toLowerCase() + '.ts'], acceptance: ['AC-1'],
   agent: 'claude-code', tags: [], checks: [CHECK], ...o });
 
-async function setup(o: { expired?: boolean } = {}) {
+async function setup(o: { expired?: boolean; chain?: boolean } = {}) {
   const dir = realpathSync(tempDir('xdp-'));
   const env = { PATH: '/usr/bin:/bin', HOME: join(dir, 'home'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
   mkdirSync(env.HOME);
@@ -54,7 +54,7 @@ async function setup(o: { expired?: boolean } = {}) {
   const engine = createWorktreeEngine({ store: m, dataDir: data, denied });
   const repoKey = (resolveRepository(repo) as { key: string }).key;
   const template = { repoKey, repoTop: repo, base, branchPrefix: 'mission/m1-tasks', root, create: true as const };
-  const tasks = JSON.stringify({ schemaVersion: 1, acceptance: [{ id: 'AC-1', text: 'works' }], questions: [], tasks: [task('T1'), task('T2')] });
+  const tasks = JSON.stringify({ schemaVersion: 1, acceptance: [{ id: 'AC-1', text: 'works' }], questions: [], tasks: [task('T1'), task('T2', o.chain ? { deps: ['T1'] } : {})] });
   const snap = { schema: 1, profile: 'claude-code', repoKey, worktree: repo, slug: 'm1', root: 'docs/missions/m1', prd: '# PRD\n', plan: '# Plan\n', tasks, digests: {}, decisions: [] };
   const inputsDigest = (m.putSnapshot({ commandId: cmd(), kind: 'artifact', content: new TextEncoder().encode(JSON.stringify(snap)) }) as { value: string }).value;
   const templateDigest = (m.putSnapshot({ commandId: cmd(), kind: 'policy', content: new TextEncoder().encode(JSON.stringify(canon(template))) }) as { value: string }).value;
@@ -383,4 +383,68 @@ test('T15j re-review: a stale pending candidate is released when a newly verifie
   const again = await s.port.integrate(s.runId) as { ok: boolean; code?: string; state?: string };
   assert.equal(again.ok, true, JSON.stringify(again));
   assert.deepEqual(s.m.integrationSteps(it.integrationId).map((x) => x.taskId), ['T1', 'T2']);
+});
+
+// Gate M round 1 (XAIBO-PROD-680, Codex b1): a task that depends on verified tasks gets its dependency-integrated base
+test('GM-1 b1: T2 depends on verified T1: dispatch builds the local integration chain (building, no candidate) and dispatches T2 on its head; the idle integrate appends T2 to the same chain', { skip }, async () => {
+  const s = await setup({ chain: true });
+  s.g(s.repo, 'branch', 'mission/m1');
+  ok(await s.port.startRun(s.runId) as { ok: boolean });
+  assert.equal(await verifyNext(s, 'src/t1.ts'), 'T1');
+  assert.equal(s.m.task(s.runId, 'T2')?.state, 'pending', 'no base yet');
+  assert.equal(((await s.port.integrate(s.runId)) as { code?: string }).code, 'not-idle', 'main can never ask for a build-only integration');
+  assert.equal(await verifyNext(s, 'src/t2.ts'), 'T2');
+  const ints = s.m.integrationsOf(s.runId);
+  assert.equal(ints.length, 1);
+  assert.equal(ints[0]!.state, 'building', 'build only: no candidate was frozen or checked');
+  const it = ok(await s.port.integrate(s.runId) as { ok: boolean } & Record<string, unknown>) as unknown as { integrationId: string; state: string };
+  assert.equal(it.integrationId, ints[0]!.id, 'the same chain');
+  const steps = s.m.integrationSteps(it.integrationId);
+  assert.deepEqual(steps.map((x) => x.taskId), ['T1', 'T2']);
+  assert.equal(steps[1]!.parent, steps[0]!.commit, 'T2 was built on the T1 chain commit');
+  assert.equal(s.m.worktrees(s.runId).find((w) => w.task_id === 'T2')!.base, steps[0]!.commit, 'code review 3: T2 was dispatched on the chain head');
+});
+
+// Gate M round 1 (XAIBO-PROD-680, Codex b3): a prepared integration is reused only while its candidate branch is where the journal put it
+async function toPrepared(s: S) {
+  s.g(s.repo, 'branch', 'mission/m1');
+  ok(await s.port.startRun(s.runId) as { ok: boolean });
+  await verifyNext(s, 'src/t1.ts');
+  if (s.m.task(s.runId, 'T2')?.state !== 'parked') ok(s.m.transitionTask({ commandId: cmd(), runId: s.runId, taskId: 'T2', to: 'parked', actor: 'service', reason: 'test' }));
+  const it = ok(await s.port.integrate(s.runId) as { ok: boolean } & Record<string, unknown>) as unknown as { integrationId: string };
+  mkdirSync(join(s.root, 'snapshots'), { recursive: true, mode: 0o700 });
+  const { CONTROLS } = await import('../../src/service/missions/containment.ts');
+  const CUR = { profileSha: 'a'.repeat(64), sandboxExecSha: 'b'.repeat(64), launcherSha: 'd'.repeat(64), macosBuild: '27C55' };
+  const REC = { ...CUR, at: 1, positive: true, controls: CONTROLS.map((name) => ({ name, denied: true, inverseAllowed: true })) };
+  const p = ok(await s.port.candidatePrepare({ runId: s.runId, integrationId: it.integrationId, containment: { record: REC, current: CUR } }) as { ok: boolean } & Record<string, unknown>) as unknown as { dir: string; snapshotDigest: string };
+  const res = (denied: boolean, exit: number) => ({ exit, signal: null, timedOut: false, output: '', cut: false, cleaned: true, stopped: true, refused: false, denied });
+  const canaries = [{ id: 'canary-run', expect: 'run', timeoutSec: 10, result: res(false, 0) }, { id: 'canary-write', timeoutSec: 10, result: res(true, 1) }, { id: 'canary-read', timeoutSec: 10, result: res(true, 1) }];
+  const chk = ok(await s.port.candidateRecord({ runId: s.runId, integrationId: it.integrationId, dir: p.dir, snapshotDigest: p.snapshotDigest, canaries: canaries as never,
+    results: [{ id: checkIds(CHECK).cmd, exit: 0, signal: null, timedOut: false, cleaned: true, stopped: true, refused: false }] }) as { ok: boolean } & Record<string, unknown>) as unknown as { checkId: string };
+  const head = s.m.integration(it.integrationId)!.chainHead;
+  const rid = ok(s.m.recordCandidateReviewIntent({ commandId: cmd(), runId: s.runId, integrationId: it.integrationId, candidateHead: head, snapshotDigest: p.snapshotDigest, checkId: chk.checkId, principal: 'xaibo-reviewer-2',
+    session: '00000000-0000-4000-8000-' + String(++seq).padStart(12, '0'), contractDigest: 'd'.repeat(64), promptSha: 'a'.repeat(64), diffSha: 'b'.repeat(64) })).value;
+  ok(s.m.transitionCandidateReview({ commandId: cmd(), reviewId: rid, to: 'launched' }));
+  ok(s.m.recordCandidateReview({ commandId: cmd(), reviewId: rid, integrationId: it.integrationId, candidateHead: head, snapshotDigest: p.snapshotDigest, checkId: chk.checkId, diffSha: 'b'.repeat(64), verdict: 'approve', findingsDigest: 'f'.repeat(64) }));
+  ok(await s.port.integrationPrepare({ runId: s.runId, integrationId: it.integrationId }) as { ok: boolean });
+  assert.equal(s.m.integration(it.integrationId)!.state, 'prepared');
+  return { id: it.integrationId, ref: s.m.integration(it.integrationId)!.ref };
+}
+
+test('GM-1 b3: a prepared integration whose candidate branch was deleted or moved is not reused: integrate rebuilds on a new integration ref', { skip }, async () => {
+  for (const change of ['delete', 'move'] as const) {
+    const s = await setup();
+    const p = await toPrepared(s);
+    assert.equal((ok(await s.port.integrate(s.runId) as { ok: boolean } & Record<string, unknown>) as unknown as { state: string }).state, 'prepared', change + ': untouched, reused');
+    if (change === 'delete') s.g(s.repo, 'branch', '-D', p.ref); else s.g(s.repo, 'branch', '-f', p.ref, s.base);
+    const r = ok(await s.port.integrate(s.runId) as { ok: boolean } & Record<string, unknown>) as unknown as { integrationId: string; state: string };
+    assert.notEqual(r.integrationId, p.id, change + ': not the stale prepared integration');
+    assert.equal(r.state, 'building', change);
+    assert.notEqual(s.m.integration(r.integrationId)!.ref, p.ref, change + ': a new integration ref');
+    // GM-1 code review 2 / security review 1: the stale prepared row is not PR ready any more (only the run's latest integration counts)
+    const { createViews } = await import('../../src/service/missions/views.ts');
+    const v = createViews({ store: s.m }).view(s.runId) as { summary: { prepared: number }; needs: { kind: string }[] };
+    assert.equal(v.summary.prepared, 0, change + ': the stale prepared integration is not counted');
+    assert.ok(!v.needs.some((n) => n.kind === 'review-pr'), change + ': no Review PR for a branch that moved or is gone');
+  }
 });

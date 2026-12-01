@@ -39,6 +39,12 @@ export function createViews(o: { store: MissionStore }) {
     ...ints.filter((i) => i.state === 'prepared').map((): Need => ({ kind: 'review-pr', taskId: null })),
     ...(pauseReason === 'coverage' ? [{ kind: 'restore-coverage' as const, taskId: null }] : []),
   ];
+  // XAIBO-PROD-680 (Gate M GM-1 c2): retention purged an expired run's candidate evidence, so its prepared integration is not PR ready
+  // GM-1 code and security review: only the run's latest integration can be PR ready (an older prepared one was superseded, e.g. its branch moved)
+  const integrations = (runId: string) => {
+    const all = s.integrationsOf(runId), last = all.at(-1), expired = s.expiredAt(runId) !== null;
+    return all.filter((i) => i.state !== 'prepared' || (i === last && !expired));
+  };
   // XAIBO-PROD-678 (code review 3): a list row reads its stored grant once, for spend and for endsAt
   const spend = (runId: string, g = storedGrant(s, runId)) => {
     const sp = s.runSpend(runId);
@@ -65,7 +71,7 @@ export function createViews(o: { store: MissionStore }) {
       return { ok: true as const, total, next: rows.length > limit ? page.at(-1)!.rowid : null, items: page.map((r) => {
         const run = s.run(r.runId);
         const pause = run && run !== 'unavailable' ? run.pauseReason : null;
-        const g = storedGrant(s, r.runId), sp = spend(r.runId, g), facts = s.taskFacts(r.runId), ints = s.integrationsOf(r.runId);
+        const g = storedGrant(s, r.runId), sp = spend(r.runId, g), facts = s.taskFacts(r.runId), ints = integrations(r.runId);
         return { runId: r.runId, slug: slugOf(r.root), state: r.state, needsYou: needs(facts, ints, pause).length, tasks: facts.length,
           prepared: ints.filter((i) => i.state === 'prepared').length, spend: { usd: sp.usd, coverage: sp.coverage, limitUsd: sp.limitUsd }, endsAt: endsAt(r.runId, r.state, g) };
       }) };
@@ -74,7 +80,7 @@ export function createViews(o: { store: MissionStore }) {
     view(runId: string) {
       const run = live(runId);
       if (!run) return NO;
-      const facts = s.taskFacts(runId), ints = s.integrationsOf(runId);
+      const facts = s.taskFacts(runId), ints = integrations(runId);
       const all = needs(facts, ints, run.pauseReason);
       return { ok: true as const, slug: slugOf(s.runRoot(runId)), state: run.state, pauseReason: word(run.pauseReason),
         actions: { approve: run.state === 'draft', stop: ['draft', 'approved', 'running', 'paused'].includes(run.state), resume: run.state === 'paused' },

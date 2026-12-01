@@ -535,3 +535,37 @@ test('EC-124: an untracked file and an ignored file added after a passed check e
     noForbidden(s);
   }
 });
+
+// Gate M round 1 (XAIBO-PROD-680, Codex c2): retention purged the candidate evidence, so the page never says PR ready or Review PR
+test('GM-1 c2: an expired run\'s prepared integration is neither PR ready nor a Review PR need in list or view', { skip }, async () => {
+  const s = await setup();
+  const id = await built(s);
+  const into = join(s.dir, 'mroot', 'snapshots');
+  mkdirSync(into, { recursive: true, mode: 0o700 });
+  const p = ok(await s.integ.prepareCandidate({ runId: s.runId, integrationId: id, into, containment: { record: REC, current: CUR } })).value;
+  const chk = ok(await s.integ.recordCandidate({ runId: s.runId, integrationId: id, dir: p.dir, snapshotDigest: p.snapshotDigest, checks: ['unit'], canaries: canaryOk, results: [clean('unit')] })).value;
+  ok(s.candReview(id, s.m.integration(id)!.chainHead, { checkId: chk.checkId, snapshotDigest: p.snapshotDigest }));
+  ok(await s.integ.prepare({ runId: s.runId, integrationId: id, slug: 'm1', notes: null }));
+  const live = createViews({ store: s.m }).view(s.runId) as { summary: { prepared: number }; needs: { kind: string }[] };
+  assert.equal(live.summary.prepared, 1, 'control: not expired, PR ready');
+  assert.equal((createViews({ store: s.m }).list({ cursor: null, limit: 10 }) as { items: { runId: string; prepared: number }[] }).items.find((i) => i.runId === s.runId)!.prepared, 1, 'code review 5: list control');
+  assert.ok(live.needs.some((n) => n.kind === 'review-pr'));
+  const expired = createViews({ store: Object.create(s.m, { expiredAt: { value: () => 1 } }) as typeof s.m });
+  const v = expired.view(s.runId) as { summary: { prepared: number; needsYou: number }; needs: { kind: string }[] };
+  assert.equal(v.summary.prepared, 0);
+  assert.ok(!v.needs.some((n) => n.kind === 'review-pr'), JSON.stringify(v.needs));
+  const l = expired.list({ cursor: null, limit: 10 }) as { items: { runId: string; prepared: number; needsYou: number }[] };
+  const row = l.items.find((i) => i.runId === s.runId)!;
+  assert.equal(row.prepared, 0);
+  assert.equal(row.needsYou, v.summary.needsYou);
+});
+
+// GM-1 code review 4: after a restart (a fresh integration instance that never ran begin) the prepared-branch check opens the git dir itself
+test('GM-1: candidateIntact on a fresh integration instance (no begin in this process) reads the live branch: intact, then moved', { skip }, async () => {
+  const s = await setup();
+  const id = await built(s);
+  const fresh = createIntegration({ store: s.m, git: GIT!, dataDir: s.data, template: s.template, target: 'main', doc: s.doc, run: s.spy, allowedUids: [process.getuid!()], oidFormat: 'sha1', authorize: () => ({ ok: true }) });
+  assert.deepEqual(await fresh.candidateIntact(id), { ok: true, value: true });
+  s.g(s.repo, 'branch', '-f', s.m.integration(id)!.ref, s.base);
+  assert.deepEqual(await fresh.candidateIntact(id), { ok: true, value: false });
+});

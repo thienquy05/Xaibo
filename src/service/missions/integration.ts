@@ -104,6 +104,7 @@ export function createIntegration(o: {
     return preflightProblem(out);
   };
   const plumb = async (id: string, args: string[], extra: { env?: Record<string, string>; maxBytes?: number; index?: string } = {}): Promise<RunResult | Fail> => {
+    if (!common) return { ok: false, code: 'unavailable' }; // XAIBO-PROD-680 (GM-1 b2): never git without the repository's own git dir
     const cwd = dirOf(id);
     const ctx = { cwd, gitDir: common!, index: path.join(cwd, 'index'), ...extra };
     const p = await preflight({ cwd, gitDir: common! }); // its own output bound, never the call's
@@ -138,10 +139,24 @@ export function createIntegration(o: {
   const dropPending = (id: string) => { const p = pending.get(id); if (p) { rmSync(p.dir, { recursive: true, force: true }); pending.delete(id); } };
   /** Code review M-4: a branch some worktree has checked out is never moved under it (HEAD files of the common dir and its worktrees). */
   const checkedOut = (ref: string): boolean => {
+    if (!common) return true; // XAIBO-PROD-680: unknown reads as checked out (fail closed)
     const want = fold('ref: refs/heads/' + ref); // re-review 2: a case variant on a case-insensitive volume is the same branch
     const heads = [path.join(common!, 'HEAD')];
     try { for (const w of readdirSync(path.join(common!, 'worktrees'))) heads.push(path.join(common!, 'worktrees', w, 'HEAD')); } catch { /* no linked worktrees */ }
     return heads.some((h) => { try { return fold(readFileSync(h, 'utf8').trim()) === want; } catch { return false; } });
+  };
+  /** XAIBO-PROD-680 (GM-1 b2/b3, design review 4): the repository identity as begin checks it, then the common dir once, so a restarted
+   *  service (no begin in this process) still runs git only with the repository's own git dir. */
+  const open = async (): Promise<Fail | null> => {
+    const repo = resolveRepository(o.template.repoTop);
+    if (repo.kind !== 'repository' || repo.key !== o.template.repoKey || repo.worktree !== o.template.repoTop.normalize('NFC')) return { ok: false, code: 'identity' };
+    if (common) return null;
+    const p = await preflight({ cwd: o.template.repoTop }); // code review L-1: before the first call too
+    if (p) return { ok: false, code: p };
+    const r = await exec(['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: o.template.repoTop });
+    if (!succeeded(r)) return { ok: false, code: 'git-failed' };
+    common = text(r);
+    return null;
   };
   const end = (id: string, to: 'invalidated' | 'failed', reason: string) => o.store.endIntegration({ commandId: 'integration-end:' + id + ':' + reason, integrationId: id, to, reason });
   /** The target as observed now (code review L-2: the observed head is what the store compares). */
@@ -165,13 +180,8 @@ export function createIntegration(o: {
       if (!o.authorize().ok) return { ok: false, code: 'authority' };
       const ref = refFor(c.runId);
       if (!refName(o.target) || !refName(ref) || nests(ref, o.target)) return { ok: false, code: 'ref-name' };
-      if (!common) {
-        const p = await preflight({ cwd: o.template.repoTop }); // code review L-1: before the first call too
-        if (p) return { ok: false, code: p };
-        const r = await exec(['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: o.template.repoTop });
-        if (!succeeded(r)) return { ok: false, code: 'git-failed' };
-        common = text(r);
-      }
+      const op = await open();
+      if (op) return op;
       const probeId = 'probe-' + c.runId.slice(0, 8);
       ensure(probeId);
       const head = await revParse(probeId, 'refs/heads/' + o.target);
@@ -192,8 +202,24 @@ export function createIntegration(o: {
       return { ok: true, value: b.value };
     },
 
+    /** XAIBO-PROD-680 (GM-1 b3, design review 5): the prepared candidate branch still points at the journaled chain head; read from the
+     *  run's probe dir (the integration's own dir may be gone); a git failure is its own code, never "moved". */
+    async candidateIntact(integrationId: string): Promise<Ok<boolean> | Fail> {
+      const row = o.store.integration(integrationId);
+      if (!row) return { ok: false, code: 'not-found' };
+      const op = await open();
+      if (op) return op;
+      const probeId = 'probe-' + row.runId.slice(0, 8);
+      ensure(probeId);
+      const at = await revParse(probeId, 'refs/heads/' + row.ref);
+      if (at !== null && typeof at === 'object') return at;
+      return { ok: true, value: at === row.chainHead };
+    },
+
     /** One verified task onto the chain from its re-frozen checked bytes (review H1/H2/M5/M6). */
     async integrateNext(c: { runId: string; integrationId: string; taskId: string }): Promise<Ok<string> | Fail> {
+      const op = await open(); // XAIBO-PROD-680 (design review 4)
+      if (op) return op;
       if (busy.has(c.integrationId) || pending.has(c.integrationId) || preparing.has(c.integrationId)) return { ok: false, code: 'busy' }; // T15j security H1
       busy.add(c.integrationId);
       const temp: string[] = [];
@@ -390,6 +416,8 @@ export function createIntegration(o: {
     async prepareCandidate(c: { runId: string; integrationId: string; into: string;
       containment: { record: ContainmentRecord | null; current: { profileSha: string; sandboxExecSha: string; launcherSha: string; macosBuild: string } } }): Promise<Ok<{ dir: string; snapshotDigest: string; candidateHead: string }> | Fail> {
       if (!o.authorize().ok) return { ok: false, code: 'authority' };
+      const op = await open(); // XAIBO-PROD-680 (design review 4)
+      if (op) return op;
       if (preparing.has(c.integrationId) || busy.has(c.integrationId)) return { ok: false, code: 'busy' }; // T15j code review M5
       preparing.add(c.integrationId);
       try {
@@ -436,6 +464,8 @@ export function createIntegration(o: {
     async recordCandidate(c: { runId: string; integrationId: string; dir: string; snapshotDigest: string; checks: string[];
       canaries: (CheckSpec & { result: CheckResult })[]; results: { id: string; exit: number | null; signal: string | null; timedOut: boolean; cleaned: boolean; stopped: boolean; refused?: boolean }[] }): Promise<Ok<{ checkId: string; snapshotDigest: string }> | Fail> {
       if (!o.authorize().ok) return { ok: false, code: 'authority' }; // review L11
+      const op = await open(); // XAIBO-PROD-680 (design review 4)
+      if (op) return op;
       const p = pending.get(c.integrationId);
       const row = o.store.integration(c.integrationId);
       if (!p || p.dir !== c.dir || p.digest !== c.snapshotDigest || !row || row.runId !== c.runId || row.state !== 'building') return { ok: false, code: 'invalid' };
@@ -498,6 +528,8 @@ export function createIntegration(o: {
     /** Local PR text (review L3/M8): reviewed with approval, the pinned target still current, the ref still at the candidate. */
     async prepare(c: { runId: string; integrationId: string; slug: string; notes: string | null; tasks?: { id: string; title: string; tier: 'small' | 'large' }[] }): Promise<Ok<{ title: string; body: string; branch: string; head: string }> | Fail> {
       if (!o.authorize().ok) return { ok: false, code: 'authority' };
+      const op = await open(); // XAIBO-PROD-680 (design review 4)
+      if (op) return op;
       const row = o.store.integration(c.integrationId);
       if (!row || row.runId !== c.runId) return { ok: false, code: 'invalid' };
       if (row.state !== 'reviewed') return { ok: false, code: row.state === 'invalidated' ? (row.reason ?? 'invalidated') : 'invalid' };

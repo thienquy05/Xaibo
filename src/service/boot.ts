@@ -329,6 +329,7 @@ export async function boot(o: BootOptions): Promise<Service> {
   const missions: MissionStore = createMissionStore({ db, writer, readOnly, now: clock, onHalt: (reason) => o.log?.log('mission_halt', { reason }) });
   missionRef = missions;
   missions.reconcileOnStart();
+  missions.reconcileIntegrations(); // XAIBO-PROD-680 (Gate M GM-1 b2): every run was just paused, so no integration survives a restart active
   const detections: Detection[] = [];
   const reloadPrices = (explicit = true) => {
     try {

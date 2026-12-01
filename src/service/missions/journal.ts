@@ -181,6 +181,14 @@ export function createMissionStore(o: MissionStoreOptions) {
     d.prepare('UPDATE mission_runs SET state = ?, pause_reason = ?, updated_at = ? WHERE id = ?').run(to, to === 'paused' ? reason : null, now(), id);
   const setTask = (d: DatabaseSync, runId: string, taskId: string, to: TaskState) =>
     d.prepare('UPDATE mission_tasks SET state = ?, updated_at = ? WHERE run_id = ? AND task_id = ?').run(to, now(), runId, taskId);
+  /** Review M4 / XAIBO-PROD-680 (GM-1 code review 7, security review 2): an active integration ends 'interrupted', guarded on its state
+   *  in the same transaction; dependents built on it park unless its run ended (that run's tasks are final). */
+  const interrupt = (id: string, key: string, park: boolean) => act(key, { kind: 'integration-end', integrationId: id, to: 'failed', reason: 'interrupted' }, (d) => {
+    const i = d.prepare('SELECT run_id, state FROM mission_integrations WHERE id = ?').get(id) as { run_id: string; state: string } | undefined ?? refuse('not-found');
+    if (!d.prepare("UPDATE mission_integrations SET state = 'failed', reason = 'interrupted', updated_at = ? WHERE id = ? AND state IN ('building', 'checked', 'reviewed')").run(now(), id).changes) refuse('invalid');
+    if (park) parkBuiltOn(d, i.run_id, id, key); // code review M-7
+    return { value: 'failed', runId: i.run_id, kind: 'integration', subject: id, from: i.state, to: 'failed', actor: 'service', detail: '{"reason":"interrupted"}' };
+  });
   const releaseClaims = (d: DatabaseSync, runId: string, taskId: string) =>
     Number(d.prepare('UPDATE mission_claims SET released_at = ? WHERE run_id = ? AND task_id = ? AND released_at IS NULL').run(now(), runId, taskId).changes);
   const approvalOk = (a: unknown): a is Approval => !!a && typeof a === 'object' && str((a as Approval).approvalId) && typeof (a as Approval).grantDigest === 'string' && HEX64.test((a as Approval).grantDigest)
@@ -1263,6 +1271,11 @@ export function createMissionStore(o: MissionStoreOptions) {
     /** V1M-T12 review M4/M1: one active integration per repository; the run is running and unlatched; the repository is the run's. */
     beginIntegration(c: { commandId: string; runId: string; repoKey: string; target: string; targetHead: string; ref: string }): Result<string> {
       if (!text(c.repoKey, 512) || !text(c.target, 200) || !text(c.ref, 256) || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(c.targetHead)) return INVALID;
+      // XAIBO-PROD-680 (Gate M GM-1, design review 2): an active integration of a run that ended (stopped, completed, failed) frees its
+      // repository; that run's tasks are final, so nothing is parked (restart reconciliation handles runs that may resume)
+      if (!halted) for (const { id } of read(() => db.prepare("SELECT i.id FROM mission_integrations i JOIN mission_runs r ON r.id = i.run_id WHERE i.repo_key = ? AND i.state IN ('building', 'checked', 'reviewed') AND r.state IN ('stopped', 'completed', 'failed')").all(c.repoKey) as { id: string }[], [])) {
+        interrupt(id, 'release-integration:' + id, false);
+      }
       return act(c.commandId, { kind: 'integration-begin', ...c, commandId: undefined }, (d) => {
         const run = loadRun(d, c.runId);
         if (latched.has(run.id)) refuse('stopped');
@@ -1398,12 +1411,7 @@ export function createMissionStore(o: MissionStoreOptions) {
       const rows = db.prepare("SELECT i.id FROM mission_integrations i JOIN mission_runs r ON r.id = i.run_id WHERE i.state IN ('building', 'checked', 'reviewed') AND r.state != 'running'").all() as { id: string }[];
       let n = 0;
       for (const { id } of rows) {
-        const r = act('reconcile-integration:' + id, { kind: 'integration-end', integrationId: id, to: 'failed', reason: 'interrupted' }, (d) => {
-          const i = d.prepare('SELECT run_id, state FROM mission_integrations WHERE id = ?').get(id) as { run_id: string; state: string };
-          d.prepare("UPDATE mission_integrations SET state = 'failed', reason = 'interrupted', updated_at = ? WHERE id = ?").run(now(), id);
-          parkBuiltOn(d, i.run_id, id, 'reconcile-integration:' + id); // code review M-7
-          return { value: 'failed', runId: i.run_id, kind: 'integration', subject: id, from: i.state, to: 'failed', actor: 'service', detail: '{"reason":"interrupted"}' };
-        });
+        const r = interrupt(id, 'reconcile-integration:' + id, true);
         if (r.ok) n++;
       }
       return n;

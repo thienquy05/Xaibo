@@ -512,3 +512,16 @@ test('XAIBO-PROD-666 ceiling evidenceBytes: an evidence body over 8 KiB is refus
   assert.equal(code(m.recordEvidence({ commandId: cmd(), attemptId, kind: 'check', digest: G, body: body(8193) })), 'invalid');
   ok(m.recordEvidence({ commandId: cmd(), attemptId, kind: 'check', digest: G, body: body(8192) }), 'at the bound');
 });
+
+// Gate M round 1 (XAIBO-PROD-680, design review 2): a run that ended never keeps the repository's one integration slot
+test('GM-1: an active integration of a run that ended (stopped) frees the repository for the next begin; a running run still holds it', async () => {
+  const s = await setup();
+  const a = runningRun(s.m), b = runningRun(s.m);
+  const begin = (runId: string, ref: string) => s.m.beginIntegration({ commandId: cmd(), runId, repoKey: REPO, target: 'mission/m1', targetHead: 'a'.repeat(40), ref });
+  const ia = ok<string>(begin(a, 'mission/m1/_integration-a'), 'begin a');
+  assert.equal(code(begin(b, 'mission/m1/_integration-b')), 'busy', 'a running run holds the slot');
+  ok(s.m.transitionRun({ commandId: cmd(), runId: a, to: 'stopping', actor: 'supervisor' }), 'stopping');
+  ok(s.m.transitionRun({ commandId: cmd(), runId: a, to: 'stopped', actor: 'supervisor' }), 'stopped');
+  ok<string>(begin(b, 'mission/m1/_integration-b'), 'the slot is free once run a ended');
+  assert.equal(s.m.integration(ia)?.state, 'failed');
+});

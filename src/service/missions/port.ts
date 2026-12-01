@@ -32,6 +32,8 @@ export function createInProcessPort(o: { store: MissionStore; admission: Admissi
   // V1M-T15b review M3: admission is read at every check (main may send a new one at any time)
   const admission = () => (typeof o.admission === 'function' ? o.admission() : o.admission);
   const dispatch = o.engine ? createDispatch({ store: o.store, engine: o.engine, global: o.global, admission, now: o.now, verify: o.verify,
+    // XAIBO-PROD-680 (Gate M GM-1 b1): service-internal only; the port's integrate op keeps one argument, so main never asks for forBase
+    integrateBase: (runId: string) => (finish ? finish.integrate(runId, { forBase: true }) : Promise.resolve({ ok: false, code: 'unavailable' })),
     denied: () => (o.deniedNow ? o.deniedNow() : o.denied ?? null), authorize: (runId, action) => authorize({ ...base(runId), action }) }) : null;
   const finish = o.engine && o.finish ? createFinish({ store: o.store, git: o.finish.git, engine: o.engine, dataDir: o.finish.dataDir, uid: o.finish.uid, now: o.now,
     denied: () => (o.deniedNow ? o.deniedNow() : o.denied ?? null), authorize: (runId, action) => authorize({ ...base(runId), action }) }) : null;
