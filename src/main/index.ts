@@ -27,6 +27,8 @@ import { Supervisor } from './service-supervisor.ts';
 import { createTray } from './tray.ts';
 import { hideWindow, showWindow } from './window.ts';
 import { createRemotePort } from './missions/remote-port.ts';
+import { createPtyHost, nodePtySpawn, psSnapshot, queuedBytes } from './pty/host.ts';
+import { createQuitFlow } from './pty/quit.ts';
 import { createMissionRuntime } from './missions/runtime.ts';
 import { createApprovalFlow } from './missions/approve.ts';
 import { createProvision, setupPlan } from './missions/provision.ts';
@@ -314,15 +316,42 @@ function start(dataDir: string) {
   app.on('second-instance', show);
   app.on('activate', show);
   app.on('window-all-closed', () => { /* tray app: keep running */ });
+  // XAIBO-PROD-688 (V1A-T03a): main owns the PTYs. Input stays denied until T03b/T04 bind a terminal to its session (review M4).
+  const ptys = createPtyHost({
+    spawn: nodePtySpawn, ps: psSnapshot, uuid: randomUUID, inputAllowed: () => false, pending: queuedBytes,
+    kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  });
+  // Quit (design §6.15.6; review H4, M3): one Cancel-default warning while terminals live, before anything stops; `quitting` (the
+  // window really closes) is set only once the quit is confirmed. SIGTERM and OS shutdown cannot answer a dialog: teardown directly.
+  // ponytail: the warning names a count only; it lists each terminal by agent, profile and cwd once T07 records launch metadata.
+  const quitFlow = createQuitFlow({
+    pending: () => ptys.pending(),
+    ask: async (n, signal) => {
+      const o = { type: 'warning' as const, message: 'Quit with live terminals?', detail: `Quitting ends ${n} terminal${n === 1 ? '' : 's'} and their child processes. Unsaved work may be lost.`, buttons: ['Cancel', 'Quit Xaibo'], defaultId: 0, cancelId: 0 };
+      // code review M-h, fix re-review H-1: always a sheet on the shown window (an app-modal box blocks main on macOS and cannot be
+      // closed by a takeover); no window at all is answered as Cancel
+      show();
+      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { ...o, signal })).response === 1 : false;
+    },
+    admission: (open) => ptys.admission(open),
+    endAll: () => ptys.endAll(),
+    // V1M-T15b review H2: the mission stops always finish (bounded by the supervisor budget) before the service is stopped
+    shutdown: async () => { quitting = true; await missions.quit().catch(() => null); await supervisor.stop(); },
+    exit: () => { stopped = true; app.quit(); },
+    log: (event) => log.log(event),
+  });
   app.on('before-quit', (e) => {
     if (stopped) return;
     e.preventDefault();
-    if (quitting) return;
-    quitting = true;
-    // V1M-T15b review H2: the mission stops always finish (bounded by the supervisor budget) before the service is stopped
-    void missions.quit().catch(() => null).then(() => supervisor.stop()).then(() => { stopped = true; app.quit(); });
+    quitFlow.request(true);
   });
-  process.on('SIGTERM', () => app.quit());
+  // code review M-g: interactivity per request, no sticky flag; a non-interactive request while the warning is open takes over
+  process.on('SIGTERM', () => quitFlow.request(false));
+  // fix re-review L-6: Electron 45 types this listener without an event (its d.ts text says e.preventDefault() can delay shutdown;
+  // unverified at runtime), so teardown races the OS shutdown: a documented limit. ponytail: with no window at all an interactive Quit
+  // answers Cancel (only SIGTERM still quits); the window is only ever hidden, never destroyed, while the app runs.
+  powerMonitor.on('shutdown', () => quitFlow.request(false));
   // "Save diagnostics…" (P1-T13): sanitized bundle, 0600, to the file the user picks.
   const saveDiagnostics = async () => {
     const opts = { title: 'Save diagnostics', defaultPath: 'xaibo-diagnostics.json' };
