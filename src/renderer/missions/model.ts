@@ -67,6 +67,14 @@ export function parseList(r: unknown): { total: number; next: number | null; ite
 
 const KINDS: NeedKind[] = ['answer-question', 'resolve-escalation', 'review-pr', 'restore-coverage'];
 const needOf = (x: unknown): Need | null => (obj(x) && KINDS.includes(x.kind as NeedKind) && (x.taskId === null || id(x.taskId)) ? { kind: x.kind as NeedKind, taskId: x.taskId as string | null } : null);
+/** XAIBO-PROD-684 (Gate M GM-5 f3): one refresh result. A good result is current (seenAt = now); a failed refresh after a good one keeps
+ *  that data marked stale with its read time, never silently current; a failed first load fails. */
+export type Refreshed<T extends object> = { kind: 'loading' } | { kind: 'failed' } | ({ kind: 'ok'; seenAt?: number; stale?: boolean } & T);
+export function refreshed<T extends object>(s: Refreshed<T>, next: T | null, first: boolean, now: number): Refreshed<T> {
+  if (next) return { kind: 'ok', ...next, seenAt: now, stale: false } as Refreshed<T>;
+  return first || s.kind !== 'ok' ? { kind: 'failed' } : { ...s, stale: true };
+}
+
 export function parseView(r: unknown): MissionView | null {
   const v = value(r);
   if (!v || !(v.slug === null || id(v.slug)) || !word(v.state) || !wordOrNull(v.pauseReason) || !obj(v.actions) || !obj(v.summary) || !obj(v.details) || !count(v.needsTotal)) return null;

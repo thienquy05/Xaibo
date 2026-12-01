@@ -11,12 +11,14 @@ import { needsNotice, parseSetup } from '../settings/MissionSetup.tsx';
 import { formatTime, shortTime } from '../model.ts';
 import { visibleBlock } from '../text.ts';
 import { evidenceText, filterItems, isLive, leftText, resumeText, runName, stopLabel, STOPPING, taskStateLabel, urgentStop, nameOf, needText, PAGE, parseAudit, parseList, parseSlice, parseTasks, parseView, spendText, stateLabel, STATES,
-  type AuditItem, type MissionItem, type MissionView, type TaskItem } from './model.ts';
+  refreshed, type AuditItem, type MissionItem, type MissionView, type Refreshed, type TaskItem } from './model.ts';
 
 export type MissionCall = (request: unknown) => Promise<unknown>;
 type ListState = { kind: 'loading' } | { kind: 'failed' } | { kind: 'ok'; total: number; next: number | null; items: MissionItem[] };
-type ViewState = { kind: 'loading' } | { kind: 'failed' } | { kind: 'ok'; view: MissionView };
-type TasksState = { kind: 'loading' } | { kind: 'failed' } | { kind: 'ok'; total: number; next: number | null; items: TaskItem[] };
+type ViewState = Refreshed<{ view: MissionView }>; // XAIBO-PROD-684 (GM-5 f3): stale + seenAt after a failed refresh
+type TaskPage = { total: number; next: number | null; items: TaskItem[] };
+type TasksState = Refreshed<TaskPage>;
+const lastKnown = (s: { kind: string; seenAt?: number; stale?: boolean }) => (!s.stale ? '' : s.seenAt === undefined ? 'last known' : `last known · as of ${shortTime(s.seenAt, Date.now())}`);
 export type TextName = 'plan' | 'prd' | 'audit';
 const POLL_MS = 5000;
 const TEXT_SLICES = 4; // design §6.14.7: 16 KiB slices, 4 per open item
@@ -63,8 +65,9 @@ export function MissionList(p: { state: ListState; query: string; filter: string
 function Tasks({ tasks, onMore }: { tasks: TasksState; onMore(): void }) {
   if (tasks.kind === 'loading') return <p className="x-hint">Loading tasks…</p>;
   if (tasks.kind === 'failed') return <p className="x-hint">Tasks unavailable.</p>;
-  if (!tasks.items.length) return <p className="x-hint">No approved tasks.</p>;
-  return (<>
+  const lk = lastKnown(tasks), old = lk && <p className="x-hint">{`Tasks: ${lk}`}</p>;
+  if (!tasks.items.length) return <>{old}<p className="x-hint">No approved tasks.</p></>;
+  return (<>{old}
     <ul className="x-tasks">{tasks.items.map((t) => (
       <li key={t.id} id={`task-${t.id}`}><details className="x-task">
         <summary><span>{t.id}</span><Chip state={t.state} task /><span>{t.role}</span><span>{t.tier}</span>
@@ -90,6 +93,7 @@ export function MissionPage(p: { view: ViewState; tasks: TasksState; onBack(): v
       : <p className="x-row-actions"><span>Mission could not be loaded.</span><button type="button" className="x-btn x-btn-secondary" onClick={p.onRetry}>Retry</button></p>}
   </section>);
   const sp = v.summary.spend;
+  const known = lastKnown(p.view), old = known && 'L' + known.slice(1); // GM-5 f3: stale facts say so
   const open = (name: TextName) => (e: { currentTarget: HTMLElement }) => p.onOpenView(name, e.currentTarget);
   return (
     <section aria-labelledby="mission-heading">{back}
@@ -103,7 +107,8 @@ export function MissionPage(p: { view: ViewState; tasks: TasksState; onBack(): v
         <span className="x-spacer" />
         {v.actions.stop && <button type="button" className="x-btn x-btn-stop" aria-label={p.stopName ?? `Stop ${nameOf(v)} run`} disabled={p.stopNote === STOPPING} onClick={p.onStop}>Stop</button>}
       </div>
-      <p className="x-qual" aria-live="polite">{p.stopNote || p.note || (v.pauseReason ? `Paused: ${v.pauseReason}` : '')}</p>
+      <p className="x-qual" aria-live="polite">{[p.stopNote || p.note || (v.pauseReason ? `Paused: ${v.pauseReason}` : ''), old].filter(Boolean).join(' · ')}</p>
+      {old && <p className="x-row-actions"><button type="button" className="x-btn x-btn-secondary" onClick={p.onRetry}>Retry</button></p>}
       <dl className="x-sum">
         <div><dt>PR ready</dt><dd>{v.summary.prepared}</dd></div>
         <div><dt>Needs you</dt><dd>{v.summary.needsYou}</dd></div>
@@ -288,12 +293,12 @@ export function Missions(p: { call: MissionCall | undefined; openRun: string | n
     if (!call) { setView({ kind: 'failed' }); setTasks({ kind: 'failed' }); return Promise.resolve(); }
     const mine = () => current.current === id;
     return Promise.all([
-      call({ op: 'view', runId: id }).then((r) => { if (!mine()) return; const v = parseView(r); setView((s) => (v ? { kind: 'ok', view: v } : first || s.kind !== 'ok' ? { kind: 'failed' } : s)); },
-        () => { if (mine()) setView((s) => (first || s.kind !== 'ok' ? { kind: 'failed' } : s)); }),
+      call({ op: 'view', runId: id }).then((r) => { if (!mine()) return; const v = parseView(r); setView((s) => refreshed<{ view: MissionView }>(s, v ? { view: v } : null, first, Date.now())); },
+        () => { if (mine()) setView((s) => refreshed<{ view: MissionView }>(s, null, first, Date.now())); }),
       // ponytail: a refresh re-reads the first task page only; later pages refresh on Load more
       call({ op: 'tasks', runId: id, cursor: 0, limit: PAGE }).then((r) => { if (!mine()) return; const t = parseTasks(r);
-        setTasks((s) => (t ? (s.kind === 'ok' && s.items.length > t.items.length ? { ...s, items: [...t.items, ...s.items.slice(t.items.length)] } : { kind: 'ok', ...t }) : first || s.kind !== 'ok' ? { kind: 'failed' } : s)); },
-      () => { if (mine()) setTasks((s) => (first || s.kind !== 'ok' ? { kind: 'failed' } : s)); }),
+        setTasks((s) => refreshed<TaskPage>(s, t ? (s.kind === 'ok' && s.items.length > t.items.length ? { total: s.total, next: s.next, items: [...t.items, ...s.items.slice(t.items.length)] } : t) : null, first, Date.now())); },
+      () => { if (mine()) setTasks((s) => refreshed<TaskPage>(s, null, first, Date.now())); }),
     ]);
   }, [call]);
   // T16a re-review L (design review 11): reset before paint, so the previous run's page never shows for a frame
@@ -320,7 +325,7 @@ export function Missions(p: { call: MissionCall | undefined; openRun: string | n
     if (!call || runId === null || tasks.kind !== 'ok' || tasks.next === null) return;
     const at = tasks.next;
     // code review L: a second click (or a late reply) appends only to the page it asked after
-    void call({ op: 'tasks', runId, cursor: at, limit: PAGE }).then((r) => { const t = parseTasks(r); if (t && current.current === runId) setTasks((s) => (s.kind === 'ok' && s.next === at ? { kind: 'ok', total: t.total, next: t.next, items: [...s.items, ...t.items] } : s)); });
+    void call({ op: 'tasks', runId, cursor: at, limit: PAGE }).then((r) => { const t = parseTasks(r); if (t && current.current === runId) setTasks((s) => (s.kind === 'ok' && s.next === at ? { ...s, total: t.total, next: t.next, items: [...s.items, ...t.items] } : s)); }); // GM-5 review 2: stale/seenAt kept
   };
   const open = (id: string) => { lastRun.current = id; p.onOpenRun(id); };
   const back = () => {
@@ -337,7 +342,7 @@ export function Missions(p: { call: MissionCall | undefined; openRun: string | n
   };
   const checkRun = (id: string) => (call ? call({ op: 'view', runId: id }).then((r) => {
     const v = parseView(r);
-    if (v && current.current === id) setView({ kind: 'ok', view: v });
+    if (v && current.current === id) setView((s) => refreshed<{ view: MissionView }>(s, { view: v }, false, Date.now())); // GM-5 review 2: seenAt set
     return v?.state ?? null;
   }, () => null) : Promise.resolve(null));
   const closeSheet = (note: string, gone: boolean) => {
@@ -352,7 +357,7 @@ export function Missions(p: { call: MissionCall | undefined; openRun: string | n
 
   // the page stays mounted (hidden) under a read-only view, so Close returns focus to the very button that opened it
   if (runId !== null) return (<>
-    <div hidden={reading !== null && !!call}><MissionPage view={view} tasks={tasks} onBack={back} stopNote={p.notes[runId] ?? ''} onStop={() => p.onStop(runId)} onMoreTasks={moreTasks} onRetry={() => loadRun(runId, true)}
+    <div hidden={reading !== null && !!call}><MissionPage view={view} tasks={tasks} onBack={back} stopNote={p.notes[runId] ?? ''} onStop={() => p.onStop(runId)} onMoreTasks={moreTasks} onRetry={() => void loadRun(runId, false).then(() => requestAnimationFrame(() => { if (document.activeElement === document.body) document.getElementById('mission-heading')?.focus(); }))}
       stopName={view.kind === 'ok' ? stopLabel({ runId, slug: view.view.slug }, p.peers ?? []) : undefined} note={pageNote} busy={resumeBusy} onResume={resume} backTo={p.backTo ?? null}
       onReview={(el) => { sheetInvoker.current = el; setPageNote(''); setSheet(true); }}
       onOpenView={(name, el) => { invoker.current = el; setReading(name); requestAnimationFrame(() => document.getElementById('mission-view-heading')?.focus()); }} /></div>

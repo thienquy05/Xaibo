@@ -9,7 +9,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { shortTime } from '../../../src/renderer/model.ts';
-import { approveOutcome, filterItems, leftText, liveRuns, lockText, needText, parseApproval, parseAudit, parseList, parseSlice, parseTasks, parseView, resumeText, runName, spendText, stateLabel, stopLabel, stopText, urgentStop } from '../../../src/renderer/missions/model.ts';
+import { approveOutcome, filterItems, leftText, liveRuns, lockText, needText, parseApproval, parseAudit, parseList, parseSlice, parseTasks, parseView, refreshed, resumeText, runName, spendText, stateLabel, stopLabel, stopText, urgentStop } from '../../../src/renderer/missions/model.ts';
 
 const loader = registerHooks({ load(url, context, nextLoad) {
   if (!url.endsWith('.tsx')) return nextLoad(url, context);
@@ -373,4 +373,38 @@ test('XAIBO-PROD-657 (code review 1): Plan/PRD text uses visibleBlock (controls 
 test('XAIBO-PROD-657 (re-review N1 regression): the strip decides a blur after the commit (a removed control is detached by then; a disabled one stays)', () => {
   const blur = missionsSrc.slice(missionsSrc.indexOf('onBlur={(e) =>'), missionsSrc.indexOf('onBlur={(e) =>') + 400);
   assert.ok(blur.includes('queueMicrotask'), blur);
+});
+
+// Gate M round 1 (XAIBO-PROD-684, Codex f3): a failed refresh never leaves old facts looking current
+test('GM-5 f3: a failed refresh keeps the last good data marked stale with its read time; the page and tasks say Last known with Retry', () => {
+  const V = parseView(ok(view()))!;
+  assert.deepEqual(refreshed({ kind: 'loading' }, null, true, 1000), { kind: 'failed' });
+  const s1 = refreshed({ kind: 'loading' }, { view: V }, true, 1000);
+  assert.deepEqual(s1, { kind: 'ok', view: V, seenAt: 1000, stale: false });
+  const s2 = refreshed(s1, null, false, 2000);
+  assert.deepEqual(s2, { kind: 'ok', view: V, seenAt: 1000, stale: true }, 'data kept, marked stale, read time kept');
+  assert.deepEqual(refreshed<{ view: typeof V }>(s2, { view: V }, false, 3000), { kind: 'ok', view: V, seenAt: 3000, stale: false });
+  const seen = Date.now() - 60_000;
+  const tasks = { kind: 'ok', total: 0, next: null, items: [], seenAt: seen, stale: true };
+  const page = (v: unknown) => text(renderToStaticMarkup(createElement(MissionPage, { view: v, tasks, onBack: () => {}, onOpenView: () => {}, onStop: () => {}, stopNote: '', onMoreTasks: () => {}, onRetry: () => {} })));
+  const stale = page({ kind: 'ok', view: V, seenAt: seen, stale: true });
+  assert.ok(stale.includes('Last known · as of ' + shortTime(seen, Date.now())), stale);
+  assert.ok(stale.includes('Retry'));
+  assert.ok(stale.includes('Stop'), 'Stop stays available');
+  assert.ok(stale.includes('Tasks: last known'), 'the task list says so too');
+  const fresh = page({ kind: 'ok', view: V, seenAt: seen, stale: false });
+  assert.ok(!fresh.includes('Last known') && !fresh.includes('Retry'), 'current data has no qualifier');
+});
+
+test('GM-5 review: a stale view without a read time still says Last known (never silently current)', () => {
+  const V = parseView(ok(view()))!;
+  const html = text(renderToStaticMarkup(createElement(MissionPage, { view: { kind: 'ok', view: V, stale: true }, tasks: { kind: 'ok', total: 0, next: null, items: [], stale: true }, onBack: () => {}, onOpenView: () => {}, onStop: () => {}, stopNote: '', onMoreTasks: () => {}, onRetry: () => {} })));
+  assert.ok(html.includes('Last known'), html);
+  assert.ok(html.includes('Tasks: last known'));
+});
+
+test('GM-5 re-review: the Retry focus restore waits a frame (React 19 applies the state after the promise callback)', () => {
+  const src = readFileSync(new URL('../../../src/renderer/missions/Missions.tsx', import.meta.url), 'utf8');
+  const retry = src.slice(src.indexOf('onRetry={() => void loadRun(runId, false)'), src.indexOf('onRetry={() => void loadRun(runId, false)') + 260);
+  assert.match(retry, /\.then\(\(\) => requestAnimationFrame\(/, retry);
 });

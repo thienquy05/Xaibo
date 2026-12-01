@@ -13,6 +13,22 @@ const RUN_ID = /^[\x21-\x7e]{1,128}$/;
 const WORD = /^[a-z][a-z-]{0,39}$/;
 const str = (x: unknown, max: number): x is string => typeof x === 'string' && x.length <= max;
 const refusal = (r: unknown) => (obj(r) && r.status === 'refused' && typeof r.code === 'string' && WORD.test(r.code) ? r.code : null);
+/** XAIBO-PROD-684 (Gate M GM-5 f1): question ids are repository text: 'constructor' or 'toString' never read an inherited value. */
+export const own = (rec: Record<string, string>, k: string): string | undefined => (Object.hasOwn(rec, k) ? rec[k] : undefined);
+// a refusal main or the transport can give without the service having answered: the outcome is unknown
+const AMBIGUOUS = new Set(['failed', 'unavailable', 'timeout', 'restart', 'exit', 'busy']);
+/** GM-5 f2: 'ok' only for the service's ok reply; a definite refusal gives its code; a lost, malformed or ambiguous reply is 'unknown'. */
+export function saveOutcome(r: unknown): string {
+  if (obj(r) && r.status === 'ok' && obj(r.value) && r.value.ok === true) return 'ok';
+  const code = refusal(r);
+  return code && !AMBIGUOUS.has(code) ? code : 'unknown';
+}
+/** GM-5 f2: a saved answer clears only the draft text that was sent; text typed while the save was pending stays. */
+export function clearSent(d: Record<string, string>, k: string, sent: string): Record<string, string> {
+  if (own(d, k) !== sent) return d;
+  const { [k]: _x, ...rest } = d;
+  return rest;
+}
 
 export function parseOpen(r: unknown): { kind: 'ok'; intakeId: string; slug: string } | { kind: 'cancelled' } | { kind: 'refused'; code: string } | null {
   if (obj(r) && r.status === 'cancelled') return { kind: 'cancelled' };
@@ -47,8 +63,6 @@ export function parseQuestions(r: unknown): { total: number; next: number | null
   return ok ? { total: v.total as number, next: v.next as number | null, items: (v.items as Question[]).map((q) => ({ ...q })) } : null;
 }
 export type ApproveResult = { kind: 'ok'; runId: string } | { kind: 'changed'; note: string } | { kind: 'locked'; note: string } | { kind: 'closed'; note: string } | { kind: 'refused'; note: string } | { kind: 'unknown'; note: string };
-// a refusal main or the transport can give without the service having answered: the draft may exist
-const AMBIGUOUS = new Set(['failed', 'unavailable', 'timeout', 'restart', 'exit', 'busy']);
 export function approveResult(r: unknown): ApproveResult {
   const v = obj(r) && r.status === 'ok' && obj(r.value) && r.value.ok === true ? r.value : null;
   if (v) return typeof v.runId === 'string' && RUN_ID.test(v.runId) ? { kind: 'ok', runId: v.runId } : { kind: 'unknown', note: 'Outcome unknown; check Missions.' };
@@ -119,7 +133,7 @@ export function IntakeReview(p: { slug: string; review: Review | null; reviewErr
         : <p className="x-qual">{p.reviewError ? `Documents unavailable: ${p.reviewError}` : 'Checking the documents…'}</p>}
       <div className="x-block"><h2>Questions</h2>
         {!qs ? <p className="x-hint">Questions unavailable.</p> : !qs.items.length ? <p className="x-hint">No questions.</p> : (
-          <ul className="x-questions">{qs.items.map((q, i) => { const err = p.errors[q.id]; return (
+          <ul className="x-questions">{qs.items.map((q, i) => { const err = own(p.errors, q.id), draft = own(p.drafts, q.id) ?? ''; return (
             <li key={q.id}>
               <p className="x-qtext">{visibleBlock(q.text)}</p>
               <p className="x-hint" id={`intake-q-${i}-state`} tabIndex={-1}>{`${visible(q.id)} · ${q.blocking ? 'Blocking · ' : ''}${stateWord(q)}`}</p>
@@ -127,12 +141,12 @@ export function IntakeReview(p: { slug: string; review: Review | null; reviewErr
               {q.default !== null && <p className="x-hint x-qtext-hint">{`Default: ${visibleBlock(q.default)}`}</p>}
               <div className="x-afield">
                 <label htmlFor={`intake-q-${i}-answer`}>{`Your answer, question ${visible(q.id)}`}</label>
-                <textarea id={`intake-q-${i}-answer`} className="x-input" rows={2} maxLength={2000} value={p.drafts[q.id] ?? ''} aria-invalid={err ? true : undefined}
+                <textarea id={`intake-q-${i}-answer`} className="x-input" rows={2} maxLength={2000} value={draft} aria-invalid={err ? true : undefined}
                   aria-describedby={err ? `intake-q-${i}-error` : undefined} onChange={(e) => p.onDraft(q.id, e.target.value)} />
                 {err && <span className="x-error" id={`intake-q-${i}-error`}>{err}</span>}
               </div>
               <p className="x-row-actions">
-                <button type="button" className="x-btn x-btn-secondary" disabled={p.busy || !(p.drafts[q.id] ?? '').trim()} onClick={() => p.onAnswer(q, i)}>Save answer</button>
+                <button type="button" className="x-btn x-btn-secondary" disabled={p.busy || !draft.trim()} onClick={() => p.onAnswer(q, i)}>Save answer</button>
                 {q.default !== null && q.decided !== 'default' && <button type="button" className="x-btn x-btn-secondary" disabled={p.busy} onClick={() => p.onDefault(q, i)}>Accept default</button>}
               </p>
             </li>); })}</ul>)}
@@ -205,21 +219,23 @@ export function Intake({ call, onBack, onOpenRun }: { call: (r: unknown) => Prom
   const id = intakeId;
   return <IntakeReview slug={slug} review={review} reviewError={reviewError} questions={questions} drafts={drafts} errors={errors} busy={busy} note={note}
     onDraft={(q, t) => setDrafts((d) => ({ ...d, [q]: t }))}
-    onAnswer={(q) => void run(async () => {
-      const r = await call({ op: 'intakeAnswer', intakeId: id, questionId: q.id, text: drafts[q.id] ?? '' }).catch(() => null);
-      const code = refusal(r);
+    onAnswer={(q, i) => void run(async () => {
+      const sent = own(drafts, q.id) ?? '';
+      const out = saveOutcome(await call({ op: 'intakeAnswer', intakeId: id, questionId: q.id, text: sent }).catch(() => null));
       // code review 2: not-found here may be a question renamed in tasks.json; the reload tells a closed intake apart
-      if (code === 'not-found') { if (await load(id, loaded())) setErrors((e) => ({ ...e, [q.id]: gone })); return; }
-      if (code) { setErrors((e) => ({ ...e, [q.id]: answerError(code) })); return; } // focus stays in the field
+      if (out === 'not-found') { if (await load(id, loaded())) setErrors((e) => ({ ...e, [q.id]: gone })); return; }
+      // GM-5 f2: no confirmed save: the draft stays, the documents are re-read so a save that did land shows as the answer
+      if (out === 'unknown') { setErrors((e) => ({ ...e, [q.id]: 'Not confirmed. Check the answer shown, then save again.' })); await load(id, loaded()); focus(`intake-q-${i}-answer`); return; }
+      if (out !== 'ok') { setErrors((e) => ({ ...e, [q.id]: answerError(out) })); focus(`intake-q-${i}-answer`); return; } // GM-5 review 4: design §5.1
       setErrors((e) => { const { [q.id]: _x, ...rest } = e; return rest; });
-      setDrafts((d) => { const { [q.id]: _x, ...rest } = d; return rest; });
+      setDrafts((d) => clearSent(d, q.id, sent));
       if (await load(id, loaded())) setNote('Answer saved.');
     })}
     onDefault={(q, i) => void run(async () => {
-      const r = await call({ op: 'intakeDefault', intakeId: id, questionId: q.id }).catch(() => null);
-      const code = refusal(r);
-      if (code === 'not-found') { if (await load(id, loaded())) setNote(gone); return; }
-      if (code) { setNote(lockText(code) + '.'); return; }
+      const out = saveOutcome(await call({ op: 'intakeDefault', intakeId: id, questionId: q.id }).catch(() => null));
+      if (out === 'not-found') { if (await load(id, loaded())) setNote(gone); return; }
+      if (out === 'unknown') { await load(id, loaded()); if (open.current) { setNote('Not confirmed. Check the question, then try again.'); focus(`intake-q-${i}-state`); } return; } // GM-5 f2, review 5
+      if (out !== 'ok') { setNote(lockText(out) + '.'); return; }
       if (await load(id, loaded())) { setNote('Default accepted.'); focus(`intake-q-${i}-state`); } // design review 8: the button is gone
     })}
     onRecheck={() => void run(async () => { if (await load(id, loaded())) setNote('Documents checked.'); })}

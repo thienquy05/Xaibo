@@ -172,3 +172,33 @@ test('XAIBO-PROD-659 re-review: definite approve refusals are refused, ambiguous
   assert.ok(intakeSrc.includes('alive.current'), 'a pick finishing after the flow is left is closed');
   assert.match(css, /\.x-qtext-hint\s*\{[^}]*white-space:\s*pre-wrap/);
 });
+
+// Gate M round 1 (XAIBO-PROD-684, Codex f1/f2): question ids are repository text; saves count only on the service's ok reply
+test('GM-5 f1: question ids naming Object.prototype members (constructor, toString) render empty drafts with no error and no crash', () => {
+  const qs = { total: 2, next: null, items: ['constructor', 'toString'].map((id) => ({ id, text: 'Q', blocking: false, default: null, decided: null, decision: null })) };
+  const html = renderToStaticMarkup(createElement(intake.IntakeReview, { slug: 'm1', review: { locks: [], locksTotal: 0, tasks: 1, research: 0 }, questions: qs, drafts: {}, errors: {}, busy: false, note: '',
+    onDraft: noop, onAnswer: noop, onDefault: noop, onApprove: noop, onRecheck: noop, onCancel: noop, onMore: noop }));
+  assert.ok(!html.includes('aria-invalid'), 'no inherited error marks the field invalid');
+  assert.ok(!html.includes('function'), 'no inherited function rendered');
+  assert.equal(intake.own({}, 'constructor'), undefined);
+  assert.equal(intake.own({ constructor: 'mine' }, 'constructor'), 'mine');
+});
+
+test('GM-5 f2: saveOutcome is ok only for the service ok reply; clearSent keeps text typed while the save was pending', () => {
+  assert.equal(intake.saveOutcome(ok({ ok: true })), 'ok');
+  assert.equal(intake.saveOutcome(null), 'unknown', 'a lost reply is not a save');
+  assert.equal(intake.saveOutcome(ok({})), 'unknown', 'a malformed reply is not a save');
+  assert.equal(intake.saveOutcome({ status: 'refused', code: 'locked' }), 'locked');
+  assert.deepEqual(intake.clearSent({ q: 'a', r: 'b' }, 'q', 'a'), { r: 'b' });
+  assert.deepEqual(intake.clearSent({ q: 'a more' }, 'q', 'a'), { q: 'a more' }, 'typed after sending: kept');
+  assert.deepEqual(intake.clearSent({}, 'constructor', ''), {});
+});
+
+test('GM-5 review: a refusal main or the transport gives without the service answering is unknown, never a definite refusal; a __proto__ id renders', () => {
+  for (const code of ['timeout', 'unavailable', 'restart', 'exit', 'busy', 'failed']) assert.equal(intake.saveOutcome({ status: 'refused', code }), 'unknown', code);
+  assert.equal(intake.saveOutcome({ status: 'refused', code: 'control-char' }), 'control-char');
+  const qs = { total: 1, next: null, items: [{ id: '__proto__', text: 'Q', blocking: false, default: null, decided: null, decision: null }] };
+  const html = renderToStaticMarkup(createElement(intake.IntakeReview, { slug: 'm1', review: { locks: [], locksTotal: 0, tasks: 1, research: 0 }, questions: qs, drafts: {}, errors: {}, busy: false, note: '',
+    onDraft: noop, onAnswer: noop, onDefault: noop, onApprove: noop, onRecheck: noop, onCancel: noop, onMore: noop }));
+  assert.ok(!html.includes('aria-invalid'));
+});
