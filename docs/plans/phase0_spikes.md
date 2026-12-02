@@ -855,7 +855,16 @@ agy reads its token through its composite store; the keychain save fails (exit 1
 
 S15-3: Claude's visible text is the same length with and without the answer (692 characters); agy's is 12 characters longer with it (not attributed; its start screen varies). S15-4: longest 7501 sequence 76 characters (agy, with `msg`), well under the 4096 bound; keys seen `state`, `kind`, `app`, `msg`; no `id` (root records only). S15-5: no report carries a session identity, so attribution stays "none" as expected; `app` names the program, not the session. S15-6: Claude clears on exit; agy leaves `idle` (the exit-without-clear case, covered by T11's reset on program exit); no RIS seen. S15-7: guard `MATCH` around every run; no profile process left. Not observed: `working`, `done`, `blocked:kind=permission` (each needs a prompt; not in this block's budget).
 
-**2.5 Findings for the product (owner decides).** (1) Claude 2.1.334 and agy 1.5.6 report only after the probe is answered; with T11's probe answering off, Xaibo sees no reports from either. (2) Candidate production allowlist (FR-55: only tested version/response pairs): Claude 2.1.334 and agy 1.5.6 with the minimal reply; answering left Claude's own output unchanged. (3) Turn states are unverified until a prompt block (within D-A-01's 6) shows `working`/`done`/`blocked`. (4) Codex and Gemini have no OSC 7501 support on these versions.
+**2.4b Prompt block** (D-A-15: 4 of D-A-01's 6 prompts; probe answered; guard `MATCH`, no process left)
+
+| Agent | "Reply with the single word OK." | "Create a file named ok.txt containing OK." |
+|---|---|---|
+| Claude 2.1.334 | `working` → `done` (~5 s) | `working` (x2) → `done`; no permission screen appeared and the file was written (the profile's settings hold no allow rule or permission mode; cause not established), so `blocked:kind=permission` was not observed for Claude |
+| agy 1.5.6 | `working` → `done` (~7 s) | `working` → `blocked:kind=permission` → Esc (Deny) → `idle` (x2); no file |
+
+Longest sequence 182 characters (agy, with `msg`); keys `state`, `kind`, `app`, `msg`; still no `id` or session identity. A denied permission ends in `idle`, not `done`. 2 prompts of the 6 remain unused.
+
+**2.5 Findings for the product (owner decides).** (1) Claude 2.1.334 and agy 1.5.6 report only after the probe is answered; with T11's probe answering off, Xaibo sees no reports from either. (2) Candidate production allowlist (FR-55: only tested version/response pairs): Claude 2.1.334 and agy 1.5.6 with the minimal reply; answering left Claude's own output unchanged. (3) Turn states seen after the probe answer (2.4b): Claude `working`/`done`; agy `working`/`done` and `blocked:kind=permission`. Owner decided to answer for both (D-A-15). (4) Codex and Gemini have no OSC 7501 support on these versions.
 
 **Optional S2 Claude TUI case:** partly covered here: Claude 2.1.334's TUI started, took the trust Enter and quit cleanly in a node-pty PTY outside the S2 app; its rendering in the S2 app (xterm) was not run.
 
