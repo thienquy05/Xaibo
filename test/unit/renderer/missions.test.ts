@@ -168,6 +168,9 @@ test('MissionList: rows show name, state, Needs you, PR ready and spend; empty, 
   assert.match(t, /Needs you 3/);
   assert.match(t, /1 PR ready/);
   assert.match(t, /~\$18\.40 subtotal \/ \$30 · total unavailable/);
+  assert.ok(!t.includes('missions loaded'), 'review L1: no end-of-list sentence when nothing more loads');
+  const more = text(renderToStaticMarkup(createElement(MissionList, { state: { kind: 'ok', total: 4, next: 1, items: [item()] }, query: '', filter: 'all', onQuery: () => {}, onFilter: () => {}, onOpen: () => {}, onMore: () => {}, onRetry: () => {} })));
+  assert.match(more, /1 of 4 missions loaded Load more/);
   const empty = text(renderToStaticMarkup(createElement(MissionList, { state: { kind: 'ok', total: 0, next: null, items: [] }, query: '', filter: 'all', onQuery: () => {}, onFilter: () => {}, onOpen: () => {}, onMore: () => {}, onRetry: () => {} })));
   assert.match(empty, /No missions yet/);
   const none = text(renderToStaticMarkup(createElement(MissionList, { state: { kind: 'ok', total: 1, next: null, items: [item()] }, query: 'zzz', filter: 'all', onQuery: () => {}, onFilter: () => {}, onOpen: () => {}, onMore: () => {}, onRetry: () => {} })));
@@ -178,12 +181,14 @@ test('MissionList: rows show name, state, Needs you, PR ready and spend; empty, 
   assert.match(failed, />Retry</);
 });
 
-test('MissionPage: header, four summary values, Needs you and Tasks; repo text renders as text; Nothing needs you only after a read', () => {
+test('MissionPage: header, the one summary line (XAIBO-PROD-696), Needs you and Tasks; repo text renders as text; Nothing needs you only after a read', () => {
   const tasks = { kind: 'ok', total: 1, next: null, items: [{ id: '<img src=x>', role: 'code', tier: 'small', state: 'verified', deps: [], evidence: 'current' }] };
   const html = renderToStaticMarkup(createElement(MissionPage, { view: { kind: 'ok', view: parseView(ok(view())) }, tasks, onBack: () => {}, onOpenView: () => {}, onStop: () => {}, stopNote: '', onMoreTasks: () => {}, onRetry: () => {} }));
   const t = text(html);
   assert.match(html, /<h1[^>]*>nav-polish<\/h1>/);
-  for (const w of ['Plan', 'PRD', 'Audit log', 'Stop', 'PR ready', 'Needs you', 'Blocked', 'Spend', 'Restore coverage', 'Review PR', 'Resolve escalation', 'Tasks', 'Current', 'Verified']) assert.ok(t.includes(w), w);
+  for (const w of ['Plan', 'PRD', 'Audit log', 'Stop', 'Restore coverage', 'Review PR', 'Resolve escalation', 'Tasks', 'Current', 'Verified', 'Spend details']) assert.ok(t.includes(w), w);
+  // review M2: the summary line itself, after start: known nonzero progress then spend with its qualifiers
+  assert.match(html, /data-field="mission-summary">1 PR ready · Needs you 3 · 1 blocked · ~\$18\.40 subtotal \/ \$30 · total unavailable</);
   assert.match(t, /~\$18\.40 subtotal \/ \$30 · total unavailable/);
   assert.ok(!html.includes('<img'), 'task ids are text');
   assert.ok(html.includes('&lt;img src=x&gt;'));
@@ -292,30 +297,31 @@ test('XAIBO-PROD-657 ApprovalContent: What, Allowed, Limits, the overshoot helpe
   assert.ok(html.includes('&quot;npm&quot; [&quot;test&quot;] in &quot;.&quot;'), 'check executable, arguments and cwd quoted as main quotes them (security review 4)');
   assert.ok(!html.includes(String.fromCodePoint(0x202e)));
   assert.match(html, /<details><summary>Details<\/summary>/);
-  assert.match(html, /<button type="button" class="x-btn x-btn-primary">Approve run<\/button>/);
+  // XAIBO-PROD-696 (design §6.14 DD5): visible Approve on success fill, accessible name Approve run
+  assert.match(html, /<button type="button" class="x-btn x-btn-primary x-btn-success" aria-label="Approve run"><svg[^]*?<\/svg>Approve<\/button>/);
 });
 
 test('XAIBO-PROD-657 ApprovalContent: locked or refused disables Approve run with ONE reason line beside it (aria-describedby); Blockers list all; submitting and unknown block a second submit', () => {
   const locked = sheet({ preview: { kind: 'locked', locks: ['check-not-installed', 'target-missing'] } });
-  assert.match(locked, /<button type="button" class="x-btn x-btn-primary" disabled="" aria-describedby="approve-reason">Approve run<\/button>/);
+  assert.match(locked, /<button type="button" class="x-btn x-btn-primary x-btn-success" aria-label="Approve run" disabled="" aria-describedby="approve-reason"><svg[^]*?<\/svg>Approve<\/button>/);
   assert.match(locked, /id="approve-reason"[^>]*>A check is not installed</);
   const lt = text(locked);
   assert.ok(lt.includes('Blockers') && lt.includes('The target branch does not exist'));
   const refused = sheet({ preview: { kind: 'refused', code: 'unprovisioned' } });
   assert.match(refused, /id="approve-reason"[^>]*>Mission setup incomplete</);
-  assert.match(refused, /disabled=""[^>]*>Approve run/);
+  assert.match(refused, /aria-label="Approve run" disabled=""/);
   const ok1 = parseApproval(ok({ summary: preview() }));
   const busy = sheet({ preview: ok1, phase: 'submitting' });
-  assert.match(busy, /disabled=""[^>]*>Approve run/);
+  assert.match(busy, /aria-label="Approve run" disabled=""/);
   assert.ok(text(busy).includes('Waiting for your confirmation…'));
   const unk = sheet({ preview: ok1, phase: 'unknown', note: 'Approval outcome unknown. Check the run before approving again.' });
-  assert.match(unk, /disabled=""[^>]*>Approve run/);
+  assert.match(unk, /aria-label="Approve run" disabled=""/);
   assert.match(unk, />Check run<\/button>/);
   assert.match(text(sheet({ preview: { kind: 'loading' } })), /Loading approval…/);
   const failed = sheet({ preview: { kind: 'failed' } });
   assert.match(text(failed), /Approval details unavailable\./);
   assert.match(failed, />Retry</);
-  assert.match(failed, /disabled=""[^>]*>Approve run/);
+  assert.match(failed, /aria-label="Approve run" disabled=""/);
 });
 
 test('XAIBO-PROD-657 MissionPage: Review approval for a draft, Resume for a paused run, the Stop label given, Return to Dashboard, a Needs you heading id', () => {
@@ -325,6 +331,8 @@ test('XAIBO-PROD-657 MissionPage: Review approval for a draft, Resume for a paus
   assert.ok(!draft.includes('>Resume<'));
   assert.match(draft, /aria-label="Stop nav-polish \(run-1\) run"/);
   assert.match(draft, /<h2 id="mission-needs-heading" tabindex="-1">Needs you<\/h2>/);
+  assert.match(draft, /data-field="mission-summary">Not started</, 'review M2: one sentence before a run (tasks still loading: no count)');
+  assert.ok(!draft.includes('Spend details'), 'no spend details before a run');
   const paused = renderToStaticMarkup(createElement(MissionPage, { ...base, view: { kind: 'ok', view: parseView(ok(view())) }, backTo: 'Dashboard', note: 'Resumed.' }));
   assert.match(paused, />Resume<\/button>/);
   assert.ok(!paused.includes('Review approval'));
@@ -444,4 +452,36 @@ test('XAIBO-PROD-687 MissionPage: tokens say at least unless token coverage is f
 test('XAIBO-PROD-687 DL-25 Approval: focus is applied after the commit, never in an animation frame', () => {
   const approvalSrc = readFileSync(new URL('../../../src/renderer/missions/Approval.tsx', import.meta.url), 'utf8');
   assert.ok(!approvalSrc.includes('requestAnimationFrame'));
+});
+
+
+// XAIBO-PROD-696 (design §6.14 DD5): no zero columns; Not started once at page level; no evidence boilerplate before an attempt
+test('rowFacts: nonzero Needs you; PR ready and spend only once started; a measured zero spend is left to Details', async () => {
+  const { rowFacts } = await import('../../../src/renderer/missions/model.ts');
+  const item = (o: object) => ({ runId: 'r', slug: 'x', state: 'running', needsYou: 0, tasks: 3, prepared: 0, spend: spend(4.1, 'full', 20), endsAt: null, ...o });
+  assert.deepEqual(rowFacts(item({ state: 'draft', spend: spend(null, 'unavailable', null) })), []);
+  assert.deepEqual(rowFacts(item({ state: 'draft', needsYou: 1, spend: spend(null, 'unavailable', null) })), ['Needs you 1']);
+  assert.deepEqual(rowFacts(item({ needsYou: 2, prepared: 1 })), ['Needs you 2', '1 PR ready', '~$4.10 / $20']);
+  assert.deepEqual(rowFacts(item({ spend: spend(0, 'full', null) })), []);
+  assert.deepEqual(rowFacts(item({ spend: spend(null, 'unavailable', 20) })), ['Spend unavailable / $20']);
+});
+
+test('summaryLine: one sentence before a run; known nonzero progress and spend with its qualifiers after', async () => {
+  const { summaryLine } = await import('../../../src/renderer/missions/model.ts');
+  const view = (state: string, s: object) => ({ state, summary: { prepared: 0, needsYou: 0, blocked: 0, spend: spend(null, 'unavailable', null), ...s } }) as never;
+  assert.equal(summaryLine(view('draft', {}), 6), 'Not started · 6 planned tasks');
+  assert.equal(summaryLine(view('draft', {}), 1), 'Not started · 1 planned task');
+  assert.equal(summaryLine(view('draft', {}), null), 'Not started');
+  assert.equal(summaryLine(view('running', { prepared: 2, blocked: 1, spend: spend(18.4, 'partial') }), 6), '2 PR ready · 1 blocked · ~$18.40 subtotal / $30 · total unavailable');
+  assert.equal(summaryLine(view('running', { needsYou: 1, spend: spend(null, 'unavailable', 20) }), 6), 'Needs you 1 · Spend unavailable / $20');
+});
+
+test('evidenceShown: pending and ready tasks without an attempt carry no Evidence unavailable; attempted ones still do', async () => {
+  const { evidenceShown } = await import('../../../src/renderer/missions/model.ts');
+  const t = (state: string, evidence: string) => ({ id: 'T1', role: 'worker', tier: 'small', state, deps: [], evidence }) as never;
+  assert.equal(evidenceShown(t('pending', 'unavailable')), false);
+  assert.equal(evidenceShown(t('ready', 'unavailable')), false);
+  assert.equal(evidenceShown(t('running', 'unavailable')), true);
+  assert.equal(evidenceShown(t('failed', 'unavailable')), true);
+  assert.equal(evidenceShown(t('pending', 'invalidated')), true);
 });

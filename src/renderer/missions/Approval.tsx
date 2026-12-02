@@ -6,6 +6,7 @@
 // the run (never a second grant). Repository text is React text with bidi controls made visible.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { visible as b } from '../text.ts';
+import { Icon } from '../status/StatusBadge.tsx';
 import { policyWords } from '../../shared/policy-words.ts';
 import { approveOutcome, lockText, parseApproval, stateLabel, type Approval, type ApprovalPreview } from './model.ts';
 
@@ -82,7 +83,8 @@ export function ApprovalContent(p: { name: string; preview: PreviewState; phase:
     <div className="x-dialog-actions">
       {reason && <span id="approve-reason" className="x-hint x-approve-reason">{reason}</span>}
       <button type="button" className="x-btn x-btn-secondary" onClick={p.onClose}>Close</button>
-      <button type="button" className="x-btn x-btn-primary" disabled={!s || p.phase !== 'idle'} aria-describedby={reason ? 'approve-reason' : undefined} onClick={p.onApprove}>Approve run</button>
+      {/* XAIBO-PROD-696 (design §6.14 DD5): visible Approve on success fill, exact accessible name */}
+      <button type="button" className="x-btn x-btn-primary x-btn-success" aria-label="Approve run" disabled={!s || p.phase !== 'idle'} aria-describedby={reason ? 'approve-reason' : undefined} onClick={p.onApprove}><Icon id="check" />Approve</button>
     </div>
   </>);
 }
