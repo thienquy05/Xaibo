@@ -482,7 +482,8 @@ const callIdOf = (id: string | null) => (id !== null && id !== '' && id.length <
  *  Review M2: the size is checked before the sorted read, so an oversized history is never sorted.
  *  ponytail: re-read per page request; reuse the engine's in-memory entries if Tools paging over long sessions is slow. */
 function sessionEvidence(db: DatabaseSync, s: Sess): ConfEv[] | null {
-  const WHERE = 'agent = ? AND profile_id = ? AND native_session_id = ?';
+  // V1A-T04 review L2: owned-channel rows (rank -1) need the engine's open/lost rules; T05 decides how they feed these views
+  const WHERE = 'agent = ? AND profile_id = ? AND native_session_id = ? AND rank >= 0';
   const size = db.prepare(`SELECT count(*) AS n, total(octet_length(ev)) AS bytes FROM (SELECT ev FROM status_evidence WHERE ${WHERE} LIMIT ${EVIDENCE_MAX + 1})`)
     .get(s.agent, s.profile_id, s.native_session_id) as { n: number; bytes: number };
   if (size.n > EVIDENCE_MAX || size.bytes > RAW_BUDGET) return null;
