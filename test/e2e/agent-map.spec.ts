@@ -69,15 +69,15 @@ test('Agent Map: shared worktree, Project override counted once, cwd fallback, k
   await expect(repo).toHaveAttribute('aria-selected', 'true');
   const details = page.getByRole('region', { name: 'Details' });
   await expect(details.getByRole('heading', { name: 'example-app' })).toBeVisible();
-  await expect(details).toContainText('Membership evidence');
+  await expect(details).toContainText('Why grouped'); // XAIBO-PROD-695 (DD5-07)
   await expect(details).toContainText('Repository');
   await expect(repo).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(repo).toHaveAttribute('aria-expanded', 'true');
-  const mainWt = item(page, /^example-app · 2 sessions · .* · Claude Code, Codex$/); // two agents in one shared worktree
+  const mainWt = item(page, /^example-app · 2 sessions(?: · [1-9]\d* live)? · Claude Code, Codex$/); // two agents in one shared worktree (a known zero live count is omitted: XAIBO-PROD-695)
   await expect(mainWt).toContainText('Main checkout');
   await expect(mainWt).toHaveAttribute('aria-level', '2');
-  await expect(item(page, /^example-app-docs · 1 session · .* · Claude Code$/)).toContainText('Linked worktree');
+  await expect(item(page, /^example-app-docs · 1 session(?: · [1-9]\d* live)? · Claude Code$/)).toContainText('Linked worktree');
   await expect(announced(page)).toHaveText('2 worktrees loaded');
 
   // Down to the main checkout, Space expands without selecting; its sessions are both agents', not the moved one
@@ -120,7 +120,7 @@ test('Agent Map: shared worktree, Project override counted once, cwd fallback, k
 
   // the override's child is the evidenced worktree, qualified by its repository
   await page.keyboard.press('ArrowRight');
-  const atlasWt = item(page, /^example-app · 1 session · .* · Claude Code$/);
+  const atlasWt = item(page, /^example-app · 1 session(?: · [1-9]\d* live)? · Claude Code$/);
   await expect(atlasWt).toContainText('Main checkout · example-app');
   await shot(page, 'agent-map-wide');
   await page.emulateMedia({ colorScheme: 'dark' });

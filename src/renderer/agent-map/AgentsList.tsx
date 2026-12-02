@@ -137,13 +137,15 @@ export function AgentsList({ fetchPage, lastKnown, store, onOpen, focusTo = null
                 const st = STATE[r.state], why = reasonsText(r);
                 return (
                   <div className="x-agent-row">
-                    <span className="x-agent-name">{visible(r.name)}</span>
-                    <span className="x-agent-sub">{r.profileLabel === null ? 'No profile' : visible(r.profileLabel)} · {r.version === null ? 'Version unavailable' : `Version ${visible(r.version)}`}</span>
+                    {/* XAIBO-PROD-695 (design §6.5 DD5): the row opens its integration from one button (no repeated Open integration) */}
+                    <button type="button" className="x-record-main x-agent-main" tabIndex={tabStop ? 0 : -1} aria-label={profileName(r)} onClick={() => onOpen(r)}>
+                      <span className="x-agent-name">{visible(r.name)}</span>
+                      <span className="x-agent-sub">{r.profileLabel === null ? 'No profile' : visible(r.profileLabel)} · {r.version === null ? 'Version unavailable' : `Version ${visible(r.version)}`}</span>
+                    </button>
                     <span className="x-agent-state" data-tone={st.tone}><Icon id={st.icon} />{stateText(r, lost)}</span>
                     {why ? <span className="x-agent-sub">{why}</span> : null}
                     <span className="x-agent-sub">{visible(receiptText(r))}</span>
                     <span className="x-agent-sub">{visible(contentText(r.content))}</span>
-                    <button type="button" className="x-btn x-btn-quiet x-agent-open" tabIndex={tabStop ? 0 : -1} aria-label={`Open integration: ${profileName(r)}`} onClick={() => onOpen(r)}>Open integration</button>
                   </div>
                 );
               }}

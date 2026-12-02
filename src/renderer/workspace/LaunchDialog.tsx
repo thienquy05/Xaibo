@@ -10,6 +10,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { LaunchOption, LaunchPreviewReply, SessionRow } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
+import { Icon } from '../status/StatusBadge.tsx';
 import { CANCELLED_TEXT, cwdChoices, envHint, FAILED_TEXT, REFUSAL_TEXT, type LaunchApi } from './launch.ts';
 
 export interface Prefill { agent: string; profileId: string; cwd: string }
@@ -163,7 +164,8 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
         <p id="launch-status" aria-live="polite">{note}</p>
         <div className="x-dialog-actions">
           <button type="button" className="x-btn x-btn-secondary" aria-disabled={busy || undefined} onClick={() => { if (busyRef.current) setNote(LAUNCHING); else close(null); }}>Cancel</button>
-          <button type="button" className="x-btn x-btn-primary" aria-disabled={busy || preview?.status !== 'ok' || undefined} aria-describedby="launch-status" onClick={() => { void launch(); }}>Launch in terminal</button>
+          <button type="button" className="x-btn x-btn-primary" aria-disabled={busy || preview?.status !== 'ok' || undefined} aria-describedby="launch-status" aria-label="Launch in terminal"
+            onClick={() => { void launch(); }}><Icon id="launch" />Launch</button>{/* XAIBO-PROD-695 (design §6.7 DD5): icon + one word, exact accessible name */}
         </div>
       </> : null}
     </dialog>

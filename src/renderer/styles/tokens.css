@@ -749,7 +749,9 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
 .x-agent-state[data-tone="muted"] { color: var(--x-muted); }
 /* XAIBO-PROD-578: the integration panel beside the list (wide), instead of it below 800 px (design §6.5) */
 @media (max-width: 799px) { .x-map-panel-open .x-map-tree { display: none; } }
-.x-agent-open { justify-self: start; margin-top: var(--x-space-1); }
+/* XAIBO-PROD-695 (design §6.5 DD5): the row opens its integration from one button */
+.x-agent-main { justify-self: stretch; }
+button.x-agent-main:hover .x-agent-name { text-decoration: underline; }
 .x-integration .x-pane-head { flex-wrap: wrap; }
 .x-integration .x-pane-head h2 { margin-right: auto; } /* XAIBO-PROD-610: Back to map and Return to Dashboard stay together */
 .x-integration h3 { margin: 0; font-size: var(--x-text-body); }
@@ -806,7 +808,7 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
 .x-map-box[data-kind="repo"], .x-map-box[data-kind="project"] { border-radius: 12px; }
 .x-map-label { display: inline-flex; align-items: center; gap: var(--x-space-2); font-weight: var(--x-weight-strong); min-width: 0; }
 .x-map-sub, .x-map-count { color: var(--x-muted); font-size: var(--x-text-small); line-height: var(--x-leading-small); }
-.x-map-count { justify-self: start; padding: 0 var(--x-space-2); background: var(--x-tint); border-radius: var(--x-radius-badge); color: var(--x-ink); }
+.x-map-count { justify-self: start; } /* XAIBO-PROD-695 (DD5): static totals are plain text, no chip */
 .x-map-more { border-style: dashed; color: var(--x-accent); }
 .x-vlist-item[aria-selected="true"] .x-map-box { border-color: var(--x-accent); background: var(--x-tint); }
 .x-map-detail-body { padding: var(--x-space-4); display: grid; gap: var(--x-space-3); justify-items: start; }

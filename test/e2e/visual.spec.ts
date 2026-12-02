@@ -332,7 +332,7 @@ test('Agent Map: wide fan-out with connectors and stacked rows, light and dark',
       await page.mouse.move(0, 0);
       await shoot(page, `agents-${size[0]}x${size[1]}`, [page.getByText(/^Evidence checked/)]);
       // XAIBO-PROD-578 (unit 4b): the integration panel for Claude Code's default profile (times masked), then Back to map
-      await page.getByRole('button', { name: 'Open integration: Claude Code · Default profile' }).click();
+      await page.getByRole('button', { name: 'Claude Code · Default profile' }).click();
       const pane = page.getByRole('region', { name: 'Integration: Claude Code' });
       await expect(pane.getByText('Lifecycle receipt')).toBeVisible({ timeout: 20_000 });
       await page.mouse.move(0, 0);

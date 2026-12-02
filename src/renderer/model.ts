@@ -166,6 +166,9 @@ export function bannerText(b: Banner, name: (agent: string) => string): string {
 }
 
 
+/** XAIBO-PROD-695 (design §6.6 DD5): a section's Save is the filled primary only while it has unsaved changes. */
+export const saveClass = (dirty: boolean) => `x-btn ${dirty ? 'x-btn-primary' : 'x-btn-secondary'}`;
+
 /** XAIBO-PROD-437 (design §5.3/§5.4): the record Return restores: the same one, else the nearest following one (in the
  *  order shown when the user left), else the nearest previous one; null for the view heading. */
 export function restoreFocus(current: readonly number[], before: readonly number[], id: number): number | null {

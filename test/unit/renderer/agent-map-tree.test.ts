@@ -51,7 +51,7 @@ test('nodeText: repository root and its worktrees, main checkout or linked, with
   assert.deepEqual(nodeText(node(wt('/w/example-app/.git', '/w/example-app'), { sessions: 3, live: 2 }), names),
     { label: 'example-app', sub: 'Main checkout', path: '/w/example-app', count: '3 sessions · 2 live · Claude Code, Codex' });
   assert.deepEqual(nodeText(node(wt('/w/example-app/.git', '/w/example-app-docs'), { sessions: 1, live: 0, agents: ['claude'] }), names),
-    { label: 'example-app-docs', sub: 'Linked worktree', path: '/w/example-app-docs', count: '1 session · 0 live · Claude Code' });
+    { label: 'example-app-docs', sub: 'Linked worktree', path: '/w/example-app-docs', count: '1 session · Claude Code' }); // XAIBO-PROD-695: a known zero live count is omitted
 });
 
 test('nodeText: a worktree under a Project override is qualified by its repository; the override is organization, not evidence', () => {
@@ -63,7 +63,10 @@ test('nodeText: a worktree under a Project override is qualified by its reposito
 
 test('nodeText: cwd fallback says why there is no repository; a missing cwd is never merged into a guess', () => {
   assert.deepEqual(nodeText(node(cwd('/tmp/notes'), { reasons: ['no-git'] }), names),
-    { label: 'Folder: /tmp/notes', sub: 'No git directory observed', path: '/tmp/notes', count: '3 sessions · 1 live · Claude Code, Codex' });
+    { label: 'Folder: tmp/notes', sub: 'No git directory observed', path: '/tmp/notes', count: '3 sessions · 1 live · Claude Code, Codex' }); // XAIBO-PROD-695: parent/name; the path is in Details
+  // XAIBO-PROD-695 (design §6.5 DD5): a known zero live count is omitted; an unknown one is said
+  assert.equal(nodeText(node(cwd('/tmp/notes'), { live: 0 }), names).count, '3 sessions · Claude Code, Codex');
+  assert.equal(nodeText(node(cwd('/tmp/notes'), { live: null }), names).count, '3 sessions · Live count unavailable · Claude Code, Codex');
   assert.equal(nodeText(node(cwd('/tmp/x'), { reasons: ['unreadable', 'back-pointer'] }), names).sub,
     'Repository grouping unavailable — git metadata unreadable; worktree back-pointer check failed');
   assert.equal(nodeText(node(cwd('/tmp/x'), { reasons: [null] }), names).sub, 'Repository grouping unavailable — reason not recorded');
@@ -300,13 +303,13 @@ test('treeKey on paging rows: Left from a root paging item does nothing; Right o
 test('groupDetail: label, membership evidence, path and each count exact or Unavailable on its own', () => {
   assert.deepEqual(groupDetail(node(wt('/w/example-app/.git', '/w/example-app'), { sessions: 3, live: 2 }), names), {
     heading: 'example-app',
-    lines: [['Membership evidence', 'Main checkout'], ['Path', '/w/example-app'], ['Sessions', '3'], ['Live', '2'], ['Agents', 'Claude Code, Codex']],
+    lines: [['Why grouped', 'Main checkout'], ['Path', '/w/example-app'], ['Sessions', '3'], ['Live', '2'], ['Agents', 'Claude Code, Codex']],
   });
   assert.deepEqual(groupDetail(node(cwd(null), { reasons: ['no-git'], sessions: null, live: null, agents: null }), names).lines,
-    [['Membership evidence', 'No git directory observed'], ['Path', 'Unavailable'], ['Sessions', 'Unavailable'], ['Live', 'Unavailable'], ['Agents', 'Unavailable']]);
+    [['Why grouped', 'No git directory observed'], ['Path', 'Unavailable'], ['Sessions', 'Unavailable'], ['Live', 'Unavailable'], ['Agents', 'Unavailable']]);
   const p = groupDetail(node(proj(7), { project: { id: 7, name: 'Atlas' }, agents: [] }), names);
   assert.equal(p.heading, 'Project override: Atlas');
-  assert.deepEqual(p.lines, [['Membership evidence', 'Your organization, not repository evidence'], ['Sessions', '3'], ['Live', '1'], ['Agents', 'Unavailable']], 'an override has no path; an empty agent list is unavailable');
+  assert.deepEqual(p.lines, [['Why grouped', 'Your organization, not repository evidence'], ['Sessions', '3'], ['Live', '1'], ['Agents', 'Unavailable']], 'an override has no path; an empty agent list is unavailable');
 });
 
 test('sessionDetail: agent by name, model, last activity and cwd; nothing guessed', () => {
@@ -344,7 +347,7 @@ test('review M3: a group treeitem name is escaped and capped like record names; 
   const label = rowLabel(rows(roots, {}, [])[0]!, names);
   assert.ok(!label.includes('‮'), 'the bidi override is escaped');
   assert.ok(label.length < 300, 'the path is capped');
-  assert.match(label, /^Folder: \/tmp\/x+…/);
+  assert.match(label, /^Folder: tmp\/x+…/);
 });
 
 test('review L1: the eviction notice escapes and caps labels; a branch no longer shown is named generically', () => {

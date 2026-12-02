@@ -12,6 +12,7 @@ import { VirtualList } from '../components/VirtualList.tsx';
 import { rovingKey } from '../components/virtual-list-model.ts';
 import { formatTime } from '../model.ts';
 import { StatusPill, Icon } from '../status/StatusBadge.tsx';
+import { IconButton } from '../components/IconButton.tsx';
 import { OwnershipBadge } from '../status/Ownership.tsx';
 import { ownershipOf } from '../status/ownership-view.ts';
 import { Title } from '../SessionList.tsx';
@@ -311,7 +312,8 @@ export function AgentMap({ api, agents, lastKnown, tick, onOpen, saved = null, r
       <div className="x-integration-actions x-map-actions">
         <button ref={addRef} type="button" className="x-btn x-btn-primary" onClick={openAdd}>Add agent</button>
         {/* review L5: while the wizard is open its own Rescan agents is the one that may run (it waits for an apply or receipt test) */}
-        <button type="button" className="x-btn x-btn-secondary" aria-disabled={rescanning || adding || lastKnown !== null || undefined} onClick={() => { if (lastKnown === null && !adding) rescanAll(); }}>Rescan</button>
+        {/* XAIBO-PROD-695 (design §6.5 DD5): Add agent is the one primary; Rescan an icon with its name */}
+        <IconButton icon="refresh" label="Rescan" aria-disabled={rescanning || adding || lastKnown !== null || undefined} onClick={() => { if (lastKnown === null && !adding) rescanAll(); }} />
       </div>
       {lastKnown ? <p className="x-hint">Last known {lastKnown}: live counts may be out of date.</p> : null}
       {notice ? <p className="x-hint x-map-notice">{notice}</p> : null}
@@ -363,7 +365,7 @@ export function AgentMap({ api, agents, lastKnown, tick, onOpen, saved = null, r
                 <dl className="x-map-dl">
                   {detail.lines.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{visible(v)}</dd></div>)}
                 </dl>
-                {selected?.type === 'session' ? <button type="button" className="x-btn x-btn-secondary" onClick={() => onOpen(selected.row)}>Open in Session</button> : null}
+                {selected?.type === 'session' ? <IconButton icon="external" label="Open in Session" onClick={() => onOpen(selected.row)} /> : null}
               </>
             ) : <p className="x-hint">Select a repository, worktree, folder or session to see its details.</p>}
           </div>
@@ -431,7 +433,7 @@ function Node({ r, name, lastKnown, onToggle, onActivate }: { r: Row; name: (a: 
         <span className="x-map-chev" data-open={r.expanded || undefined} aria-hidden="true" onClick={onToggle}><Icon id="chevron" /></span>
         <span className="x-map-box" data-kind={k}>
           <span className="x-map-label"><Icon id={k === 'worktree' ? 'branch' : 'folder'} />{visible(t.label)}</span>
-          <span className="x-map-sub">{visible(t.sub)}{t.path && k !== 'folder' ? <> · <span className="x-map-path">{visible(t.path)}</span></> : null}</span>
+          <span className="x-map-sub">{visible(t.sub)}</span>{/* XAIBO-PROD-695: the path is in Details */}
           <span className="x-map-count">{lastKnown && k !== 'repo' && k !== 'project' ? 'Last known: ' : null}{visible(t.count)}</span>
           {r.loading ? <span className="x-map-sub">Loading…</span> : null}
         </span>
@@ -448,7 +450,6 @@ function Node({ r, name, lastKnown, onToggle, onActivate }: { r: Row; name: (a: 
         <span className="x-map-box x-map-leaf">
           <span className="x-map-label"><Icon id="file" /><span><Title row={row} /></span></span>
           <span className="x-map-sub">{visible(name(row.agent))} · {lastKnown ? 'Last known: ' : null}<StatusPill p={st} />{st.rest ? ` · ${st.rest}` : null} · {formatTime(row.lastActivity)} · <OwnershipBadge kind={ownershipOf(row)} /></span>
-          <span className="x-map-sub x-map-path">{show(row.cwd, 'Cwd unavailable')}</span>
         </span>
         </span>
       </div>

@@ -6,6 +6,9 @@ import type { StartupReply } from '../../shared/ipc.ts';
  *  a fast click never silently turns off a login item the owner had on. */
 export const canSave = (loaded: boolean | null | 'loading', touched: boolean): boolean => loaded !== 'loading' && (loaded !== null || touched);
 
+/** XAIBO-PROD-695: the checkbox differs from what macOS has (an unknown current setting: any touched choice). */
+export const startupDirty = (loaded: boolean | null | 'loading', touched: boolean, draft: boolean): boolean =>
+  loaded !== 'loading' && touched && (loaded === null || draft !== loaded);
 export function startupText(r: StartupReply | null): string {
   if (!r) return 'The result is unavailable. Check the setting before trying again.';
   if (r.status === 'ready') return r.enabled ? 'Saved. Xaibo starts at login.' : 'Saved. Xaibo does not start at login.';

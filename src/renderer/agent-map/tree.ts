@@ -62,8 +62,9 @@ function fallbackReason(reasons: Reason[]): string {
 const sessionsText = (n: number | null) => (n === null ? 'Session count unavailable' : `${n} session${n === 1 ? '' : 's'}`);
 function countText(n: MapNode, name: (agent: string) => string, k: Kind): string {
   if (k === 'repo' || k === 'project') return n.sessions === null ? 'Session count unavailable' : `Sessions ${n.sessions}`;
-  return [sessionsText(n.sessions), n.live === null ? 'Live count unavailable' : `${n.live} live`,
-    n.agents === null || n.agents.length === 0 ? 'Agents unavailable' : n.agents.map(name).join(', ')].join(' · '); // review L2
+  // XAIBO-PROD-695 (design §6.5 DD5): a known zero live count is omitted; an unknown one is said
+  return [sessionsText(n.sessions), n.live === null ? 'Live count unavailable' : n.live === 0 ? null : `${n.live} live`,
+    n.agents === null || n.agents.length === 0 ? 'Agents unavailable' : n.agents.map(name).join(', ')].filter((x) => x !== null).join(' · '); // review L2
 }
 
 /** A node's visible label, its evidence line, its path (worktree or cwd) and its count chip. */
@@ -76,7 +77,8 @@ export function nodeText(n: MapNode, name: (agent: string) => string): { label: 
     return { label: base(at.worktree) || 'Worktree label unavailable', sub: n.group.project === null ? kind : `${kind} · ${repoName(at.repo)}`, path: at.worktree, count };
   }
   const c = at && 'cwd' in at ? at.cwd : null;
-  return { label: c === null ? 'Cwd unavailable' : `Folder: ${c}`, sub: fallbackReason(n.reasons), path: c, count };
+  // XAIBO-PROD-695 (design §6.5 DD5): parent/name tells duplicates apart; the full path is in Details
+  return { label: c === null ? 'Cwd unavailable' : `Folder: ${c.split('/').filter(Boolean).slice(-2).join('/') || c}`, sub: fallbackReason(n.reasons), path: c, count };
 }
 
 // --- paging: at most RESIDENT pages a level; the cursors of pages dropped from the front allow Load previous ---
@@ -245,7 +247,7 @@ const agentList = (a: string[] | null, name: (agent: string) => string) => (a ==
 
 /** The Details pane for a selected group: evidence, path (none for a Project override) and each exact count. */
 export function groupDetail(n: MapNode, name: (agent: string) => string): Detail {
-  const t = nodeText(n, name), lines: [string, string][] = [['Membership evidence', t.sub]];
+  const t = nodeText(n, name), lines: [string, string][] = [['Why grouped', t.sub]]; // DD5-07 plain words
   if (kindOf(n.group) !== 'project') lines.push(['Path', t.path ?? 'Unavailable']);
   lines.push(['Sessions', num(n.sessions)], ['Live', num(n.live)], ['Agents', agentList(n.agents, name)]);
   return { heading: t.label, lines };

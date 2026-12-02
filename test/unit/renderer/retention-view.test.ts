@@ -239,3 +239,35 @@ test('Settings: a read-only store disables retention Save and says why', () => {
   assert.match(save![0], /disabled/);
   assert.match(text(html), /Unavailable while the store is read-only/);
 });
+
+// XAIBO-PROD-695 (design §6.6 DD5): each section's Save is the filled primary only while that section has unsaved changes
+test('Save is primary only for unsaved changes: retention, startup, the class', async () => {
+  const { retentionDirty } = await import('../../../src/renderer/settings/retention-view.ts');
+  const { startupDirty } = await import('../../../src/renderer/settings/startup-view.ts');
+  const { saveClass } = await import('../../../src/renderer/model.ts');
+  const stored = (settingOf({ choice: 'never', days: '' }) as { value: Parameters<typeof draftOf>[0] }).value;
+  const s0 = retentionReducer(initialRetention, { type: 'loaded', setting: stored, lastRunAt: null });
+  assert.equal(retentionDirty(initialRetention), false, 'nothing loaded');
+  assert.equal(retentionDirty(s0), false);
+  const s1 = retentionReducer(s0, { type: 'change', draft: { choice: 'default', days: '' } });
+  assert.equal(retentionDirty(s1), true);
+  assert.equal(retentionDirty(retentionReducer(s1, { type: 'change', draft: { choice: 'never', days: '' } })), false, 'back to the stored value');
+  assert.equal(retentionDirty(retentionReducer(s0, { type: 'change', draft: { choice: 'other', days: 'x' } })), true, 'an invalid edit is unsaved');
+  // review M1: after a failed load a touched choice is unsaved (Save still works there)
+  const failed = retentionReducer(initialRetention, { type: 'loadFailed' });
+  assert.equal(retentionDirty(failed), false);
+  assert.equal(retentionDirty(retentionReducer(failed, { type: 'change', draft: { choice: 'never', days: '' } })), true);
+  // review M2: Autonomy compares the draft with the last loaded or saved one; nothing saved yet ('') is unsaved
+  const { autonomyDirty } = await import('../../../src/renderer/settings/autonomy-view.ts');
+  const draft = { preset: 'cautious' } as unknown as Parameters<typeof autonomyDirty>[0];
+  assert.equal(autonomyDirty(draft, JSON.stringify(draft)), false);
+  assert.equal(autonomyDirty({ ...draft, preset: 'balanced' } as typeof draft, JSON.stringify(draft)), true);
+  assert.equal(autonomyDirty(draft, ''), true);
+  assert.equal(startupDirty(true, false, true), false);
+  assert.equal(startupDirty(true, true, false), true);
+  assert.equal(startupDirty(true, true, true), false, 'toggled back');
+  assert.equal(startupDirty('loading', true, true), false);
+  assert.equal(startupDirty(null, true, false), true, 'an unknown current setting: any choice is unsaved');
+  assert.equal(saveClass(true), 'x-btn x-btn-primary');
+  assert.equal(saveClass(false), 'x-btn x-btn-secondary');
+});

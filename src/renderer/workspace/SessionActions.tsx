@@ -9,6 +9,7 @@ import type { ResumeOptionsReply, SessionRow } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
 import { CANCELLED_TEXT, FAILED_TEXT, lastKnownLine, REFUSAL_TEXT, type LaunchApi } from './launch.ts';
 import { Icon } from '../status/StatusBadge.tsx';
+import { IconButton } from '../components/IconButton.tsx';
 
 export type Options = Extract<ResumeOptionsReply, { status: 'ok' }>;
 /** The Details drawer's line: each action, available or why not; Transcript only when neither Resume nor Fork is offered (FR-13). */
@@ -57,10 +58,12 @@ export function SessionActions({ row, api, onStarted, onOptions }: { row: Sessio
     if (r.status === 'opened') { setNote('Opened in VS Code.'); closeWarn(warn); return; }
     setNote(r.status === 'failed' ? 'VS Code did not open.' : REFUSAL_TEXT[r.code]); // an error stays inside the dialog when it is open
   };
+  // XAIBO-PROD-695 (design §6.3/§6.8 DD5): Open in VS Code is an external icon with that name; its disabled reason stays adjacent
   const action = (label: string, reason: string | null | undefined, id: string, onClick: () => void, ref?: React.Ref<HTMLButtonElement>, danger = false) => (
     <span className="x-act" key={id}>
-      <button ref={ref} type="button" className={`x-btn ${danger ? 'x-btn-danger' : 'x-btn-secondary'}`} aria-disabled={reason !== null || busy || undefined}
-        aria-describedby={reason ? id : undefined} onClick={() => { if (reason === null && !busy) onClick(); }}>{label === 'Resume' ? <Icon id="resume" /> : label === 'Fork' ? <Icon id="fork" /> : null}{label}</button>
+      {label === 'Open in VS Code' ? <IconButton icon="external" label={label} aria-disabled={reason !== null || busy || undefined}
+        aria-describedby={reason ? id : undefined} onClick={() => { if (reason === null && !busy) onClick(); }} /> : <button ref={ref} type="button" className={`x-btn ${danger ? 'x-btn-danger' : 'x-btn-secondary'}`} aria-disabled={reason !== null || busy || undefined}
+        aria-describedby={reason ? id : undefined} onClick={() => { if (reason === null && !busy) onClick(); }}>{label === 'Resume' ? <Icon id="resume" /> : label === 'Fork' ? <Icon id="fork" /> : null}{label}</button>}
       {reason ? <span id={id} className="x-hint x-act-reason">{visible(reason)}</span> : null}
     </span>
   );
@@ -90,7 +93,7 @@ export function SessionActions({ row, api, onStarted, onOptions }: { row: Sessio
             <button ref={cancelBtn} type="button" className="x-btn x-btn-secondary" onClick={() => closeWarn(true)}>Cancel</button>
             {action('Open in VS Code', opts.vscode, `warn-vscode-${row.id}`, () => { void vscode(); })}
             {action('Fork instead', opts.fork, `warn-fork-${row.id}`, () => { closeWarn(false); void go('fork', false); })}
-            <button type="button" className="x-btn x-btn-danger" onClick={() => { closeWarn(false); void go('resume', true); }}>Resume anyway</button>
+            <button type="button" className="x-btn x-btn-danger" aria-label="Resume anyway" onClick={() => { closeWarn(false); void go('resume', true); }}><Icon id="resume" />Resume</button>
           </div>
         </> : null}
       </dialog>

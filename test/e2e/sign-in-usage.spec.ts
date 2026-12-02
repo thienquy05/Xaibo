@@ -14,7 +14,7 @@ const A = '00000000-0000-4000-8000-0000000c8511', B = '00000000-0000-4000-8000-0
 const open = async (page: Page) => {
   await page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Agent Map' }).click();
   await page.getByRole('group', { name: 'Agent Map view' }).getByRole('button', { name: 'Agents' }).click();
-  await page.getByRole('button', { name: /^Open integration: Codex · .*codex-sa$/ }).click();
+  await page.getByRole('button', { name: /^Codex · .*codex-sa$/ }).click();
   const pane = page.getByRole('region', { name: 'Integration: Codex' });
   await expect(pane.getByRole('heading', { level: 2 })).toBeFocused();
   return pane;
