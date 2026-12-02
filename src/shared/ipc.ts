@@ -43,7 +43,12 @@ export type ServiceCommand = { v: 1; type: 'quit' | 'wake' | 'port' | 'reloadPri
    *  (parent channel only, never a port); at most ACP_EVENTS_MAX events and ACP_COMMAND_MAX serialized characters. */
   | { v: 1; type: 'acp'; agent: string; profile: string; session: string; generation: string; history: boolean; events: ReportEvent[] }
   /** XAIBO-PROD-701: the channel of that generation ended (End: lost false) or was lost (exit, protocol error). */
-  | { v: 1; type: 'acpEnd'; generation: string; lost: boolean };
+  | { v: 1; type: 'acpEnd'; generation: string; lost: boolean }
+  /** XAIBO V1A-T05 (T04 contract; design .handoff/v1a-t05-design.md "IPC contracts", review M4): normalized evidence of main's Codex
+   *  app-server channel for its bound thread under main's generation (ids and states only; parent channel only), and that channel's
+   *  control fact (live: bound; false: lost). seq orders one generation's evidence. */
+  | { v: 1; type: 'owned'; agent: 'codex'; profile: string; session: string; gen: string; seq: number; ts: number; evs: OwnedEv[] }
+  | { v: 1; type: 'control'; agent: 'codex'; profile: string; session: string; gen: string; live: boolean; /** live false only (review L-4): false = released (End), absent or true = lost */ lost?: boolean };
 /** service -> main; notify (P3-T11, EC-59) carries only the agent display name, the approved project label (null until
  *  one exists, FR-10) and the wait state. */
 export type NotifyState = 'waiting-for-permission' | 'needs-input';
@@ -345,6 +350,46 @@ export function parseAcpOp(x: unknown): AcpOp | null {
   return typeof x.optionId === 'string' && x.optionId.length > 0 && x.optionId.length <= 128 ? { op: 'respond', handle, token: x.token, optionId: x.optionId } : null;
 }
 
+/** XAIBO V1A-T05 (design .handoff/v1a-t05-design.md "IPC contracts"): the renderer's Codex app-server ops (ipcMain.handle('owned'),
+ *  our window only). Main-issued handles, launch tokens and cards (uuids), bounded text and a closed choice set only: never a method,
+ *  params, executable, environment, pid or cwd. */
+export type OwnedOp = { op: 'list' } | { op: 'start'; launchToken: string } | { op: 'prompt'; handle: string; text: string } | { op: 'interrupt' | 'end'; handle: string }
+  | { op: 'respond'; handle: string; card: string; choice: 'accept' | 'decline' } | { op: 'respond'; handle: string; card: string; choice: 'answer'; answers: Record<string, string> };
+export const OWNED_ANSWER_MAX = 4096;
+const ownedText = (x: unknown, max: number): x is string => text(x, max) && !x.includes('\0') && x.isWellFormed();
+export function parseOwnedOp(x: unknown): OwnedOp | null {
+  if (!isObj(x) || Object.getPrototypeOf(x) !== Object.prototype) return null;
+  if (x.op === 'list') return exactKeys(x, ['op']) ? { op: 'list' } : null;
+  if (x.op === 'start') return exactKeys(x, ['op', 'launchToken']) && uuid(x.launchToken) ? { op: 'start', launchToken: x.launchToken } : null;
+  if (!uuid(x.handle)) return null;
+  const handle = x.handle;
+  if (x.op === 'prompt') return exactKeys(x, ['op', 'handle', 'text']) && ownedText(x.text, ACP_TEXT_MAX) ? { op: 'prompt', handle, text: x.text } : null;
+  if (x.op === 'interrupt' || x.op === 'end') return exactKeys(x, ['op', 'handle']) ? { op: x.op, handle } : null;
+  if (x.op !== 'respond' || !uuid(x.card)) return null;
+  const card = x.card;
+  if (x.choice === 'accept' || x.choice === 'decline') return exactKeys(x, ['op', 'handle', 'card', 'choice']) ? { op: 'respond', handle, card, choice: x.choice } : null;
+  if (x.choice !== 'answer' || !exactKeys(x, ['op', 'handle', 'card', 'choice', 'answers']) || !isObj(x.answers) || Object.getPrototypeOf(x.answers) !== Object.prototype) return null;
+  const entries = Object.entries(x.answers);
+  return entries.length > 0 && entries.length <= 32 && entries.every(([k, v]) => acpId(k) && ownedText(v, OWNED_ANSWER_MAX))
+    ? { op: 'respond', handle, card, choice: 'answer', answers: Object.fromEntries(entries) as Record<string, string> } : null;
+}
+/** XAIBO V1A-T05: the evidence kinds main's app-server channel sends (adapters/codex/appserver/status.ts), checked again here. */
+export type OwnedEv = { k: 'session.start' | 'session.end' | 'turn.end' | 'turn.idle' | 'turn.error' | 'interrupt' } | { k: 'turn.start'; typed: boolean; turn?: string }
+  | { k: 'activity'; reopen?: true } | { k: 'request'; kind: 'permission' | 'input'; id: string } | { k: 'resolve'; id: string; outcome: null } | { k: 'channel.open'; gen: string };
+function ownedEv(e: unknown, gen: unknown): e is OwnedEv {
+  if (!isObj(e)) return false;
+  const { turn, reopen } = e;
+  switch (e.k) {
+    case 'session.start': case 'session.end': case 'turn.end': case 'turn.idle': case 'turn.error': case 'interrupt': return exactKeys(e, ['k']);
+    case 'turn.start': return typeof e.typed === 'boolean' && (exactKeys(e, ['k', 'typed']) || (exactKeys(e, ['k', 'typed', 'turn']) && uuid(turn)));
+    case 'activity': return exactKeys(e, ['k']) || (exactKeys(e, ['k', 'reopen']) && reopen === true);
+    case 'request': return exactKeys(e, ['k', 'kind', 'id']) && (e.kind === 'permission' || e.kind === 'input') && acpId(e.id);
+    case 'resolve': return exactKeys(e, ['k', 'id', 'outcome']) && acpId(e.id) && e.outcome === null;
+    case 'channel.open': return exactKeys(e, ['k', 'gen']) && e.gen === gen; // only its own generation opens
+    default: return false; // never a forged owned marker, loss or any other kind
+  }
+}
+
 export function parseServiceCommand(x: unknown): ServiceCommand | null {
   const m = envelope(x);
   if (!m) return null;
@@ -392,6 +437,18 @@ export function parseServiceCommand(x: unknown): ServiceCommand | null {
       history: m.history as boolean, events: [...m.events as ReportEvent[]] } : null;
   }
   if (m.type === 'acpEnd') return exactKeys(m, ['v', 'type', 'generation', 'lost']) && acpId(m.generation) && typeof m.lost === 'boolean' ? { v: 1, type: 'acpEnd', generation: m.generation, lost: m.lost } : null;
+  if (m.type === 'owned' || m.type === 'control') { // XAIBO V1A-T05 (review M4): bounded ids, uuid session and generation
+    const base = m.agent === 'codex' && acpId(m.profile) && uuid(m.session) && uuid(m.gen);
+    if (m.type === 'control') {
+      const keys = ['v', 'type', 'agent', 'profile', 'session', 'gen', 'live'], flagged = m.live === false && Object.hasOwn(m, 'lost'); // review L-4
+      return exactKeys(m, flagged ? [...keys, 'lost'] : keys) && base && typeof m.live === 'boolean' && (!flagged || typeof m.lost === 'boolean')
+        ? { v: 1, type: 'control', agent: 'codex', profile: m.profile as string, session: m.session as string, gen: m.gen as string, live: m.live, ...(flagged ? { lost: m.lost as boolean } : {}) } : null;
+    }
+    const ok = exactKeys(m, ['v', 'type', 'agent', 'profile', 'session', 'gen', 'seq', 'ts', 'evs']) && base && Number.isSafeInteger(m.seq) && (m.seq as number) >= 1
+      && Number.isFinite(m.ts) && (m.ts as number) >= 0 && Array.isArray(m.evs) && m.evs.length > 0 && m.evs.length <= ACP_EVENTS_MAX && m.evs.every((e) => ownedEv(e, m.gen));
+    return ok ? { v: 1, type: 'owned', agent: 'codex', profile: m.profile as string, session: m.session as string, gen: m.gen as string, seq: m.seq as number, ts: m.ts as number,
+      evs: (m.evs as OwnedEv[]).map((e) => ({ ...e })) } : null;
+  }
   if (m.type === 'importCatalog') return text(m.path, 4096) && m.path.startsWith('/') && !m.path.includes('\0') ? { v: 1, type: 'importCatalog', path: m.path } : null;
   if (m.type !== 'setPath' || !text(m.agent) || !AGENT_ID.test(m.agent)) return null;
   if (!text(m.path, 4096) || !m.path.startsWith('/') || m.path.includes('\0')) return null;

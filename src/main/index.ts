@@ -32,6 +32,7 @@ import { createPtyHost, nodePtySpawn, psSnapshot, queuedBytes } from './pty/host
 import { createTermBinder, createTermStatus } from './pty/osc7501.ts';
 import { composeQuit, createQuitFlow } from './pty/quit.ts';
 import { createAcpRegistry } from './acp.ts';
+import { appServerStub, createOwnedControl } from './appserver/control.ts';
 import { createPtyBridge, ptyStubRow } from './pty/bridge.ts';
 import { ptyEnv } from './pty/env.ts';
 import { createMissionRuntime } from './missions/runtime.ts';
@@ -310,17 +311,18 @@ function start(dataDir: string) {
       if (h.state === 'running') void provision.ready().catch(() => null); // V1M-T15e: NO_ADMISSION first (synchronously), then reconcile and admit
       if (h.state === 'running') term.resend((x) => bridge.inputAllowed(x)); // XAIBO-PROD-704 review L4: a new service rebuilds the facets of controlled terminals (code review L-1)
       if (h.state === 'running') acp.serviceBack(); // XAIBO-PROD-701 review M3: stale channels bind again under a new generation
+      if (h.state === 'running') void owned.service(true); // V1A-T05 threat 13: control binds again for threads still loaded
     },
     onMission: (m) => remoteMissions.receive(m),
-    onExit: () => { void missions.serviceExit(); bridge.lost(); acp.serviceLost(); }, // review H1 (T11): a service exit stops every lease before any respawn; T07 review M1: terminal control is lost (input off); XAIBO-PROD-701 review M3: Agent protocol control is stale
-    onSpawn: () => { remoteMissions.reset('restart'); serviceMetrics = null; grants.reset(); applies.reset(); for (const w of [...infoWaits.values()]) w(null); for (const w of [...targetWaits.values()]) w(null); for (const w of [...ackWaits.values()]) w(false); sendPort(); }, // a new service process: no stale metrics (review L1), grant or apply flow
+    onExit: () => { void missions.serviceExit(); bridge.lost(); acp.serviceLost(); void owned.service(false); }, // review H1 (T11): a service exit stops every lease before any respawn; T07 review M1: terminal control is lost (input off); XAIBO-PROD-701 review M3: Agent protocol control is stale
+    onSpawn: () => { remoteMissions.reset('restart'); serviceMetrics = null; grants.reset(); applies.reset(); for (const w of [...infoWaits.values()]) w(null); for (const w of [...targetWaits.values()]) w(null); for (const w of [...ackWaits.values()]) w(false); for (const w of [...ownedAcks.values()]) w(false); sendPort(); }, // a new service process: no stale metrics (review L1), grant or apply flow
     onGrant: (g) => grants.receive(g),
     onApply: (a) => applies.receive(a),
     onLaunchInfo: (l) => infoWaits.get(l.id)?.(l.agents),
     onResumeTarget: (r) => targetWaits.get(r.id)?.(r.target),
     onProvisionalAck: (a) => ackWaits.get(a.key)?.(true),
     onProvisionalBound: (b) => { for (const x of b.bound) { bridge.bind(x.key, x.session); bindTerm(x.key); } },
-    onAcpAck: (a) => acp.acknowledge(a.generation, a.ok), // XAIBO-PROD-701
+    onAcpAck: (a) => { acp.acknowledge(a.generation, a.ok); ownedAcks.get(a.generation)?.(a.ok); }, // XAIBO-PROD-701; V1A-T05 app-server control
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),
     now: Date.now,
@@ -387,8 +389,37 @@ function start(dataDir: string) {
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     uuid: randomUUID,
   });
+  // XAIBO V1A-T05 (design .handoff/v1a-t05-design.md): Codex app-server channels main owns (appserver/control.ts): real hold, ps and
+  // teardown; Deny and End are sheets on our window; the service acknowledges each control generation (its acpAck reply).
+  // ponytail: no Codex detection reaches main and no launch fieldset issues tokens yet, so Agent protocol for Codex stays disabled
+  // ("Codex not detected"); the Owned controls region, the launch destination and the E2E stub transport for appServerStub's
+  // scenarios come with the renderer slice (the owner's mock review first).
+  const ownedAcks = new Map<string, (ok: boolean) => void>();
+  const owned = createOwnedControl({
+    dataDir: dataDir!, trusted, codex: () => null, spawn: hold, ps: psSnapshot, uuid: randomUUID, now: () => performance.now(), version: app.getVersion(),
+    kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    publish: (c) => {
+      if (c.type !== 'control' || !c.live) { supervisor.send(c); return true; }
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => { ownedAcks.delete(c.gen); resolve(false); }, 10_000);
+        ownedAcks.set(c.gen, (ok) => { clearTimeout(timer); ownedAcks.delete(c.gen); resolve(ok); });
+        supervisor.send(c);
+      });
+    },
+    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('owned', list); },
+    log: (event, fields) => log.log(event, fields),
+    confirm: async (kind) => {
+      show();
+      const o = kind === 'deny' ? { message: 'Deny this request?', detail: 'The agent is told the request was denied.', buttons: ['Cancel', 'Deny'] }
+        : { message: 'End this agent and its child processes? Unsaved work may be lost.', detail: 'Codex app-server', buttons: ['Cancel', 'End agent'] };
+      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', ...o, defaultId: 0, cancelId: 0 })).response === 1 : false;
+    },
+  });
+  if (appServerStub(trusted)) log.log('appserver_stub_unavailable'); // review L1: gated here; no in-process transport yet (above)
   const quitFlow = createQuitFlow({
-    ...composeQuit([{ pending: () => ptys.pending(), admission: (open) => { ptys.admission(open); if (!open) bridge.abort(); else bridge.reopen(); }, endAll: () => ptys.endAll() }, acp]), // T03b review L11: End sheets close while Quit runs; XAIBO-PROD-701: one warning, PTYs and channels
+    ...composeQuit([{ pending: () => ptys.pending(), admission: (open) => { ptys.admission(open); if (!open) bridge.abort(); else bridge.reopen(); }, endAll: () => ptys.endAll() }, acp,
+      { pending: () => owned.quitCount(), admission: (open) => owned.admission(open), endAll: () => owned.endAll() }]), // V1A-T05 review L8 // T03b review L11: End sheets close while Quit runs; XAIBO-PROD-701: one warning, PTYs and channels
     ask: async (n, signal) => {
       const o = { type: 'warning' as const, message: 'Quit with live terminals?', detail: `Quitting ends ${n} terminal${n === 1 ? '' : 's'} and their child processes. Unsaved work may be lost.`, buttons: ['Cancel', 'Quit Xaibo'], defaultId: 0, cancelId: 0 };
       // code review M-h, fix re-review H-1: always a sheet on the shown window (an app-modal box blocks main on macOS and cannot be
@@ -397,7 +428,7 @@ function start(dataDir: string) {
       return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { ...o, signal })).response === 1 : false;
     },
     // V1M-T15b review H2: the mission stops always finish (bounded by the supervisor budget) before the service is stopped
-    shutdown: async () => { quitting = true; await missions.quit().catch(() => null); await supervisor.stop(); },
+    shutdown: async () => { quitting = true; await owned.endAll().catch(() => null); await missions.quit().catch(() => null); await supervisor.stop(); }, // V1A-T05: idle channels too
     exit: () => { stopped = true; app.quit(); },
     log: (event) => log.log(event),
   });
@@ -604,6 +635,7 @@ function start(dataDir: string) {
   const loginItems: LoginItems = trusted.XAIBO_LOGIN_ITEM_STUB === '1' ? stubLoginItems(path.join(app.getPath('logs'), 'login-item-stub.json'))
     : { get: () => app.getLoginItemSettings().openAtLogin, set: (on) => app.setLoginItemSettings({ openAtLogin: on }) };
   ipcMain.handle('pty', (e, request: unknown) => (win && fromOurWindow(e, win) ? bridge.handle(request) : { ok: false, code: 'invalid' })); // XAIBO-PROD-689
+  ipcMain.handle('owned', (e, request: unknown) => (win && fromOurWindow(e, win) ? owned.op(e.sender.id, request) : { status: 'refused', reason: 'invalid' })); // V1A-T05: our window only
   ipcMain.handle('acp', (e, request: unknown) => (win && fromOurWindow(e, win) ? acp.handle(request, e.sender.id) : { ok: false, code: 'invalid' })); // XAIBO-PROD-701: current window only
   ipcMain.handle('startup', (e, request: unknown): StartupReply => (fromOurWindow(e, win) ? answerStartup(request, loginItems) : { status: 'failed', code: 'invalid', enabled: null }));
 

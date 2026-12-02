@@ -140,8 +140,9 @@ export function catalogIssues(value: unknown, bundled?: Catalog): CatalogIssue[]
       if ((a.launch.preallocatedId === true) !== a.launch.args.includes('{id}')) add('unsafe-value', `${p}/launch/preallocatedId`);
     }
     if (!bundled) return;
-    // 626 reviews: <agent>-resume / <agent>-fork (and XAIBO-PROD-701 <agent>-acp) are main's launch-grant keys, never an imported agent's id
-    if (bundled.agents.some((b) => b.id === a.id.toLowerCase()) || /-(?:resume|fork|acp)$/.test(a.id)) add('shadow', `${p}/id`);
+    // 626 reviews: <agent>-resume / <agent>-fork (and XAIBO-PROD-701 <agent>-acp, V1A-T05 review L4 <agent>-appserver) are main's
+    // launch-grant keys, never an imported agent's id
+    if (bundled.agents.some((b) => b.id === a.id.toLowerCase()) || /-(?:resume|fork|acp|appserver)$/.test(a.id)) add('shadow', `${p}/id`);
     a.detection.binaries.forEach((b, k) => b.names.forEach((n, j) => { if (names.has(binaryName(n))) add('shadow', `${p}/detection/binaries/${k}/names/${j}`); }));
     a.profileRoots.forEach((r, j) => { if (roots.some((x) => overlaps(rootKey(r.relative), x))) add('shadow', `${p}/profileRoots/${j}/relative`); });
   });

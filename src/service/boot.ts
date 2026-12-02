@@ -17,6 +17,7 @@ import { detectAgent, manualPath, manualRoots, profileRoots, setManualPath, sync
 import { coverageBanners } from './status/coverage.ts';
 import { createEngine, type StatusEngine } from './status/engine.ts';
 import { createControl } from './status/control.ts';
+import { applyOwned } from './status/owned.ts';
 import { createAcpIntake } from './adapters/generic/acp.ts';
 import { fileObservations } from './status/feed.ts';
 import { readLoginEnv, type LoginEnv } from './catalog/env.ts';
@@ -109,6 +110,8 @@ export interface Service {
   acp(m: Extract<ServiceCommand, { type: 'acp' }>): 'bound' | 'accepted' | 'refused';
   /** XAIBO-PROD-701: main's Agent protocol channel of that generation ended (lost: not by End). */
   acpEnd(generation: string, lost: boolean): void;
+  /** XAIBO V1A-T05: main's Codex app-server evidence and control facts (parent channel only); for control live, whether it bound. */
+  owned(m: Extract<ServiceCommand, { type: 'owned' | 'control' }>): boolean;
   /** Session keys (`agent\0profile\0native id`) whose status changed with time alone since the last call (settle,
    *  heuristic wait, R1/R5); called on a timer. */
   ticking(): string[];
@@ -642,6 +645,11 @@ export async function boot(o: BootOptions): Promise<Service> {
       return r;
     },
     acpEnd: (generation, lost) => acpIntake.end(generation, lost),
+    owned: (m) => {
+      const r = applyOwned(m, { control, engine, now: clock });
+      if (r) o.onTick?.([`${m.agent}\0${m.profile}\0${m.session}`]);
+      return r;
+    },
     catalog: () => catalog ?? null,
     models: () => prices?.table.models ?? [],
     prices: () => prices,

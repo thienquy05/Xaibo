@@ -334,6 +334,10 @@ const command = accept(parseServiceCommand, (m, transferred: MessagePortMain[]) 
     void booted.then((s) => { const r = s.acp(c); if (r !== 'accepted') parent.postMessage({ v: IPC_VERSION, type: 'acpAck', generation: c.generation, ok: r === 'bound' } satisfies ServiceEvent); });
   }
   else if (m.type === 'acpEnd') { const { generation, lost } = m; void booted.then((s) => s.acpEnd(generation, lost)); }
+  else if (m.type === 'owned' || m.type === 'control') { // XAIBO V1A-T05: parent channel only, never a port; a control binding is acknowledged
+    const c = m;
+    void booted.then((s) => { const r = s.owned(c); if (c.type === 'control' && c.live) parent.postMessage({ v: IPC_VERSION, type: 'acpAck', generation: c.gen, ok: r } satisfies ServiceEvent); });
+  }
   // XAIBO-PROD-647 (V1M-T15b, review L9): mission calls are answered only here, on the parent channel main alone holds; never on the
   // hub or a renderer port. Always one reply per id.
   else if (m.type === 'mission') {

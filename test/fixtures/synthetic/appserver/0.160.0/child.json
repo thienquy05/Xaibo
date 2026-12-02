@@ -1,0 +1,10 @@
+{
+ "comment": "The fake leaves a background child process running.",
+ "steps": {
+  "initialized": [
+   {
+    "$child": true
+   }
+  ]
+ }
+}

@@ -29,11 +29,13 @@ export interface HoldOptions { env: NodeJS.ProcessEnv; cwd?: string; maxLine?: n
   /** XAIBO-PROD-701 (V1A-T06 review M5): writes are refused (false) while more than this many bytes wait for the child's stdin. */
   maxStdin?: number;
   /** XAIBO-PROD-701 (review L1): with it, stdout is decoded strictly; invalid UTF-8 is reported once and nothing after it is delivered. */
-  onInvalidUtf8?(): void; }
+  onInvalidUtf8?(): void;
+  /** V1A-T05 review L-1: every chunk's byte count as read, before splitting, including bytes a line over maxLine drops. */
+  onBytes?(n: number): void; }
 /** pid: the spawned process (sudo for mission launches); undefined when the spawn failed (V1M-T11 review L1). kill (XAIBO-PROD-701,
  *  review H2): signals the direct child through its own handle (safe from pid reuse until it is reaped); false once gone. */
 export interface Held { write(s: string): boolean; end(): void; pid?: number; kill?(signal: NodeJS.Signals): boolean }
-export function hold(file: string, args: readonly string[], o: HoldOptions): Held {
+export function hold(file: string, args: readonly string[], o: HoldOptions): Held & Required<Pick<Held, 'kill'>> { // V1A-T05: always with kill
   let done = false;
   const exit = (code: number | null, signal: NodeJS.Signals | null) => { if (!done) { done = true; o.onExit(code, signal); } };
   let child: ChildProcess;
@@ -49,6 +51,7 @@ export function hold(file: string, args: readonly string[], o: HoldOptions): Hel
   const utf8 = o.onInvalidUtf8 ? new TextDecoder('utf-8', { fatal: true }) : null;
   if (!utf8) child.stdout!.setEncoding('utf8');
   child.stdout!.on('data', (chunk: string | Buffer) => {
+    o.onBytes?.(typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length);
     if (invalid) return;
     let d: string;
     try { d = utf8 ? utf8.decode(chunk as Buffer, { stream: true }) : chunk as string; } catch { invalid = true; buf = ''; o.onInvalidUtf8!(); return; }

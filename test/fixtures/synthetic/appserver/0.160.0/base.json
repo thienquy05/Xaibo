@@ -1,0 +1,75 @@
+{
+ "comment": "Synthetic Codex 0.160.0 app-server replies (shapes from the pinned generate-ts output). $THREAD, $TURN and $NAME placeholders are filled by the fake.",
+ "ids": {
+  "thread": "00000000-0000-4000-8000-0000000a5e01",
+  "turn": "00000000-0000-4000-8000-0000000a5e02"
+ },
+ "initialize": {
+  "userAgent": "codex_cli_rs/0.160.0 (fixture)",
+  "codexHome": "/tmp/xaibo-fixture/codex-home",
+  "platformFamily": "unix",
+  "platformOs": "macos"
+ },
+ "thread": {
+  "id": "$THREAD",
+  "sessionId": "$THREAD",
+  "forkedFromId": null,
+  "parentThreadId": null,
+  "preview": "",
+  "ephemeral": false,
+  "section": null,
+  "sectionEnteredAt": null,
+  "projectId": null,
+  "historyMode": "paginated",
+  "modelProvider": "openai",
+  "model": "gpt-fixture",
+  "reasoningEffort": null,
+  "createdAt": 1767225600,
+  "updatedAt": 1767225600,
+  "recencyAt": null,
+  "status": {
+   "type": "idle"
+  },
+  "path": null,
+  "cwd": "/tmp/xaibo-fixture/appserver",
+  "cliVersion": "0.160.0",
+  "originator": "xaibo",
+  "source": "vscode",
+  "threadSource": null,
+  "agentNickname": null,
+  "agentRole": null,
+  "gitInfo": null,
+  "name": null,
+  "turns": []
+ },
+ "threadStart": {
+  "model": "gpt-fixture",
+  "modelProvider": "openai",
+  "serviceTier": null,
+  "disabledPluginIds": [],
+  "cwd": "/tmp/xaibo-fixture/appserver",
+  "instructionSources": [],
+  "approvalPolicy": "on-request",
+  "approvalsReviewer": "user",
+  "sandbox": {
+   "type": "workspaceWrite",
+   "writableRoots": [
+    "/tmp/xaibo-fixture/appserver"
+   ],
+   "networkAccess": false,
+   "excludeTmpdirEnvVar": false,
+   "excludeSlashTmp": false
+  },
+  "reasoningEffort": null
+ },
+ "turn": {
+  "id": "$TURN",
+  "items": [],
+  "itemsView": "notLoaded",
+  "status": "inProgress",
+  "error": null,
+  "startedAt": 1767225601,
+  "completedAt": null,
+  "durationMs": null
+ }
+}
