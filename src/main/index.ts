@@ -29,6 +29,7 @@ import { createTray } from './tray.ts';
 import { hideWindow, showWindow } from './window.ts';
 import { createRemotePort } from './missions/remote-port.ts';
 import { createPtyHost, nodePtySpawn, psSnapshot, queuedBytes } from './pty/host.ts';
+import { createTermBinder, createTermStatus } from './pty/osc7501.ts';
 import { createQuitFlow } from './pty/quit.ts';
 import { createPtyBridge, ptyStubRow } from './pty/bridge.ts';
 import { ptyEnv } from './pty/env.ts';
@@ -150,7 +151,11 @@ function start(dataDir: string) {
     // service's binding of that row makes them Controlled here (onProvisionalBound), which also locks a second resume (EC-20)
     embed: async (r) => {
       const res = await launchEmbedded(r, { trusted, start: (q) => ptys.start(q) });
-      if (res.status === 'started') bridge.register(res.handle, { title: r.title, session: null, authority: 'unbound', cols: 80, rows: 24, launch: r.key, lock: r.lock ?? null });
+      if (res.status === 'started') {
+        bridge.register(res.handle, { title: r.title, session: null, authority: 'unbound', cols: 80, rows: 24, launch: r.key, lock: r.lock ?? null });
+        // XAIBO-PROD-704 (V1A-T11): the terminal status binds with control (embedded needs the session id: D-A-11)
+        if (r.nativeId) termBinder.add(r.key, res.handle, { agent: r.agent, profile: r.profileId, sid: r.nativeId });
+      }
       return res;
     },
     controlled: (session) => bridge.controlled(session),
@@ -301,6 +306,7 @@ function start(dataDir: string) {
       win?.webContents.send('health', h);
       // review M3: the admission reaches the service before boot reconciles (the parent channel keeps order)
       if (h.state === 'running') void provision.ready().catch(() => null); // V1M-T15e: NO_ADMISSION first (synchronously), then reconcile and admit
+      if (h.state === 'running') term.resend((x) => bridge.inputAllowed(x)); // XAIBO-PROD-704 review L4: a new service rebuilds the facets of controlled terminals (code review L-1)
     },
     onMission: (m) => remoteMissions.receive(m),
     onExit: () => { void missions.serviceExit(); bridge.lost(); }, // review H1 (T11): a service exit stops every lease before any respawn; T07 review M1: terminal control is lost (input off)
@@ -310,7 +316,7 @@ function start(dataDir: string) {
     onLaunchInfo: (l) => infoWaits.get(l.id)?.(l.agents),
     onResumeTarget: (r) => targetWaits.get(r.id)?.(r.target),
     onProvisionalAck: (a) => ackWaits.get(a.key)?.(true),
-    onProvisionalBound: (b) => { for (const x of b.bound) bridge.bind(x.key, x.session); },
+    onProvisionalBound: (b) => { for (const x of b.bound) { bridge.bind(x.key, x.session); bindTerm(x.key); } },
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),
     now: Date.now,
@@ -330,8 +336,13 @@ function start(dataDir: string) {
   app.on('window-all-closed', () => { /* tray app: keep running */ });
   // XAIBO-PROD-688 (V1A-T03a): main owns the PTYs. Input follows the registered authority (XAIBO-PROD-689): nothing in product
   // registers a terminal as controlled until T04 binds it to its session, so product input stays denied (review M4).
+  // XAIBO-PROD-704 (V1A-T11): terminal program status: main parses PTY output; the service gets enums keyed by main's binding only
+  const term = createTermStatus({ send: (m) => supervisor.send(m), now: Date.now });
+  // An embedded launch's PTY binds its terminal status once the bridge made it Controlled here (code review M-2: osc7501.ts)
+  const termBinder = createTermBinder({ term, controlled: (h) => bridge.inputAllowed(h) });
+  const bindTerm = termBinder.bound;
   const ptys = createPtyHost({
-    spawn: nodePtySpawn, ps: psSnapshot, uuid: randomUUID, inputAllowed: (h) => bridge.inputAllowed(h), pending: queuedBytes,
+    spawn: nodePtySpawn, ps: psSnapshot, uuid: randomUUID, inputAllowed: (h) => bridge.inputAllowed(h), pending: queuedBytes, term,
     kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   });
@@ -375,6 +386,7 @@ function start(dataDir: string) {
   // answers Cancel (only SIGTERM still quits); the window is only ever hidden, never destroyed, while the app runs.
   powerMonitor.on('shutdown', () => quitFlow.request(false));
   // "Save diagnostics…" (P1-T13): sanitized bundle, 0600, to the file the user picks.
+  const termCounters = () => { const c = term.counters(); return { osc7501Reports: c.osc7501Reports, ...Object.fromEntries(Object.entries(c.osc7501Dropped).map(([k, v]) => [`osc7501Dropped_${k}`, v])) }; };
   const saveDiagnostics = async () => {
     const opts = { title: 'Save diagnostics', defaultPath: 'xaibo-diagnostics.json' };
     const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
@@ -383,7 +395,7 @@ function start(dataDir: string) {
       app: { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
       os: { platform: process.platform, release: release(), arch: process.arch },
       health: supervisor.health,
-      counters: { requestsBlocked: blocked, ipcDropped: supervisor.dropped },
+      counters: { requestsBlocked: blocked, ipcDropped: supervisor.dropped, ...termCounters() }, // XAIBO-PROD-704 code review L-5: counts only
       serviceMetrics,
       logTail: readLogTail(app.getPath('logs'), { lines: 200, bytes: 256 * 1024 }),
     }));

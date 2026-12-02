@@ -45,7 +45,7 @@ export interface LaunchFlowDeps {
   openExternal(url: string): Promise<void>;
   /** XAIBO-PROD-699 (V1A-T07): starts the granted argv in a main-owned PTY (embed.ts) and registers its terminal unbound under the
    *  provisional row's key; absent: no embedded destination. */
-  embed?(r: EmbedRequest & { key: string; title: string }): Promise<EmbedResult>;
+  embed?(r: EmbedRequest & { key: string; title: string; profileId: string }): Promise<EmbedResult>;
   /** XAIBO-PROD-699 (EC-20): a running embedded terminal of this stored session holds live local control here (a real lock). */
   controlled?(session: number): boolean;
 }
@@ -253,7 +253,7 @@ export function launchFlow(d: LaunchFlowDeps) {
           try {
             if (p.lock !== null && d.controlled?.(p.lock)) { d.remove(key); return refused('controlled'); } // review L1: right before the spawn
             const profileRoot = a.profiles.find((x) => x.id === p.profileId)?.root ?? null;
-            e = await d.embed({ agent: p.agent, grantKey: p.grantKey, executable: p.exe, args: p.args, ...(p.nativeId ? { nativeId: p.nativeId } : {}), cwd: p.cwd, names: p.names, envKeys: p.envKeys,
+            e = await d.embed({ agent: p.agent, profileId: p.profileId, grantKey: p.grantKey, executable: p.exe, args: p.args, ...(p.nativeId ? { nativeId: p.nativeId } : {}), cwd: p.cwd, names: p.names, envKeys: p.envKeys,
               dataDir: d.dataDir, key, title: `${a.name} · ${basename(p.cwd)}`, loginPath: a.loginPath ?? null, profileRoot, lock: p.lock });
           } catch (err) { d.remove(key); throw err; }
           if (e.status === 'blocked') { d.remove(key); return refused('grant'); }

@@ -51,7 +51,8 @@ let secret: Buffer | undefined; // the per-install secret (suppressed-session ke
 const STORAGE_MIN_MS = 60_000;
 let resolveBooted: (s: Service) => void = () => {};
 const booted = new Promise<Service>((resolve) => { resolveBooted = resolve; });
-const live: LiveOf = (agent, sid, profileId) => svc?.status(agent, sid, profileId) ?? null;
+// XAIBO-PROD-704 code review L-3: the terminal facet stays in the service until its renderer label ships (review M5)
+const live: LiveOf = (agent, sid, profileId) => { const s = svc?.status(agent, sid, profileId) ?? null; if (!s) return null; const { terminal: _t, ...rest } = s; return rest; };
 
 // Perf trace (XAIBO_PERF_TRACE=1, test only, IDs only): hrtime at commit per delivery/record id, and per pushed delta its
 // id and the ids it carries; the renderer acks a delta's paint to main, which stamps the same monotonic clock.
@@ -327,6 +328,7 @@ const command = accept(parseServiceCommand, (m, transferred: MessagePortMain[]) 
     parent.postMessage({ v: IPC_VERSION, type: 'provisionalAck', key: m.row.key } satisfies ServiceEvent);
   }
   else if (m.type === 'removeProvisional') provisional.remove(m.key); // G7-3: a launch refused before Terminal opened
+  else if (m.type === 'terminalStatus') { const c = m; void booted.then((s) => s.terminal(c)); } // XAIBO-PROD-704: parent channel only, never a port
   // XAIBO-PROD-647 (V1M-T15b, review L9): mission calls are answered only here, on the parent channel main alone holds; never on the
   // hub or a renderer port. Always one reply per id.
   else if (m.type === 'mission') {

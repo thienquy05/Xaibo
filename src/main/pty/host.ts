@@ -36,6 +36,8 @@ export interface HostDeps {
   /** A repeating timer; returns its cancel. Defaults to an unref'd setInterval. */
   every?(fn: () => void, ms: number): () => void;
   limits?: { live: number; ringChars: number; credit: number; exited: number };
+  /** XAIBO-PROD-704 (V1A-T11): terminal program status: a record at spawn, original output before the ring push (never a replay), null at exit. */
+  term?: { open(handle: string): void; ingress(handle: string, chunk: string | null): void };
 }
 
 const DEFAULTS = { live: 8, ringChars: 1 << 19, credit: 1 << 18, exited: 8 }; // ring: 512 Ki UTF-16 characters, about 1 MiB
@@ -59,6 +61,7 @@ export function createPtyHost(d: HostDeps) {
   let refreshing: Promise<void> | null = null;
   const running = () => [...recs.values()].filter((r) => r.running).length;
   const watched = () => [...recs.values()].some((r) => r.running || r.members.size > 0);
+  const ingress = (h: string, data: string | null) => { try { d.term?.ingress(h, data); } catch { /* never breaks output */ } };
 
   function publish(handle: string, m: Message, data?: string) {
     for (const s of subs) {
@@ -133,7 +136,9 @@ export function createPtyHost(d: HostDeps) {
       const handle = d.uuid();
       const r: Rec = { p, anchor: { pid: p.pid, start: null, tty: (p.ptsName ?? '').replace(/^\/dev\//, '') }, members: new Map(), running: true, chunks: [], chars: 0, seq: 0, truncated: false, exit: null };
       recs.set(handle, r);
+      d.term?.open(handle);
       p.onData((data) => {
+        ingress(handle, data);
         r.seq++; r.chunks.push(data); r.chars += data.length;
         while (r.chars > L.ringChars && r.chunks.length > 1) { r.chars -= r.chunks.shift()!.length; r.truncated = true; }
         publish(handle, { handle, seq: r.seq, data }, data);
@@ -147,6 +152,7 @@ export function createPtyHost(d: HostDeps) {
             const s = await d.ps();
             if (s) record(r, s);
             r.exit = { code: exitCode, signal: signal ? signal : null }; // fix re-review L-5: set together with its publish
+            ingress(handle, null); // after the final data (L4 ordering): the terminal status clears and forgets the handle
             publish(handle, { handle, exit: r.exit });
             dropExited();
             timer();

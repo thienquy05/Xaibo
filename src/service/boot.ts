@@ -6,7 +6,8 @@
 import { randomBytes } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { isActive, OUTCOMES, REASONS, RULES, type AgentStatus, type Banner, type ClearUsageResult, type PurgeResult, type ReimportResult, type RetentionSetting, type SaveRetentionResult, type LiveStatus, type NotifyState, type PriceCheck, type RescanResult, type ServiceMetrics, type CatalogImportResult } from '../shared/ipc.ts';
+import { isActive, OUTCOMES, REASONS, RULES, type AgentStatus, type Banner, type ClearUsageResult, type PurgeResult, type ReimportResult, type RetentionSetting, type SaveRetentionResult, type LiveStatus, type NotifyState, type PriceCheck, type RescanResult, type ServiceMetrics, type CatalogImportResult, type ServiceCommand } from '../shared/ipc.ts';
+import { createTerminalFacets, terminalAllowed, terminalEvidence, withTerminal } from './status/terminal.ts';
 import type { Logger } from '../shared/log.ts';
 import { AgyAdapter } from './adapters/agy/index.ts';
 import { ClaudeAdapter } from './adapters/claude/index.ts';
@@ -100,6 +101,8 @@ export interface Service {
   checkPrices(): PriceCheck;
   /** P3-T10: live status of a session by agent, native id and profile (§5.5); null without evidence (or a read-only store). */
   status(agent: string, nativeSessionId: string, profileId: string): LiveStatus | null;
+  /** XAIBO-PROD-704 (V1A-T11): main's terminal report for a bound PTY (parent channel only); a change re-broadcasts that session. */
+  terminal(m: Extract<ServiceCommand, { type: 'terminalStatus' }>): void;
   /** Session keys (`agent\0profile\0native id`) whose status changed with time alone since the last call (settle,
    *  heuristic wait, R1/R5); called on a timer. */
   ticking(): string[];
@@ -244,12 +247,18 @@ export async function boot(o: BootOptions): Promise<Service> {
   const onWait = (agent: string, profile: string, sid: string, state: NotifyState) =>
     o.onNotify?.({ agent: catalog?.agents.find((a) => a.id === agent)?.displayName ?? agent, label: approvedLabel(db, agent, profile, sid), state });
   const engine: StatusEngine | null = readOnly ? null : createEngine({ db, now: clock, settleMs: SETTLE_MS, log: (l) => o.log?.log(l.split(' ')[0]!), onWait });
+  // XAIBO-PROD-704 (V1A-T11): terminal report facets; evidence is checked only for a session that has one (review M4)
+  const facets = createTerminalFacets();
   const read = (agent: string, profile: string, sid: string): LiveStatus | null => {
     const s = engine?.status(agent, profile, sid);
-    if (!s) return null;
     const known = <T extends string>(xs: readonly T[], x: string | null): T | null => (x !== null && (xs as readonly string[]).includes(x) ? x as T : null);
-    return { lifecycle: s.lifecycle, confidence: s.confidence, health: s.health, reason: known(REASONS, s.reason), outcome: known(OUTCOMES, s.outcome),
-      findings: s.findings.filter((r): r is LiveStatus['findings'][number] => (RULES as readonly string[]).includes(r)), since: s.since };
+    const live: LiveStatus | null = s ? { lifecycle: s.lifecycle, confidence: s.confidence, health: s.health, reason: known(REASONS, s.reason), outcome: known(OUTCOMES, s.outcome),
+      findings: s.findings.filter((r): r is LiveStatus['findings'][number] => (RULES as readonly string[]).includes(r)), since: s.since } : null;
+    const f = facets.get(agent, profile, sid);
+    if (!f) return live;
+    const d = detections.find((x) => x.agent === agent);
+    const allowed = terminalAllowed(agent, d?.state === 'detected' ? d.version : null); // code review L-4: query only when it can matter
+    return withTerminal(live, f, { evidence: live !== null || !allowed || terminalEvidence(db, { agent, profile, sid }), allowed });
   };
   // Sessions whose status can change with time alone (busy: settle, R1/R5; heuristic waits), with the last status seen.
   // Keyed `agent\0profile\0native id`, the session identity (§5.5).
@@ -598,6 +607,7 @@ export async function boot(o: BootOptions): Promise<Service> {
     missionDenied: () => { const d = env.PATH ? deniedRootsFrom(env) : null; return d ? [o.dataDir, ...d] : null; },
     setAutonomy: (x) => (readOnly ? { ok: false, problems: [{ code: 'read-only' }] } : writeAutonomy(writer, x)),
     kinds: () => catalog?.sessionKinds ?? [],
+    terminal: (m) => { if (facets.apply(m)) o.onTick?.([`${m.agent}\0${m.profile}\0${m.sid}`]); },
     catalog: () => catalog ?? null,
     models: () => prices?.table.models ?? [],
     prices: () => prices,

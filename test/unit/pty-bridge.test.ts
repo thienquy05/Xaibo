@@ -254,5 +254,5 @@ test('re-review N1: a binding for another session never controls a resume termin
   assert.deepEqual([bridge.inputAllowed('h-6'), bridge.controlled(99), bridge.controlled(42)], [false, false, true], 'registered path; the lock stays');
   const { readFileSync } = await import('node:fs');
   const main = readFileSync(new URL('../../src/main/index.ts', import.meta.url), 'utf8');
-  assert.match(main, /onProvisionalBound: \(b\) => \{ for \(const x of b\.bound\) bridge\.bind\(x\.key, x\.session\); \}/, 'main wires the service binding to the bridge');
+  assert.match(main, /onProvisionalBound: \(b\) => \{ for \(const x of b\.bound\) \{ bridge\.bind\(x\.key, x\.session\); bindTerm\(x\.key\); \} \}/, 'main wires the service binding to the bridge, then the terminal status (V1A-T11)');
 });

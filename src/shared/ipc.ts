@@ -32,6 +32,8 @@ export type ServiceCommand = { v: 1; type: 'quit' | 'wake' | 'port' | 'reloadPri
   | { v: 1; type: 'removeProvisional'; key: string }
   /** XAIBO-PROD-626 (P7-T05): main asks for one stored session's resume target (main only; correlated by id). */
   | { v: 1; type: 'resumeTarget'; id: number; session: number }
+  /** XAIBO-PROD-704 (V1A-T11): a terminal report for the session main bound a PTY to (state null: cleared); main only. */
+  | { v: 1; type: 'terminalStatus'; agent: string; profile: string; sid: string; gen: number; seq: number; state: TermFacet['state'] | null; kind: TermFacet['kind']; at: number }
   /** XAIBO-PROD-647 (V1M-T15b): one mission port call on the parent channel (main only; never a renderer port); correlated by id. */
   | { v: 1; type: 'mission'; id: number; op: MissionOp; args: unknown[] }
   /** XAIBO-PROD-647: main's admission result (probed in main), used by the service's authority checks. */
@@ -337,6 +339,15 @@ export function parseServiceCommand(x: unknown): ServiceCommand | null {
   if (m.type === 'missionAdmission') { const admission = parseAdmission(m.admission); return exactKeys(m, ['v', 'type', 'admission']) && admission ? { v: 1, type: 'missionAdmission', admission } : null; }
   if (m.type === 'resumeTarget') return exactKeys(m, ['v', 'type', 'id', 'session']) && count(m.id) && count(m.session) && (m.session as number) > 0 ? { v: 1, type: 'resumeTarget', id: m.id, session: m.session as number } : null;
   if (m.type === 'provisional') { const row = parseProvisionalRow(m.row); return exactKeys(m, ['v', 'type', 'row']) && row ? { v: 1, type: 'provisional', row } : null; }
+  if (m.type === 'terminalStatus') { // XAIBO-PROD-704: closed enums, bounded strings, safe integers, exact keys
+    const pos = (v: unknown, min: number) => Number.isSafeInteger(v) && (v as number) >= min;
+    const str = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 256;
+    const ok = exactKeys(m, ['v', 'type', 'agent', 'profile', 'sid', 'gen', 'seq', 'state', 'kind', 'at']) && agentOk(m.agent) && str(m.profile) && str(m.sid)
+      && pos(m.gen, 1) && pos(m.seq, 1) && pos(m.at, 0) && (m.state === null || oneOf(TERM_STATES, m.state))
+      && (m.kind === null || (m.state === 'blocked' && oneOf(TERM_KINDS, m.kind)));
+    return ok ? { v: 1, type: 'terminalStatus', agent: m.agent as string, profile: m.profile as string, sid: m.sid as string, gen: m.gen as number, seq: m.seq as number,
+      state: m.state as TermFacet['state'] | null, kind: m.kind as TermFacet['kind'], at: m.at as number } : null;
+  }
   if (m.type === 'removeProvisional') return exactKeys(m, ['v', 'type', 'key']) && uuid(m.key) ? { v: 1, type: 'removeProvisional', key: m.key } : null;
   if (m.type === 'importCatalog') return text(m.path, 4096) && m.path.startsWith('/') && !m.path.includes('\0') ? { v: 1, type: 'importCatalog', path: m.path } : null;
   if (m.type !== 'setPath' || !text(m.agent) || !AGENT_ID.test(m.agent)) return null;
@@ -434,7 +445,13 @@ export interface LiveStatus {
   reason: typeof REASONS[number] | null; outcome: typeof OUTCOMES[number] | null; findings: typeof RULES[number][];
   /** P4-T04a: onset of the current wait or error (ms), null otherwise or when unknown. */
   since: number | null;
+  /** XAIBO-PROD-704 (V1A-T11): the terminal report facet (service side; the renderer parser drops it until its label ships, review M5). */
+  terminal?: TermFacet | null;
 }
+const TERM_STATES = ['idle', 'working', 'done', 'blocked', 'error', 'unknown'] as const;
+const TERM_KINDS = ['permission', 'question', 'auth'] as const;
+/** A self-emitted OSC 7501 root report from a PTY Xaibo owns: heuristic, unattributable (FR-55); at = main's clock at ingress. */
+export interface TermFacet { state: typeof TERM_STATES[number]; kind: typeof TERM_KINDS[number] | null; at: number }
 export const GAP_REASONS = ['spool-overflow', 'spool-saturated', 'spool-torn', 'disk-full'] as const;
 /** Service coverage banners (P3-T10; EC-12, EC-44, EC-49, EC-25). Agents are catalog ids; the renderer names them. */
 export type Banner =
