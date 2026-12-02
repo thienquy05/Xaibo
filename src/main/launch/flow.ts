@@ -11,9 +11,11 @@
 // A resume re-reads its target before execution and again after a grant dialog: a pending Xaibo resume of the session (G7-1, the
 // service reports it disabled) or a liveness change that needs the unconfirmed concurrency warning (G7-2) refuses. One launch at a time. No Electron import (index.ts wires it).
 import { realpathSync } from 'node:fs';
+import { basename } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { SANDBOX, q, type GrantDialog } from '../grants.ts';
-import { BASE_ENV, HEADLESS } from '../../shared/ipc.ts';
+import { BASE_ENV, HEADLESS, type LaunchDestination } from '../../shared/ipc.ts';
+import type { EmbedRequest, EmbedResult } from './embed.ts';
 import type { LaunchAgentInfo, LaunchOptionsReply, LaunchPreviewReply, LaunchReply, ProvisionalRow, ResumeOptionsReply, ResumeTarget, VsCodeReply } from '../../shared/ipc.ts';
 import { buildCommand, quote } from './command.ts';
 import { fingerprint, grantLaunch, revalidate, type Check, type Field, type Fingerprint } from './grants.ts';
@@ -41,6 +43,11 @@ export interface LaunchFlowDeps {
   target(session: number): Promise<ResumeTarget | null>;
   /** shell.openExternal (SEC1: called only with an allowlisted URL). */
   openExternal(url: string): Promise<void>;
+  /** XAIBO-PROD-699 (V1A-T07): starts the granted argv in a main-owned PTY (embed.ts) and registers its terminal unbound under the
+   *  provisional row's key; absent: no embedded destination. */
+  embed?(r: EmbedRequest & { key: string; title: string }): Promise<EmbedResult>;
+  /** XAIBO-PROD-699 (EC-20): a running embedded terminal of this stored session holds live local control here (a real lock). */
+  controlled?(session: number): boolean;
 }
 
 const NOT_DETECTED = 'Not detected';
@@ -58,10 +65,12 @@ const CLICK_MS = 750;
 // in-app dialog (design §6.7); a native one per launch is recorded as a residual (D-P7-08).
 const GAP_MS = 2_000, COOLDOWN_MS = 5_000;
 const WORSE = { 'not-live': 0, uncertain: 1, live: 2 } as const; // G7-2, review M2: a warning confirmed at one liveness covers no worse one
+const CONTROLLED = 'Controlled here: this session already runs in an embedded terminal';
 const CHANGED: Record<Field, string> = { exe: 'the executable path', 'exe-hash': "the executable's contents", entry: 'its interpreter', template: 'the argument template', env: 'the environment keys' };
 
 /** The native grant (or renewal) confirmation; the executable as fingerprinted before the dialog opens. */
-export function launchDialog(name: string, agent: string, fp: Fingerprint, args: readonly string[], check: Check, cwd: string, envKeys: readonly string[] = []): LaunchDialog {
+export function launchDialog(name: string, agent: string, fp: Fingerprint, args: readonly string[], check: Check, cwd: string, envKeys: readonly string[] = [], embedded = false): LaunchDialog {
+  const where = embedded ? 'in an embedded terminal' : 'in Terminal';
   const renew = !check.ok && check.blocked === 'renewal required' ? check.field : null;
   const detail = [
     `Agent: ${q(name)} (${agent})`,
@@ -72,11 +81,11 @@ export function launchDialog(name: string, agent: string, fp: Fingerprint, args:
     `Environment: ${[...BASE_ENV, ...envKeys].join(', ')} only`,
     `In: ${q(cwd)}`, // 623 security review: the working directory of this launch
     ...(renew ? [`Changed: ${CHANGED[renew]}`] : []),
-    '', 'Starts the interactive CLI in Terminal. Xaibo observes the session; Terminal keeps control.', '', SANDBOX,
+    '', embedded ? 'Starts the interactive CLI in an embedded terminal in Xaibo. Xaibo holds the terminal; it is not a sandbox.' : 'Starts the interactive CLI in Terminal. Xaibo observes the session; Terminal keeps control.', '', SANDBOX,
   ].join('\n');
   return renew
     ? { type: 'warning', title: 'Renew launch grant', message: `This agent's launch changed since you granted it. Allow launching it as shown?\n\n${SANDBOX}`, detail, buttons: ['Cancel', 'Renew grant'], defaultId: 0, cancelId: 0, noLink: true }
-    : { type: 'warning', title: 'Grant launch', message: `Allow Xaibo to start this agent in Terminal?\n\n${SANDBOX}`, detail, buttons: ['Cancel', 'Grant launch'], defaultId: 0, cancelId: 0, noLink: true };
+    : { type: 'warning', title: 'Grant launch', message: `Allow Xaibo to start this agent ${where}?\n\n${SANDBOX}`, detail, buttons: ['Cancel', 'Grant launch'], defaultId: 0, cancelId: 0, noLink: true };
 }
 
 interface Preview {
@@ -84,10 +93,12 @@ interface Preview {
   /** XAIBO-PROD-626: the grant this kind binds (the agent for Launch, <agent>-resume / <agent>-fork), the provisional row's id
    *  (Launch: the pre-allocated one; Resume: the session's; Fork: none) and the re-read before execution (the agent's entry when
    *  nothing changed). */
-  grantKey: string; rowNativeId: string | null; recheck: () => Promise<LaunchAgentInfo | null | 'concurrent'>;
+  grantKey: string; rowNativeId: string | null; recheck: () => Promise<LaunchAgentInfo | null | 'concurrent' | 'controlled'>;
+  /** XAIBO-PROD-699 (V1A-T07): where it runs; lock: the resumed session (its embedded terminal locks it from spawn, review H1). */
+  destination: LaunchDestination; lock: number | null;
   /** G7R-1: liveness only, after the acknowledged registration (the launch's own reservation disables the resume template, so
    *  recheck cannot run there); null when it may open. */
-  safe: () => Promise<null | 'concurrent' | 'changed'>;
+  safe: () => Promise<null | 'concurrent' | 'changed' | 'controlled'>;
 }
 const sameAgent = (a: LaunchAgentInfo | undefined, p: Pick<Preview, 'exe' | 'names' | 'profileId' | 'envKeys'>) => !!a && a.executable === p.exe && a.names.join('\0') === p.names.join('\0')
   && a.profiles.some((x) => x.id === p.profileId && launchable(x) && (x.envKey === null ? [] : [x.envKey]).join('\0') === p.envKeys.join('\0'));
@@ -126,7 +137,7 @@ export function launchFlow(d: LaunchFlowDeps) {
         profiles: a.profiles.map((p) => ({ id: p.id, label: p.label, disabled: launchable(p) ? null : PROFILE_UNSUPPORTED })),
       })) };
     },
-    async preview(ask: { agent: string; profileId: string; cwd: string }): Promise<LaunchPreviewReply> {
+    async preview(ask: { agent: string; profileId: string; cwd: string; destination?: LaunchDestination }): Promise<LaunchPreviewReply> {
       const info = await d.info();
       if (!info) return refused('unavailable');
       const a0 = info.find((x) => x.agent === ask.agent);
@@ -136,13 +147,15 @@ export function launchFlow(d: LaunchFlowDeps) {
       const { a, exe, envKeys } = f;
       if (!('args' in a.launch)) return refused('disabled');
       const args = [...a.launch.args];
+      // T07 review M2: control needs a session-id binding; without a pre-allocated id a launch binds by folder, so Embedded is refused
+      if (ask.destination === 'embedded' && !a.launch.preallocatedId) return refused('embedded');
       const nativeId = a.launch.preallocatedId ? d.uuid() : undefined;
       const b = buildCommand({ agent: a.agent, executable: exe, args, ...(nativeId ? { nativeId } : {}), cwd: ask.cwd, names: a.names, envKeys });
       if (!b.ok) return refused(b.reason);
       let cwd: string;
       try { cwd = realpathSync.native(ask.cwd); } catch { return refused('cwd'); }
       const names = [...a.names], profileId = ask.profileId;
-      return hold({ agent: a.agent, profileId, cwd, nativeId, exe, args, names, envKeys, grantKey: a.agent, rowNativeId: nativeId ?? null, safe: async () => null,
+      return hold({ agent: a.agent, profileId, cwd, nativeId, exe, args, names, envKeys, grantKey: a.agent, rowNativeId: nativeId ?? null, safe: async () => null, destination: ask.destination ?? 'external', lock: null,
         recheck: async () => { const x = (await d.info())?.find((y) => y.agent === a.agent); return x && 'args' in x.launch && isDeepStrictEqual(x.launch.args, args) && sameAgent(x, { exe, names, profileId, envKeys }) ? x : null; } }, b.argv);
     },
     /** XAIBO-PROD-626 (P7-T05, P7-T09): what one stored session offers; each null is available, a string says why not. */
@@ -152,12 +165,15 @@ export function launchFlow(d: LaunchFlowDeps) {
       const f = agentFor(info, t.agent, t.profileId);
       const base = typeof f === 'string' ? reasonText[f] : 'disabled' in f.a.launch ? f.a.launch.disabled : t.cwd === null ? 'Original folder unknown; resume disabled' : null;
       const of = (x: ResumeTarget['resume']) => ('disabled' in x ? x.disabled : base);
-      return { status: 'ok', resume: of(t.resume), fork: of(t.fork), vscode: t.vscode, liveness: t.liveness };
+      // XAIBO-PROD-699 (EC-20): a session Controlled here is locked against a second resume (Fork writes a new session)
+      return { status: 'ok', resume: d.controlled?.(session) ? CONTROLLED : of(t.resume), fork: of(t.fork), vscode: t.vscode, liveness: t.liveness };
     },
     /** Resume runs in the session's original folder with the catalog's resume template; Fork with the fork template (FR-21). */
-    async resumePreview(session: number, mode: 'resume' | 'fork', confirmed = false): Promise<LaunchPreviewReply> {
+    async resumePreview(session: number, mode: 'resume' | 'fork', confirmed = false, destination: LaunchDestination = 'external'): Promise<LaunchPreviewReply> {
       const [t, info] = await Promise.all([d.target(session), d.info()]);
       if (!t || !info) return refused('unavailable');
+      if (mode === 'resume' && d.controlled?.(session)) return refused('controlled'); // XAIBO-PROD-699 (EC-20): the warning cannot override it
+      if (mode === 'fork' && destination === 'embedded') return refused('embedded'); // T07 review M2: a fork binds by folder, never by id
       const tpl = t[mode];
       // 626 reviews: never headless (checked again here), only agents with a bundled enabled launch template (an imported catalog's
       // resume template never runs), and a resume of a session not proven idle only after the concurrency warning (EC-20)
@@ -175,13 +191,15 @@ export function launchFlow(d: LaunchFlowDeps) {
       const names = [...a.names], profileId = t.profileId;
       // ponytail: confirmed comes from the renderer, so the warning is a UX guard, not a main-process control (like D-P7-08)
       const warnedAt = mode === 'resume' && confirmed ? t.liveness : 'not-live';
-      return hold({ agent: a.agent, profileId, cwd, nativeId, exe, args, names, envKeys, grantKey: `${a.agent}-${mode}`, rowNativeId: mode === 'resume' ? nativeId : null,
+      return hold({ agent: a.agent, profileId, cwd, nativeId, exe, args, names, envKeys, grantKey: `${a.agent}-${mode}`, rowNativeId: mode === 'resume' ? nativeId : null, destination, lock: mode === 'resume' ? session : null,
         safe: async () => {
           if (mode !== 'resume') return null;
+          if (d.controlled?.(session)) return 'controlled';
           const t3 = await d.target(session);
           return !t3 ? 'changed' : WORSE[t3.liveness] > WORSE[warnedAt] ? 'concurrent' : null;
         },
         recheck: async () => {
+          if (mode === 'resume' && d.controlled?.(session)) return 'controlled'; // an embedded resume bound meanwhile
           const [t2, i2] = await Promise.all([d.target(session), d.info()]);
           if (mode === 'resume' && t2 && WORSE[t2.liveness] > WORSE[warnedAt]) return 'concurrent'; // G7-2: the warning is needed (again) now
           const x = i2?.find((y) => y.agent === a.agent), tpl2 = t2?.[mode];
@@ -207,7 +225,7 @@ export function launchFlow(d: LaunchFlowDeps) {
       busy = true;
       try {
         const a = await p.recheck();
-        if (a === 'concurrent') return refused('concurrent');
+        if (a === 'concurrent' || a === 'controlled') return refused(a);
         if (!a) return refused('changed');
         const spec = { exe: p.exe, template: p.args, envKeys: p.envKeys };
         const check = await revalidate(d.dataDir, p.grantKey, spec);
@@ -215,11 +233,11 @@ export function launchFlow(d: LaunchFlowDeps) {
           const fp = await fingerprint(p.exe); // taken before the dialog opens: the grant binds what it showed
           if (!fp) return refused('executable');
           const opened = d.mono();
-          const yes = await d.confirm(launchDialog(a.name, p.agent, fp, p.args, check, p.cwd, p.envKeys));
+          const yes = await d.confirm(launchDialog(a.name, p.agent, fp, p.args, check, p.cwd, p.envKeys, p.destination === 'embedded'));
           if (!yes || d.mono() - opened < CLICK_MS) { cooldownUntil = d.mono() + COOLDOWN_MS; return { status: 'cancelled' }; }
           try { await grantLaunch(d.dataDir, p.grantKey, spec, 'bundled', fp, d.now()); } catch { return refused('changed'); }
           const b = await p.recheck(); // G7-2: the dialog took time; liveness or the target may have changed
-          if (b === 'concurrent') return refused('concurrent');
+          if (b === 'concurrent' || b === 'controlled') return refused(b);
           if (!b) return refused('changed');
         }
         const key = d.uuid();
@@ -229,6 +247,22 @@ export function launchFlow(d: LaunchFlowDeps) {
         // milliseconds between this read and the spawn stay unchecked (terminal.ts revalidates the grant there, not liveness)
         const late = await p.safe().catch(() => 'changed' as const);
         if (late) { d.remove(key); return refused(late); }
+        if (p.destination === 'embedded') { // XAIBO-PROD-699 (V1A-T07): the PTY sink instead of Terminal; same grant, argv and row
+          if (!d.embed) { d.remove(key); return refused('disabled'); }
+          let e: EmbedResult;
+          try {
+            if (p.lock !== null && d.controlled?.(p.lock)) { d.remove(key); return refused('controlled'); } // review L1: right before the spawn
+            const profileRoot = a.profiles.find((x) => x.id === p.profileId)?.root ?? null;
+            e = await d.embed({ agent: p.agent, grantKey: p.grantKey, executable: p.exe, args: p.args, ...(p.nativeId ? { nativeId: p.nativeId } : {}), cwd: p.cwd, names: p.names, envKeys: p.envKeys,
+              dataDir: d.dataDir, key, title: `${a.name} · ${basename(p.cwd)}`, loginPath: a.loginPath ?? null, profileRoot, lock: p.lock });
+          } catch (err) { d.remove(key); throw err; }
+          if (e.status === 'blocked') { d.remove(key); return refused('grant'); }
+          if (e.status === 'refused') { d.remove(key); return refused(e.reason); }
+          lastLaunch = d.mono();
+          if (e.status === 'started') return { status: 'started', key };
+          if (!(await d.register({ ...row, state: 'failed', reason: 'spawn' }))) d.remove(key); // never a Starting… row that keeps a lock
+          return { status: 'failed', key, reason: 'spawn' };
+        }
         let r: Awaited<ReturnType<typeof launchInTerminal>>;
         try { r = await launchInTerminal({ agent: p.agent, grantKey: p.grantKey, executable: p.exe, args: p.args, ...(p.nativeId ? { nativeId: p.nativeId } : {}), cwd: p.cwd, names: p.names, envKeys: p.envKeys, dataDir: d.dataDir }, d.spawner, d.now()); }
         catch (e) { d.remove(key); throw e; }

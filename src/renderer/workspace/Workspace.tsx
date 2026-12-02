@@ -16,6 +16,8 @@ import { LaunchDialog, type LaunchDone, type Prefill } from './LaunchDialog.tsx'
 import { elapsed, FAILED_TEXT, minutes, type LaunchApi } from './launch.ts';
 import { visible } from '../text.ts';
 import { OwnershipBadge } from '../status/Ownership.tsx';
+import { TerminalPanel, useLaunchTerminal, useTerminalList } from '../terminal/TerminalPanel.tsx';
+import type { PtyInfo } from '../terminal/terminal-model.ts';
 
 // XAIBO-PROD-529 (P5-T18 part 3a): the list pane is the history browser (history/SessionBrowser.tsx); `list` (the live
 // session feed) still keeps the open session's row current.
@@ -107,6 +109,12 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
   const [binding, setBinding] = useState<number | null>(null);
   const boundSeen = useRef(new Map<string, number>()); // 624 review: evidence may bind a row before the launch reply arrives
   const provRow = prov ? provisional.find((r) => r.key === prov) ?? null : null;
+  // T07 review H1: a running embedded terminal with no session and no launch row (removed, dropped or lost in a service restart) stays
+  // listed, so it can be read and ended; its input stays off (no reliable session binding)
+  const terms = useTerminalList();
+  const orphans = terms.filter((t) => t.running && !t.exit && t.session === null && !provisional.some((r) => r.key === t.launch));
+  const [orph, setOrph] = useState<string | null>(null);
+  const orphTerm = orph ? orphans.find((t) => t.handle === orph) ?? null : null;
   if (provRow) provSeen.current = prov;
   const openLaunch = (prefill: Prefill | null, retry: string | null = null) => {
     trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -143,6 +151,7 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
   };
   const agentName = (a: string) => agents.find((x) => x.agent === a)?.name ?? a;
   const back = () => {
+    setOrph(null);
     setProv(null);
     setBinding(null); // Gate 7 (c4): a late binding never opens a session over the list
     setSupp(null);
@@ -159,11 +168,15 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
         {/* XAIBO-PROD-452 (G4d-1): Hide only while a session is open, whose header offers Show session list; the browser
             stays mounted while hidden so its mode, search and filters survive */}
         <div hidden={!showList} className="x-list-slot">
-          {provisional.length ? (
+          {provisional.length || orphans.length ? (
             <section className="x-provisional" aria-labelledby="starting-heading">
               <h2 id="starting-heading" className="x-label" tabIndex={-1}>Launched from Xaibo</h2>
-              <ul>{provisional.map((r) => (
-                <li key={r.key}><button type="button" className="x-srow" aria-current={prov === r.key || undefined} onClick={() => { setSupp(null); setOpened(null); setBinding(null); setProv(r.key); onListOpen(); }}>
+              <ul>{orphans.map((t) => (
+                <li key={t.handle}><button type="button" className="x-srow" aria-current={orph === t.handle || undefined} onClick={() => { setSupp(null); setOpened(null); setBinding(null); setProv(null); setOrph(t.handle); onListOpen(); }}>
+                  <strong>Embedded terminal</strong><small>{visible(t.title)}</small>
+                </button></li>
+              ))}{provisional.map((r) => (
+                <li key={r.key}><button type="button" className="x-srow" aria-current={prov === r.key || undefined} onClick={() => { setOrph(null); setSupp(null); setOpened(null); setBinding(null); setProv(r.key); onListOpen(); }}>
                   <strong>{r.state === 'failed' ? 'Launch failed' : 'Starting…'}</strong>
                   <small>{visible(agentName(r.agent))} · {visible(r.cwd.split('/').pop() || r.cwd)}{r.state === 'starting' ? <> · <Clock since={r.startedAt} every={15_000} show={minutes} /></> : null}</small>
                 </button></li>
@@ -175,7 +188,8 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
             onOpenSuppressed={(r) => { if (r) { setOpened(null); setProv(null); setBinding(null); onListOpen(); } setSupp(r); }} suppressedOpen={supp?.key ?? null} suppressedGone={suppGone}
             preset={preset} onReturnList={onReturnList} />
         </div>
-        {prov ? <ProvisionalPane key={prov} row={provRow} name={provRow ? agentName(provRow.agent) : ''} binding={binding !== null} onBack={back}
+        {orphTerm && !prov && !row && !supp ? <ProvisionalPane key={orphTerm.handle} row={null} term={orphTerm} name="" binding={false} onBack={back} onRemove={back} onRetry={back} />
+          : prov ? <ProvisionalPane key={prov} row={provRow} name={provRow ? agentName(provRow.agent) : ''} binding={binding !== null} onBack={back}
           onRemove={() => removeProv(prov)} onRetry={() => { if (provRow) openLaunch({ agent: provRow.agent, profileId: provRow.profileId, cwd: provRow.cwd }, provRow.key); }} />
           : row ? <OpenSession key={row.id} row={row} changed={gen} api={api} lastKnown={lastKnown} listShown={showList} onShowList={() => setShowList(true)} onBack={back}
           onReturn={row.id === returnFor ? onReturn : undefined} returnTo={returnTo} history={history} onHistory={shareHistory} onTrashed={onTrashed}
@@ -189,26 +203,35 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
 
 /** XAIBO-PROD-624 (design §6.7, §6.9): the provisional row's status-only detail. It is not a session, a chat response or
  *  Controlled here; ownership stays unavailable until evidence binds it. */
-function ProvisionalPane({ row, name, binding, onBack, onRemove, onRetry }: {
+function ProvisionalPane({ row, name, binding, onBack, onRemove, onRetry, term: given }: {
   row: ProvisionalRow | null; name: string; binding: boolean; onBack: () => void; onRemove: () => void; onRetry: () => void;
+  /** T07 review H1: an embedded terminal whose launch row is gone (shown here with End, never Remove). */
+  term?: PtyInfo | null;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   const failed = row?.state === 'failed';
+  const own = useLaunchTerminal(row?.key ?? null); // XAIBO-PROD-699: an embedded launch shows its terminal here until it binds
+  const term = given ?? own, termRunning = !!term && term.running && !term.exit;
   return (
     <section className="x-pane x-provisional-pane" aria-labelledby="provisional-title">
       <div className="x-open-title"><button type="button" className="x-btn x-btn-secondary x-back" onClick={onBack}>Back to session list</button></div>
-      <h2 id="provisional-title" ref={heading} tabIndex={-1}>{failed ? 'Launch failed' : 'Starting…'}</h2>
+      <h2 id="provisional-title" ref={heading} tabIndex={-1}>{failed ? 'Launch failed' : !row && term ? 'Embedded terminal' : 'Starting…'}</h2>
       <p><OwnershipBadge kind="unavailable" /></p>
       {row ? <p>{visible(name)} · {visible(row.cwd)}</p> : null}
       {row && !failed ? <p>Elapsed <Clock since={row.startedAt} every={1000} show={elapsed} /></p> : null}
-      <p aria-live="polite">{failed ? (row?.reason === 'write' || row?.reason === 'open' ? FAILED_TEXT[row.reason] : 'The launch did not start.')
+      <p aria-live="polite">{failed ? (row?.reason === 'write' || row?.reason === 'open' || row?.reason === 'spawn' ? FAILED_TEXT[row.reason] : 'The launch did not start.')
         : binding ? 'Session evidence arrived. Opening the session…' : 'No session evidence yet'}</p>
-      {failed ? null : <p className="x-hint">Opened in Terminal. This row becomes the session once its first evidence arrives ({row?.nativeId ? 'matched by the session ID' : 'matched by its first start in this folder'}). Sessions launched in a terminal are observed externally.</p>}
+      {failed ? null : !row && term ? <p className="x-hint">Its launch row is gone, so no session can be matched and input stays off. Read it or end it here.</p>
+        : term && !termRunning ? <p className="x-hint">The embedded terminal exited before a session was matched.</p>
+        : term ? <p className="x-hint">Running in an embedded terminal. Input starts once this row becomes the session (matched by the session ID). End it here; the row stays while it runs.</p>
+        : <p className="x-hint">Opened in Terminal. This row becomes the session once its first evidence arrives ({row?.nativeId ? 'matched by the session ID' : 'matched by its first start in this folder'}). Sessions launched in a terminal are observed externally.</p>}
       <div className="x-dialog-actions x-provisional-actions">
         {failed ? <button type="button" className="x-btn x-btn-primary" onClick={onRetry}>Retry launch</button> : null}
-        <button type="button" className="x-btn x-btn-secondary" onClick={onRemove}>Remove provisional row</button>
+        {/* T07 review H1: removing the row of a running embedded terminal would orphan it and release its lock: End it instead */}
+        {row && !termRunning ? <button type="button" className="x-btn x-btn-secondary" onClick={onRemove}>Remove provisional row</button> : null}
       </div>
+      {term ? <TerminalPanel key={term.handle} info={term} /> : null}
     </section>
   );
 }

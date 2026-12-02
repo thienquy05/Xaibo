@@ -14,8 +14,8 @@ test('launchApi: parsed replies only; no bridge or a bad reply is unavailable', 
   const api = launchApi(async (r) => { seen.push(r); return (r as { op: string }).op === 'launch' ? { status: 'started', key: UUID } : { status: 'ok', bogus: 1 }; });
   assert.deepEqual(await api.launch(UUID), { status: 'started', key: UUID });
   assert.deepEqual(await api.options(), { status: 'refused', code: 'unavailable' });
-  assert.deepEqual(await api.preview({ agent: 'claude', profileId: 'p1', cwd: '/x' }), { status: 'refused', code: 'unavailable' });
-  assert.deepEqual(seen, [{ op: 'launch', previewId: UUID }, { op: 'options' }, { op: 'preview', agent: 'claude', profileId: 'p1', cwd: '/x' }]);
+  assert.deepEqual(await api.preview({ agent: 'claude', profileId: 'p1', cwd: '/x', destination: 'external' }), { status: 'refused', code: 'unavailable' });
+  assert.deepEqual(seen, [{ op: 'launch', previewId: UUID }, { op: 'options' }, { op: 'preview', agent: 'claude', profileId: 'p1', cwd: '/x', destination: 'external' }]);
   assert.deepEqual(await launchApi(undefined).options(), { status: 'refused', code: 'unavailable' });
   assert.deepEqual(await launchApi(async () => { throw new Error('gone'); }).launch(UUID), { status: 'refused', code: 'unavailable' });
 });
@@ -32,7 +32,7 @@ test('cwd choices: evidenced folders only, the agent first, most recent first, d
 test('elapsed and texts', () => {
   assert.deepEqual([elapsed(0), elapsed(7_400), elapsed(65_000), elapsed(3_600_000 + 61_000), elapsed(-5)], ['0:00', '0:07', '1:05', '1:01:01', '0:00']);
   for (const c of LAUNCH_REFUSALS) assert.ok(REFUSAL_TEXT[c].length > 0, c);
-  assert.deepEqual(Object.keys(FAILED_TEXT).sort(), ['open', 'write']);
+  assert.deepEqual(Object.keys(FAILED_TEXT).sort(), ['open', 'spawn', 'write']);
 });
 
 test('624 reviews: environment hint and coarse elapsed label for list rows', () => {
@@ -48,10 +48,27 @@ test('627: resume asks parse through the bridge; the warning names the last know
     return op === 'resumeOptions' ? { status: 'ok', resume: null, fork: 'Fork not verified for this agent', vscode: 'VS Code history visibility: unverified for 2.1.319', liveness: 'uncertain' }
       : op === 'vscode' ? { status: 'refused', code: 'disabled' } : { status: 'refused', code: 'concurrent' }; });
   assert.deepEqual(await api.resumeOptions(7), { status: 'ok', resume: null, fork: 'Fork not verified for this agent', vscode: 'VS Code history visibility: unverified for 2.1.319', liveness: 'uncertain' });
-  assert.deepEqual(await api.resumePreview(7, 'resume', false), { status: 'refused', code: 'concurrent' });
+  assert.deepEqual(await api.resumePreview(7, 'resume', false, 'external'), { status: 'refused', code: 'concurrent' });
   assert.deepEqual(await api.vscode(7), { status: 'refused', code: 'disabled' });
-  assert.deepEqual(seen, [{ op: 'resumeOptions', session: 7 }, { op: 'resumePreview', session: 7, mode: 'resume', confirmed: false }, { op: 'vscode', session: 7 }]);
+  assert.deepEqual(seen, [{ op: 'resumeOptions', session: 7 }, { op: 'resumePreview', session: 7, mode: 'resume', confirmed: false, destination: 'external' }, { op: 'vscode', session: 7 }]);
   assert.equal(lastKnownLine({ lifecycle: 'busy', confidence: 'inferred', health: 'connected' } as never, 120_000), 'Last known: Busy · inferred · Health: connected · 2 min ago');
   assert.equal(lastKnownLine(null, null), 'Last known: no status evidence');
 });
 
+
+// XAIBO-PROD-699 (design §6.15.3): the final verb's accessible name and tooltip name the destination (external is the default verb)
+test('V1A-T07: Resume and Fork name their destination', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../../../src/renderer/workspace/SessionActions.tsx', import.meta.url), 'utf8');
+  for (const name of ['Resume in terminal', 'Fork in terminal', 'Resume embedded']) assert.ok(src.includes(`'${name}'`) || src.includes(`"${name}"`), name);
+});
+
+// XAIBO-PROD-699 (EC-20): the resume lock follows the session's embedded terminal, so the header's options are read again whenever
+// that terminal's control changes (it binds, exits or ends), not only when the session's status changes
+test('V1A-T07: the open session re-reads its resume options when its terminal lock changes', async () => {
+  const { readFileSync } = await import('node:fs');
+  const open = readFileSync(new URL('../../../src/renderer/workspace/OpenSession.tsx', import.meta.url), 'utf8');
+  const acts = readFileSync(new URL('../../../src/renderer/workspace/SessionActions.tsx', import.meta.url), 'utf8');
+  assert.match(open, /<SessionActions[^>]*\block=\{/, 'OpenSession passes the terminal lock');
+  assert.match(acts, /\[row\.id, row\.live\?\.lifecycle, row\.live\?\.health, lock\]/, 'and SessionActions reads its options again on it');
+});

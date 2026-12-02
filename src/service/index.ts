@@ -110,7 +110,11 @@ const provisional = provisionalRows({
       return rows.length >= 64 ? null : rows.map((r) => r.n); // reviews L3/L4: at the cap the set is unknown: fail closed
     } catch { return null; }
   },
-  changed: (m) => broadcast({ v: IPC_VERSION, type: 'provisional', ...m }),
+  changed: (m) => {
+    broadcast({ v: IPC_VERSION, type: 'provisional', ...m });
+    // XAIBO-PROD-699 (V1A-T07): main makes a bound row's embedded terminal Controlled here (reliable session binding, design §6.15.2)
+    if (m.bound.length) parent.postMessage({ v: IPC_VERSION, type: 'provisionalBound', bound: m.bound } satisfies ServiceEvent);
+  },
 });
 
 /** Sessions left or came back (purge, retention, Trash/restore): the ledger recomputes and open windows resync. */
@@ -347,7 +351,7 @@ const command = accept(parseServiceCommand, (m, transferred: MessagePortMain[]) 
   }
   else if (m.type === 'launchInfo') {
     const reply = (agents: LaunchAgentInfo[]) => parent.postMessage({ v: IPC_VERSION, type: 'launchInfo', id: m.id, agents } satisfies ServiceEvent);
-    void booted.then((s) => launchInfo(s.catalog(), s.detections, s.profiles(), homedir())).catch((): LaunchAgentInfo[] => []).then(reply);
+    void booted.then((s) => launchInfo(s.catalog(), s.detections, s.profiles(), homedir(), s.loginEnv()?.PATH ?? null)).catch((): LaunchAgentInfo[] => []).then(reply);
   }
   // XAIBO-PROD-600 (P6-T12 slice 2): main's apply offer and confirm; the reply goes to main only, never a port, always one
   else if (m.type === 'applyOffer' || m.type === 'applyConfirm') {

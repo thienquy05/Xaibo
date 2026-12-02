@@ -35,8 +35,8 @@ test('list: only registered terminals, only title, session, authority and proces
   const r = await bridge.handle({ op: 'list' }) as { ok: true; terminals: Msg[] };
   assert.equal(r.ok, true);
   assert.deepEqual(r.terminals, [
-    { handle: 'h-1', title: 'Test terminal', session: 7, authority: 'controlled', running: true, exit: null, cols: 80, rows: 24 },
-    { handle: 'h-2', title: 'Second', session: null, authority: 'unbound', running: true, exit: null, cols: 100, rows: 30 },
+    { handle: 'h-1', title: 'Test terminal', session: 7, authority: 'controlled', running: true, exit: null, cols: 80, rows: 24, launch: null },
+    { handle: 'h-2', title: 'Second', session: null, authority: 'unbound', running: true, exit: null, cols: 100, rows: 30, launch: null },
   ]);
 });
 
@@ -195,4 +195,64 @@ test('index.ts: Quit admission closes End sheets and Cancel reopens them; the pa
   assert.match(src, /if \(!open\) bridge\.abort\(\); else bridge\.reopen\(\);/);
   const os = readFileSync(new URL('../../src/renderer/workspace/OpenSession.tsx', import.meta.url), 'utf8');
   assert.match(os, /<TerminalPanel key=\{term\.handle\}/);
+});
+
+// XAIBO-PROD-699 (V1A-T07; design §6.15.2, EC-20): an embedded launch registers its terminal unbound under its provisional row's key;
+// only the service's binding of that row (reliable session evidence) makes it Controlled here, and only while it runs. The lock main
+// checks before a resume is the same fact.
+test('bind: the provisional row binding makes a running embedded terminal Controlled here; never an exited one or an unknown key', async () => {
+  const { bridge, sent, live } = make();
+  const KEY = '00000000-0000-4000-8000-0000000e0701';
+  bridge.register('h-9', { title: 'Claude Code · proj', session: null, authority: 'unbound', cols: 80, rows: 24, launch: KEY });
+  assert.equal(bridge.inputAllowed('h-9'), false, 'unbound: no input until reliable session binding');
+  assert.equal(bridge.controlled(42), false);
+  bridge.bind('00000000-0000-4000-8000-0000000e0799', 42);
+  assert.equal(bridge.inputAllowed('h-9'), false, 'another row binding changes nothing');
+  sent.length = 0;
+  bridge.bind(KEY, 42);
+  assert.deepEqual([bridge.inputAllowed('h-9'), bridge.controlled(42), bridge.controlled(7), sent], [true, true, true, [{ changed: true }]]);
+  const r = await bridge.handle({ op: 'list' }) as { ok: true; terminals: Msg[] };
+  assert.deepEqual(r.terminals.find((t) => t.handle === 'h-9'), { handle: 'h-9', title: 'Claude Code · proj', session: 42, authority: 'controlled', running: true, exit: null, cols: 80, rows: 24, launch: KEY });
+  live.set('h-9', { running: false });
+  assert.equal(bridge.controlled(42), false, 'an exited terminal holds no lock');
+  bridge.register('h-2', { title: 'Late', session: null, authority: 'unbound', cols: 80, rows: 24, launch: '00000000-0000-4000-8000-0000000e0702' });
+  live.set('h-2', { running: false });
+  bridge.bind('00000000-0000-4000-8000-0000000e0702', 43);
+  assert.equal(bridge.controlled(43), false, 'a terminal that exited before binding is never controlled');
+});
+
+// T07 review H1/M1: a resume's embedded terminal locks its session from spawn (before and whatever its binding), a bind that arrives
+// before the terminal registers is kept (bounded) and applied at registration, and service loss revokes input but never the lock.
+test('review H1/M1: lock from spawn, early binds applied, service loss revokes input and keeps the lock', async () => {
+  const { bridge, live } = make();
+  const KEY = '00000000-0000-4000-8000-0000000e0721', EARLY = '00000000-0000-4000-8000-0000000e0722';
+  bridge.register('h-9', { title: 'Resume', session: null, authority: 'unbound', cols: 80, rows: 24, launch: KEY, lock: 42 });
+  assert.deepEqual([bridge.controlled(42), bridge.inputAllowed('h-9')], [true, false], 'locked from spawn, no input until bound');
+  bridge.bind(EARLY, 43); // the service bound a row before main registered its terminal
+  live.set('h-3', { running: true });
+  bridge.register('h-3', { title: 'Early', session: null, authority: 'unbound', cols: 80, rows: 24, launch: EARLY });
+  assert.deepEqual([bridge.controlled(43), bridge.inputAllowed('h-3')], [true, true], 'the early binding applies at registration');
+  for (let i = 0; i < 40; i++) bridge.bind(`00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, 100 + i); // bounded, oldest dropped
+  bridge.lost();
+  const r = await bridge.handle({ op: 'list' }) as { ok: true; terminals: Msg[] };
+  assert.equal(r.terminals.find((t) => t.handle === 'h-3')!.authority, 'lost');
+  assert.deepEqual([bridge.inputAllowed('h-3'), bridge.inputAllowed('h-1'), bridge.controlled(43), bridge.controlled(7)], [false, false, true, true], 'input off, locks kept');
+  bridge.bind(EARLY, 43);
+  assert.equal(bridge.inputAllowed('h-3'), false, 'no automatic rebind after a loss');
+});
+
+test('re-review N1: a binding for another session never controls a resume terminal locked to its session (early or registered)', async () => {
+  const { bridge, live } = make();
+  const A = '00000000-0000-4000-8000-0000000e0741', B = '00000000-0000-4000-8000-0000000e0742';
+  bridge.bind(A, 99); // early, for the wrong session
+  live.set('h-5', { running: true });
+  bridge.register('h-5', { title: 'Resume', session: null, authority: 'unbound', cols: 80, rows: 24, launch: A, lock: 42 });
+  assert.deepEqual([bridge.inputAllowed('h-5'), bridge.controlled(99)], [false, false], 'early path');
+  live.set('h-6', { running: true });
+  bridge.register('h-6', { title: 'Resume', session: null, authority: 'unbound', cols: 80, rows: 24, launch: B, lock: 42 });
+  bridge.bind(B, 99);
+  assert.deepEqual([bridge.inputAllowed('h-6'), bridge.controlled(99), bridge.controlled(42)], [false, false, true], 'registered path; the lock stays');
+  const { readFileSync } = await import('node:fs');
+  const main = readFileSync(new URL('../../src/main/index.ts', import.meta.url), 'utf8');
+  assert.match(main, /onProvisionalBound: \(b\) => \{ for \(const x of b\.bound\) bridge\.bind\(x\.key, x\.session\); \}/, 'main wires the service binding to the bridge');
 });

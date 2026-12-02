@@ -53,3 +53,10 @@ test('fix re-review L-2, L-3: credential keys are refused in any case; the built
   assert.equal('gh_token' in r.env, false);
   assert.equal(Object.isFrozen(r.env), true);
 });
+
+// T07 re-review N5: the login PATH comes from the service; empty, relative and "." entries would put the agent's working folder on PATH
+test('re-review N5: only absolute PATH entries reach a PTY', async () => {
+  const { ptyEnv } = await import('../../src/main/pty/env.ts');
+  const r = ptyEnv({ trusted: {}, envKeys: [], profile: { default: true }, loginPath: '/opt/bin::.:bin:/usr/bin:' });
+  assert.equal(r.ok && r.env.PATH, '/opt/bin:/usr/bin');
+});

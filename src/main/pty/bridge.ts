@@ -4,12 +4,16 @@
 // terminal to its session nothing in product registers 'controlled', so product input stays denied (T03a review M4).
 import type { PtyHost } from './host.ts';
 
-export type Authority = 'unbound' | 'controlled';
-export interface PtyMeta { title: string; session: number | null; authority: Authority; cols: number; rows: number }
+/** lost (T07 review M1): control was held, then the service was lost; input stays off until a new terminal binds (no automatic rebind). */
+export type Authority = 'unbound' | 'controlled' | 'lost';
+/** launch: the provisional row key of an embedded launch (XAIBO-PROD-699); its binding makes the terminal Controlled here. */
+export interface PtyMeta { title: string; session: number | null; authority: Authority; cols: number; rows: number; launch?: string | null;
+  /** T07 review H1: a resumed session, locked by this running terminal from spawn whatever its binding. */
+  lock?: number | null }
 type Exit = { code: number; signal: number | null };
 export type PtyReply =
   | { ok: false; code: 'invalid' | 'unknown' }
-  | { ok: true; terminals: (PtyMeta & { handle: string; running: boolean; exit: Exit | null })[] }
+  | { ok: true; terminals: (PtyMeta & { handle: string; running: boolean; exit: Exit | null; launch: string | null })[] }
   | { ok: true; replay: { seq: number; data: string; truncated: boolean; exit: Exit | null; cols: number; rows: number } }
   | { ok: true; result: string }
   | { ok: true };
@@ -42,7 +46,9 @@ function parse(r: unknown): Op | null {
 
 type HostPart = Pick<PtyHost, 'live' | 'attach' | 'write' | 'resize' | 'end' | 'subscribe'>;
 export function createPtyBridge(d: { host: HostPart; send: (m: unknown) => void; confirmEnd: (title: string, signal: AbortSignal) => Promise<boolean> }) {
-  const metas = new Map<string, PtyMeta & { exit: Exit | null; outstanding: number }>();
+  const metas = new Map<string, PtyMeta & { exit: Exit | null; outstanding: number; launch: string | null; lock: number | null }>();
+  const early = new Map<string, number>(); // review H1: a binding that arrived before its terminal registered (bounded, oldest first)
+  const runningNow = (h: string) => d.host.live().some((l) => l.handle === h && l.running);
   let ending: AbortController | null = null; // one End sheet per window, held until its teardown ends (review L11, code review 5)
   let closed = false; // Quit took over: no new sheet until admission reopens
   const sub = d.host.subscribe((m) => {
@@ -59,7 +65,34 @@ export function createPtyBridge(d: { host: HostPart; send: (m: unknown) => void;
     return meta;
   };
   return {
-    register(handle: string, meta: PtyMeta) { metas.set(handle, { ...meta, exit: null, outstanding: 0 }); d.send({ changed: true }); },
+    register(handle: string, meta: PtyMeta) {
+      const m = { ...meta, launch: meta.launch ?? null, lock: meta.lock ?? null, exit: null, outstanding: 0 };
+      const s = m.launch === null ? undefined : early.get(m.launch);
+      if (s !== undefined) { early.delete(m.launch!); if (m.authority === 'unbound' && runningNow(handle) && (m.lock === null || m.lock === s)) { m.session = s; m.authority = 'controlled'; } } // re-review N1
+      metas.set(handle, m);
+      d.send({ changed: true });
+    },
+    /** XAIBO-PROD-699 (V1A-T07; design §6.15.2): the service bound this provisional row to a stored session (reliable session evidence);
+     *  a still-running embedded terminal of that launch becomes Controlled here. An exited one or an unknown key changes nothing. */
+    bind(key: string, session: number) {
+      let changed = false, known = false;
+      for (const [h, m] of metas) {
+        if (m.launch !== key) continue;
+        known = true;
+        if (m.authority === 'unbound' && runningNow(h) && (m.lock === null || m.lock === session)) { m.session = session; m.authority = 'controlled'; changed = true; }
+      }
+      if (!known) { early.set(key, session); while (early.size > 32) early.delete(early.keys().next().value!); }
+      if (changed) d.send({ changed: true });
+    },
+    /** T07 review M1 (design §6.15.2): the service was lost: every held control becomes lost (input off, the lock kept), never rebound. */
+    lost() {
+      let changed = false;
+      for (const m of metas.values()) if (m.authority === 'controlled') { m.authority = 'lost'; changed = true; }
+      early.clear();
+      if (changed) d.send({ changed: true });
+    },
+    /** XAIBO-PROD-699 (EC-20): a running terminal holds live local control of this session (the resume lock). */
+    controlled: (session: number) => [...metas.entries()].some(([h, m]) => runningNow(h) && (m.lock === session || (m.session === session && m.authority !== 'unbound'))),
     inputAllowed: (h: string) => metas.get(h)?.authority === 'controlled',
     /** Quit took over: an open End sheet closes as Cancel and none opens until reopen(). */
     abort() { closed = true; ending?.abort(); },
@@ -72,7 +105,7 @@ export function createPtyBridge(d: { host: HostPart; send: (m: unknown) => void;
       if (q.op === 'list') {
         const live = new Map(d.host.live().map((l) => [l.handle, l.running]));
         for (const h of [...metas.keys()]) if (!live.has(h)) metas.delete(h);
-        return { ok: true, terminals: [...metas.entries()].map(([handle, m]) => ({ handle, title: m.title, session: m.session, authority: m.authority, running: live.get(handle)!, exit: m.exit, cols: m.cols, rows: m.rows })) };
+        return { ok: true, terminals: [...metas.entries()].map(([handle, m]) => ({ handle, title: m.title, session: m.session, authority: m.authority, running: live.get(handle)!, exit: m.exit, cols: m.cols, rows: m.rows, launch: m.launch })) };
       }
       const meta = known(q.handle);
       if (!meta) return UNKNOWN;

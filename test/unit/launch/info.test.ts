@@ -31,13 +31,15 @@ test('launch info: found path, names, template or reason, profiles with labels; 
     agent: 'claude', name: 'Claude Code', version: '2.1.332', executable: `${HOME}/.local/bin/claude`,
     names: catalog.agents.find((a) => a.id === 'claude')!.detection.binaries.flatMap((b) => b.names),
     launch: { args: ['--session-id', '{id}'], preallocatedId: true },
-    profiles: [{ id: 'p1', label: 'Default profile', default: true, envKey: null }, { id: 'p2', label: '~/work/claude-alt', default: false, envKey: null }],
+    profiles: [{ id: 'p1', label: 'Default profile', default: true, envKey: null, root: null }, { id: 'p2', label: '~/work/claude-alt', default: false, envKey: null, root: null }],
+    loginPath: null,
   });
   assert.equal(codex!.executable, '/opt/synthetic/codex.js', 'no found path: the realpath');
   assert.deepEqual(codex!.launch, { args: [], preallocatedId: false });
-  assert.deepEqual(codex!.profiles, [{ id: 'p3', label: '/Volumes/synthetic/codex', default: false, envKey: "CODEX_HOME" }]);
+  assert.deepEqual(codex!.profiles, [{ id: 'p3', label: '/Volumes/synthetic/codex', default: false, envKey: "CODEX_HOME", root: '/Volumes/synthetic/codex' }], 'T07 review M4: the resolved root for an embedded launch');
+  assert.equal(launchInfo(catalog, detections, profiles, HOME, '/login/bin:/usr/bin')[0]!.loginPath, '/login/bin:/usr/bin');
   assert.deepEqual({ ...agy, names: [] }, { agent: 'agy', name: catalog.agents.find((a) => a.id === 'agy')!.displayName, version: null, executable: null, names: [],
-    launch: { disabled: 'agy interactive launch not verified' }, profiles: [] });
+    launch: { disabled: 'agy interactive launch not verified' }, profiles: [], loginPath: null });
   assert.deepEqual(launchInfo(null, detections, profiles, HOME), [], 'no catalog: nothing to launch');
   assert.deepEqual(launchInfo(catalog, [], null, HOME).map((a) => [a.executable, a.profiles.length]), [[null, 0], [null, 0], [null, 0]]);
   assert.equal(NOT_VERIFIED.length > 0, true);
@@ -63,5 +65,5 @@ test('launchInfo command and event: exact keys, bounded, main only', () => {
 test('624 reviews: an env-chosen profile names its variable only when one root of the agent declares one', () => {
   const two = { ...catalog, agents: catalog.agents.map((a) => (a.id === 'claude' ? { ...a, profileRoots: [...a.profileRoots, { ...a.profileRoots.find((r) => r.envOverride)!, id: 'second' }] } : a)) };
   const [claude] = launchInfo(two, detections, [{ id: 'e1', agent: 'claude', root: '/synthetic/env-root', origin: 'env' }], HOME);
-  assert.deepEqual(claude!.profiles, [{ id: 'e1', label: '/synthetic/env-root', default: false, envKey: null }], 'ambiguous: not launchable');
+  assert.deepEqual(claude!.profiles, [{ id: 'e1', label: '/synthetic/env-root', default: false, envKey: null, root: null }], 'ambiguous: not launchable');
 });

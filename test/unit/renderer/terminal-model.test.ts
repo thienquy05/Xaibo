@@ -104,7 +104,7 @@ test("main's messages are validated: wrong shapes, oversized data and foreign ke
     { handle: 'h', seq: 1, data: 'x'.repeat((1 << 20) + 1) }, { handle: 'x'.repeat(65), seq: 1, data: 'x' }, { handle: 'h', exit: { code: 'a', signal: null } }])
     assert.equal(parsePtyMessage(bad), null, JSON.stringify(bad)?.slice(0, 60));
   assert.deepEqual(parsePtyList([{ handle: 'h-1', title: 'T', session: 4, authority: 'controlled', running: true, exit: null, cols: 80, rows: 24, pid: 9 }]),
-    [{ handle: 'h-1', title: 'T', session: 4, authority: 'controlled', running: true, exit: null, cols: 80, rows: 24 }]);
+    [{ handle: 'h-1', title: 'T', session: 4, authority: 'controlled', running: true, exit: null, cols: 80, rows: 24, launch: null }]);
   assert.deepEqual(parsePtyList([{ handle: 'h-1', title: 'T', session: 4, authority: 'root', running: true, exit: null, cols: 80, rows: 24 }]), []);
   assert.deepEqual(parsePtyList([{ handle: 'h-1', title: 'T', session: 4, authority: 'controlled', running: true, exit: null, cols: 0, rows: 24 }]), []);
   assert.deepEqual(parsePtyList('nope'), []);
@@ -345,4 +345,18 @@ test('writes say whether they are live output or a replay, so a re-attach is not
   c.setInfo(info()); await c.attach(); t.flush();
   c.onMessage({ handle: 'h-1', seq: 2, data: 'B' });
   assert.deepEqual(t.lives, [false, true]);
+});
+
+// XAIBO-PROD-699 (V1A-T07; design §6.15.2): a session can have an exited terminal and a newer running one (an embedded resume after
+// the first exited); the panel shows the running one, and an exited terminal never says Controlled here
+test('V1A-T07: the running terminal wins; an exited controlled terminal is not Controlled here', async () => {
+  const m = await import('../../../src/renderer/terminal/terminal-model.ts');
+  const t = (handle: string, running: boolean, exit: { code: number; signal: number | null } | null) => ({ handle, title: 'T', session: 4, authority: 'controlled' as const, running, exit, cols: 80, rows: 24, launch: null });
+  const list = [t('h-old', false, { code: 0, signal: null }), t('h-new', true, null)];
+  assert.equal(m.pickTerminal(list, (x) => x.session === 4)?.handle, 'h-new');
+  assert.equal(m.pickTerminal([list[0]!], (x) => x.session === 4)?.handle, 'h-old', 'only an exited one: it still shows (its retained output)');
+  assert.equal(m.pickTerminal(list, (x) => x.session === 5), null);
+  assert.equal(m.ownershipText('controlled', true), 'Controlled here');
+  assert.equal(m.ownershipText('controlled', false), 'Control unavailable — terminal exited');
+  assert.equal(m.ownershipText('unbound', true), 'Ownership unavailable — awaiting session evidence');
 });

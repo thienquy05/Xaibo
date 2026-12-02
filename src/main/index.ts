@@ -11,6 +11,7 @@ import path from 'node:path';
 import { installCrashPolicy } from '../shared/crash.ts';
 import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type StartupReply } from '../shared/ipc.ts';
 import { launchFlow } from './launch/flow.ts';
+import { launchEmbedded } from './launch/embed.ts';
 import { sweepLaunchScripts, terminalSpawner } from './launch/terminal.ts';
 import { grantFlow } from './grants.ts';
 import { applyFlow } from './apply-confirm.ts';
@@ -145,6 +146,14 @@ function start(dataDir: string) {
       supervisor.send({ v: IPC_VERSION, type: 'resumeTarget', id, session });
     }),
     openExternal: async (url) => { if (externalStub) appendQuiet(externalStub, `${JSON.stringify({ url })}\n`); else await shell.openExternal(url); },
+    // XAIBO-PROD-699 (V1A-T07): embedded launches start in a main-owned PTY, registered unbound under their provisional row; the
+    // service's binding of that row makes them Controlled here (onProvisionalBound), which also locks a second resume (EC-20)
+    embed: async (r) => {
+      const res = await launchEmbedded(r, { trusted, start: (q) => ptys.start(q) });
+      if (res.status === 'started') bridge.register(res.handle, { title: r.title, session: null, authority: 'unbound', cols: 80, rows: 24, launch: r.key, lock: r.lock ?? null });
+      return res;
+    },
+    controlled: (session) => bridge.controlled(session),
   });
   const notifyStub = trusted.XAIBO_NOTIFY_STUB === '1' ? path.join(app.getPath('logs'), 'notify-stub.jsonl') : null;
   // XAIBO-PROD-647 (V1M-T15b; design v2 D): the mission port to the service over the parent channel and main's mission lifecycle.
@@ -294,13 +303,14 @@ function start(dataDir: string) {
       if (h.state === 'running') void provision.ready().catch(() => null); // V1M-T15e: NO_ADMISSION first (synchronously), then reconcile and admit
     },
     onMission: (m) => remoteMissions.receive(m),
-    onExit: () => { void missions.serviceExit(); }, // review H1 (T11): a service exit stops every lease before any respawn
+    onExit: () => { void missions.serviceExit(); bridge.lost(); }, // review H1 (T11): a service exit stops every lease before any respawn; T07 review M1: terminal control is lost (input off)
     onSpawn: () => { remoteMissions.reset('restart'); serviceMetrics = null; grants.reset(); applies.reset(); for (const w of [...infoWaits.values()]) w(null); for (const w of [...targetWaits.values()]) w(null); for (const w of [...ackWaits.values()]) w(false); sendPort(); }, // a new service process: no stale metrics (review L1), grant or apply flow
     onGrant: (g) => grants.receive(g),
     onApply: (a) => applies.receive(a),
     onLaunchInfo: (l) => infoWaits.get(l.id)?.(l.agents),
     onResumeTarget: (r) => targetWaits.get(r.id)?.(r.target),
     onProvisionalAck: (a) => ackWaits.get(a.key)?.(true),
+    onProvisionalBound: (b) => { for (const x of b.bound) bridge.bind(x.key, x.session); },
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),
     now: Date.now,
@@ -422,7 +432,7 @@ function start(dataDir: string) {
     if (ask.op === 'options') return launches.options();
     if (ask.op === 'preview') return launches.preview(ask);
     if (ask.op === 'resumeOptions') return launches.resumeOptions(ask.session);
-    if (ask.op === 'resumePreview') return launches.resumePreview(ask.session, ask.mode, ask.confirmed);
+    if (ask.op === 'resumePreview') return launches.resumePreview(ask.session, ask.mode, ask.confirmed, ask.destination);
     if (ask.op === 'vscode') { const v = await launches.openVsCode(ask.session); log.log(`vscode_${v.status === 'refused' ? v.code : v.status}`); return v; }
     const out = await launches.launch(ask.previewId);
     log.log(`launch_${out.status === 'refused' ? out.code : out.status}`);

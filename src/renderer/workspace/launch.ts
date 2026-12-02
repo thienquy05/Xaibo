@@ -2,16 +2,16 @@
 // every command (P7-T02/T03); the renderer only asks (options, preview, launch) through the preload bridge and shows main's
 // parsed replies: anything unparsed or a missing bridge is "unavailable". The cwd defaults only from folders sessions were
 // evidenced in (never guessed from a title or content) and stays editable.
-import { BASE_ENV, parseLaunchOptionsReply, parseLaunchPreviewReply, parseLaunchReply, parseResumeOptionsReply, parseVsCodeReply, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchRefusal, type LaunchReply, type LiveStatus,
+import { BASE_ENV, parseLaunchOptionsReply, parseLaunchPreviewReply, parseLaunchReply, parseResumeOptionsReply, parseVsCodeReply, type LaunchDestination, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchRefusal, type LaunchReply, type LiveStatus,
   type ResumeOptionsReply, type SessionRow, type VsCodeReply } from '../../shared/ipc.ts';
 
 export interface LaunchApi {
   options(): Promise<LaunchOptionsReply>;
-  preview(ask: { agent: string; profileId: string; cwd: string }): Promise<LaunchPreviewReply>;
+  preview(ask: { agent: string; profileId: string; cwd: string; destination: LaunchDestination }): Promise<LaunchPreviewReply>;
   launch(previewId: string): Promise<LaunchReply>;
   /** XAIBO-PROD-627: Resume, Fork, Open in VS Code for one stored session. */
   resumeOptions(session: number): Promise<ResumeOptionsReply>;
-  resumePreview(session: number, mode: 'resume' | 'fork', confirmed: boolean): Promise<LaunchPreviewReply>;
+  resumePreview(session: number, mode: 'resume' | 'fork', confirmed: boolean, destination: LaunchDestination): Promise<LaunchPreviewReply>;
   vscode(session: number): Promise<VsCodeReply>;
 }
 const UNAVAILABLE = { status: 'refused', code: 'unavailable' } as const;
@@ -20,10 +20,10 @@ export function launchApi(invoke: ((request: unknown) => Promise<unknown>) | und
     invoke ? invoke(request).then((r) => parse(r) ?? (UNAVAILABLE as T), () => UNAVAILABLE as T) : Promise.resolve(UNAVAILABLE as T);
   return {
     options: () => ask({ op: 'options' }, parseLaunchOptionsReply),
-    preview: (a) => ask({ op: 'preview', agent: a.agent, profileId: a.profileId, cwd: a.cwd }, parseLaunchPreviewReply),
+    preview: (a) => ask({ op: 'preview', agent: a.agent, profileId: a.profileId, cwd: a.cwd, destination: a.destination }, parseLaunchPreviewReply),
     launch: (previewId) => ask({ op: 'launch', previewId }, parseLaunchReply),
     resumeOptions: (session) => ask({ op: 'resumeOptions', session }, parseResumeOptionsReply),
-    resumePreview: (session, mode, confirmed) => ask({ op: 'resumePreview', session, mode, confirmed }, parseLaunchPreviewReply),
+    resumePreview: (session, mode, confirmed, destination) => ask({ op: 'resumePreview', session, mode, confirmed, destination }, parseLaunchPreviewReply),
     vscode: (session) => ask({ op: 'vscode', session }, parseVsCodeReply),
   };
 }
@@ -47,8 +47,12 @@ export const REFUSAL_TEXT: Record<LaunchRefusal, string> = {
   changed: 'The agent changed since the preview. Check the command again.',
   grant: 'The launch grant no longer matches the agent. Launch again to renew it.',
   concurrent: 'This session may still be running elsewhere. Confirm the concurrency warning first.',
+  capacity: 'Embedded terminal limit reached. End an embedded terminal first.',
+  controlled: 'Controlled here: this session already runs in an embedded terminal.',
+  closed: 'Xaibo is quitting. Nothing was started.',
+  embedded: 'Embedded needs a session ID Xaibo can match. Use External terminal.',
 };
-export const FAILED_TEXT = { write: 'Xaibo could not write the launch script.', open: 'Terminal did not open the launch script.' } as const;
+export const FAILED_TEXT = { write: 'Xaibo could not write the launch script.', open: 'Terminal did not open the launch script.', spawn: 'The embedded terminal could not start the agent.' } as const;
 export const CANCELLED_TEXT = 'Launch grant not given. Nothing was started.';
 /** 627 review: main refused a resume as concurrent (the session became live since the options were read): show the warning. */
 

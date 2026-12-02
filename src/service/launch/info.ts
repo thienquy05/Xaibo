@@ -15,7 +15,7 @@ const clamp = (s: string) => (s.length <= PATH_MAX ? s : `${s.slice(0, PATH_MAX 
 const label = (p: Profile, home: string) => (p.origin === 'default' ? 'Default profile'
   : p.root === home || p.root.startsWith(`${home}${path.sep}`) ? `~${p.root.slice(home.length)}` : p.root);
 
-export function launchInfo(catalog: Catalog | null, detections: readonly Detection[], profiles: readonly Profile[] | null, home: string): LaunchAgentInfo[] {
+export function launchInfo(catalog: Catalog | null, detections: readonly Detection[], profiles: readonly Profile[] | null, home: string, loginPath: string | null = null): LaunchAgentInfo[] {
   return (catalog?.agents ?? []).map((a) => {
     const d = detections.find((x) => x.agent === a.id);
     const overrides = a.profileRoots.filter((r) => r.envOverride); // 624 reviews: the variable is known only when exactly one root has one
@@ -26,7 +26,12 @@ export function launchInfo(catalog: Catalog | null, detections: readonly Detecti
       names: a.detection.binaries.flatMap((b) => b.names),
       launch: launchTemplate(catalog!, a.id),
       profiles: (profiles ?? []).filter((p) => p.agent === a.id && p.id.length <= 64).slice(0, PROFILES_MAX) // 622 review: never an id the parser refuses
-        .map((p) => ({ id: p.id, label: clamp(label(p, home)), default: p.origin === 'default', envKey: p.origin === 'env' && overrides.length === 1 ? overrides[0]!.envOverride!.name : null })),
+        .map((p) => {
+          const envKey = p.origin === 'env' && overrides.length === 1 ? overrides[0]!.envOverride!.name : null;
+          // XAIBO-PROD-699 (T07 review M4): the resolved root an embedded launch passes (the external route reads it in Terminal)
+          return { id: p.id, label: clamp(label(p, home)), default: p.origin === 'default', envKey, root: envKey && path.isAbsolute(p.root) && p.root.length <= PATH_MAX ? p.root : null };
+        }),
+      loginPath: loginPath !== null && loginPath.length <= 32 * 1024 ? loginPath : null,
     };
   });
 }

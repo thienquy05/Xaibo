@@ -38,6 +38,8 @@ export interface SupervisorDeps<P> {
   onResumeTarget?(r: Extract<ServiceEvent, { type: 'resumeTarget' }>): void;
   /** G7-3: the service registered main's provisional row. */
   onProvisionalAck?(a: Extract<ServiceEvent, { type: 'provisionalAck' }>): void;
+  /** XAIBO-PROD-699 (V1A-T07): provisional rows evidence bound to sessions. */
+  onProvisionalBound?(b: Extract<ServiceEvent, { type: 'provisionalBound' }>): void;
   /** XAIBO-PROD-647 (V1M-T15b): a validated reply to one mission port call (never a notification). */
   onMission?(m: Extract<ServiceEvent, { type: 'mission' }>): void;
   /** XAIBO-PROD-647: the service exited while main lives (mission stops before any respawn). */
@@ -54,6 +56,7 @@ export class Supervisor<P> {
     else if (m.type === 'launchInfo') this.#d.onLaunchInfo?.(m);
     else if (m.type === 'resumeTarget') this.#d.onResumeTarget?.(m);
     else if (m.type === 'provisionalAck') this.#d.onProvisionalAck?.(m);
+    else if (m.type === 'provisionalBound') this.#d.onProvisionalBound?.(m);
     else if (m.type === 'mission') this.#d.onMission?.(m);
     else if (m.type === 'notify') this.#d.onNotify?.(m);
   });

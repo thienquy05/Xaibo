@@ -8,7 +8,7 @@
 // Reviews (624): every reopen starts from nothing (layout effect, before paint); a reply for earlier choices is dropped (the
 // sequence moves on every change); state changes are announced once through the dialog's polite status line.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { LaunchOption, LaunchPreviewReply, SessionRow } from '../../shared/ipc.ts';
+import type { LaunchDestination, LaunchOption, LaunchPreviewReply, SessionRow } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
 import { Icon } from '../status/StatusBadge.tsx';
 import { CANCELLED_TEXT, cwdChoices, envHint, FAILED_TEXT, REFUSAL_TEXT, type LaunchApi } from './launch.ts';
@@ -17,6 +17,7 @@ export interface Prefill { agent: string; profileId: string; cwd: string }
 /** key: the provisional row of an accepted launch; null when closed without one. */
 export type LaunchDone = { key: string; note: string | null } | null;
 const LAUNCHING = 'Launching… Xaibo is checking the agent and opening Terminal.';
+const LAUNCHING_EMBEDDED = 'Launching… Xaibo is checking the agent and starting the embedded terminal.';
 
 export function LaunchDialog({ open, api, rows, refresh, onDone }: {
   open: { n: number; prefill: Prefill | null } | null; api: LaunchApi; rows: readonly SessionRow[];
@@ -28,10 +29,15 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
   const [agent, setAgent] = useState(''), [profile, setProfile] = useState(''), [project, setProject] = useState(''), [cwd, setCwd] = useState('');
   const [preview, setPreview] = useState<LaunchPreviewReply | null>(null);
   const [note, setNote] = useState(''), [busy, setBusy] = useState(false), [touched, setTouched] = useState(false), [again, setAgain] = useState(0);
+  // XAIBO-PROD-699 (design §6.15.3, OQ-V1A-4): External terminal on every open; no persisted preference
+  const [dest, setDest] = useState<LaunchDestination>('external');
   const seq = useRef(0), live = useRef(false), edited = useRef(false), busyRef = useRef(false);
   const optSeq = useRef(0), sel = useRef({ agent: '', profile: '' }); // Gate 7 (c3): only the latest options reply; reconcile the current choice
   const choices = useMemo(() => (open ? cwdChoices(rows, agent || null) : []), [open, rows, agent]);
   const opt = agents?.find((a) => a.agent === agent && a.disabled === null) ?? null;
+  // T07 review M2: control needs a session-id binding, so Embedded only for an agent launched with a pre-allocated id
+  const embedOff = opt && !opt.preallocatedId ? 'Embedded needs a session ID Xaibo can match' : null;
+  useEffect(() => { if (embedOff && dest === 'embedded') setDest('external'); }, [embedOff]);
   sel.current = { agent, profile };
 
   const pick = (a: LaunchOption | undefined, pre: Prefill | null) => {
@@ -46,7 +52,7 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
   useLayoutEffect(() => { // before paint: a reopened dialog never shows (or takes edits on) the previous open's state
     if (!open) return;
     live.current = true; edited.current = false; busyRef.current = false; seq.current++;
-    setAgents(null); setAgent(''); setProfile(''); setProject(''); setCwd(''); setPreview(null); setNote(''); setBusy(false); setTouched(false);
+    setAgents(null); setAgent(''); setProfile(''); setProject(''); setCwd(''); setPreview(null); setNote(''); setBusy(false); setTouched(false); setDest('external');
     if (!dialog.current?.open) dialog.current?.showModal();
     agentRef.current?.focus();
     const n = ++optSeq.current;
@@ -75,14 +81,14 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
     setPreview(null);
     if (!open || !opt || !profile || !cwd.startsWith('/')) return;
     const t = setTimeout(() => {
-      void api.preview({ agent, profileId: profile, cwd }).then((r) => {
+      void api.preview({ agent, profileId: profile, cwd, destination: dest }).then((r) => {
         if (n !== seq.current || !live.current) return;
         setPreview(r);
         if (r.status === 'refused' && r.code !== 'cwd') setNote(REFUSAL_TEXT[r.code]);
       });
     }, 150);
     return () => clearTimeout(t);
-  }, [open?.n, opt, profile, cwd, again]);
+  }, [open?.n, opt, profile, cwd, again, dest]);
 
   const close = (d: LaunchDone) => { live.current = false; seq.current++; dialog.current?.close(); onDone(d); };
   const notReady = () => (!opt ? 'Choose an agent that can be launched.' : !profile ? 'Choose a profile that can be launched.'
@@ -90,7 +96,7 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
   const launch = async () => {
     if (busyRef.current) return;
     if (preview?.status !== 'ok') { setNote(notReady()); return; }
-    busyRef.current = true; setBusy(true); setNote(LAUNCHING);
+    busyRef.current = true; setBusy(true); setNote(dest === 'embedded' ? LAUNCHING_EMBEDDED : LAUNCHING);
     const r = await api.launch(preview.previewId);
     busyRef.current = false;
     if (!live.current) return;
@@ -113,7 +119,8 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
       onClose={() => { if (!live.current) return; if (busyRef.current) { dialog.current?.showModal(); return; } live.current = false; onDone(null); }}>
       {open ? <>
         <h2 id="launch-title">Launch an agent</h2>
-        <p id="launch-desc" className="x-hint">Starts the agent's own interactive CLI in Terminal. Xaibo observes it; Terminal keeps control.</p>
+        <p id="launch-desc" className="x-hint">{dest === 'embedded' ? "Starts the agent's own interactive CLI in an embedded terminal in Xaibo. Input starts once its session is matched."
+          : "Starts the agent's own interactive CLI in Terminal. Xaibo observes it; Terminal keeps control."}</p>
         <div className="x-form">
           <div className="x-field">
             <label htmlFor="launch-agent">Agent</label>
@@ -149,6 +156,15 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
             <span id="launch-cwd-hint" className="x-hint">{project ? 'From the chosen project. Edit it if you need another folder.' : 'Type the folder to start in, or choose a project.'}</span>
             {cwdBad ? <span id="launch-cwd-error" className="x-field-error">{REFUSAL_TEXT.cwd}</span> : null}
           </div>
+          <fieldset className="x-radios x-field" disabled={busy}>
+            <legend className="x-label">Launch destination</legend>
+            <label className="x-radio"><input type="radio" name="launch-dest" checked={dest === 'external'} onChange={() => setDest('external')} />External terminal</label>
+            <label className="x-radio"><input type="radio" name="launch-dest" checked={dest === 'embedded'} disabled={!!embedOff} aria-describedby={embedOff ? 'launch-dest-embedded' : undefined}
+              onChange={() => setDest('embedded')} />Embedded terminal</label>
+            {embedOff ? <span id="launch-dest-embedded" className="x-hint">{embedOff}</span> : null}
+            <label className="x-radio"><input type="radio" name="launch-dest" disabled aria-describedby="launch-dest-protocol" />Agent protocol</label>
+            <span id="launch-dest-protocol" className="x-hint">No verified agent protocol support</span>
+          </fieldset>
           <div className="x-field">
             <span className="x-label" id="launch-capability-label">Capability</span>
             <span aria-labelledby="launch-capability-label" role="note">{capability}</span>
@@ -164,7 +180,7 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
         <p id="launch-status" aria-live="polite">{note}</p>
         <div className="x-dialog-actions">
           <button type="button" className="x-btn x-btn-secondary" aria-disabled={busy || undefined} onClick={() => { if (busyRef.current) setNote(LAUNCHING); else close(null); }}>Cancel</button>
-          <button type="button" className="x-btn x-btn-primary" aria-disabled={busy || preview?.status !== 'ok' || undefined} aria-describedby="launch-status" aria-label="Launch in terminal"
+          <button type="button" className="x-btn x-btn-primary" aria-disabled={busy || preview?.status !== 'ok' || undefined} aria-describedby="launch-status" aria-label={dest === 'embedded' ? 'Launch embedded' : 'Launch in terminal'}
             onClick={() => { void launch(); }}><Icon id="launch" />Launch</button>{/* XAIBO-PROD-695 (design §6.7 DD5): icon + one word, exact accessible name */}
         </div>
       </> : null}

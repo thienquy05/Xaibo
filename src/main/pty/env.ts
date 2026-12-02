@@ -22,7 +22,8 @@ export function ptyEnv(o: { trusted: Record<string, string | undefined>; envKeys
     const v = o.trusted[k];
     if (usable(v)) env[k] = v;
   }
-  if (usable(o.loginPath) && o.loginPath) env.PATH = o.loginPath;
+  // T07 re-review N5: only absolute entries (an empty, relative or "." entry would put the agent's working folder on PATH)
+  if (usable(o.loginPath) && o.loginPath) { const p = o.loginPath.split(':').filter((x) => x.startsWith('/')).join(':'); if (p) env.PATH = p; }
   if (!('default' in o.profile)) {
     const { key, root } = o.profile;
     if (!PROFILE_KEYS.has(key) || !usable(root) || !root.startsWith('/')) return { ok: false, reason: 'profile' };

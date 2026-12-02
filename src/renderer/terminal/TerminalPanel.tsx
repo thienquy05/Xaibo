@@ -10,7 +10,7 @@ import { Icon } from '../status/StatusBadge.tsx';
 import { IconButton } from '../components/IconButton.tsx';
 import { visible } from '../text.ts';
 import { bufferText, createAnnouncer, dragHeight, roomFor, TERM_INITIAL, TERM_MIN, terminalLine, termHeightKey } from './terminal-a11y.ts';
-import { createTerminalController, isLeaveChord, oscColourSet, ownershipText, parsePtyList, parsePtyMessage, parseReplay, processText, sanitizePaste, xtermTheme, type PtyApi, type PtyInfo, type PtyMessage, type TerminalController } from './terminal-model.ts';
+import { createTerminalController, isLeaveChord, oscColourSet, ownershipText, parsePtyList, pickTerminal, parsePtyMessage, parseReplay, processText, sanitizePaste, xtermTheme, type PtyApi, type PtyInfo, type PtyMessage, type TerminalController } from './terminal-model.ts';
 
 const HELP = 'Command+Escape leaves terminal input';
 const OSC_COLOURS = [4, 10, 11, 12, 104, 110, 111, 112];
@@ -25,18 +25,34 @@ const api: PtyApi = {
 /** Main's terminal messages, validated; returns the unsubscribe. */
 const listen = (fn: (m: PtyMessage) => void) => window.xaibo?.onPty?.((raw) => { const m = parsePtyMessage(raw); if (m) fn(m); }) ?? (() => {});
 
-/** The terminal main bound to this session row, if any (T04/T07 produce the binding; E2E uses the test route). */
-export function useSessionTerminal(row: number): PtyInfo | null {
+/** The first terminal main lists that matches, kept current on every change. */
+function useTerminal(match: (t: PtyInfo) => boolean, dep: unknown): PtyInfo | null {
   const [info, setInfo] = useState<PtyInfo | null>(null);
   useEffect(() => {
     let live = true;
-    const read = async () => { const r = await call({ op: 'list' }); if (live) setInfo(parsePtyList(r?.ok ? r.terminals : null).find((t) => t.session === row) ?? null); };
+    const read = async () => { const r = await call({ op: 'list' }); if (live) setInfo(pickTerminal(parsePtyList(r?.ok ? r.terminals : null), match)); };
     void read();
     const off = listen((m) => { if ('changed' in m) void read(); });
     return () => { live = false; off(); };
-  }, [row]);
+  }, [dep]);
   return info;
 }
+/** The terminal main bound to this session row, if any (T07's embedded launch binding; E2E also uses the test route). */
+export const useSessionTerminal = (row: number): PtyInfo | null => useTerminal((t) => t.session === row, row);
+/** T07 review H1: every terminal main lists (a running embedded terminal whose launch row is gone stays reachable). */
+export function useTerminalList(): PtyInfo[] {
+  const [list, setList] = useState<PtyInfo[]>([]);
+  useEffect(() => {
+    let live = true;
+    const read = async () => { const r = await call({ op: 'list' }); if (live) setList(parsePtyList(r?.ok ? r.terminals : null)); };
+    void read();
+    const off = listen((m) => { if ('changed' in m) void read(); });
+    return () => { live = false; off(); };
+  }, []);
+  return list;
+}
+/** XAIBO-PROD-699: the embedded terminal of a provisional launch row (unbound until session evidence arrives). */
+export const useLaunchTerminal = (key: string | null): PtyInfo | null => useTerminal((t) => key !== null && t.launch === key, key);
 
 /** Design §6.15.1 heading and output; Hide collapses to the heading row and never stops the PTY. XAIBO-PROD-690: the Resize terminal
  *  separator and Accessible output (§6.15.2). */
@@ -122,7 +138,7 @@ export function TerminalPanel({ info, focusHeading, onFocused, inert }: { info: 
       <div className="x-term-head">
         <h2 id="x-term-heading" ref={headRef} tabIndex={-1}>Terminal</h2>
         <span className="x-term-title" id="x-term-title">{visible(info.title)}</span>
-        <span className="x-term-fact" data-field="terminal-ownership">{ownershipText(info.authority)}</span>
+        <span className="x-term-fact" data-field="terminal-ownership">{ownershipText(info.authority, info.running && !info.exit)}</span>
         <span className="x-term-fact" data-field="terminal-process">{processText(info.running, info.exit)}</span>
         <span className="x-term-tools">
           {hidden ? null : (

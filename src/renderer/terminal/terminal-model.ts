@@ -3,8 +3,10 @@
 import { isObj } from '../../shared/ipc.ts';
 
 export type Exit = { code: number; signal: number | null };
-export type Authority = 'unbound' | 'controlled';
-export interface PtyInfo { handle: string; title: string; session: number | null; authority: Authority; running: boolean; exit: Exit | null; cols: number; rows: number }
+/** lost (T07 review M1): control was held, then the service was lost; input stays off. */
+export type Authority = 'unbound' | 'controlled' | 'lost';
+/** launch: the provisional row key of an embedded launch (XAIBO-PROD-699), or null. */
+export interface PtyInfo { handle: string; title: string; session: number | null; authority: Authority; running: boolean; exit: Exit | null; cols: number; rows: number; launch: string | null }
 export interface Replay { seq: number; data: string; truncated: boolean; exit: Exit | null; cols: number; rows: number }
 export type PtyMessage = { handle: string; seq: number; data: string } | { handle: string; exit: Exit } | { handle: string; behind: true } | { changed: true };
 export interface PtyApi {
@@ -140,7 +142,14 @@ export function oscColourSet(id: number, data: string): boolean {
 }
 
 // --- words and keys ---
-export const ownershipText = (a: Authority) => (a === 'controlled' ? 'Controlled here' : 'Ownership unavailable — awaiting session evidence');
+/** XAIBO-PROD-699 (design §6.15.2): control lasts only while the terminal runs; an exited one says so (Control unavailable — reason). */
+export const ownershipText = (a: Authority, live = true) => (a === 'unbound' ? 'Ownership unavailable — awaiting session evidence' : !live ? 'Control unavailable — terminal exited'
+  : a === 'lost' ? 'Control unavailable — connection lost' : 'Controlled here');
+/** XAIBO-PROD-699: the terminal to show among matches: a running one first (an embedded resume after the first exited), else the newest. */
+export function pickTerminal(list: readonly PtyInfo[], match: (t: PtyInfo) => boolean): PtyInfo | null {
+  const all = list.filter(match);
+  return all.find((t) => t.running && !t.exit) ?? all.at(-1) ?? null;
+}
 export function exitText(exit: Exit | null): string {
   if (!exit) return 'Terminal running';
   if (exit.signal) return `Terminal exited · signal ${exit.signal}`;
@@ -185,10 +194,12 @@ export function parsePtyList(v: unknown): PtyInfo[] {
   const out: PtyInfo[] = [];
   for (const t of v.slice(0, 64)) {
     if (!isObj(t) || !handleOk(t.handle) || typeof t.title !== 'string' || t.title.length > 200 || !(t.session === null || intIn(t.session, 1, Number.MAX_SAFE_INTEGER))
-      || (t.authority !== 'controlled' && t.authority !== 'unbound') || typeof t.running !== 'boolean' || !intIn(t.cols, 1, MAX_DIM) || !intIn(t.rows, 1, MAX_DIM)) continue;
+      || (t.authority !== 'controlled' && t.authority !== 'unbound' && t.authority !== 'lost') || typeof t.running !== 'boolean' || !intIn(t.cols, 1, MAX_DIM) || !intIn(t.rows, 1, MAX_DIM)) continue;
     const exit = exitOf(t.exit);
     if (exit === undefined) continue;
-    out.push({ handle: t.handle, title: t.title, session: t.session as number | null, authority: t.authority, running: t.running, exit, cols: t.cols, rows: t.rows });
+    const launch = t.launch === undefined || t.launch === null ? null : typeof t.launch === 'string' && /^[0-9a-f-]{36}$/.test(t.launch) ? t.launch : undefined; // XAIBO-PROD-699
+    if (launch === undefined) continue;
+    out.push({ handle: t.handle, title: t.title, session: t.session as number | null, authority: t.authority, running: t.running, exit, cols: t.cols, rows: t.rows, launch });
   }
   return out;
 }

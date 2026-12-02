@@ -57,6 +57,8 @@ export type ServiceEvent =
   | { v: 1; type: 'resumeTarget'; id: number; target: ResumeTarget | null }
   /** G7-3: the service registered (or updated) main's provisional row; main opens Terminal only after this. */
   | { v: 1; type: 'provisionalAck'; key: string }
+  /** XAIBO-PROD-699 (V1A-T07): evidence bound provisional rows to sessions (main makes their embedded terminals Controlled here). */
+  | { v: 1; type: 'provisionalBound'; bound: { key: string; session: number }[] }
   /** XAIBO-PROD-647: the reply to one mission call (never sent to a renderer port). */
   | { v: 1; type: 'mission'; id: number; ok: true; value: unknown } | { v: 1; type: 'mission'; id: number; ok: false; code: string };
 
@@ -151,21 +153,26 @@ export interface LaunchAgentInfo {
   launch: { args: string[]; preallocatedId: boolean } | { disabled: string };
   /** default (XAIBO-PROD-623): the agent's default profile; envKey (XAIBO-PROD-624): for a profile chosen by a login environment
    *  variable, its name (the launch passes it through from Terminal's own environment). Other profiles cannot launch. */
-  profiles: { id: string; label: string; default: boolean; envKey: string | null }[];
+  profiles: { id: string; label: string; default: boolean; envKey: string | null; root?: string | null }[];
+  /** XAIBO-PROD-699 (T07 review M4): the login PATH the service detected with; an embedded launch runs with it (Terminal's login
+   *  shell gives the external route the same). root: an env-chosen profile's resolved directory (absolute), else null. */
+  loginPath?: string | null;
 }
 const LAUNCH_AGENTS_MAX = 64;
 function parseLaunchAgent(x: unknown): LaunchAgentInfo | null {
-  if (!isObj(x) || !exactKeys(x, ['agent', 'name', 'version', 'executable', 'names', 'launch', 'profiles'])) return null;
+  if (!isObj(x) || !exactKeys(x, ['agent', 'name', 'version', 'executable', 'names', 'launch', 'profiles', 'loginPath'])) return null;
+  const abs = (v: unknown): v is string | null => v === null || (text(v, 4096) && v.startsWith('/') && !v.includes('\0'));
+  if (!(x.loginPath === null || (text(x.loginPath, 32 * 1024) && !x.loginPath.includes('\0')))) return null;
   const strs = (v: unknown, max: number, len = 256): v is string[] => Array.isArray(v) && v.length <= max && v.every((s) => text(s, len) && s !== '');
   const l = x.launch;
   const launch = isObj(l) && exactKeys(l, ['args', 'preallocatedId']) && Array.isArray(l.args) && l.args.length <= 8 && l.args.every((s) => text(s, 256)) && typeof l.preallocatedId === 'boolean'
     ? { args: [...(l.args as string[])], preallocatedId: l.preallocatedId }
     : isObj(l) && exactKeys(l, ['disabled']) && text(l.disabled, 256) && l.disabled !== '' ? { disabled: l.disabled } : null;
-  const profiles = Array.isArray(x.profiles) && x.profiles.length <= 64 ? x.profiles.map((p) => (isObj(p) && exactKeys(p, ['id', 'label', 'default', 'envKey']) && text(p.id, 64) && p.id !== '' && text(p.label, 4096) && typeof p.default === 'boolean'
-    && (p.envKey === null || (typeof p.envKey === 'string' && ENV_KEY.test(p.envKey))) ? { id: p.id, label: p.label, default: p.default, envKey: p.envKey as string | null } : null)) : null;
+  const profiles = Array.isArray(x.profiles) && x.profiles.length <= 64 ? x.profiles.map((p) => (isObj(p) && exactKeys(p, ['id', 'label', 'default', 'envKey', 'root']) && text(p.id, 64) && p.id !== '' && text(p.label, 4096) && typeof p.default === 'boolean'
+    && (p.envKey === null || (typeof p.envKey === 'string' && ENV_KEY.test(p.envKey))) && abs(p.root) ? { id: p.id, label: p.label, default: p.default, envKey: p.envKey as string | null, root: p.root } : null)) : null;
   const exeOk = x.executable === null || (text(x.executable, 4096) && x.executable.startsWith('/') && !x.executable.includes('\0'));
   return text(x.agent, 32) && AGENT_ID.test(x.agent) && text(x.name, 128) && (x.version === null || text(x.version, 64)) && exeOk && strs(x.names, 8, 128) && launch && profiles && profiles.every((p) => p !== null)
-    ? { agent: x.agent, name: x.name, version: x.version as string | null, executable: x.executable as string | null, names: [...x.names], launch, profiles: profiles as LaunchAgentInfo['profiles'] } : null;
+    ? { agent: x.agent, name: x.name, version: x.version as string | null, executable: x.executable as string | null, names: [...x.names], launch, profiles: profiles as LaunchAgentInfo['profiles'], loginPath: x.loginPath as string | null } : null;
 }
 /** XAIBO-PROD-622 (P7-T04, EC-85; design §6.7): a provisional launch row until evidence binds it. key: main's UUID; cwd: the
  *  launch directory (realpath); nativeId: the pre-allocated session id, null when the agent has none; startedAt: main's clock. */
@@ -190,9 +197,12 @@ function parseProvisionalRow(x: unknown): ProvisionalRow | null {
 }
 // XAIBO-PROD-623 (P7-T04, design §6.7): the renderer's launch asks to main (ipcMain.handle('launch'), our window only) and the
 // replies. The renderer never assembles a command: the preview's command text comes from main's launch layer (P7-T02).
-export type LaunchAsk = { op: 'options' } | { op: 'preview'; agent: string; profileId: string; cwd: string } | { op: 'launch'; previewId: string }
+/** XAIBO-PROD-699 (V1A-T07, OQ-V1A-4): where a launch runs; the renderer always names one (External terminal is its default). */
+export type LaunchDestination = 'external' | 'embedded';
+export type LaunchAsk = { op: 'options' } | { op: 'preview'; agent: string; profileId: string; cwd: string; destination: LaunchDestination } | { op: 'launch'; previewId: string }
   /** XAIBO-PROD-626 (P7-T05, P7-T09): Resume, Fork and Open in VS Code for one stored session (ids only). */
-  | { op: 'resumeOptions'; session: number } | { op: 'resumePreview'; session: number; mode: 'resume' | 'fork'; confirmed: boolean } | { op: 'vscode'; session: number };
+  | { op: 'resumeOptions'; session: number } | { op: 'resumePreview'; session: number; mode: 'resume' | 'fork'; confirmed: boolean; destination: LaunchDestination } | { op: 'vscode'; session: number };
+const DESTINATIONS = ['external', 'embedded'] as const;
 /** XAIBO-PROD-626: one stored session's resume target (service → main). Templates are whole tokens with {id}; a disabled one
  *  carries its reason; vscode null = the handoff is verified for the detected version, else why not. */
 export type LiveTemplate = { args: string[] } | { disabled: string };
@@ -229,7 +239,7 @@ export function parseVsCodeReply(x: unknown): VsCodeReply | null {
   return x.status === 'refused' ? launchRefusal(x) : null;
 }
 export const LAUNCH_REFUSALS = ['invalid', 'unavailable', 'busy', 'disabled', 'not-detected', 'profile', 'executable', 'interpreter', 'name', 'cwd', 'id',
-  'placeholder', 'text', 'env', 'expired', 'changed', 'grant', 'concurrent'] as const;
+  'placeholder', 'text', 'env', 'expired', 'changed', 'grant', 'concurrent', 'capacity', 'controlled', 'closed', 'embedded'] as const;
 export type LaunchRefusal = (typeof LAUNCH_REFUSALS)[number];
 export interface LaunchOption {
   agent: string; name: string; version: string | null; disabled: string | null; preallocatedId: boolean;
@@ -237,24 +247,24 @@ export interface LaunchOption {
 }
 export type LaunchOptionsReply = { status: 'ok'; agents: LaunchOption[] } | { status: 'refused'; code: LaunchRefusal };
 export type LaunchPreviewReply = { status: 'ok'; previewId: string; command: string; cwd: string; env: string[] } | { status: 'refused'; code: LaunchRefusal };
-export type LaunchReply = { status: 'started'; key: string } | { status: 'failed'; key: string; reason: 'write' | 'open' } | { status: 'cancelled' } | { status: 'refused'; code: LaunchRefusal };
+export type LaunchReply = { status: 'started'; key: string } | { status: 'failed'; key: string; reason: 'write' | 'open' | 'spawn' } | { status: 'cancelled' } | { status: 'refused'; code: LaunchRefusal };
 export function parseLaunchAsk(x: unknown): LaunchAsk | null {
   if (!isObj(x)) return null;
   if (x.op === 'options') return exactKeys(x, ['op']) ? { op: 'options' } : null;
-  if (x.op === 'preview') return exactKeys(x, ['op', 'agent', 'profileId', 'cwd']) && text(x.agent, 32) && AGENT_ID.test(x.agent) && text(x.profileId, 64) && x.profileId !== '' && absPath(x.cwd)
-    ? { op: 'preview', agent: x.agent, profileId: x.profileId, cwd: x.cwd } : null;
+  if (x.op === 'preview') return exactKeys(x, ['op', 'agent', 'profileId', 'cwd', 'destination']) && text(x.agent, 32) && AGENT_ID.test(x.agent) && text(x.profileId, 64) && x.profileId !== '' && absPath(x.cwd)
+    && oneOf(DESTINATIONS, x.destination) ? { op: 'preview', agent: x.agent, profileId: x.profileId, cwd: x.cwd, destination: x.destination } : null;
   if (x.op === 'launch') return exactKeys(x, ['op', 'previewId']) && uuid(x.previewId) ? { op: 'launch', previewId: x.previewId } : null;
   const session = count(x.session) && (x.session as number) > 0 ? x.session as number : null;
   if (x.op === 'resumeOptions' || x.op === 'vscode') return exactKeys(x, ['op', 'session']) && session !== null ? { op: x.op, session } : null;
-  if (x.op === 'resumePreview') return exactKeys(x, ['op', 'session', 'mode', 'confirmed']) && session !== null && (x.mode === 'resume' || x.mode === 'fork') && typeof x.confirmed === 'boolean'
-    ? { op: 'resumePreview', session, mode: x.mode, confirmed: x.confirmed } : null;
+  if (x.op === 'resumePreview') return exactKeys(x, ['op', 'session', 'mode', 'confirmed', 'destination']) && session !== null && (x.mode === 'resume' || x.mode === 'fork') && typeof x.confirmed === 'boolean'
+    && oneOf(DESTINATIONS, x.destination) ? { op: 'resumePreview', session, mode: x.mode, confirmed: x.confirmed, destination: x.destination } : null;
   return null;
 }
 const launchRefusal = (x: Msg): { status: 'refused'; code: LaunchRefusal } | null => (exactKeys(x, ['status', 'code']) && oneOf(LAUNCH_REFUSALS, x.code) ? { status: 'refused', code: x.code } : null);
 export function parseLaunchReply(x: unknown): LaunchReply | null {
   if (!isObj(x)) return null;
   if (x.status === 'started') return exactKeys(x, ['status', 'key']) && uuid(x.key) ? { status: 'started', key: x.key } : null;
-  if (x.status === 'failed') return exactKeys(x, ['status', 'key', 'reason']) && uuid(x.key) && (x.reason === 'write' || x.reason === 'open') ? { status: 'failed', key: x.key, reason: x.reason } : null;
+  if (x.status === 'failed') return exactKeys(x, ['status', 'key', 'reason']) && uuid(x.key) && (x.reason === 'write' || x.reason === 'open' || x.reason === 'spawn') ? { status: 'failed', key: x.key, reason: x.reason } : null;
   if (x.status === 'cancelled') return exactKeys(x, ['status']) ? { status: 'cancelled' } : null;
   return x.status === 'refused' ? launchRefusal(x) : null;
 }
@@ -349,6 +359,11 @@ export function parseServiceEvent(x: unknown): ServiceEvent | null {
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: 'apply', id: m.id, result } : null;
   }
   if (m?.type === 'provisionalAck') return exactKeys(m, ['v', 'type', 'key']) && uuid(m.key) ? { v: 1, type: 'provisionalAck', key: m.key } : null;
+  if (m?.type === 'provisionalBound') { // XAIBO-PROD-699: bounded like the provisional rows (at most 32)
+    const ok = exactKeys(m, ['v', 'type', 'bound']) && Array.isArray(m.bound) && m.bound.length <= 32
+      && m.bound.every((b) => isObj(b) && exactKeys(b, ['key', 'session']) && uuid(b.key) && count(b.session) && (b.session as number) > 0);
+    return ok ? { v: 1, type: 'provisionalBound', bound: (m.bound as { key: string; session: number }[]).map((b) => ({ key: b.key, session: b.session })) } : null;
+  }
   if (m?.type === 'mission') { // XAIBO-PROD-647
     if (!count(m.id)) return null;
     if (m.ok === true) return exactKeys(m, ['v', 'type', 'id', 'ok', 'value']) && missionJson(m.value, MISSION_VALUE_MAX) ? { v: 1, type: 'mission', id: m.id, ok: true, value: m.value } : null;

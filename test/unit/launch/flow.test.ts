@@ -13,7 +13,10 @@ import { parseLaunchAsk, parseLaunchReply, type LaunchAgentInfo, type Provisiona
 const SID = '00000000-0000-4000-8000-0000000d0abc';
 
 const UUID = '00000000-0000-4000-8000-0000000d0001';
-function world(over: Partial<{ open: boolean; confirm: boolean; clickMs: number; ack: boolean; ackFailed: boolean; onConfirm: () => void; onAck: () => void }> = {}) {
+function world(over: Partial<{ open: boolean; confirm: boolean; clickMs: number; ack: boolean; ackFailed: boolean; onConfirm: () => void; onAck: () => void;
+  embed: Awaited<ReturnType<NonNullable<Parameters<typeof launchFlow>[0]['embed']>>>; controlled: number }> = {}) {
+  const embeds: Parameters<NonNullable<Parameters<typeof launchFlow>[0]['embed']>>[0][] = [];
+  let controlledNow = over.controlled;
   const opened2: string[] = [];
   const root = realpathSync(tempDir('xlflow-'));
   const bin = path.join(root, 'bin'); mkdirSync(bin);
@@ -42,8 +45,10 @@ function world(over: Partial<{ open: boolean; confirm: boolean; clickMs: number;
     target: async (session) => { if (broken) throw new Error('channel closed'); return session !== 7 || !target ? null
       : [...reg.values()].some((r) => r.state === 'starting' && r.agent === target!.agent && r.nativeId === target!.nativeId) ? { ...target, resume: { disabled: 'A resume from Xaibo is still starting' } } : target; },
     openExternal: async (url) => { opened2.push(url); },
+    embed: async (r) => { embeds.push(r); log.push('embed'); return over.embed ?? { status: 'started', handle: 'h-1' }; },
+    controlled: (session) => session === controlledNow,
   });
-  return { flow, exe, cwd, dataDir, dialogs, opened, rows, opened2, log, reg, breakTarget: () => { broken = true; }, setTarget: (f: (t: ResumeTarget) => ResumeTarget) => { target = f(target!); }, tick: (ms: number) => { mono += ms; }, setInfo: (f: (i: LaunchAgentInfo[]) => LaunchAgentInfo[]) => { info = f(info); } };
+  return { embeds, setControlled: (n: number | undefined) => { controlledNow = n; }, flow, exe, cwd, dataDir, dialogs, opened, rows, opened2, log, reg, breakTarget: () => { broken = true; }, setTarget: (f: (t: ResumeTarget) => ResumeTarget) => { target = f(target!); }, tick: (ms: number) => { mono += ms; }, setInfo: (f: (i: LaunchAgentInfo[]) => LaunchAgentInfo[]) => { info = f(info); } };
 }
 
 test('options: enabled agents, disabled with reasons, only the default profile launches', async () => {
@@ -131,7 +136,7 @@ test('renewal names what changed; a too-quick click cancels; a changed launch in
 
 test('launch asks and replies parse with exact keys', () => {
   assert.deepEqual(parseLaunchAsk({ op: 'options' }), { op: 'options' });
-  assert.deepEqual(parseLaunchAsk({ op: 'preview', agent: 'claude', profileId: 'p1', cwd: '/x' }), { op: 'preview', agent: 'claude', profileId: 'p1', cwd: '/x' });
+  assert.deepEqual(parseLaunchAsk({ op: 'preview', agent: 'claude', profileId: 'p1', cwd: '/x', destination: 'external' }), { op: 'preview', agent: 'claude', profileId: 'p1', cwd: '/x', destination: 'external' });
   assert.deepEqual(parseLaunchAsk({ op: 'launch', previewId: UUID }), { op: 'launch', previewId: UUID });
   for (const bad of [{ op: 'launch', previewId: 'x' }, { op: 'preview', agent: 'claude', profileId: 'p1', cwd: 'rel' }, { op: 'options', extra: 1 }, { op: 'run' }])
     assert.equal(parseLaunchAsk(bad), null, JSON.stringify(bad));
@@ -219,7 +224,7 @@ test('626 reviews: resume needs the warning confirmed while not proven idle; bun
   const v = world();
   assert.deepEqual(await v.flow.openVsCode(7), { status: 'opened' });
   assert.deepEqual(await v.flow.openVsCode(7), { status: 'refused', code: 'busy' }, 'spaced like launches');
-  assert.deepEqual(parseLaunchAsk({ op: 'resumePreview', session: 7, mode: 'resume', confirmed: true }), { op: 'resumePreview', session: 7, mode: 'resume', confirmed: true });
+  assert.deepEqual(parseLaunchAsk({ op: 'resumePreview', session: 7, mode: 'resume', confirmed: true, destination: 'external' }), { op: 'resumePreview', session: 7, mode: 'resume', confirmed: true, destination: 'external' });
 });
 
 test('626: Open in VS Code only when the target allows it, only the allowlisted URL', async () => {
@@ -231,7 +236,7 @@ test('626: Open in VS Code only when the target allows it, only the allowlisted 
   assert.deepEqual(await w.flow.openVsCode(7), { status: 'refused', code: 'disabled' });
   assert.deepEqual(await w.flow.openVsCode(8), { status: 'refused', code: 'unavailable' });
   assert.deepEqual(parseLaunchAsk({ op: 'resumeOptions', session: 7 }), { op: 'resumeOptions', session: 7 });
-  assert.deepEqual(parseLaunchAsk({ op: 'resumePreview', session: 7, mode: 'fork', confirmed: false }), { op: 'resumePreview', session: 7, mode: 'fork', confirmed: false });
+  assert.deepEqual(parseLaunchAsk({ op: 'resumePreview', session: 7, mode: 'fork', confirmed: false, destination: 'embedded' }), { op: 'resumePreview', session: 7, mode: 'fork', confirmed: false, destination: 'embedded' });
   assert.deepEqual(parseLaunchAsk({ op: 'vscode', session: 7 }), { op: 'vscode', session: 7 });
   assert.equal(parseLaunchAsk({ op: 'resumePreview', session: 7, mode: 'print', confirmed: false }), null);
 });
@@ -312,4 +317,78 @@ test('G7R-1: the session turning live while the row awaits its acknowledgement r
   const ok = world({ onAck: () => {} }); // its own reservation (resume disabled while it is pending) does not refuse it
   const po = await ok.flow.resumePreview(7, 'resume', true);
   assert.equal((await ok.flow.launch(po.status === 'ok' ? po.previewId : '')).status, 'started');
+});
+
+// XAIBO-PROD-699 (V1A-T07; design §6.15.3, OQ-V1A-4, EC-20): Embedded terminal beside External terminal (external stays the
+// default: an ask without a destination is invalid, the renderer always names one). Same preview, validators, grant and
+// provisional row; the PTY sink replaces Terminal; a Controlled here session is locked against a second resume.
+test('V1A-T07: an embedded launch reuses the preview, grant and row, then starts the PTY instead of Terminal', async () => {
+  const w = world();
+  const p = await w.flow.preview({ agent: 'claude', profileId: 'p1', cwd: w.cwd, destination: 'embedded' });
+  assert.equal(p.status, 'ok');
+  const r = await w.flow.launch(p.status === 'ok' ? p.previewId : '');
+  assert.equal(r.status, 'started');
+  assert.deepEqual(w.opened, [], 'Terminal never opens');
+  assert.equal(w.embeds.length, 1);
+  const e = w.embeds[0]!;
+  assert.deepEqual([e.agent, e.grantKey, e.executable, e.args, e.nativeId, e.cwd, e.envKeys], ['claude', 'claude', w.exe, ['--session-id', '{id}'], UUID, w.cwd, []]);
+  assert.equal(r.status === 'started' && e.key, r.status === 'started' && r.key, 'the terminal knows its provisional row');
+  assert.match(w.dialogs[0]!.message, /embedded terminal/);
+  assert.match(w.dialogs[0]!.detail, /Starts the interactive CLI in an embedded terminal in Xaibo/);
+  assert.deepEqual(w.log, ['register starting', 'embed']);
+});
+
+test('V1A-T07: embedded refusals remove the row; a failed spawn marks it failed; external stays the default route', async () => {
+  for (const [res, want] of [[{ status: 'refused', reason: 'capacity' }, { status: 'refused', code: 'capacity' }], [{ status: 'blocked', blocked: 'grant required' }, { status: 'refused', code: 'grant' }]] as const) {
+    const w = world({ embed: res });
+    const p = await w.flow.preview({ agent: 'claude', profileId: 'p1', cwd: w.cwd, destination: 'embedded' });
+    assert.deepEqual(await w.flow.launch(p.status === 'ok' ? p.previewId : ''), want);
+    assert.deepEqual(w.log.at(-1), 'remove');
+  }
+  const f = world({ embed: { status: 'failed' } });
+  const pf = await f.flow.preview({ agent: 'claude', profileId: 'p1', cwd: f.cwd, destination: 'embedded' });
+  const rf = await f.flow.launch(pf.status === 'ok' ? pf.previewId : '');
+  assert.deepEqual([rf.status, f.rows.map((x) => x.state)], ['failed', ['starting', 'failed']]);
+  const x = world();
+  const px = await x.flow.preview({ agent: 'claude', profileId: 'p1', cwd: x.cwd, destination: 'external' });
+  assert.equal((await x.flow.launch(px.status === 'ok' ? px.previewId : '')).status, 'started');
+  assert.deepEqual([x.opened.length, x.embeds.length], [1, 0]);
+  assert.equal(parseLaunchAsk({ op: 'preview', agent: 'claude', profileId: 'p1', cwd: '/tmp' }), null, 'a destination is required');
+  assert.equal(parseLaunchAsk({ op: 'preview', agent: 'claude', profileId: 'p1', cwd: '/tmp', destination: 'protocol' }), null, 'Agent protocol is not offered');
+  assert.deepEqual(parseLaunchAsk({ op: 'preview', agent: 'claude', profileId: 'p1', cwd: '/tmp', destination: 'embedded' }), { op: 'preview', agent: 'claude', profileId: 'p1', cwd: '/tmp', destination: 'embedded' });
+  assert.deepEqual(parseLaunchAsk({ op: 'resumePreview', session: 7, mode: 'resume', confirmed: false, destination: 'embedded' }), { op: 'resumePreview', session: 7, mode: 'resume', confirmed: false, destination: 'embedded' });
+  assert.deepEqual(parseLaunchReply({ status: 'refused', code: 'controlled' }), { status: 'refused', code: 'controlled' });
+});
+
+test('V1A-T07 EC-20: a session Controlled here cannot be resumed again, warning or not; checked again at launch; Fork is not locked', async () => {
+  const w = world({ controlled: 7 });
+  assert.deepEqual(await w.flow.resumePreview(7, 'resume', true, 'embedded'), { status: 'refused', code: 'controlled' });
+  assert.deepEqual(await w.flow.resumePreview(7, 'resume', true, 'external'), { status: 'refused', code: 'controlled' });
+  assert.equal((await w.flow.resumePreview(7, 'fork', false, 'external')).status, 'ok', 'Fork writes a new session (external only, review M2)');
+  const l = world();
+  const p = await l.flow.resumePreview(7, 'resume', true, 'embedded');
+  assert.equal(p.status, 'ok');
+  l.setControlled(7); // an embedded resume bound meanwhile
+  assert.deepEqual(await l.flow.launch(p.status === 'ok' ? p.previewId : ''), { status: 'refused', code: 'controlled' });
+  assert.deepEqual([w.embeds, l.embeds], [[], []]);
+});
+
+// T07 review M2/M4/H1: control only through a session-id binding (Embedded needs a pre-allocated id or the resumed session's id;
+// Fork binds by folder, so Fork is external only); the embedded environment is the login environment the service detected with;
+// a resume's terminal carries its session's lock from spawn.
+test('review M2/M4/H1: embedded needs an id binding; login PATH and profile root from the service; resume locks from spawn', async () => {
+  const w = world();
+  w.setInfo((i) => i.map((a) => (a.agent === 'claude' ? { ...a, loginPath: '/login/bin:/usr/bin:/bin', profiles: a.profiles.map((p) => (p.id === 'p3' ? { ...p, root: '/login/alt' } : p)) } : a)));
+  const p = await w.flow.preview({ agent: 'claude', profileId: 'p3', cwd: w.cwd, destination: 'embedded' });
+  assert.equal((await w.flow.launch(p.status === 'ok' ? p.previewId : '')).status, 'started');
+  assert.deepEqual([w.embeds[0]!.loginPath, w.embeds[0]!.profileRoot, w.embeds[0]!.lock], ['/login/bin:/usr/bin:/bin', '/login/alt', null]);
+  assert.deepEqual(await w.flow.resumePreview(7, 'fork', false, 'embedded'), { status: 'refused', code: 'embedded' }, 'Fork binds by folder: external only');
+  const r = world();
+  const rp = await r.flow.resumePreview(7, 'resume', true, 'embedded');
+  r.tick(5_000);
+  assert.equal((await r.flow.launch(rp.status === 'ok' ? rp.previewId : '')).status, 'started');
+  assert.equal(r.embeds[0]!.lock, 7, 'the resumed session is locked from spawn');
+  const n = world();
+  n.setInfo((i) => i.map((a) => (a.agent === 'claude' ? { ...a, launch: { args: [], preallocatedId: false } } : a)));
+  assert.deepEqual(await n.flow.preview({ agent: 'claude', profileId: 'p1', cwd: n.cwd, destination: 'embedded' }), { status: 'refused', code: 'embedded' }, 'no pre-allocated id: no reliable binding');
 });

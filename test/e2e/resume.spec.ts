@@ -41,10 +41,10 @@ test('Resume and Fork from the header: warning, grant, recorded scripts, binding
   await page.getByRole('button', { name: 'Details' }).click();
   await expect(page.locator('[data-field="resume"]')).toHaveText('Transcript only, not resumable. Resume: Print mode (-p) needs a prompt; not offered as an interactive resume; Fork: Fork not verified for this agent; Open in VS Code: VS Code history visibility: unverified for 2.1.319', { timeout: 20_000 });
   await page.getByRole('button', { name: 'Close details' }).click();
-  await expect(head.getByRole('button', { name: 'Resume' })).toHaveCount(0);
+  await expect(head.getByRole('button', { name: /^Resume/ })).toHaveCount(0);
 
   await openTitled(page, /resume fixture prompt/);
-  const resume = head.getByRole('button', { name: 'Resume' });
+  const resume = head.getByRole('button', { name: 'Resume in terminal' }); // XAIBO-PROD-699 (design §6.15.3): the verb names its destination
   await expect(resume).not.toHaveAttribute('aria-disabled', 'true', { timeout: 20_000 });
   await expect(head.getByRole('button', { name: 'Open in VS Code' })).toHaveCount(0); // an unverified route is no escape hatch (§6.8)
   await shot(page, 'resume-header');
@@ -74,7 +74,7 @@ test('Resume and Fork from the header: warning, grant, recorded scripts, binding
 
   // Fork: no warning (a new session); the fork template
   await page.waitForTimeout(2_100); // launches are 2 s apart
-  await head.getByRole('button', { name: 'Fork', exact: true }).click();
+  await head.getByRole('button', { name: 'Fork in terminal' }).click();
   await expect(page.getByRole('heading', { name: 'Starting…', level: 2 })).toBeFocused({ timeout: 20_000 });
   await expect.poll(() => scripts(run.dataDir).length, { timeout: 10_000 }).toBe(2);
   expect(scripts(run.dataDir)[1]).toContain(`'--resume' '${ID}' '--fork-session'`);
@@ -97,7 +97,7 @@ test('Gate 7: a resume still Starting… locks the session (G7-1): Resume not of
   xaibo.touchStore(() => { mkdirSync(dir, { recursive: true }); writeFileSync(file, line(real, '00000000-0000-4000-8000-0000000c7201', 'lock fixture prompt')); });
   const head = page.locator('.x-open-head');
   await openTitled(page, /lock fixture prompt/);
-  await head.getByRole('button', { name: 'Resume' }).click();
+  await head.getByRole('button', { name: 'Resume in terminal' }).click();
   await page.getByRole('dialog', { name: 'Resume may create concurrent work' }).getByRole('button', { name: 'Resume anyway' }).click();
   await expect(page.getByRole('heading', { name: 'Starting…', level: 2 })).toBeFocused({ timeout: 20_000 });
 
@@ -107,7 +107,7 @@ test('Gate 7: a resume still Starting… locks the session (G7-1): Resume not of
   await page.getByRole('button', { name: 'Details' }).click();
   await expect(page.locator('[data-field="resume"]')).toContainText('Resume: A resume from Xaibo is still starting; wait for it or remove its Starting… row', { timeout: 20_000 });
   await page.getByRole('button', { name: 'Close details' }).click();
-  await expect(head.getByRole('button', { name: 'Resume' })).toHaveCount(0);
+  await expect(head.getByRole('button', { name: /^Resume/ })).toHaveCount(0);
   // c4 (a binding arriving after navigation) has no deterministic E2E: the session row must arrive after the bind; code review only
   expect(errors).toEqual([]);
 });

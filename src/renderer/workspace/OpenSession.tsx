@@ -331,9 +331,11 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
           {drift ? <span className="x-chip x-chip-warn"><Icon id="finding" />Source format drift detected</span> : null}
           <span className="x-chip">{visible(row.model)}</span>
           <span className="x-chip">{visible(row.agent)}</span>
-          <OwnershipBadge kind={ownershipOf(row)} />
+          {/* XAIBO-PROD-699 (V1A-T07): a running embedded terminal bound to this session is live local control here */}
+          <OwnershipBadge kind={term && term.running && !term.exit && term.authority !== 'unbound' ? (term.authority === 'controlled' ? 'controlled-here' : 'unavailable') : ownershipOf(row)} />
           <AboutOwnership />
-          {actions && !trashRow ? <SessionActions row={row} api={actions.api} onStarted={actions.onStarted} onOptions={setResumeOpts} /> : null}
+          {actions && !trashRow ? <SessionActions row={row} api={actions.api} onStarted={actions.onStarted} onOptions={setResumeOpts}
+            lock={term ? `${term.handle}:${term.authority}:${term.running && !term.exit}` : ''} /> : null}
         </div>
         {trashRow && banner ? ( // design §5.1 Banner: glyph, heading, explanation, actions
           <section className="x-banner" aria-labelledby="trash-banner-heading">
