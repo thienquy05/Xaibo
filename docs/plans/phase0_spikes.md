@@ -800,6 +800,27 @@ Rule: no qualifying tee returns to the owner for a scope/implementation decision
 
 **2.6 Decision.** Owner accepted S2 on 2026-12-01 (D-A-02) with Claude's recommendations: (1) the product build unpacks the node-pty prebuilds and sets `spawn-helper` executable, failing the build on a wrong mode; (2) install `@xterm/addon-unicode11` 0.9.0 (MIT; added beside App. C by this approval) and activate Unicode 11 widths; (3) CSP option (a): `style-src 'self' 'unsafe-inline'` for the renderer, everything else unchanged, reviewed as a security change at V1A-T03; (4) teardown covers the PTY's terminal and descendants with pid + start-time identity. Final run 9: all 11 criteria pass (S2-1..S2-10, S2-3b). Optional Claude TUI case stays with an owner-started SG block. Evidence: checklist runs on the local packaged build (logs in `.cache/s2-run*.log`, local only).
 
+### ACP — discovery, initialize only (V1A-ACP-T1, 2026-12-02)
+
+**2.1 Question and refs.** Which installed built-in agents expose a documented local ACP entry point, and what does each advertise at `initialize`? Plan v1-A V1A-ACP-T1; PRD S-30, EC-88; D-A-01 (initialize-only first, functional qualification later under an owner-approved prompt budget).
+
+**2.2 Criteria.** ACP-1 documented entry point per agent at the recorded version; ACP-2 `initialize` answered with protocol 1 while the client advertises no fs/terminal service; ACP-3 no session, prompt or `authenticate` sent; ACP-4 guard `MATCH` around each step; ACP-5 no agent process left.
+
+**2.3 Method.** Owner signed in the disposable Claude and Codex profiles first (`signin.sh`, guard `MATCH`; Gemini stays unsigned, D-P0-19). Step 1: `<agent> --help` for each agent through `in-profile.sh` (version freeze on). Step 2: `spikes/acp/initialize.ts` starts the entry point through `in-profile.sh`, sends one `initialize` with the product client's params (`protocolVersion: 1`, `fs` read/write false, `terminal` false), prints a reduced result, closes stdin and ends the group. Guard snapshot/compare around each step. No adapters or registry distributions installed.
+
+**2.4 Evidence** (advertised, not functionally verified)
+
+| Agent | Version | Entry point | `initialize` |
+|---|---|---|---|
+| Claude Code | 2.1.334 | none in `--help` (adapter-only; not installed) | not run |
+| Codex | 0.160.0 | none in `--help` (`app-server` is its own protocol, V1A-T05) | not run |
+| Gemini CLI | 0.46.0 | `gemini --acp` (`--experimental-acp` deprecated alias) | ok, protocol 1; `loadSession`; prompt image/audio/embeddedContext; MCP http/sse; auth methods `oauth-personal`, `gemini-api-key`, `vertex-ai`, `gateway` |
+| agy | 1.5.6 | `agy acp` | ok, protocol 1; `loadSession` (also a snake_case duplicate); `sessionCapabilities` resume/close/load/list/additionalDirectories (also snake_case); prompt image/embeddedContext, no audio; `auth.logout`; vendor `_meta`; auth methods `oauth-personal`, `oauth-business`, `gemini-api-key`, `agent-platform` |
+
+Both answered within the 15 s bound with nothing on stderr; ACP-1..ACP-5 pass (guard `MATCH` after both steps; no `--acp`/`agy acp` process left). Gemini's after-run version line was not written (the probe ends the runner's group before it logs); its `agentInfo` and the step 1 freeze both say 0.46.0.
+
+**2.5 Findings for the product (owner decides).** (1) No ACP route exists for Claude or Codex without an adapter, which this stage does not install. (2) agy is the only signed-in-capable candidate with an ACP entry point; Gemini is blocked by its sign-in (D-P0-19) and stays an unverified API-key/Vertex catalog candidate. (3) agy sends duplicate snake_case capability keys and a vendor `_meta`; T06 reads only the camelCase ACP fields. (4) Nothing is qualified: every advertised operation needs the T06 demonstration under an owner-approved synthetic prompt budget, or S-30 stays incomplete unless the owner accepts reduced gate scope.
+
 ## 3. Cross-spike decisions
 
 | Item | Decision | Source |
