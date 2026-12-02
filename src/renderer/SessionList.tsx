@@ -10,6 +10,7 @@ import { contextText, costText, formatTime, markers, originText } from './model.
 import { Icon, StatusLine } from './status/StatusBadge.tsx';
 import { OwnershipBadge } from './status/Ownership.tsx';
 import { ownershipOf } from './status/ownership-view.ts';
+import { useTerminalList } from './terminal/terminal-list.ts';
 import { show, visible } from './text.ts';
 
 /** XAIBO-PROD-509 (EC-66): the native title, else "Untitled" followed by a muted first-prompt excerpt (in-app only). */
@@ -28,6 +29,7 @@ export function RecordHead({ row, titleId, children }: { row: Pick<SessionRow, '
  *  details icon shows the full path, origin, context and cost in place; coverage markers show only when there are some.
  *  Review M1: visible names can repeat, so the button is described by the full path and Session details by the title. */
 export function Record({ row, lastKnown = false, onOpen }: { row: SessionRow; lastKnown?: boolean; onOpen?: (row: SessionRow) => void }) {
+  const terms = useTerminalList(); // XAIBO-PROD-705
   const m = markers(row);
   const [details, setDetails] = useState(false);
   const id = `record-details-${row.id}`;
@@ -39,7 +41,7 @@ export function Record({ row, lastKnown = false, onOpen }: { row: SessionRow; la
         <IconButton icon="information" label="Session details" aria-expanded={details} aria-controls={id} aria-describedby={`record-title-${row.id}`} onClick={() => setDetails((d) => !d)} />
       </div>
       <p className="x-record-status" data-field="status">
-        <StatusLine status={row.live} lastKnown={lastKnown} /> <OwnershipBadge kind={ownershipOf(row)} />
+        <StatusLine status={row.live} lastKnown={lastKnown} /> <OwnershipBadge kind={ownershipOf(row, terms)} />
       </p>
       <p className="x-record-meta">
         <span data-field="model">{visible(row.model)}</span> · <span data-field="activity">{formatTime(row.lastActivity)}</span>

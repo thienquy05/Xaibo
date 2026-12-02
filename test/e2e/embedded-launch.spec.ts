@@ -8,7 +8,7 @@
 import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
-import { expect, test } from './fixtures.ts';
+import { expect, shot, test } from './fixtures.ts';
 
 // The synthetic agent only prints and echoes; the test writes its transcript through touchStore (the audit allows store writes only there).
 const FAKE = `#!/bin/sh
@@ -56,6 +56,7 @@ test('EC-20 embedded: launch embedded, bound Controlled here with input, a secon
   await dest.getByRole('radio', { name: 'Embedded terminal' }).check();
   const preview = dialog.getByRole('region', { name: 'Command preview' });
   await expect(preview).toContainText("'--session-id' '", { timeout: 20_000 });
+  await shot(page, 'embedded-launch-dialog');
   const id = (await preview.innerText()).match(/'--session-id' '([0-9a-f-]{36})'/)![1]!;
   await dialog.getByRole('button', { name: 'Launch embedded' }).click();
 
@@ -65,6 +66,7 @@ test('EC-20 embedded: launch embedded, bound Controlled here with input, a secon
   await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/synthetic agent ready/);
   await expect(pane).toContainText('Running in an embedded terminal');
   await expect(pane.getByRole('button', { name: 'Remove provisional row' })).toHaveCount(0); // review H1: End, never Remove, while it runs
+  await shot(page, 'embedded-starting-pane');
   const dir = path.join(xaibo.home, '.claude', 'projects', '-embedded-launch'), file = path.join(dir, `${id}.jsonl`), real = realpathSync(cwd);
   xaibo.touchStore(() => { mkdirSync(dir, { recursive: true }); writeFileSync(file, line(id, real, '00000000-0000-4000-8000-0000000e0711', null, 'embedded synthetic prompt')); });
 
@@ -77,6 +79,9 @@ test('EC-20 embedded: launch embedded, bound Controlled here with input, a secon
   await page.keyboard.type('hello embedded');
   await page.keyboard.press('Enter');
   await expect.poll(() => screen(page), { timeout: 15_000 }).toMatch(/^hello embedded$/m);
+  await shot(page, 'embedded-controlled-session');
+  // XAIBO-PROD-705: every badge follows the terminal, the list row included
+  await expect(page.locator('.x-srow', { hasText: 'embedded synthetic prompt' }).first()).toContainText('Controlled here');
   const grants = (await boxes(run.app!)).filter((b) => b.title === 'Grant launch');
   expect(grants.map((b) => b.message)).toEqual([expect.stringContaining('embedded terminal')]);
 

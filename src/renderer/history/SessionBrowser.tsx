@@ -18,6 +18,7 @@ import { day, findingBadges, formatTime, PAGE, recordLabel } from '../model.ts';
 import { StatusPill, Icon } from '../status/StatusBadge.tsx';
 import { OwnershipBadge } from '../status/Ownership.tsx';
 import { ownershipOf } from '../status/ownership-view.ts';
+import { useTerminalList } from '../terminal/terminal-list.ts';
 import { visible } from '../text.ts';
 import { compactStatus, type SessionChanges } from '../workspace/view.ts';
 import { canLoadMore, capped, COVERAGE, emptyShown, focusLost, incompleteAfter, incompleteNote, emphasis, failureNote, dayRange, filterOf, filterSummary, freshList, groupLabel, initialQuery, STATE_LABEL, isPlain, listTexts, mergeLive, mergeRows,
@@ -57,6 +58,7 @@ function Row({ row, open, lastKnown, search, snippet, onOpen, onMore, trash }: {
   /** XAIBO-PROD-534: a Trash row's Restore and Purge (null elsewhere). */
   trash: { restore: (r: BrowseRow) => void; purge: (r: BrowseRow, trigger: HTMLElement) => void } | null;
 }) {
+  const terms = useTerminalList(); // XAIBO-PROD-705
   const status = compactStatus(row.live);
   const lines = rowLines(row);
   return (
@@ -71,7 +73,7 @@ function Row({ row, open, lastKnown, search, snippet, onOpen, onMore, trash }: {
         <span data-field="status">{lastKnown ? 'Last known: ' : null}<StatusPill p={status} />{status.rest ? ` · ${status.rest}` : null}
           {findingBadges(row.live).map((t) => <span key={t} className="x-tone-warning"> · {t}</span>)}</span>
         <span data-field="activity">{formatTime(row.lastActivity)}</span>
-        <OwnershipBadge kind={ownershipOf(row)} />
+        <OwnershipBadge kind={ownershipOf(row, terms)} />
       </span>
       {snippet !== undefined ? (
         <span className="x-snippet" data-field="snippet">

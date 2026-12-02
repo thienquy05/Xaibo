@@ -14,8 +14,7 @@ import { createTerminalController, isLeaveChord, oscColourSet, ownershipText, pa
 
 const HELP = 'Command+Escape leaves terminal input';
 const OSC_COLOURS = [4, 10, 11, 12, 104, 110, 111, 112];
-type Reply = { ok?: boolean; replay?: unknown; terminals?: unknown; result?: unknown } | null;
-const call = async (request: object): Promise<Reply> => { try { return (await window.xaibo?.pty?.(request) ?? null) as Reply; } catch { return null; } };
+import { call, listen } from './terminal-list.ts';
 const api: PtyApi = {
   attach: async (handle) => { const r = await call({ op: 'attach', handle }); return r?.ok ? parseReplay(r.replay) : null; },
   write: (handle, data) => call({ op: 'write', handle, data }),
@@ -23,7 +22,6 @@ const api: PtyApi = {
   ack: (handle, n) => { void call({ op: 'ack', handle, n }); },
 };
 /** Main's terminal messages, validated; returns the unsubscribe. */
-const listen = (fn: (m: PtyMessage) => void) => window.xaibo?.onPty?.((raw) => { const m = parsePtyMessage(raw); if (m) fn(m); }) ?? (() => {});
 
 /** The first terminal main lists that matches, kept current on every change. */
 function useTerminal(match: (t: PtyInfo) => boolean, dep: unknown): PtyInfo | null {
@@ -39,18 +37,6 @@ function useTerminal(match: (t: PtyInfo) => boolean, dep: unknown): PtyInfo | nu
 }
 /** The terminal main bound to this session row, if any (T07's embedded launch binding; E2E also uses the test route). */
 export const useSessionTerminal = (row: number): PtyInfo | null => useTerminal((t) => t.session === row, row);
-/** T07 review H1: every terminal main lists (a running embedded terminal whose launch row is gone stays reachable). */
-export function useTerminalList(): PtyInfo[] {
-  const [list, setList] = useState<PtyInfo[]>([]);
-  useEffect(() => {
-    let live = true;
-    const read = async () => { const r = await call({ op: 'list' }); if (live) setList(parsePtyList(r?.ok ? r.terminals : null)); };
-    void read();
-    const off = listen((m) => { if ('changed' in m) void read(); });
-    return () => { live = false; off(); };
-  }, []);
-  return list;
-}
 /** XAIBO-PROD-699: the embedded terminal of a provisional launch row (unbound until session evidence arrives). */
 export const useLaunchTerminal = (key: string | null): PtyInfo | null => useTerminal((t) => key !== null && t.launch === key, key);
 

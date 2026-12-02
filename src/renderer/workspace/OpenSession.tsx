@@ -332,7 +332,7 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
           <span className="x-chip">{visible(row.model)}</span>
           <span className="x-chip">{visible(row.agent)}</span>
           {/* XAIBO-PROD-699 (V1A-T07): a running embedded terminal bound to this session is live local control here */}
-          <OwnershipBadge kind={term && term.running && !term.exit && term.authority !== 'unbound' ? (term.authority === 'controlled' ? 'controlled-here' : 'unavailable') : ownershipOf(row)} />
+          <OwnershipBadge kind={ownershipOf(row, term ? [term] : [])} />
           <AboutOwnership />
           {actions && !trashRow ? <SessionActions row={row} api={actions.api} onStarted={actions.onStarted} onOptions={setResumeOpts}
             lock={term ? `${term.handle}:${term.authority}:${term.running && !term.exit}` : ''} /> : null}

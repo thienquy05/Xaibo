@@ -16,7 +16,8 @@ import { LaunchDialog, type LaunchDone, type Prefill } from './LaunchDialog.tsx'
 import { elapsed, FAILED_TEXT, minutes, type LaunchApi } from './launch.ts';
 import { visible } from '../text.ts';
 import { OwnershipBadge } from '../status/Ownership.tsx';
-import { TerminalPanel, useLaunchTerminal, useTerminalList } from '../terminal/TerminalPanel.tsx';
+import { TerminalPanel, useLaunchTerminal } from '../terminal/TerminalPanel.tsx';
+import { useTerminalList } from '../terminal/terminal-list.ts';
 import type { PtyInfo } from '../terminal/terminal-model.ts';
 
 // XAIBO-PROD-529 (P5-T18 part 3a): the list pane is the history browser (history/SessionBrowser.tsx); `list` (the live
