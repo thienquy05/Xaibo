@@ -819,7 +819,22 @@ Rule: no qualifying tee returns to the owner for a scope/implementation decision
 
 Both answered within the 15 s bound with nothing on stderr; ACP-1..ACP-5 pass (guard `MATCH` after both steps; no `--acp`/`agy acp` process left). Gemini's after-run version line was not written (the probe ends the runner's group before it logs); its `agentInfo` and the step 1 freeze both say 0.46.0.
 
-**2.5 Findings for the product (owner decides).** (1) No ACP route exists for Claude or Codex without an adapter, which this stage does not install. (2) agy is the only signed-in-capable candidate with an ACP entry point; Gemini is blocked by its sign-in (D-P0-19) and stays an unverified API-key/Vertex catalog candidate. (3) agy sends duplicate snake_case capability keys and a vendor `_meta`; T06 reads only the camelCase ACP fields. (4) Nothing is qualified: every advertised operation needs the T06 demonstration under an owner-approved synthetic prompt budget, or S-30 stays incomplete unless the owner accepts reduced gate scope.
+**2.4b Functional check on agy 1.5.6** (owner budget D-A-14: 2 prompts; `spikes/acp/qualify.ts`, guard `MATCH`, no process left). First attempt: both prompts ended `end_turn` with a short error text and no model call, because DNS lookups failed on the host at that moment (agy log: "no such host"; the owner's Claude sign-in hit the same `ENOTFOUND` minutes earlier); a no-prompt `session/new` then showed DNS working, and the same two prompts were run once more. Second attempt:
+
+| Operation | Result |
+|---|---|
+| `session/new` | ok (`sessionId`, `modes`, `models`, `configOptions`, `_meta`) |
+| prompt 1 "Reply with the single word OK." | `end_turn`, reply "OK"; `usage` in the result |
+| prompt 2 "Create a file named ok.txt containing OK." | one `session/request_permission` (tool kind `edit`, options `allow_once`, `reject_once`), answered `reject_once` (Deny); `end_turn`; `ok.txt` not written |
+| client fs/terminal | never requested (agy uses its own tools); nothing to fail closed |
+| `session/list` (new process) | ok; entries `cwd`, `sessionId`, `title`, `updatedAt`; ours listed |
+| `session/load` (new process) | ok; history replayed as updates (user/agent message, thought, `tool_call`; the live `tool_call_update`s are not replayed) |
+| `session/resume` (new process) | ok; no history replayed |
+| `session/close` | ok |
+
+agy reads its token through its composite store; the keychain save fails (exit 154: a temp HOME has no user keychain, P2-T00) and falls back to the profile's own token file.
+
+**2.5 Findings for the product (owner decides).** (1) No ACP route exists for Claude or Codex without an adapter, which this stage does not install. (2) agy is the only signed-in-capable candidate with an ACP entry point; Gemini is blocked by its sign-in (D-P0-19) and stays an unverified API-key/Vertex catalog candidate. (3) agy sends duplicate snake_case capability keys and a vendor `_meta`; T06 reads only the camelCase ACP fields. (4) After 2.4b, agy 1.5.6 is demonstrated for new, prompt, permission (Deny), list, load with replay, resume and close; Gemini and every other operation stay advertised only. (5) T06's replay join must not expect the live `tool_call_update`s on load. (6) Owner decides whether S-30 enables agy 1.5.6 for exactly these operations.
 
 ## 3. Cross-spike decisions
 
