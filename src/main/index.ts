@@ -13,6 +13,7 @@ import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, pa
 import { launchFlow } from './launch/flow.ts';
 import { worktreeFlow } from './launch/worktree.ts';
 import { launchEmbedded } from './launch/embed.ts';
+import { exactVersion } from './launch/version.ts';
 import { sweepLaunchScripts, terminalSpawner } from './launch/terminal.ts';
 import { grantFlow } from './grants.ts';
 import { applyFlow } from './apply-confirm.ts';
@@ -153,7 +154,7 @@ function start(dataDir: string) {
     // XAIBO-PROD-699 (V1A-T07): embedded launches start in a main-owned PTY, registered unbound under their provisional row; the
     // service's binding of that row makes them Controlled here (onProvisionalBound), which also locks a second resume (EC-20)
     embed: async (r) => {
-      const res = await launchEmbedded(r, { trusted, start: (q) => ptys.start(q) });
+      const res = await launchEmbedded(r, { trusted, start: (q) => ptys.start(q), version: exactVersion }); // XAIBO-PROD-706: probe answer by exact version
       if (res.status === 'started') {
         bridge.register(res.handle, { title: r.title, session: null, authority: 'unbound', cols: 80, rows: 24, launch: r.key, lock: r.lock ?? null });
         // XAIBO-PROD-704 (V1A-T11): the terminal status binds with control (embedded needs the session id: D-A-11)
@@ -366,7 +367,7 @@ function start(dataDir: string) {
   // XAIBO-PROD-688 (V1A-T03a): main owns the PTYs. Input follows the registered authority (XAIBO-PROD-689): nothing in product
   // registers a terminal as controlled until T04 binds it to its session, so product input stays denied (review M4).
   // XAIBO-PROD-704 (V1A-T11): terminal program status: main parses PTY output; the service gets enums keyed by main's binding only
-  const term = createTermStatus({ send: (m) => supervisor.send(m), now: Date.now });
+  const term = createTermStatus({ send: (m) => supervisor.send(m), now: Date.now, mono: () => performance.now() }); // XAIBO-PROD-706 code review L2
   // An embedded launch's PTY binds its terminal status once the bridge made it Controlled here (code review M-2: osc7501.ts)
   const termBinder = createTermBinder({ term, controlled: (h) => bridge.inputAllowed(h) });
   const bindTerm = termBinder.bound;
@@ -467,7 +468,7 @@ function start(dataDir: string) {
   // answers Cancel (only SIGTERM still quits); the window is only ever hidden, never destroyed, while the app runs.
   powerMonitor.on('shutdown', () => quitFlow.request(false));
   // "Save diagnostics…" (P1-T13): sanitized bundle, 0600, to the file the user picks.
-  const termCounters = () => { const c = term.counters(); return { osc7501Reports: c.osc7501Reports, ...Object.fromEntries(Object.entries(c.osc7501Dropped).map(([k, v]) => [`osc7501Dropped_${k}`, v])) }; };
+  const termCounters = () => { const c = term.counters(); return { osc7501Reports: c.osc7501Reports, osc7501ProbesUnanswered: c.osc7501ProbesUnanswered, ...Object.fromEntries(Object.entries(c.osc7501Dropped).map(([k, v]) => [`osc7501Dropped_${k}`, v])) }; };
   const saveDiagnostics = async () => {
     const opts = { title: 'Save diagnostics', defaultPath: 'xaibo-diagnostics.json' };
     const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);

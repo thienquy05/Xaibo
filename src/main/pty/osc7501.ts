@@ -1,14 +1,16 @@
 // XAIBO-PROD-704 (V1A-T11; S-40, FR-55, EC-112; design .handoff v1a-t11 with review fixes H2, M1, M3, L1-L6; D-A-10): terminal
 // program status in main. PTY output is untrusted: only this module parses it, and only closed enums, two integers and main's clock
 // leave it. Strict grammar (Program Status spec rev 0.4 framing; FR-55 wins where they differ): ESC ] 7501 ; key=value(:key=value)*
-// ended by BEL or ESC \. Anything outside the grammar is dropped, never guessed. No write path: probes are never answered (S15).
-// The session comes only from main's bind(), never from the sequence. No Electron import.
+// ended by BEL or ESC \. Anything outside the grammar is dropped, never guessed. The session comes only from main's bind(), never from
+// the sequence. No Electron import. XAIBO-PROD-706 (D-A-15 Part A, design .handoff/v1a-d15-design.md with review A-H1): a probe is
+// answered only for a handle main opened to answer (allowlisted agent and exact version, decided at spawn from launch facts), once,
+// for the exact body "?", within PROBE_WINDOW_MS of spawn and before bind; ingress only counts it, the host writes the reply.
 import type { ServiceCommand } from '../../shared/ipc.ts';
 
 export type TermState = 'idle' | 'working' | 'done' | 'blocked' | 'error' | 'unknown';
 export type TermKind = 'permission' | 'question' | 'auth';
 export type DropWhy = 'oversize' | 'malformed' | 'aborted' | 'child';
-export type ScanEvent = { t: 'report'; state: TermState; kind: TermKind | null } | { t: 'reset' } | { t: 'probe' } | { t: 'drop'; why: DropWhy };
+export type ScanEvent = { t: 'report'; state: TermState; kind: TermKind | null } | { t: 'reset' } | { t: 'probe'; exact: boolean } | { t: 'drop'; why: DropWhy };
 
 const ESC = '\x1b', BEL = '\x07', CAN = '\x18', SUB = '\x1a';
 const MAX_SEQ = 4096; // characters from ESC ] through the terminator (non-ASCII in a body is malformed, so characters = bytes)
@@ -17,9 +19,15 @@ const MAX_PAIRS = 16;
 const STATES: readonly string[] = ['idle', 'working', 'done', 'blocked', 'error'];
 const KINDS: readonly string[] = ['permission', 'question', 'auth'];
 const PAIR = /^([a-z]{1,16})=([A-Za-z0-9_.,+/=-]*)$/;
+/** The spec rev 0.4 minimal reply (the S15 form): no CR or LF, so it can never submit a line. */
+export const PROBE_REPLY = '\x1b]7501;?\x1b\\';
+/** D-A-15: the agent ids and exact versions S15 verified; nothing else is ever answered. */
+export const PROBE_ANSWER: ReadonlyMap<string, string> = new Map([['claude', '2.1.334'], ['agy', '1.5.6']]);
+/** Review A-H1: the start window from spawn (each agent probed once at start in S15). */
+export const PROBE_WINDOW_MS = 5_000;
 
 function parseBody(body: string): ScanEvent {
-  if (body === '?' || body.startsWith('?:')) return { t: 'probe' };
+  if (body === '?' || body.startsWith('?:')) return { t: 'probe', exact: body === '?' };
   const pairs = body.split(':');
   if (!body || pairs.length > MAX_PAIRS) return { t: 'drop', why: 'malformed' };
   const kv = new Map<string, string>();
@@ -93,16 +101,18 @@ export const MAX_FAULTS = 3;
 const GAP_MS = 250;
 type Key = { agent: string; profile: string; sid: string };
 type Last = { state: TermState; kind: TermKind | null; at: number };
-interface Rec { scan: { push(chunk: string): ScanEvent[] }; faults: number; seq: number; last: Last | null; bound: (Key & { gen: number }) | null; sent: Last | null; sentAt: number; timer: ReturnType<typeof setTimeout> | null }
+interface Rec { answer: boolean; opened: number; scan: { push(chunk: string): ScanEvent[] }; faults: number; seq: number; last: Last | null; bound: (Key & { gen: number }) | null; sent: Last | null; sentAt: number; timer: ReturnType<typeof setTimeout> | null }
 export type TermStatusCommand = Extract<ServiceCommand, { type: 'terminalStatus' }>;
 
 /** Per-handle terminal status (main only; no IPC route reaches bind/unbind). Sends only for a bound handle: latest wins, at most one
  *  message per handle per 250 ms; a clear (exit, RIS, state=clear, unbind, scanner fault) goes at once and cancels anything pending. */
-export function createTermStatus(d: { send(m: TermStatusCommand): void; now(): number; scanner?: () => { push(chunk: string): ScanEvent[] } }) {
+/** now: wall clock (report times, the throttle); mono: a monotonic clock for the probe start window (code review L2: a wall-clock step back
+ *  never keeps it open). */
+export function createTermStatus(d: { send(m: TermStatusCommand): void; now(): number; mono(): number; scanner?: () => { push(chunk: string): ScanEvent[] } }) {
   const make = d.scanner ?? createScanner;
   const recs = new Map<string, Rec>();
   let gens = 0;
-  const counters = { osc7501Reports: 0, osc7501Dropped: { oversize: 0, malformed: 0, aborted: 0, child: 0 } };
+  const counters = { osc7501Reports: 0, osc7501Dropped: { oversize: 0, malformed: 0, aborted: 0, child: 0 }, osc7501ProbesUnanswered: 0 };
   const send = (r: Rec, x: Last | null) => {
     r.sentAt = d.now();
     d.send({ v: 1, type: 'terminalStatus', agent: r.bound!.agent, profile: r.bound!.profile, sid: r.bound!.sid, gen: r.bound!.gen, seq: ++r.seq,
@@ -132,19 +142,23 @@ export function createTermStatus(d: { send(m: TermStatusCommand): void; now(): n
     schedule(r);
   };
   return {
-    /** The host calls this at spawn: only an opened handle is ever scanned or bound (review M1). */
-    open(handle: string) { recs.set(handle, { scan: make(), faults: 0, seq: 0, last: null, bound: null, sent: null, sentAt: -Infinity, timer: null }); },
-    /** Original PTY output only (never a replay); null = the program exited: clear at once and forget the handle. */
-    ingress(handle: string, chunk: string | null) {
+    /** The host calls this at spawn: only an opened handle is ever scanned or bound (review M1); answer: main's launch decision. */
+    open(handle: string, answer = false) { recs.set(handle, { answer, opened: d.mono(), scan: make(), faults: 0, seq: 0, last: null, bound: null, sent: null, sentAt: -Infinity, timer: null }); },
+    /** Original PTY output only (never a replay); null = the program exited: clear at once and forget the handle. Returns how many
+     *  probes in this chunk the host answers: at most one per handle ever (review A-H1; nothing refills it). can: the host can write the
+     *  reply now (code review L1: otherwise the probe is counted unanswered, never spent). */
+    ingress(handle: string, chunk: string | null, can = true): number {
       const r = recs.get(handle);
-      if (!r) return;
-      if (chunk === null) { clear(r); recs.delete(handle); return; }
-      if (r.faults >= MAX_FAULTS) return;
+      if (!r) return 0;
+      if (chunk === null) { clear(r); recs.delete(handle); return 0; }
+      if (r.faults >= MAX_FAULTS) return 0;
       let evs: ScanEvent[];
-      try { evs = r.scan.push(chunk); } catch { r.faults++; r.scan = make(); clear(r); return; } // review L1: bounded recovery
-      let changed = false;
+      try { evs = r.scan.push(chunk); } catch { r.faults++; r.scan = make(); clear(r); return 0; } // review L1: bounded recovery
+      let changed = false, answers = 0;
       for (const e of evs) {
-        if (e.t === 'drop') counters.osc7501Dropped[e.why]++;
+        if (e.t === 'probe') {
+          if (can && e.exact && r.answer && d.mono() - r.opened < PROBE_WINDOW_MS) { r.answer = false; answers++; } else counters.osc7501ProbesUnanswered++;
+        } else if (e.t === 'drop') counters.osc7501Dropped[e.why]++;
         else if (e.t === 'reset') { changed = false; clear(r); }
         else if (e.t === 'report') {
           counters.osc7501Reports++;
@@ -152,11 +166,13 @@ export function createTermStatus(d: { send(m: TermStatusCommand): void; now(): n
         }
       }
       if (changed) schedule(r);
+      return answers;
     },
     /** Main binds a PTY to the session it runs (reliable binding only); refused for an unknown or exited handle (review M3). */
     bind(handle: string, key: Key): boolean {
       const r = recs.get(handle);
       if (!r) return false;
+      r.answer = false; // review A-H1: a bound program is past its start; unbind never reopens the window
       rebind(r, key);
       return true;
     },
@@ -169,7 +185,7 @@ export function createTermStatus(d: { send(m: TermStatusCommand): void; now(): n
         if (keep(h)) { r.sent = null; rebind(r, r.bound); } else { release(r); r.bound = null; }
       }
     },
-    counters: () => ({ osc7501Reports: counters.osc7501Reports, osc7501Dropped: { ...counters.osc7501Dropped } }),
+    counters: () => ({ osc7501Reports: counters.osc7501Reports, osc7501Dropped: { ...counters.osc7501Dropped }, osc7501ProbesUnanswered: counters.osc7501ProbesUnanswered }),
   };
 }
 

@@ -6,12 +6,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import pty from 'node-pty';
 import { createPtyHost, nodePtySpawn, psSnapshot, queuedBytes } from '../../src/main/pty/host.ts';
 import { ptyEnv } from '../../src/main/pty/env.ts';
-import { createTermStatus } from '../../src/main/pty/osc7501.ts';
+import { createTermStatus, PROBE_REPLY } from '../../src/main/pty/osc7501.ts';
 import { createTerminalFacets, terminalAllowed, terminalEvidence, withTerminal } from '../../src/service/status/terminal.ts';
 import { parseServiceCommand, type LiveStatus, type ServiceCommand } from '../../src/shared/ipc.ts';
 import { openStore } from '../../src/service/store/db.ts';
@@ -43,11 +43,12 @@ function rig() {
   const term = createTermStatus({
     send: (m) => { const c = parseServiceCommand(m); assert.ok(c && c.type === 'terminalStatus', 'main sends only well-formed commands'); sent.push(c); facets.apply(c); },
     now: Date.now,
+    mono: () => performance.now(),
   });
   const host = createPtyHost({ spawn: nodePtySpawn, ps: psSnapshot, kill: (p, s) => { try { process.kill(p, s); return true; } catch { return false; } }, uuid: () => crypto.randomUUID(),
     sleep, inputAllowed: () => true, pending: queuedBytes, term });
-  const run = (script: string, key: typeof KA | null = KA) => {
-    const r = host.start({ file: '/bin/sh', args: ['-c', script], cwd: home, env: env(), cols: 80, rows: 24 });
+  const run = (script: string, key: typeof KA | null = KA, answerProbe = false) => {
+    const r = host.start({ file: '/bin/sh', args: ['-c', script], cwd: home, env: env(), cols: 80, rows: 24, ...(answerProbe ? { answerProbe } : {}) });
     if (!r.ok) throw new Error('start ' + r.reason);
     let exited = false;
     host.subscribe((m) => { if (m.handle === r.handle && 'exit' in m) exited = true; });
@@ -192,5 +193,53 @@ test('review L6, M1: a descendant that outlives the PTY program reports after ex
   await sleep(500);
   assert.equal(r.sent.some((m) => m.state === 'working'), false);
   assert.equal(r.get(KA), null);
+  await r.host.endAll();
+});
+
+// XAIBO-PROD-706 (V1A D-A-15 Part A; design .handoff/v1a-d15-design.md Part A with its review adoption A-H1): the probe answer through
+// a real PTY. The child puts its tty in raw mode (VTIME 0.5 s), prints probes, reads whatever comes back until 0.5 s of silence and
+// writes it as hex to a marker file. answerProbe stands for main's launch decision (embed.test.ts covers how it is made).
+const REPLY_HEX = Buffer.from(PROBE_REPLY).toString('hex');
+const asker = (out: string, o: { echo?: boolean; probes?: number } = {}) =>
+  `stty raw ${o.echo ? 'echo -echoctl' : '-echo'} min 0 time 5; i=0; while [ $i -lt ${o.probes ?? 1} ]; do printf '\\033]7501;?\\033\\\\'; i=$((i+1)); done; `
+  + `dd bs=1 count=256 2>/dev/null | od -An -tx1 | tr -d ' \\n' > '${out}.tmp'; mv '${out}.tmp' '${out}'`;
+const marker = () => join(home, `reply-${crypto.randomUUID()}`);
+
+test('D-A-15 an answering PTY: the child reads back exactly the reply, then its report flows as today', { skip, timeout: 20_000 }, async () => {
+  const r = rig();
+  const out = marker();
+  const t = r.run(`${asker(out)}; ${rep('state=idle')}; sleep 2`, null, true);
+  await until(() => existsSync(out), 'the child read what came back');
+  assert.equal(readFileSync(out, 'utf8'), REPLY_HEX);
+  assert.equal(r.term.bind(t.handle, KA), true);
+  await until(() => r.get(KA)?.state === 'idle', 'the report after the answer');
+  await r.host.endAll();
+});
+
+test('D-A-15 a PTY started without answerProbe (a plain shell) gets no reply within 500 ms', { skip, timeout: 20_000 }, async () => {
+  const r = rig();
+  const out = marker();
+  r.run(`${asker(out)}; sleep 1`, null);
+  await until(() => existsSync(out), 'the child read what came back');
+  assert.equal(readFileSync(out, 'utf8'), '');
+  await r.host.endAll();
+});
+
+test('D-A-15 review A-H1: a child that echoes its input gets exactly one reply (the echo is never answered)', { skip, timeout: 20_000 }, async () => {
+  const r = rig();
+  const out = marker();
+  const t = r.run(`${asker(out, { echo: true })}; sleep 1`, null, true);
+  await until(() => existsSync(out), 'the child read what came back');
+  assert.equal(readFileSync(out, 'utf8'), REPLY_HEX);
+  assert.ok(r.host.attach(t.handle)!.data.split(PROBE_REPLY).length - 1 >= 2, 'positive control: the echo reached the scanner as a probe');
+  await r.host.endAll();
+});
+
+test('D-A-15 review A-H1: a flood of 10 probes gets exactly one reply', { skip, timeout: 20_000 }, async () => {
+  const r = rig();
+  const out = marker();
+  r.run(`${asker(out, { probes: 10 })}; sleep 1`, null, true);
+  await until(() => existsSync(out), 'the child read what came back');
+  assert.equal(readFileSync(out, 'utf8'), REPLY_HEX);
   await r.host.endAll();
 });

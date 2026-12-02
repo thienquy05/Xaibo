@@ -27,7 +27,7 @@ export interface Grant {
   template: string[]; envKeys: string[]; grantedAt: number; origin: Origin;
 }
 export type Field = 'exe' | 'exe-hash' | 'entry' | 'template' | 'env';
-export type Check = { ok: true; exeReal: string } | { ok: false; blocked: 'grant required' } | { ok: false; blocked: 'renewal required'; field: Field };
+export type Check = { ok: true; exeReal: string; exeSha256: string } | { ok: false; blocked: 'grant required' } | { ok: false; blocked: 'renewal required'; field: Field };
 export type Fingerprint = Pick<Grant, 'exeReal' | 'exeSha256' | 'entry'>;
 
 const SHA = /^[0-9a-f]{64}$/;
@@ -132,6 +132,7 @@ export async function revalidate(dataDir: string, agent: string, spec: LaunchSpe
   if (fp === 'entry') return renew('entry');
   if (typeof fp === 'string') return renew(fp);
   if (fp.exeSha256 !== g.exeSha256) return renew('exe-hash');
-  return isDeepStrictEqual(fp.entry, g.entry) ? { ok: true, exeReal: g.exeReal } : renew('entry');
+  // XAIBO-PROD-706 (D-A-15): exeSha256 is the value just proved, which a version check binds to
+  return isDeepStrictEqual(fp.entry, g.entry) ? { ok: true, exeReal: g.exeReal, exeSha256: g.exeSha256 } : renew('entry');
 }
 

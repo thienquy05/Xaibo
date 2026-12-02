@@ -1,13 +1,14 @@
 // V1A-T11 (S-40, FR-55, EC-112; design .handoff v1a-t11 incl. review fixes M1, M3, L1, L3, L4, L5, L6): the per-handle terminal
 // status in main and its wiring into the PTY host. Reports reach the service only for a PTY main bound to a session, keyed by
 // main's binding, never by the sequence; latest wins, at most one message per handle per 250 ms; a clear (exit, RIS, clear,
-// unbind) goes at once and cancels anything pending; exit forgets the handle. There is no write path: probes are never answered.
+// unbind) goes at once and cancels anything pending; exit forgets the handle. XAIBO-PROD-706 (D-A-15 Part A, review A-H1): a probe is
+// answered only for a handle main opened to answer, once, for the exact body "?", in the start window before bind or input.
 // Fake send, fake clock, mocked timers and a fake PTY; synthetic ids only.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createScanner, createTermBinder, createTermStatus, MAX_FAULTS, type ScanEvent } from '../../../src/main/pty/osc7501.ts';
+import { createScanner, createTermBinder, createTermStatus, MAX_FAULTS, PROBE_ANSWER, PROBE_REPLY, PROBE_WINDOW_MS, type ScanEvent } from '../../../src/main/pty/osc7501.ts';
 import { createPtyHost, type PtyLike } from '../../../src/main/pty/host.ts';
 import { ptyEnv } from '../../../src/main/pty/env.ts';
 import { parseServiceCommand, type ServiceCommand } from '../../../src/shared/ipc.ts';
@@ -34,6 +35,7 @@ function rig(ctx: TestContext, o: { scanner?: () => { push(chunk: string): ScanE
       sent.push(c);
     },
     now: () => now,
+    mono: () => now, // the fake clock drives both; the L2 test below separates them
     ...o,
   });
   return { t, sent, at: (ms: number) => { now = ms; }, wait: (ms: number) => { now += ms; ctx.mock.timers.tick(ms); } };
@@ -273,7 +275,7 @@ test('review L5: counters count reports and drops by reason; no message or count
     + rep('state=idle:x=' + 'a'.repeat(5000)) + '\x1b]7501;state=working\x18');
   wait(300);
   const c = t.counters();
-  assert.deepEqual(c, { osc7501Reports: 1, osc7501Dropped: { oversize: 1, malformed: 1, aborted: 1, child: 1 } });
+  assert.deepEqual(c, { osc7501Reports: 1, osc7501Dropped: { oversize: 1, malformed: 1, aborted: 1, child: 1 }, osc7501ProbesUnanswered: 0 });
   const out = JSON.stringify(sent) + JSON.stringify(c);
   assert.equal(out.includes(canary) || out.includes(b64), false);
 });
@@ -362,4 +364,124 @@ test('review L6: a probe with extra fields through the host sends nothing and wr
   wait(500);
   assert.deepEqual(sent, []);
   assert.deepEqual(w.p.written, []);
+});
+
+// XAIBO-PROD-706 (V1A D-A-15 Part A; FR-55, S-40, EC-112; design .handoff/v1a-d15-design.md Part A with its review adoption A-H1): the
+// answer decision. ingress returns how many probes in this chunk to answer: at most one per handle ever, only for a handle main opened
+// to answer, only the exact body "?", only within PROBE_WINDOW_MS of open (spawn) and before the handle was ever bound. Every other probe
+// is counted unanswered. Nothing refills the budget. The host-side write is test/unit/pty/host-probe.test.ts.
+const probe = (end = '\x07') => `\x1b]7501;?${end}`;
+
+test('D-A-15: the reply and the allowlist are exactly the S15 evidence; the window is at most ~5 s', () => {
+  assert.equal(PROBE_REPLY, '\x1b]7501;?\x1b\\', 'the spec rev 0.4 minimal reply, no CR or LF');
+  assert.deepEqual([...PROBE_ANSWER], [['claude', '2.1.334'], ['agy', '1.5.6']]);
+  assert.ok(PROBE_WINDOW_MS > 0 && PROBE_WINDOW_MS <= 5_000, String(PROBE_WINDOW_MS));
+});
+
+test('D-A-15: a handle opened without answer never answers; each probe is counted unanswered', (ctx) => {
+  const { t, sent } = rig(ctx);
+  t.open('h1');
+  assert.equal(t.ingress('h1', probe()), 0);
+  assert.equal(t.ingress('h1', probe('\x1b\\')), 0);
+  assert.equal(t.counters().osc7501ProbesUnanswered, 2);
+  assert.deepEqual(sent, []);
+});
+
+test('D-A-15 review A-H1: one answer per handle; a second probe and an echo of our own reply are never answered', (ctx) => {
+  const { t, sent, wait } = rig(ctx);
+  t.open('h1', true);
+  assert.equal(t.ingress('h1', 'banner ' + probe() + probe()), 1, 'two probes in one chunk: one answer');
+  assert.equal(t.ingress('h1', PROBE_REPLY), 0, 'our reply is byte-identical to a probe: its echo is never answered');
+  assert.equal(t.ingress('h1', probe()), 0);
+  assert.equal(t.counters().osc7501ProbesUnanswered, 3);
+  t.open('h2', true);
+  assert.equal(t.ingress('h2', probe('\x1b\\')), 1, 'the budget is per handle');
+  wait(500);
+  assert.deepEqual(sent, [], 'a probe is never a report');
+});
+
+test('D-A-15 review A-H1: only the exact body "?" is answered, never "?:..."', (ctx) => {
+  const { t } = rig(ctx);
+  t.open('h1', true);
+  assert.equal(t.ingress('h1', '\x1b]7501;?:states=idle,working\x07'), 0);
+  assert.equal(t.ingress('h1', '\x1b]7501;?:x\x1b\\'), 0);
+  assert.equal(t.counters().osc7501ProbesUnanswered, 2);
+});
+
+test('D-A-15 review A-H1: answered only inside the start window measured from open', (ctx) => {
+  const { t, at } = rig(ctx);
+  at(10_000);
+  t.open('early', true);
+  t.open('late', true);
+  at(10_000 + PROBE_WINDOW_MS - 1);
+  assert.equal(t.ingress('early', probe()), 1);
+  at(10_000 + PROBE_WINDOW_MS + 1);
+  assert.equal(t.ingress('late', probe()), 0, 'after the window');
+  assert.equal(t.counters().osc7501ProbesUnanswered, 1);
+});
+
+test('D-A-15 review A-H1: binding closes the window for good; unbind does not reopen it', (ctx) => {
+  const { t } = rig(ctx);
+  t.open('h1', true);
+  t.bind('h1', K1);
+  assert.equal(t.ingress('h1', probe()), 0);
+  t.open('h2', true);
+  t.bind('h2', K2);
+  t.unbind('h2');
+  assert.equal(t.ingress('h2', probe()), 0);
+});
+
+test('D-A-15: a probe split across chunks is answered once, at its end', (ctx) => {
+  const { t } = rig(ctx);
+  t.open('h1', true);
+  assert.equal(t.ingress('h1', '\x1b]75'), 0);
+  assert.equal(t.ingress('h1', '01;?\x1b'), 0);
+  assert.equal(t.ingress('h1', '\\'), 1);
+});
+
+test('D-A-15 review A-H1: RIS, state=clear, resend or a scanner fault never refill the budget', (ctx) => {
+  const faulty = () => { const s = createScanner(); return { push: (c: string) => { if (c === 'BOOM') throw new Error('synthetic fault'); return s.push(c); } }; };
+  const { t } = rig(ctx, { scanner: faulty });
+  t.open('h1', true);
+  assert.equal(t.ingress('h1', probe()), 1);
+  t.ingress('h1', '\x1bc');
+  t.ingress('h1', rep('state=clear'));
+  t.resend();
+  assert.equal(t.ingress('h1', 'BOOM'), 0, 'a fault answers nothing');
+  assert.equal(t.ingress('h1', probe()), 0);
+});
+
+test('D-A-15: exit answers nothing and forgets the handle; an unknown handle answers nothing', (ctx) => {
+  const { t } = rig(ctx);
+  t.open('h1', true);
+  assert.equal(t.ingress('h1', null), 0);
+  assert.equal(t.ingress('h1', probe()), 0, 'data after exit');
+  assert.equal(t.ingress('never-opened', probe()), 0);
+});
+
+// XAIBO-PROD-706 code review L1: the host says whether it can write (window still open on its side, PTY running, input queue known and
+// under budget) and passes it as ingress's third argument; a probe it cannot answer is counted unanswered, never spent.
+test('code review L1: a probe the host cannot answer is counted unanswered', (ctx) => {
+  const { t } = rig(ctx);
+  t.open('h1', true);
+  assert.equal(t.ingress('h1', probe(), false), 0);
+  assert.equal(t.counters().osc7501ProbesUnanswered, 1);
+});
+
+// XAIBO-PROD-706 code review L2: the start window runs on a monotonic clock (mono), never the wall clock (now keeps the throttle).
+test('code review L2: the start window follows the monotonic clock, not wall-clock steps', () => {
+  let wall = 1_000_000_000, mono = 10_000;
+  const t = createTermStatus({ send: () => {}, now: () => wall, mono: () => mono });
+  t.open('back', true);
+  t.open('ahead', true);
+  wall -= 3_600_000; // the wall clock stepped back an hour after spawn
+  mono += PROBE_WINDOW_MS + 1;
+  assert.equal(t.ingress('back', probe()), 0, 'the window closed on the monotonic clock');
+  let wall2 = 1_000_000_000, mono2 = 10_000;
+  const u = createTermStatus({ send: () => {}, now: () => wall2, mono: () => mono2 });
+  u.open('h1', true);
+  wall2 += 3_600_000; // the wall clock stepped forward an hour
+  mono2 += 1_000;
+  assert.equal(u.ingress('h1', probe()), 1, 'still inside the window on the monotonic clock');
+  assert.equal(t.ingress('ahead', probe()), 0);
 });

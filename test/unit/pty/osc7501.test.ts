@@ -13,7 +13,7 @@ const scan = (...chunks: string[]): ScanEvent[] => { const s = createScanner(); 
 const report = (state: string, kind: string | null = null) => ({ t: 'report', state, kind }) as ScanEvent;
 const drop = (why: 'oversize' | 'malformed' | 'aborted' | 'child') => ({ t: 'drop', why }) as ScanEvent;
 const RESET = { t: 'reset' } as ScanEvent;
-const PROBE = { t: 'probe' } as ScanEvent;
+const PROBE = { t: 'probe', exact: true } as ScanEvent; // D-A-15 review A-H1: only the exact body "?" is answerable
 
 test('ST and BEL both end a report', () => {
   assert.deepEqual(scan(r7501('state=working')), [report('working')]);
@@ -105,7 +105,8 @@ test('state=clear without id is a reset', () => {
 
 test('probe forms are probes, never reports', () => {
   assert.deepEqual(scan(r7501('?')), [PROBE]);
-  assert.deepEqual(scan(r7501('?:states=idle,working')), [PROBE]);
+  assert.deepEqual(scan(r7501('?', ST)), [PROBE]);
+  assert.deepEqual(scan(r7501('?:states=idle,working')), [{ t: 'probe', exact: false } as ScanEvent], 'a probe, but not the exact form D-A-15 answers');
 });
 
 test('a control character or non-ASCII in the body is malformed', () => {

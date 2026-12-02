@@ -9,6 +9,7 @@
 import pty from 'node-pty';
 import { run } from '../../service/spawn.ts';
 import { isPtyEnv } from './env.ts';
+import { PROBE_REPLY } from './osc7501.ts';
 import { parsePs, teardown, type Anchor, type Snapshot, type TeardownResult } from './teardown.ts';
 
 export interface PtyLike {
@@ -21,7 +22,8 @@ export interface PtyLike {
   kill(signal?: string): void;
 }
 export type Message = { handle: string; seq: number; data: string } | { handle: string; exit: { code: number; signal: number | null } } | { handle: string; behind: true };
-export interface StartRequest { file: string; args: readonly string[]; cwd: string; env: Record<string, string> | undefined; cols: number; rows: number }
+/** answerProbe: main's launch decision (XAIBO-PROD-706, D-A-15), never a renderer value. */
+export interface StartRequest { file: string; args: readonly string[]; cwd: string; env: Record<string, string> | undefined; cols: number; rows: number; answerProbe?: boolean }
 export type StartResult = { ok: true; handle: string } | { ok: false; reason: 'closed' | 'env' | 'dims' | 'capacity' | 'spawn-failed' };
 export interface HostDeps {
   spawn(file: string, args: string[], o: { cwd: string; env: Record<string, string>; cols: number; rows: number }): PtyLike;
@@ -36,8 +38,10 @@ export interface HostDeps {
   /** A repeating timer; returns its cancel. Defaults to an unref'd setInterval. */
   every?(fn: () => void, ms: number): () => void;
   limits?: { live: number; ringChars: number; credit: number; exited: number };
-  /** XAIBO-PROD-704 (V1A-T11): terminal program status: a record at spawn, original output before the ring push (never a replay), null at exit. */
-  term?: { open(handle: string): void; ingress(handle: string, chunk: string | null): void };
+  /** XAIBO-PROD-704 (V1A-T11): terminal program status: a record at spawn, original output before the ring push (never a replay), null at exit.
+   *  XAIBO-PROD-706: open gets main's answer decision; ingress gets whether the host can write the reply now and returns how many probes
+   *  to answer (the host writes at most one). */
+  term?: { open(handle: string, answer?: boolean): void; ingress(handle: string, chunk: string | null, can?: boolean): number | void };
 }
 
 const DEFAULTS = { live: 8, ringChars: 1 << 19, credit: 1 << 18, exited: 8 }; // ring: 512 Ki UTF-16 characters, about 1 MiB
@@ -47,7 +51,7 @@ const REFRESH_MS = 5_000;
 const dimsOk = (c: unknown, r: unknown) => Number.isInteger(c) && Number.isInteger(r) && (c as number) >= 1 && (c as number) <= 500 && (r as number) >= 1 && (r as number) <= 200;
 const defaultEvery = (fn: () => void, ms: number) => { const t = setInterval(fn, ms); t.unref?.(); return () => clearInterval(t); };
 
-interface Rec { p: PtyLike; cwd: string; anchor: Anchor; members: Map<number, string>; running: boolean; chunks: string[]; chars: number; seq: number; truncated: boolean; exit: { code: number; signal: number | null } | null }
+interface Rec { p: PtyLike; answer: boolean; cwd: string; anchor: Anchor; members: Map<number, string>; running: boolean; chunks: string[]; chars: number; seq: number; truncated: boolean; exit: { code: number; signal: number | null } | null }
 interface Sub { fn: (m: Message) => void; used: Map<string, number>; behind: Set<string> }
 
 export function createPtyHost(d: HostDeps) {
@@ -61,7 +65,7 @@ export function createPtyHost(d: HostDeps) {
   let refreshing: Promise<void> | null = null;
   const running = () => [...recs.values()].filter((r) => r.running).length;
   const watched = () => [...recs.values()].some((r) => r.running || r.members.size > 0);
-  const ingress = (h: string, data: string | null) => { try { d.term?.ingress(h, data); } catch { /* never breaks output */ } };
+  const ingress = (h: string, data: string | null, can = false): number => { try { const n = d.term?.ingress(h, data, can); return typeof n === 'number' ? n : 0; } catch { return 0; /* never breaks output */ } };
 
   function publish(handle: string, m: Message, data?: string) {
     for (const s of subs) {
@@ -137,11 +141,21 @@ export function createPtyHost(d: HostDeps) {
       try { p = d.spawn(q.file, [...q.args], { cwd: q.cwd, env: q.env, cols: q.cols, rows: q.rows }); } catch { reserved--; return { ok: false, reason: 'spawn-failed' }; }
       reserved--;
       const handle = d.uuid();
-      const r: Rec = { p, cwd: q.cwd, anchor: { pid: p.pid, start: null, tty: (p.ptsName ?? '').replace(/^\/dev\//, '') }, members: new Map(), running: true, chunks: [], chars: 0, seq: 0, truncated: false, exit: null };
+      const r: Rec = { p, answer: q.answerProbe === true, cwd: q.cwd, anchor: { pid: p.pid, start: null, tty: (p.ptsName ?? '').replace(/^\/dev\//, '') }, members: new Map(), running: true, chunks: [], chars: 0, seq: 0, truncated: false, exit: null };
       recs.set(handle, r);
-      d.term?.open(handle);
+      d.term?.open(handle, r.answer);
       p.onData((data) => {
-        ingress(handle, data);
+        // XAIBO-PROD-706 (D-A-15, review A-H1): the one probe answer, a main constant written past inputAllowed on purpose (that gate is
+        // the renderer's input authority; the probe comes at start, before binding), but never to an exited PTY or an unknown or
+        // over-budget input queue. Only original output reaches here: attach() replays never answer.
+        // Code review L1: the term counts a probe answered only when the host can write now; L3: a throwing queue check or write never
+        // loses this chunk nor escapes into node-pty.
+        let can = false;
+        try { can = r.answer && r.running && d.pending(r.p) <= INPUT_BUDGET; } catch { /* unknown queue: no answer */ }
+        if (ingress(handle, data, can) > 0 && can) {
+          r.answer = false;
+          try { r.p.write(PROBE_REPLY); } catch { /* no answer; output still flows */ }
+        }
         r.seq++; r.chunks.push(data); r.chars += data.length;
         while (r.chars > L.ringChars && r.chunks.length > 1) { r.chars -= r.chunks.shift()!.length; r.truncated = true; }
         publish(handle, { handle, seq: r.seq, data }, data);
@@ -174,6 +188,7 @@ export function createPtyHost(d: HostDeps) {
       if (typeof data !== 'string' || data.length > MAX_WRITE) return 'too-large';
       if (!(d.pending(r.p) <= INPUT_BUDGET)) return 'busy'; // an unknown backlog (NaN) fails closed (code review M-a)
       r.p.write(data);
+      r.answer = false; // XAIBO-PROD-706 review A-H1: the first owner input ends the probe answer window
       return 'ok';
     },
     resize(handle: string, cols: number, rows: number): 'ok' | 'unknown' | 'exited' | 'denied' | 'dims' {
