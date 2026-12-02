@@ -6,6 +6,7 @@ import { bandText, type BandState } from './model.ts';
 import { Icon } from './status/StatusBadge.tsx';
 import type { IconId } from './status/icons.ts';
 import { visible } from './text.ts';
+import { IconButton } from './components/IconButton.tsx';
 
 // XAIBO-PROD-436 (D-P4-09): paused (disk full) takes the coverage banner's warning glyph and tone
 // XAIBO-PROD-438 (D-P4-10): Starting and Restarting are in progress: the animated loading glyph
@@ -31,7 +32,8 @@ export function AgentStrip({ agents, onSetPath }: { agents: AgentStatus[] | null
           {agents.map((a) => (
             <li key={a.agent}>
               {visible(a.name)}: {a.state === 'detected' ? `Detected${a.version ? ` ${visible(a.version)}` : ''}` : 'Not detected'}{' '}
-              <button type="button" className="x-button" aria-label={`Set path for ${visible(a.name)}`} onClick={() => onSetPath(a.agent)}>Set path…</button>
+              {/* XAIBO-PROD-694 (design §6.1 DD5): a folder icon with its old accessible name */}
+              <IconButton icon="folder" label={`Set path for ${visible(a.name)}`} onClick={() => onSetPath(a.agent)} />
             </li>
           ))}
         </ul>

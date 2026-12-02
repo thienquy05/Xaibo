@@ -13,13 +13,15 @@ import { rovingKey } from '../components/virtual-list-model.ts';
 import { Coverage } from '../Coverage.tsx';
 import { MonthlyChart, type LedgerSnap, type MonthlyApi } from '../history/MonthlyChart.tsx';
 import { AgentStrip } from '../Health.tsx';
-import { capText, clock, costText, formatTime, openSessionLabels, recordLabel, type LiveSetState } from '../model.ts';
-import { Record as SessionRecord } from '../SessionList.tsx';
+import { clock, costText, formatTime, recordLabel, type LiveSetState } from '../model.ts';
+import { IconButton } from '../components/IconButton.tsx';
+import { RecordHead, Record as SessionRecord } from '../SessionList.tsx';
+import type { IconId } from '../status/icons.ts';
 import { lifecycleName } from '../status/presentation.ts';
 import { Icon, StatusLine } from '../status/StatusBadge.tsx';
 import { visible } from '../text.ts';
 import { blockName, consumptionLines, dayRange, historyBounds, shiftDay, usageBlocks, usageRefreshDue, usageView, usageWakeIn } from '../usage/presentation.ts';
-import { attentionQueue, attentionState, sinceText } from './queue.ts';
+import { attentionQueue, attentionState, needsLabel, sinceText } from './queue.ts';
 import { MissionAttention } from '../missions/Missions.tsx';
 import type { MissionItem } from '../missions/model.ts';
 import { barGeometry, historyGeometry, quotaArc, tileSeries, type Datum } from './charts.ts';
@@ -49,7 +51,7 @@ export function Dashboard(p: {
   api: UsageApi; tick: number; onSetPath: (agent: string) => void;
   /** XAIBO-PROD-587 (design line 351, review R11): Change sign-in declaration and Review integration open that profile's panel. */
   onOpenIntegration?: (key: IntegrationKey, invoker: string) => void; // XAIBO-PROD-610: the button's name, for Return to Dashboard
-  /** P4-T05d: a live record's Open session button opens it in the Session area. */
+  /** P4-T05d: a live record's primary button opens it in the Session area (XAIBO-PROD-694). */
   onOpen?: (row: SessionRow) => void;
   /** XAIBO-PROD-555: the monthly ledger's retained-sessions link and the ledger state Return to Dashboard restores. */
   onMonthSessions?: (month: string, filter: LedgerFilter, snap: LedgerSnap) => void; ledgerRestore?: LedgerSnap | null;
@@ -76,7 +78,7 @@ export function Dashboard(p: {
   const series = tileSeries(p.live.rows, name);
   const label: Record<View, string> = {
     live: 'Live sessions',
-    attention: (p.live.loaded ? `Needs attention ${waiting}${p.live.more ? '+' : ''}${lastKnown ? ` · last known ${lastKnown}` : ''}` : 'Needs attention · count unavailable') + mText,
+    attention: needsLabel(p.live.loaded, waiting, p.live.more, lastKnown) + mText, // XAIBO-PROD-694: no zero count
     usage: 'Usage and history',
   };
   const onKey = (e: KeyboardEvent, i: number) => rovingKey(e, i, VIEWS.length, buttons.current);
@@ -87,7 +89,7 @@ export function Dashboard(p: {
         <h1 id="dashboard-heading" tabIndex={-1}>Dashboard</h1>
         <div role="group" aria-label="Dashboard view" className="x-views">
           {VIEWS.map((v, i) => (
-            <button key={v} ref={(el) => { buttons.current[i] = el; }} type="button" className="x-button x-view" aria-pressed={view === v}
+            <button key={v} ref={(el) => { buttons.current[i] = el; }} type="button" className="x-view" aria-pressed={view === v}
               aria-controls={view === v ? `view-${v}` : undefined} tabIndex={view === v ? 0 : -1} onKeyDown={(e) => onKey(e, i)} onClick={() => setView(v)}>
               {label[v]}
             </button>
@@ -138,14 +140,14 @@ function LiveSummary({ s, rows, series, lastKnown }: { s: Summary; rows: Session
       <h2 id="summary-heading">{lastKnown ? `Last known live-session set · ${lastKnown}` : 'Live-session set'}</h2>
       <p>{`${lastKnown ? 'Last known live-session set' : 'Live-session set'}: ${s.sessions}${s.atLeast ? ' or more' : ''} currently tracked, non-ended sessions`}</p>
       <dl className="x-metrics">
-        <div><dt>Active agents</dt><dd data-field="active-agents">{series.agents.length}</dd>
+        <div><dt><MetricHead name="Active agents" icon="agent" tone="accent" /></dt><dd data-field="active-agents">{series.agents.length}</dd>
           <dd className="x-metric-chart"><Microchart title="Active sessions by agent" unit="sessions" data={series.agents} /></dd>
         </div>
-        <div><dt>Sessions</dt><dd data-field="sessions">{s.sessions}{s.atLeast ? ' or more' : ''}</dd>
+        <div><dt><MetricHead name="Sessions" icon="session" tone="cyan" /></dt><dd data-field="sessions">{s.sessions}{s.atLeast ? ' or more' : ''}</dd>
           <dd className="x-metric-chart"><Microchart title="Sessions by live state" unit="sessions" data={series.states.map((d) => ({ ...d, label: lifecycleName(d.label as LiveStatus['lifecycle']) }))} /></dd>
         </div>
         <div>
-          <dt>Observed tokens</dt>
+          <dt><MetricHead name="Observed tokens" icon="tokens" tone="warning" /></dt>
           <dd data-field="tokens">
             <span aria-hidden={s.tokens.value !== null}>{tokens}</span>
             {s.tokens.value !== null ? <span className="x-sr-only">{`${s.tokens.value.toLocaleString('en-US')} tokens${s.tokens.partial ? ', known subtotal' : ''}`}</span> : null}
@@ -154,7 +156,7 @@ function LiveSummary({ s, rows, series, lastKnown }: { s: Summary; rows: Session
           <dd className="x-metric-chart"><Microchart title="Observed tokens by session" unit="tokens" data={series.tokens} /></dd>
         </div>
         <div>
-          <dt>Estimated cost</dt>
+          <dt><MetricHead name="Estimated cost" icon="cost" tone="success" /></dt>
           <dd data-field="cost">{cost}{' '}<span className="x-metric-evidence">{cover(s.cost.priced, s.cost.eligible, 'priced')}{s.cost.low ? ' · coverage below 80%' : ''}</span></dd>
           <dd className="x-metric-chart"><Microchart title="Estimated cost by session" unit="estimated USD" data={series.cost} /></dd>
         </div>
@@ -167,6 +169,11 @@ function LiveSummary({ s, rows, series, lastKnown }: { s: Summary; rows: Session
   );
 }
 
+
+/** XAIBO-PROD-694 (design §5 rev 2): the tile's name and its decorative metric icon chip; no comparison delta. */
+function MetricHead({ name, icon, tone }: { name: string; icon: IconId; tone: 'accent' | 'cyan' | 'warning' | 'success' }) {
+  return <span className="x-metric-head">{name}<span className={`x-metric-chip x-chip-${tone}`}><Icon id={icon} /></span></span>;
+}
 
 function StateCounts({ data }: { data: Datum[] }) {
   return <ul className="x-state-list">{data.map((d) => <li key={d.label}>{lifecycleName(d.label as LiveStatus['lifecycle'])}: {d.value}</li>)}</ul>;
@@ -188,22 +195,15 @@ function Microchart({ title, unit, data }: { title: string; unit: string; data: 
 }
 
 const keyOf = (r: SessionRow) => r.id;
-/** XAIBO-PROD-437 (design §8.1): Open session names per record, keyed by session id. */
-// review L4: each list names the agent as it shows it (Live: the agent id; Needs attention: its display name)
-const openNames = (rows: readonly SessionRow[], agent: (id: string) => string) => {
-  const labels = openSessionLabels(rows.map((r) => ({ agent: agent(r.agent), place: r.cwd ? capText(r.cwd, 120) : 'Unknown folder' })));
-  return new Map(rows.map((r, i) => [r.id, labels[i]!]));
-};
 
 function LiveView({ live, lastKnown, focusId, onOpen }: { live: LiveSetState; lastKnown: string | null; focusId: number | null; onOpen?: (row: SessionRow) => void }) {
-  const labels = openNames(live.rows, (id) => capText(id, 60));
   return (
     <>
       <h2 id="view-live-heading" tabIndex={-1}>{lastKnown ? 'Last known live sessions' : 'Live sessions'}</h2>
       {live.more ? <p>Showing the {live.rows.length} most recently active live sessions; more are tracked.</p> : null}
       {!live.loaded ? <LoadingLine text="Loading live sessions…" /> : live.rows.length === 0 ? <p>No live sessions.</p> : (
         <VirtualList items={live.rows} getKey={keyOf} label="Live sessions" itemLabel={recordLabel} initialFocusKey={focusId} estimateSize={132} hasMore={false} loading={false} onLoadMore={() => undefined}
-          render={(row) => <SessionRecord row={row} lastKnown={lastKnown !== null} onOpen={onOpen} openLabel={labels.get(row.id)} />} />
+          render={(row) => <SessionRecord row={row} lastKnown={lastKnown !== null} onOpen={onOpen} />} />
       )}
     </>
   );
@@ -212,7 +212,6 @@ function LiveView({ live, lastKnown, focusId, onOpen }: { live: LiveSetState; la
 function AttentionView({ queue, loaded, failed, lastKnown, name, onShowLive, onOpen, missions, onOpenMission }: { queue: ReturnType<typeof attentionQueue>; loaded: boolean; failed: boolean; lastKnown: string | null; name: (id: string) => string; onShowLive: () => void; onOpen?: (row: SessionRow) => void;
   missions?: { items: MissionItem[]; stale: boolean }; onOpenMission?: (runId: string, label: string) => void }) {
   const now = useNow(1000);
-  const labels = openNames(queue.flatMap((g) => g.rows), name);
   const mission = missions && onOpenMission && missions.items.some((i) => i.needsYou > 0)
     ? <MissionAttention items={missions.items} stale={missions.stale} onOpen={onOpenMission} /> : null;
   const state = attentionState(loaded, failed, queue.length + (mission ? 1 : 0)); // XAIBO-PROD-448: the summary's notice keeps the one Retry
@@ -229,13 +228,14 @@ function AttentionView({ queue, loaded, failed, lastKnown, name, onShowLive, onO
           <ul aria-label={g.name} className="x-queue">
             {g.rows.map((r) => (
               <li key={r.id} className="x-record">
-                <p className="x-record-head"><span data-field="agent">{name(r.agent)}</span><span data-field="project">Project</span></p>
+                {/* XAIBO-PROD-694 (design §6.2 DD5): one primary button opens the session; described by its Since (review M1) */}
+                {onOpen ? <button type="button" className="x-record-main" data-open-id={r.id} aria-describedby={`queue-since-${r.id}`} onClick={() => onOpen(r)}>
+                  <RecordHead row={r}><span data-field="agent">{name(r.agent)}</span> · <span data-field="project">Project</span></RecordHead></button>
+                  : <p className="x-record-main"><RecordHead row={r}><span data-field="agent">{name(r.agent)}</span> · <span data-field="project">Project</span></RecordHead></p>}
                 <p className="x-record-status" data-field="status">
                   <StatusLine status={r.live} lastKnown={!!lastKnown} />
                 </p>
-                <p data-field="since">{sinceText(r.live?.since ?? null, now)}</p>
-                {/* XAIBO-PROD-437 (design §6.2): each record opens its session */}
-                {onOpen ? <button type="button" className="x-btn x-btn-primary x-record-open" data-open-id={r.id} aria-label={labels.get(r.id)} onClick={() => onOpen(r)}>Open session</button> : null}
+                <p data-field="since" id={`queue-since-${r.id}`}>{sinceText(r.live?.since ?? null, now)}</p>
               </li>
             ))}
           </ul>
@@ -404,7 +404,7 @@ function History({ scope, stream, api, onClose }: { scope: number; stream: strin
       <div className="x-views">
         <button type="button" className="x-button" aria-disabled={atFirst} onClick={step(-1, atFirst)}>Previous day</button>
         <button type="button" className="x-button" aria-disabled={atLast} onClick={step(1, atLast)}>Next day</button>
-        <button type="button" className="x-button" onClick={onClose}>Close</button>
+        <IconButton icon="close" label="Close" onClick={onClose} />
       </div>
       <HistoryChart records={records} />
       <div className="x-history-scroll">

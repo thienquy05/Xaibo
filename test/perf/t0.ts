@@ -201,7 +201,7 @@ export async function liveProbe(o: { missions?: boolean } = {}) {
     await areas.getByRole('link', { name: 'Dashboard', exact: true }).click();
     const priced = await l.page.evaluate(async (cwd) => {
       for (let i = 0; i < 60; i++) {
-        const rec = [...document.querySelectorAll('article.x-record')].find((r) => r.querySelector('[data-field="folder"]')?.textContent === cwd);
+        const rec = [...document.querySelectorAll('article.x-record')].find((r) => r.querySelector('[data-field="folder"]')?.textContent === cwd.slice(cwd.lastIndexOf('/') + 1)); // XAIBO-PROD-694: folder label
         if (rec) return rec.querySelector('[data-field="cost"]')?.textContent?.includes('~$') ?? false;
         const list = document.querySelector('[aria-label="Live sessions"]')?.parentElement;
         if (list) list.scrollTop += 200;

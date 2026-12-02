@@ -165,21 +165,6 @@ export function bannerText(b: Banner, name: (agent: string) => string): string {
   }
 }
 
-/** XAIBO-PROD-437 (design §8.1): names for repeated Open session actions, naming each record by agent and folder; an
- *  ordinal ("k of n") only where two records would otherwise read the same. */
-export function openSessionLabels(items: readonly { agent: string; place: string }[]): string[] {
-  const base = items.map((x) => `Open session: ${x.agent} · ${x.place}`);
-  const total = new Map<string, number>();
-  for (const b of base) total.set(b, (total.get(b) ?? 0) + 1);
-  const seen = new Map<string, number>();
-  return base.map((b) => {
-    const n = total.get(b)!;
-    if (n === 1) return b;
-    const k = (seen.get(b) ?? 0) + 1;
-    seen.set(b, k);
-    return `${b} (${k} of ${n})`;
-  });
-}
 
 /** XAIBO-PROD-437 (design §5.3/§5.4): the record Return restores: the same one, else the nearest following one (in the
  *  order shown when the user left), else the nearest previous one; null for the view heading. */

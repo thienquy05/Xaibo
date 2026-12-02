@@ -182,7 +182,7 @@ async function shoot(page: Page, name: string, mask: Locator[] = [], maxDiffPixe
 }
 
 // Dashboard view → [its button, text shown once its live data has loaded]
-const VIEWS = { live: [/^Live sessions/, 'Live sessions'], attention: [/^Needs attention/, 'Confirmed requests'], usage: [/^Usage and history/, 'Observed quota history'] } as const;
+const VIEWS = { live: [/^Live sessions/, 'Live sessions'], attention: [/^Needs attention/, 'Requests'], usage: [/^Usage and history/, 'Observed quota history'] } as const;
 
 /** The Dashboard top (summary) and each view scrolled to its heading; `ready` waits for the seeded live data. */
 async function dashboardShots(page: Page, name: (view: string) => string, ready: boolean) {

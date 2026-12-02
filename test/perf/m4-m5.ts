@@ -40,8 +40,8 @@ export async function m4m5Probe(corpus: string, seconds: number) {
     await sleep(10_000); // the delta flush and paint settle
     const overview = await sampleTree(app, seconds);
 
-    // a live record's Open session button opens its workspace in the Session area (P4-T05d)
-    await page.locator('[aria-label="Live sessions"]').getByRole('button', { name: new RegExp(`^Open session: .+ · ${CWD}-`) }).first().click({ timeout: 10_000 });
+    // XAIBO-PROD-694: the record's primary button (title, agent · folder label)
+    await page.locator('[aria-label="Live sessions"] button[data-open-id]').filter({ hasText: `${path.basename(CWD)}-` }).first().click({ timeout: 10_000 });
     const workspaceOpen = await page.getByRole('group', { name: 'Session section' }).waitFor({ timeout: 10_000 }).then(() => true, () => false);
     await sleep(10_000);
     const workspace = await sampleTree(app, seconds);

@@ -96,7 +96,7 @@ test('switches on the hook path (M1) and the file-only path (M2) update row and 
 
   // Timelines: one marker per switch, naming its model and carrying its switch time.
   const markersOf = async (cwd: string, expected: [string, number][]) => {
-    await row(page, cwd).getByRole('button', { name: 'Open session' }).click();
+    await row(page, cwd).locator('button[data-open-id]').click(); // XAIBO-PROD-694: the record's primary button
     await tab(page, 'Timeline').click();
     const seq = page.getByRole('list', { name: 'Activity sequence' });
     // The list is virtualized (only visible rows mount): walk its scroller (VirtualList's viewport is the list's parent

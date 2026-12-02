@@ -60,8 +60,8 @@ test('Dashboard: live stream updates Live sessions; queue lists confirmed before
   await view(page, /^Needs attention/).click();
   await expect(view(page, /^Needs attention 2$/)).toHaveAttribute('aria-pressed', 'true');
   const groups = page.locator('#view-attention h3');
-  await expect(groups).toHaveText(['Confirmed requests', 'Probably waiting']);
-  await expect(page.getByRole('list', { name: 'Confirmed requests' })).toContainText('Since ');
+  await expect(groups).toHaveText(['Requests', 'Probably waiting']); // XAIBO-PROD-694 (design §6.2 DD5)
+  await expect(page.getByRole('list', { name: 'Requests', exact: true })).toContainText('Since ');
   await expect(page.getByRole('list', { name: 'Probably waiting' })).toContainText('Probably waiting, heuristic evidence');
 
   // Left/Right rove the view group; Enter selects and keeps focus on the button.

@@ -130,8 +130,8 @@ body {
 .x-tooltip::after { content: ''; position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); border: 4px solid transparent; border-bottom-color: var(--x-ink); }
 .x-tooltip::before { content: ''; position: absolute; bottom: 100%; left: 0; width: 100%; height: 6px; } /* hover bridge to the button */
 /* code review 2: at a pane's right edge the bubble aligns right (panes clip overflow); a hovered or focused list row lifts above its siblings */
-.x-open-head .x-tooltip, .x-pane-head .x-tooltip, .x-browse .x-tooltip, .x-srow .x-tooltip, .x-term-tools .x-tooltip { left: auto; right: 0; transform: none; }
-.x-open-head .x-tooltip::after, .x-pane-head .x-tooltip::after, .x-browse .x-tooltip::after, .x-srow .x-tooltip::after, .x-term-tools .x-tooltip::after { left: auto; right: 12px; transform: none; }
+.x-open-head .x-tooltip, .x-pane-head .x-tooltip, .x-browse .x-tooltip, .x-record-top .x-tooltip, .x-srow .x-tooltip, .x-term-tools .x-tooltip { left: auto; right: 0; transform: none; }
+.x-open-head .x-tooltip::after, .x-pane-head .x-tooltip::after, .x-browse .x-tooltip::after, .x-record-top .x-tooltip::after, .x-srow .x-tooltip::after, .x-term-tools .x-tooltip::after { left: auto; right: 12px; transform: none; }
 .x-vlist-item:hover, .x-vlist-item:focus-within { z-index: 1; }
 /* code review 10: on the dark terminal the bubble is the light one in both app themes */
 .x-term .x-tooltip { background: #F4F7FF; color: #102443; }
@@ -181,15 +181,16 @@ body {
   border-radius: var(--x-radius-panel);
   padding: var(--x-space-3) var(--x-space-4);
 }
-.x-record-head {
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--x-space-1) var(--x-space-3);
-}
 .x-record-title { font-size: var(--x-text-section); line-height: var(--x-leading-section); font-weight: var(--x-weight-strong); }
 .x-record-path { font-family: var(--x-font-mono); color: var(--x-muted); overflow-wrap: anywhere; }
+/* XAIBO-PROD-694 (design §6.1/§6.2 DD5-03): one primary button per record (title, agent · folder), Session details beside it */
+.x-record-top { display: flex; align-items: flex-start; gap: var(--x-space-2); }
+.x-record-main { flex: 1; min-width: 0; display: grid; gap: 2px; margin: 0; padding: 0; font: inherit; color: inherit; text-align: left; background: transparent; border: 0; border-radius: var(--x-radius-control); overflow-wrap: anywhere; }
+button.x-record-main { cursor: pointer; }
+button.x-record-main:hover .x-record-title { text-decoration: underline; }
+.x-record-sub { color: var(--x-muted); }
+.x-record-meta { margin: 0; color: var(--x-muted); font-size: var(--x-text-small); line-height: var(--x-leading-small); overflow-wrap: anywhere; }
+.x-record-fields:not([hidden]) { margin-top: var(--x-space-2); }
 .x-record-status { margin: var(--x-space-1) 0; }
 .x-record-fields {
   display: flex;
@@ -298,14 +299,24 @@ body {
 .x-supp-body p { margin: 0; }
 .x-dashboard-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--x-space-4); }
 .x-views { display: flex; flex-wrap: wrap; gap: var(--x-space-2); padding: var(--x-space-1); }
-.x-view { font-family: var(--x-font-ui); }
-.x-view[aria-pressed="true"] { background: var(--x-selected); border-color: var(--x-accent); }
+/* XAIBO-PROD-694 (DD5-03): the Dashboard view group selects on tint, never a filled or bordered button */
+.x-view { min-height: var(--x-target-min); padding: 0 var(--x-space-3); font: inherit; font-family: var(--x-font-ui); color: var(--x-muted); background: transparent; border: 0; border-radius: var(--x-radius-control); cursor: pointer; }
+.x-view:hover { color: var(--x-ink); background: var(--x-tint); }
+.x-view[aria-pressed="true"] { color: var(--x-accent); background: var(--x-tint); font-weight: var(--x-weight-strong); }
 .x-button { cursor: pointer; overflow-wrap: anywhere; max-width: 100%; }
 .x-button:disabled, .x-button[aria-disabled="true"] { cursor: not-allowed; }
 .x-summary > p { color: var(--x-muted); margin: 0 0 var(--x-space-4); }
 .x-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--x-space-4); margin: 0; padding: 0; }
 .x-metrics > div { position: relative; min-width: 0; background: var(--x-surface); border: 1px solid var(--x-divider); border-radius: var(--x-radius-panel); padding: var(--x-space-4); }
 .x-metrics dt { color: var(--x-muted); margin-bottom: var(--x-space-2); }
+/* XAIBO-PROD-694 (design §5 rev 2): a 36 px metric icon chip, 20 px icon; decorative (the name is the text) */
+.x-metric-head { display: flex; align-items: center; justify-content: space-between; gap: var(--x-space-2); }
+.x-metric-chip { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 36px; height: 36px; border-radius: 8px; }
+.x-metric-chip .x-icon { width: 20px; height: 20px; stroke-width: 1.75; }
+.x-chip-accent { background: var(--x-accent-tint); color: var(--x-accent-fg); }
+.x-chip-cyan { background: var(--x-cyan-tint); color: var(--x-cyan-fg); }
+.x-chip-warning { background: var(--x-warning-tint); color: var(--x-warning-fg); }
+.x-chip-success { background: var(--x-success-tint); color: var(--x-success-fg); }
 .x-metrics dd { margin: 0; font-family: var(--x-font-ui); font-size: var(--x-text-value); line-height: var(--x-leading-value); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .x-metric-evidence { display: block; font-family: var(--x-font-ui); font-size: var(--x-text-small); line-height: var(--x-leading-small); color: var(--x-muted); margin-top: var(--x-space-2); }
 .x-dashboard-panels { display: grid; gap: var(--x-panel-gap); align-items: start; min-width: 0; }
@@ -447,7 +458,6 @@ summary:hover { background: var(--x-tint); }
 .x-btn-quiet[aria-expanded="true"] { color: var(--x-accent); background: var(--x-selected); }
 .x-btn[aria-disabled="true"], .x-btn:disabled { cursor: not-allowed; filter: none; opacity: 1; color: var(--x-muted); border-color: var(--x-line); background: var(--x-tint); }
 .x-icon-btn { width: var(--x-target-min); padding: 0; justify-content: center; }
-.x-record-open { margin-top: var(--x-space-3); }
 
 /* Workspace panes */
 .x-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: var(--x-space-4); }

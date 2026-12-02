@@ -1,8 +1,8 @@
 // P4-T15 (A11Y sweep; design §5.3, §5.4, §6.2, §6.3, §8.1, §8.3): keyboard only, narrow (720×640) and wide (1280×800):
-// skip link → Dashboard view group → Needs attention → the record's Open session → the open session (header, the seven
+// skip link → Dashboard view group → Needs attention → the record's primary button → the open session (header, the seven
 // section buttons as a named selector group with Left/Right, Details drawer with Escape) → Return to Dashboard, which
-// restores the same queue record. Every interactive element has a name; repeated Open session actions name their
-// record; focus is visible (2 px solid accent outline, 2 px offset); aria snapshots per screen. No axe (Q-4.2).
+// restores the same queue record. Every interactive element has a name; each record's primary button is named by its
+// title, agent and folder and described by its full path (XAIBO-PROD-694); focus is visible (2 px solid accent outline, 2 px offset); aria snapshots per screen. No axe (Q-4.2).
 // Synthetic ids and paths only.
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -102,13 +102,28 @@ for (const layout of Object.keys(LAYOUTS) as (keyof typeof LAYOUTS)[]) {
     await page.keyboard.press('Tab');
     await expectVisibleFocus(page.getByRole('link', { name: 'Skip to main content' }));
 
-    // Repeated actions name their record (design §8.1): each live Open session names its agent and folder, uniquely
-    const opens = live.getByRole('button', { name: /^Open session/ });
+    // XAIBO-PROD-694 (design §6.1 DD5, §8.1): each live record opens from one primary button named by its title, agent and folder
+    const opens = live.locator('button[data-open-id]');
     await expect(opens).toHaveCount(2);
-    const names = await opens.evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') ?? e.textContent));
+    const names = await opens.evaluateAll((els) => els.map((e) => e.textContent ?? ''));
     expect(new Set(names).size, `distinct names: ${JSON.stringify(names)}`).toBe(2);
-    for (const n of names) expect(n).toMatch(/^Open session: .+ · \/tmp\/xaibo-fixture\/a11y/);
+    for (const n of names) expect(n).toMatch(/ · a11y(-other)?$/);
     await expectNamed(page);
+    // XAIBO-PROD-694 review M2: Session details shows the full path, origin, context and ~$ cost in place, and hides them again
+    const toggle = opens.first().locator('xpath=..').getByRole('button', { name: 'Session details' });
+    const panel = page.locator(`#${await toggle.getAttribute('aria-controls')}`);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(panel).toBeHidden();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText('/tmp/xaibo-fixture/a11y');
+    await expect(panel).toContainText('~$');
+    await expect(live.getByText('Coverage')).toHaveCount(0); // no "Coverage —" when nothing is missing
+    await shot(page, `${layout}-live`);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(panel).toBeHidden();
 
     // Dashboard view group: Tab to the pressed view, Right to Needs attention, Enter selects it
     const views = page.getByRole('group', { name: 'Dashboard view' });
@@ -120,16 +135,16 @@ for (const layout of Object.keys(LAYOUTS) as (keyof typeof LAYOUTS)[]) {
     await expect(attention).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('#view-attention')).toMatchAriaSnapshot(`
       - heading "Needs attention" [level=2]
-      - region "Confirmed requests":
-        - heading "Confirmed requests" [level=3]
-        - list "Confirmed requests":
+      - region "Requests":
+        - heading "Requests" [level=3]
+        - list "Requests":
           - listitem:
-            - button /^Open session. Claude Code/
+            - button /Claude Code · Project$/
     `);
 
     await shot(page, `${layout}-attention`);
-    // The attention record's Open session (design §6.2) opens the conversation and focuses its title (§5.3)
-    const queueOpen = page.getByRole('list', { name: 'Confirmed requests' }).getByRole('button', { name: /^Open session: / });
+    // The attention record's primary button (design §6.2 DD5) opens the conversation and focuses its title (§5.3)
+    const queueOpen = page.getByRole('list', { name: 'Requests', exact: true }).locator('button[data-open-id]');
     await tabTo(page, queueOpen);
     await expectVisibleFocus(queueOpen);
     await page.keyboard.press('Enter');
@@ -172,13 +187,13 @@ for (const layout of Object.keys(LAYOUTS) as (keyof typeof LAYOUTS)[]) {
     await page.keyboard.press('Escape');
     await expect(details).toBeFocused();
 
-    // Return to Dashboard restores the Needs attention view and the same record's Open session (§5.3, §6.2)
+    // Return to Dashboard restores the Needs attention view and the same record's primary button (§5.3, §6.2)
     const back = page.getByRole('button', { name: 'Return to Dashboard' });
     await tabTo(page, back);
     await expectVisibleFocus(back);
     await page.keyboard.press('Enter');
     await expect(views.getByRole('button', { name: /^Needs attention/ })).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByRole('list', { name: 'Confirmed requests' }).getByRole('button', { name: /^Open session: / })).toBeFocused();
+    await expect(page.getByRole('list', { name: 'Requests', exact: true }).locator('button[data-open-id]')).toBeFocused();
   });
 }
 
@@ -190,14 +205,14 @@ test('wide: Return to Dashboard restores a Live record below the fold', async ({
   await expect(live).toHaveAttribute('data-count', '12', { timeout: 20_000 });
   await tabTo(page, live.locator('li[tabindex="0"]'));
   for (let i = 0; i < 9; i++) await page.keyboard.press('ArrowDown');
-  await page.keyboard.press('Tab'); // into the focused record: its Open session
-  const name = await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? '');
-  expect(name).toMatch(/^Open session: /);
+  await page.keyboard.press('Tab'); // into the focused record: its primary button (XAIBO-PROD-694)
+  const name = await page.evaluate(() => document.activeElement?.getAttribute('data-open-id') ?? '');
+  expect(name).not.toBe('');
   await page.keyboard.press('Enter');
   await expect(page.locator('#open-session-title')).toBeFocused();
   await tabTo(page, page.getByRole('button', { name: 'Return to Dashboard' }));
   await page.keyboard.press('Enter');
-  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.id ?? '')).toBe(name);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-open-id') ?? '')).toBe(name);
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -247,7 +262,13 @@ for (const theme of ['light', 'dark'] as Theme[]) {
       await check('dashboard-usage-history');
       await page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Session', exact: true }).click();
       await check('session-list');
-      await page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: path.basename(CWD) }).first().click(); // XAIBO-PROD-693: the folder label
+      // the a11y session, never its a11y-other sibling (rows can sort either way and only mounted rows resolve): the Cwd filter
+      const listPane = page.getByRole('region', { name: 'Session list' });
+      await listPane.getByRole('button', { name: 'Filters', exact: true }).click();
+      await listPane.getByLabel('Cwd').fill(CWD);
+      await listPane.getByRole('region', { name: 'Filters' }).getByRole('button', { name: 'Apply' }).click();
+      await listPane.getByRole('button', { name: 'Filters', exact: true }).click(); // collapsed again before the session opens
+      await page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ has: page.locator('[data-field="folder"]', { hasText: new RegExp(`^${path.basename(CWD)}$`) }) }).first().click();
       const sections = page.getByRole('group', { name: 'Session section' });
       for (const name of ['Conversation', 'Context', 'Cost']) {
         await sections.getByRole('button', { name: new RegExp(`^${name}`) }).click();
@@ -281,8 +302,9 @@ test('T15b: aria snapshots of Live sessions and Usage and history (Observed hist
       - list "Live sessions":
         - listitem /^Untitled · Summarize the notes · claude · \\/tmp\\/xaibo-fixture\\/a11y/:
           - article:
-            - button /^Open session. claude · \\/tmp\\/xaibo-fixture\\/a11y/
-  `);
+            - button /^Untitled · Summarize the notes claude · a11y/
+            - button "Session details"
+  `); // XAIBO-PROD-694: the primary button and the sibling Session details icon
   const views = page.getByRole('group', { name: 'Dashboard view' });
   await views.getByRole('button', { name: 'Usage and history' }).click();
   const claude = page.getByRole('region', { name: /^Claude Code · / }).first();
