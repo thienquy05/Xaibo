@@ -836,6 +836,29 @@ agy reads its token through its composite store; the keychain save fails (exit 1
 
 **2.5 Findings for the product (owner decides).** (1) No ACP route exists for Claude or Codex without an adapter, which this stage does not install. (2) agy is the only signed-in-capable candidate with an ACP entry point; Gemini is blocked by its sign-in (D-P0-19) and stays an unverified API-key/Vertex catalog candidate. (3) agy sends duplicate snake_case capability keys and a vendor `_meta`; T06 reads only the camelCase ACP fields. (4) After 2.4b, agy 1.5.6 is demonstrated for new, prompt, permission (Deny), list, load with replay, resume and close; Gemini and every other operation stay advertised only. (5) T06's replay join must not expect the live `tool_call_update`s on load. (6) Owner decides whether S-30 enables agy 1.5.6 for exactly these operations.
 
+### S15 — OSC 7501 program status (V1A-S15-T1, 2026-12-02)
+
+**2.1 Question and refs.** Per built-in agent and version in a Xaibo-owned PTY: emission without and with a probe answer, what answering changes in the agent's own output, size/field bounds, attribution, exit/reset. Plan v1-A V1A-S15-T1; PRD FR-55, S-40, EC-112, App. E #28; D-A-14 (discovery without prompts, run by Claude for the owner).
+
+**2.2 Criteria.** S15-1 emission without an answer; S15-2 with the probe answered; S15-3 change in the agent's own output; S15-4 sequence size and keys; S15-5 attribution; S15-6 exit/reset; S15-7 guard `MATCH`, no process left.
+
+**2.3 Method.** `spikes/s15/discover.ts`: each agent's TUI under node-pty (the product host library) inside its disposable profile through `in-profile.sh`, 120x36, `TERM=xterm-256color`; DA1/DA2/DSR/OSC 10/11 queries answered as xterm.js would; OSC 7501 read by the product scanner (`src/main/pty/osc7501.ts`). Idle 15 s (a folder-trust screen accepted with Enter on first run), then the agent's quit command (Ctrl-C, then SIGTERM, as fallbacks). `--answer` replies to a probe with the spec's minimal form `ESC ] 7501 ; ? ESC \\` (spec rev 0.4, Feature detection; source: the protocol author's post and the linked spec, read 2026-12-02). No prompt in any run. Raw bytes local only (`.cache/spike-results/s15/raw`). Codex 0.160.0's TUI exits 1 under the runner (its pid-managed app-server daemon needs `ps`, which the deny profile blocks), so it ran with `--no-daemon`.
+
+**2.4 Evidence** (no prompts; idle and quit only)
+
+| Agent | Version | Probe | Without answer | With answer | Exit |
+|---|---|---|---|---|---|
+| Claude Code | 2.1.334 | `ESC ] 7501 ; ?` once at start | nothing more | `state=idle` (keys `state`, `app`) | `state=clear` twice |
+| agy | 1.5.6 | once at start | nothing more | `state=blocked:kind=auth` (with `msg`), then `state=idle` | `state=idle`, no clear |
+| Codex | 0.160.0 (`--no-daemon`) | none | none | not applicable | none |
+| Gemini CLI | 0.46.0 (not signed in) | none | none | not applicable | none |
+
+S15-3: Claude's visible text is the same length with and without the answer (692 characters); agy's is 12 characters longer with it (not attributed; its start screen varies). S15-4: longest 7501 sequence 76 characters (agy, with `msg`), well under the 4096 bound; keys seen `state`, `kind`, `app`, `msg`; no `id` (root records only). S15-5: no report carries a session identity, so attribution stays "none" as expected; `app` names the program, not the session. S15-6: Claude clears on exit; agy leaves `idle` (the exit-without-clear case, covered by T11's reset on program exit); no RIS seen. S15-7: guard `MATCH` around every run; no profile process left. Not observed: `working`, `done`, `blocked:kind=permission` (each needs a prompt; not in this block's budget).
+
+**2.5 Findings for the product (owner decides).** (1) Claude 2.1.334 and agy 1.5.6 report only after the probe is answered; with T11's probe answering off, Xaibo sees no reports from either. (2) Candidate production allowlist (FR-55: only tested version/response pairs): Claude 2.1.334 and agy 1.5.6 with the minimal reply; answering left Claude's own output unchanged. (3) Turn states are unverified until a prompt block (within D-A-01's 6) shows `working`/`done`/`blocked`. (4) Codex and Gemini have no OSC 7501 support on these versions.
+
+**Optional S2 Claude TUI case:** partly covered here: Claude 2.1.334's TUI started, took the trust Enter and quit cleanly in a node-pty PTY outside the S2 app; its rendering in the S2 app (xterm) was not run.
+
 ## 3. Cross-spike decisions
 
 | Item | Decision | Source |
