@@ -4,6 +4,7 @@ import { useId, useState } from 'react';
 import { ABOUT_OWNERSHIP, OWNERSHIP_TEXT, type Ownership } from '../../service/status/ownership.ts';
 import { Icon } from './StatusBadge.tsx';
 import { OWNERSHIP_ICON, spokenPrefix } from './ownership-view.ts';
+import { IconButton } from '../components/IconButton.tsx';
 
 export function OwnershipBadge({ kind }: { kind: Ownership }) {
   const prefix = spokenPrefix(kind);
@@ -15,7 +16,7 @@ export function AboutOwnership() {
   const [open, setOpen] = useState(false);
   const id = useId();
   return <>
-    <button type="button" className="x-btn x-btn-secondary x-own-about" aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}>About ownership</button>
+    <IconButton icon="information" label="About ownership" className="x-own-about" aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)} />{/* XAIBO-PROD-692 (§6.9 DD5) */}
     <p id={id} className="x-own-note" hidden={!open}>{ABOUT_OWNERSHIP}</p>
   </>;
 }

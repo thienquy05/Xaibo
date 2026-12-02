@@ -11,8 +11,9 @@ export interface StatusPresentation {
   label: string;
   /** The same with its evidence tier for assistive tech, e.g. "Busy, confirmed evidence". */
   accessible: string;
-  /** The pill's leading lifecycle icon, and its evidence glyph (dot when confirmed, dashed otherwise; §3.1 rev 2, DD5-01). */
-  icon: IconId; evidence: IconId; tone: Tone;
+  /** The pill's leading lifecycle icon, and the dashed evidence glyph added for inferred/heuristic only (§3.1 rev 2; confirmed adds no dot,
+   *  DD5-05, owner default 2026-12-02). */
+  icon: IconId; evidence: IconId | null; tone: Tone;
   reasons: ReasonPresentation[];
   /** Evidence detail when the label alone could mislead (heuristic wait, missing evidence). */
   detail: string | null;
@@ -46,7 +47,7 @@ export function statusPresentation(
   const label = wait ? 'Probably waiting' : confidence === 'confirmed' ? l.name : `${l.name} · inferred`;
   return {
     label, accessible: `${wait ? 'Probably waiting' : l.name}, ${confidence} evidence`, // the state and its exact tier, no contradiction
-    icon: l.icon, evidence: confidence === 'confirmed' ? 'evidence-solid' : confidence === 'inferred' ? 'evidence-open' : 'evidence-dashed', tone: l.tone, reasons: shown,
+    icon: l.icon, evidence: confidence === 'confirmed' ? null : confidence === 'inferred' ? 'evidence-open' : 'evidence-dashed', tone: l.tone, reasons: shown,
     detail: wait ? `Underlying state: ${l.name} (heuristic, no observed prompt)` : null,
   };
 }

@@ -25,8 +25,8 @@ test('menuItems: Move to…, then Pin, Archive and Keep with their state from th
   assert.deepEqual(menuItems(hrow(1, { trashedAt: at(2), trashPurgeAt: at(30) })), [], 'Trash rows get Restore and Purge instead');
 });
 
-test('headerItems (XAIBO-PROD-535, design §6.3): the open session\'s More actions leave Keep to its own toggle; none in Trash', () => {
-  assert.deepEqual(headerItems(hrow(1, { pinned: true })).map((i) => [i.kind, i.checked]), [['move', null], ['pin', true], ['archive', false], ['trash', null]]);
+test('headerItems (XAIBO-PROD-535, design §6.3; XAIBO-PROD-692 DD5): the open session\'s More actions include Keep (also in Details); none in Trash', () => {
+  assert.deepEqual(headerItems(hrow(1, { pinned: true })).map((i) => [i.kind, i.checked]), [['move', null], ['pin', true], ['archive', false], ['keep', false], ['trash', null]]);
   assert.deepEqual(headerItems(hrow(1, { trashedAt: at(2) })), []);
 });
 

@@ -128,7 +128,7 @@ function ToolStep({ tool, item, touches, slice }: { tool: ToolItem | null; item:
 }
 
 function SubagentStep({ s }: { s: SubagentItem }) {
-  return <Step lead={<Icon id="branch" />} name="Subagent" arg={s.agentType ?? s.nativeId}
+  return <Step lead={<Icon id="branch" />} name="Subagent" arg={s.agentType ?? ''} /* XAIBO-PROD-692: the raw id stays in the Subagents section */
     meta={<><span>{visible(s.model)}</span><span>{lifecycleText(s.lifecycle)}</span><span>{s.records} record{s.records === 1 ? '' : 's'}</span></>} />;
 }
 
@@ -167,7 +167,7 @@ function ConversationEntry({ e, touches, slice }: { e: Entry; touches: FileItem[
     case 'interrupted': return <Marker icon="error">Interrupted · {clock(e.item.ts)}</Marker>;
     case 'model': return <Marker icon="information">Model {visible(e.marker.model)} · <When ms={e.marker.ts} /></Marker>;
     case 'subagent-start': return <div className="x-steps"><SubagentStep s={e.subagent} /></div>;
-    case 'subagent-end': return <Marker icon="information">Subagent ended · {visible(e.subagent.agentType ?? e.subagent.nativeId)} · {clock(e.subagent.end)}</Marker>;
+    case 'subagent-end': return <Marker icon="information">Subagent ended{e.subagent.agentType ? ` · ${visible(e.subagent.agentType)}` : ''} · {clock(e.subagent.end)}</Marker>;
   }
 }
 
@@ -202,8 +202,8 @@ function ledgerOf(e: Entry): { icon: Parameters<typeof Icon>[0]['id']; tone?: st
     case 'compaction': return { icon: 'settle', title: 'Compaction', ts: e.item.ts };
     case 'interrupted': return { icon: 'error', title: 'Interrupted', ts: e.item.ts };
     case 'model': return { icon: 'information', title: `Model ${visible(e.marker.model)}`, ts: e.marker.ts };
-    case 'subagent-start': return { icon: 'branch', title: `Subagent started · ${visible(e.subagent.agentType ?? e.subagent.nativeId)}`, detail: visible(e.subagent.model), ts: e.subagent.start };
-    case 'subagent-end': return { icon: 'branch', title: `Subagent ended · ${visible(e.subagent.agentType ?? e.subagent.nativeId)}`, ts: e.subagent.end };
+    case 'subagent-start': return { icon: 'branch', title: `Subagent started${e.subagent.agentType ? ` · ${visible(e.subagent.agentType)}` : ''}`, detail: visible(e.subagent.model), ts: e.subagent.start };
+    case 'subagent-end': return { icon: 'branch', title: `Subagent ended${e.subagent.agentType ? ` · ${visible(e.subagent.agentType)}` : ''}`, ts: e.subagent.end };
   }
 }
 export function Timeline({ entries, next, onNext, loading, anchor }: { entries: Entry[]; next: boolean; onNext: () => void; loading: boolean; anchor?: Anchor }) {
@@ -235,7 +235,7 @@ function MoreRow({ p }: { p: Paged<unknown> }) {
   // XAIBO-PROD-433 (design §6.13 B2): a pending first page says so; no empty table stands in for "none"
   if (p.loading && !p.items.length && !p.more) return <LoadingLine text="Loading records" />;
   if (p.more) return <p className="x-earlier">More records available <button type="button" className="x-btn x-btn-secondary" aria-disabled={p.loading || undefined} onClick={() => { if (!p.loading) p.loadMore(); }}>{p.loading ? 'Loading next page' : 'Load more'}</button></p>;
-  return p.items.length ? <p className="x-earlier">End of available records</p> : null;
+  return null; // XAIBO-PROD-692 (DD5-06): no end-of-list sentence
 }
 
 /** XAIBO-PROD-451/454 (G4d-3): model markers are paged up to MARKER_PAGES at load; a failure says so with Retry, and markers

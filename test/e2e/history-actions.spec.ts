@@ -124,8 +124,9 @@ test('Session list row actions: menu keys, Pin, Keep, Archive, Move to Trash and
   // XAIBO-PROD-533: the open session's retention line and Keep toggle; a change in either place reaches the other
   await page.locator('.x-list-pane .x-srow').filter({ hasText: 'rate limiter' }).click();
   const head = page.locator('.x-open-head');
-  const retention = head.locator('[data-field="retention"]');
-  const keep = head.getByRole('button', { name: 'Keep' });
+  await page.getByRole('button', { name: 'Details' }).click(); // XAIBO-PROD-692 (DD5-04): retention and Keep live in Details
+  const retention = page.locator('#session-details [data-field="retention"]');
+  const keep = page.locator('#session-details').getByRole('button', { name: 'Keep' });
   await expect(retention).toHaveText('Kept');
   await expect(keep).toHaveAttribute('aria-pressed', 'true');
   await shot(page, 'history-actions-open-keep');
@@ -257,7 +258,7 @@ test('Move to project or folder from the Session list and the open-session heade
   // the open session's More actions: Move to… (back to Atlas), Pin, Move to Trash (the Trash banner follows)
   const headMore = head.getByRole('button', { name: 'More actions for this session' });
   await headMore.click();
-  await expect(menu.getByRole('menuitemcheckbox', { name: 'Keep' })).toHaveCount(0); // Keep is the header's own toggle
+  await expect(menu.getByRole('menuitemcheckbox', { name: 'Keep' })).toHaveCount(1); // XAIBO-PROD-692 (§6.3 DD5): Keep under More too (and in Details)
   await menu.getByRole('menuitem', { name: 'Move to…' }).click();
   await expect(project).toHaveValue('none');
   await project.selectOption({ label: 'Atlas' });

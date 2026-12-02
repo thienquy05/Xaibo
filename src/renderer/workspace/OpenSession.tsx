@@ -184,6 +184,15 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
     setKeepBusy(false);
   };
   const retention = retentionLine(hist, row.live);
+  // T12b1 code review 6: a Retry that succeeds unmounts itself; focus goes to Keep (or the drawer heading), or to Details from the header
+  const retryFocus = useRef(false);
+  const keepRef = useRef<HTMLButtonElement>(null);
+  const retryHist = () => { retryFocus.current = true; setHistRetry((n) => n + 1); };
+  useEffect(() => {
+    if (!retryFocus.current || !hist || hist.failed) return;
+    retryFocus.current = false;
+    (drawer ? (keepRef.current ?? document.getElementById('session-details-title')) : detailsRef.current)?.focus();
+  }, [hist]);
   const keepRow = hist && !hist.failed && hist.row && hist.row.trashedAt === null ? hist.row : null;
   // XAIBO-PROD-534 (design §6.4): a Trash row's conversation stays readable under an explicit Trash banner
   const trashRow = hist && !hist.failed && hist.row && hist.row.trashedAt !== null ? hist.row : null;
@@ -312,7 +321,7 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
           <h2 id="open-session-title" ref={titleRef} tabIndex={-1}><Title row={row} /></h2>
         </div>
         <div className="x-actions">
-          <button type="button" ref={detailsRef} className="x-btn x-btn-quiet" aria-expanded={drawer} aria-controls="session-details" onClick={() => openDrawer(!drawer)}><Icon id="information" />Details</button>
+          <IconButton ref={detailsRef} icon="information" label="Details" aria-expanded={drawer} aria-controls="session-details" onClick={() => openDrawer(!drawer)} />
           {keepRow ? <IconButton ref={moreRef} icon="more" label="More actions for this session" popoverTarget={OPEN_MENU} aria-haspopup="menu"
             aria-disabled={keepBusy || undefined} /> : null}
         </div>
@@ -339,17 +348,9 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
               <span className="x-action-note" aria-live="polite">{keepNote}</span>
             </div>
           </section>
-        ) : retention !== null ? ( // design §6.3: retention, then the Keep toggle (aria-pressed; §5.4 polite outcome)
-          <div className="x-retention">
-            <span data-field="retention">{retention}</span>
-            {keepRow ? (
-              <button type="button" className="x-btn x-btn-quiet x-keep" aria-pressed={keepRow.keep} aria-disabled={keepBusy || undefined}
-                onClick={() => void runOp(keepRow, 'keep')}>{keepRow.keep ? <Icon id="check" /> : null}Keep</button>
-            ) : null}
-            {hist?.failed ? <button type="button" className="x-btn x-btn-quiet" onClick={() => setHistRetry((n) => n + 1)}>Retry</button> : null}
-            <span className="x-action-note" aria-live="polite">{keepNote}</span>
-          </div>
-        ) : null}
+        ) : <>{/* XAIBO-PROD-692 (DD5-04): retention and Keep live in Details; a failed read stays visible here (DD5-06, code review 3) */}
+          {hist?.failed ? <span className="x-retention"><span>Retention unavailable</span><button type="button" className="x-btn x-btn-quiet" onClick={retryHist}>Retry</button></span> : null}
+          <span className="x-action-note" aria-live="polite">{keepNote}</span></>}
       </div>
       <Menu id={OPEN_MENU} label="More actions" entries={moreEntries} note={null} />
       <MoveDialog target={moveTarget} api={api} onClosed={() => setMoveTarget(null)} onDone={(_s, to) => {
@@ -393,10 +394,9 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
         {section === 'conversation' || section === 'timeline' ? <MarkerNotice markers={markers} /> : null}
       </div>
       <div className="x-foot" inert={drawer}>
-        <span className="x-foot-left"><Icon id="external" />Read-only observation</span>
-        <span className="x-foot-right">
-          <button type="button" className="x-btn x-btn-secondary" onClick={() => loadAt('first')}>Go to first turn</button>
-          <button type="button" ref={latestRef} className="x-btn x-btn-primary" onClick={() => loadAt('latest')}>Go to latest</button>
+        <span className="x-foot-right">{/* XAIBO-PROD-692 (DD5-03, DD5-06): no repeated read-only sentence, no filled primary */}
+          <IconButton icon="first" label="Go to first turn" onClick={() => loadAt('first')} />
+          <IconButton ref={latestRef} icon="latest" label="Go to latest" onClick={() => loadAt('latest')} />
           {term && section !== 'conversation' ? <button type="button" className="x-btn x-btn-secondary" onClick={() => { setSection('conversation'); setTermFocus(true); }}>Show terminal</button> : null}
         </span>
       </div>
@@ -417,6 +417,17 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
             <div><dt>Coverage</dt><dd>{gaps.length || rowMarkers(row).length
               ? [...gaps.map((g) => `Content incomplete: ${g}`), ...rowMarkers(row)].join('; ') : 'No known gaps'}</dd></div>
             {resumeOpts ? <div><dt>Resume</dt><dd data-field="resume">{visible(resumeLine(resumeOpts))}</dd></div> : null}
+            {!trashRow && retention !== null ? ( // XAIBO-PROD-692 (DD5-04): retention, the Keep toggle (aria-pressed; §5.4 polite outcome) and Retry
+              <div><dt>Retention</dt><dd className="x-retention">
+                <span data-field="retention">{retention}</span>
+                {keepRow ? (
+                  <button type="button" ref={keepRef} className="x-btn x-btn-quiet x-keep" aria-pressed={keepRow.keep} aria-disabled={keepBusy || undefined}
+                    onClick={() => void runOp(keepRow, 'keep')}>{keepRow.keep ? <Icon id="check" /> : null}Keep</button>
+                ) : null}
+                {hist?.failed ? <button type="button" className="x-btn x-btn-quiet" onClick={retryHist}>Retry</button> : null}
+                <span className="x-action-note" aria-live="polite">{keepNote}</span>{/* code review 1: the header is inert while the drawer is open */}
+              </dd></div>
+            ) : null}
             {detail?.limits?.length ? <div><dt>Other surfaces</dt><dd>{detail.limits.map((l) => visible(l)).join('; ')}</dd></div> : null}
           </dl>
         </div>

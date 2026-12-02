@@ -91,7 +91,7 @@ test('Load more pages without duplicates (keyboard)', async ({ xaibo }) => {
   await page.keyboard.press('Enter');
   await expect(list).toHaveAttribute('data-count', '61');
   await expect(more).toHaveCount(0);
-  await expect(page.getByText('End of available records')).toBeVisible();
+  await expect(page.getByText('End of available records')).toHaveCount(0); // XAIBO-PROD-692 (DD5-06): no end-of-list sentence
   await list.getByRole('listitem').first().focus();
   await page.keyboard.press('End'); // the last loaded record: exact ordinal and a known total once nothing more exists
   const last = page.locator(':focus');

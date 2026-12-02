@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ResumeOptionsReply, SessionRow } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
 import { CANCELLED_TEXT, FAILED_TEXT, lastKnownLine, REFUSAL_TEXT, type LaunchApi } from './launch.ts';
+import { Icon } from '../status/StatusBadge.tsx';
 
 export type Options = Extract<ResumeOptionsReply, { status: 'ok' }>;
 /** The Details drawer's line: each action, available or why not; Transcript only when neither Resume nor Fork is offered (FR-13). */
@@ -59,7 +60,7 @@ export function SessionActions({ row, api, onStarted, onOptions }: { row: Sessio
   const action = (label: string, reason: string | null | undefined, id: string, onClick: () => void, ref?: React.Ref<HTMLButtonElement>, danger = false) => (
     <span className="x-act" key={id}>
       <button ref={ref} type="button" className={`x-btn ${danger ? 'x-btn-danger' : 'x-btn-secondary'}`} aria-disabled={reason !== null || busy || undefined}
-        aria-describedby={reason ? id : undefined} onClick={() => { if (reason === null && !busy) onClick(); }}>{label}</button>
+        aria-describedby={reason ? id : undefined} onClick={() => { if (reason === null && !busy) onClick(); }}>{label === 'Resume' ? <Icon id="resume" /> : label === 'Fork' ? <Icon id="fork" /> : null}{label}</button>
       {reason ? <span id={id} className="x-hint x-act-reason">{visible(reason)}</span> : null}
     </span>
   );

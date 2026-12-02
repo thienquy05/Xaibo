@@ -23,9 +23,9 @@ test('all 21 lifecycle × confidence pairs: DD5-01 label, one leading icon, comp
     assert.equal(p.label, label, `${l}/${c}`);
     assert.equal(p.accessible, `${wait ? 'Probably waiting' : NAME[l]}, ${c} evidence`, `${l}/${c}`);
     assert.equal(p.icon, ICON[l], 'the lifecycle icon always leads (§3.1 rev 2)');
-    assert.equal(p.evidence, c === 'confirmed' ? 'evidence-solid' : c === 'inferred' ? 'evidence-open' : 'evidence-dashed', 'and the evidence glyph is kept (DD5-01)');
+    assert.equal(p.evidence, c === 'confirmed' ? null : c === 'inferred' ? 'evidence-open' : 'evidence-dashed', 'uncertain evidence adds the dashed glyph; confirmed adds no dot (DD5-05, owner default 2026-12-02)');
     assert.equal(p.tone, TONE[l]);
-    assert.ok(ICON_IDS.includes(p.icon) && ICON_IDS.includes(p.evidence), 'only designed icons');
+    assert.ok(ICON_IDS.includes(p.icon) && (p.evidence === null || ICON_IDS.includes(p.evidence)), 'only designed icons');
     assert.doesNotMatch(p.label, /confirmed|heuristic/, 'the default and the internal tier word are not printed');
     n++;
   }

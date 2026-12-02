@@ -586,7 +586,7 @@ summary:hover { background: var(--x-tint); }
 .x-tabs { display: flex; gap: 2px; padding: var(--x-space-2) var(--x-space-4); border-bottom: 1px solid var(--x-divider); overflow-x: auto; }
 .x-tabs button { min-height: var(--x-target-min); padding: 0 var(--x-space-3); font: inherit; color: var(--x-muted); background: transparent; border: 0; border-radius: var(--x-radius-control); cursor: pointer; white-space: nowrap; }
 .x-tabs button:hover { color: var(--x-ink); background: var(--x-tint); }
-.x-tabs button[aria-pressed="true"] { color: var(--x-surface); background: var(--x-accent); font-weight: var(--x-weight-strong); }
+.x-tabs button[aria-pressed="true"] { color: var(--x-accent); background: var(--x-tint); font-weight: var(--x-weight-strong); } /* XAIBO-PROD-692 (DD5-03): selection on tint, never a second filled primary */
 .x-count { margin-left: 6px; font-variant-numeric: tabular-nums; }
 .x-open-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .x-open-body .x-vlist-item { padding: var(--x-space-2) var(--x-space-4); }

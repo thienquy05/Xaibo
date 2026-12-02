@@ -59,7 +59,6 @@ export function VirtualList<T>({ items, getKey, render, label, itemLabel, initia
   const focusReq = tree?.focus ?? focus;
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
-  const endRef = useRef<HTMLParagraphElement>(null);
   const keys = useMemo(() => items.map(getKey), [items, getKey]);
   const count = items.length;
 
@@ -188,16 +187,22 @@ export function VirtualList<T>({ items, getKey, render, label, itemLabel, initia
   };
 
   // Continuation (M4): Load more stays focusable while loading; a polite status announces; when the last page arrives
-  // and the button goes away, focus moves to the end text instead of the body.
+  // and the button goes away, focus moves to the first record of that page (XAIBO-PROD-692: no end text) instead of the body.
   const moreFocused = useRef(false);
   const loadStart = useRef<number | null>(null);
+  const firstNew = useRef<number | null>(null);
   const [announce, setAnnounce] = useState('');
   useEffect(() => {
-    if (loading) { if (loadStart.current === null) loadStart.current = count; setAnnounce(pageAnnouncement(count, count, true)); return; }
+    if (loading) { if (loadStart.current === null) { loadStart.current = count; firstNew.current = count; } setAnnounce(pageAnnouncement(count, count, true)); return; }
     if (loadStart.current !== null) { setAnnounce(pageAnnouncement(loadStart.current, count, false)); loadStart.current = null; }
   }, [loading, count]);
   useEffect(() => {
-    if (!hasMore && moreFocused.current) { moreFocused.current = false; endRef.current?.focus(); }
+    // XAIBO-PROD-692 (DD5-06): no end sentence to land on; the last loaded record takes the focus Load more had
+    if (!hasMore && moreFocused.current) {
+      moreFocused.current = false;
+      const i = Math.min(firstNew.current ?? keys.length - 1, keys.length - 1);
+      if (i >= 0) { pendingFocus.current = keys[i]!; setFocusedKey(keys[i]!); v.scrollToIndex(i, { align: 'auto' }); }
+    }
   }, [hasMore]);
 
   return (
@@ -229,7 +234,7 @@ export function VirtualList<T>({ items, getKey, render, label, itemLabel, initia
             onFocus={() => { moreFocused.current = true; }} onBlur={(e) => { if (e.relatedTarget) moreFocused.current = false; }} // removal blurs with no target
           >{loading ? 'Loading next page' : 'Load more'}</button>
         </p>
-      ) : count > 0 && !tree ? <p className="x-vlist-end" ref={endRef} tabIndex={-1}>End of available records</p> : null}
+      ) : null}{/* XAIBO-PROD-692 (DD5-06): no end-of-list sentence */}
       <p className="x-sr-only" aria-live="polite">{announce}</p>{/* polite, without taking the page's status role (health) */}
     </>
   );

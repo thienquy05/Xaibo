@@ -2,13 +2,13 @@
 // word, then reasons as inline glyph + words. Icons are aria-hidden: the text says it all.
 import type { LiveStatus } from '../../shared/ipc.ts';
 import { findingBadges, statusExtras } from '../model.ts';
-import { Accessibility, Activity, ArrowLeft, Check, ChevronDown, ChevronRight, ChevronsDown, ChevronsUp, CircleCheck, CircleDashed, CircleHelp, CirclePause, CircleX, ClockAlert, Dot, Ellipsis, File, Folder, GitBranch, Hourglass, Info, LayoutDashboard, Link, ListEnd, LoaderCircle, MessageCircleQuestionMark, MessagesSquare, Network, PanelBottomClose, PanelBottomOpen, Pin, Search, Settings, ShieldAlert, ShieldCheck, Square, SquareArrowOutUpRight, Target, Terminal, Trash2, TriangleAlert, Undo2, Unlink, X, type LucideIcon } from 'lucide-react';
+import { Accessibility, Activity, ArrowLeft, Check, ChevronDown, ChevronRight, ChevronsDown, ChevronsUp, CircleCheck, CircleDashed, CircleHelp, CirclePause, CircleX, ClockAlert, Dot, Ellipsis, File, Folder, GitBranch, GitFork, Hourglass, Info, LayoutDashboard, Link, ListEnd, LoaderCircle, MessageCircleQuestionMark, MessagesSquare, Network, PanelBottomClose, PanelBottomOpen, Pin, Play, Search, Settings, ShieldAlert, ShieldCheck, Square, SquareArrowOutUpRight, Target, Terminal, Trash2, TriangleAlert, Undo2, Unlink, X, type LucideIcon } from 'lucide-react';
 import type { IconId } from './icons.ts';
 import { statusPresentation } from './presentation.ts';
 
 /** One §4 Lucide icon (XAIBO-PROD-691): 16 px, stroke 2, aria-hidden (the control or text names the meaning). */
 const DRAWN: Record<IconId, LucideIcon> = {
-  dashboard: LayoutDashboard, session: MessagesSquare, map: Network, settings: Settings, missions: Target, busy: Activity, permission: ShieldAlert, input: MessageCircleQuestionMark, idle: CirclePause, hourglass: Hourglass, ended: CircleCheck, error: CircleX, unknown: CircleHelp, 'clock-gap': ClockAlert, 'evidence-solid': Dot, 'evidence-open': CircleDashed, 'evidence-dashed': CircleDashed, check: Check, link: Link, unlink: Unlink, external: SquareArrowOutUpRight, control: ShieldCheck, settle: ListEnd, branch: GitBranch, finding: TriangleAlert, close: X, back: ArrowLeft, more: Ellipsis, information: Info, search: Search, chevron: ChevronRight, 'chevron-down': ChevronDown, first: ChevronsUp, latest: ChevronsDown, 'panel-close': PanelBottomClose, 'panel-open': PanelBottomOpen, accessibility: Accessibility, terminal: Terminal, stop: Square, folder: Folder, file: File, pin: Pin, trash: Trash2, restore: Undo2, loading: LoaderCircle,
+  dashboard: LayoutDashboard, session: MessagesSquare, map: Network, settings: Settings, missions: Target, busy: Activity, permission: ShieldAlert, input: MessageCircleQuestionMark, idle: CirclePause, hourglass: Hourglass, ended: CircleCheck, error: CircleX, unknown: CircleHelp, 'clock-gap': ClockAlert, 'evidence-solid': Dot, 'evidence-open': CircleDashed, 'evidence-dashed': CircleDashed, check: Check, link: Link, unlink: Unlink, external: SquareArrowOutUpRight, control: ShieldCheck, settle: ListEnd, branch: GitBranch, finding: TriangleAlert, close: X, back: ArrowLeft, more: Ellipsis, information: Info, search: Search, chevron: ChevronRight, 'chevron-down': ChevronDown, first: ChevronsUp, latest: ChevronsDown, 'panel-close': PanelBottomClose, 'panel-open': PanelBottomOpen, accessibility: Accessibility, terminal: Terminal, stop: Square, folder: Folder, file: File, pin: Pin, trash: Trash2, restore: Undo2, loading: LoaderCircle, resume: Play, fork: GitFork,
 };
 export function Icon({ id }: { id: IconId }) {
   const C = DRAWN[id];
@@ -17,8 +17,8 @@ export function Icon({ id }: { id: IconId }) {
 
 /** DD5-05: a tinted pill: the lifecycle icon, the word and its evidence glyph; the evidence tier is spoken, and printed only when not the
  *  confirmed default. */
-export function StatusPill({ p }: { p: { label: string; accessible: string; icon: IconId; evidence: IconId; tone: string } }) {
-  return <span className={`x-pill x-tone-${p.tone}`}><Icon id={p.icon} /><span aria-hidden="true" data-field="pill-label">{p.label}</span><Icon id={p.evidence} /><span className="x-sr-only">{p.accessible}</span></span>;
+export function StatusPill({ p }: { p: { label: string; accessible: string; icon: IconId; evidence: IconId | null; tone: string } }) {
+  return <span className={`x-pill x-tone-${p.tone}`}><Icon id={p.icon} /><span aria-hidden="true" data-field="pill-label">{p.label}</span>{p.evidence ? <Icon id={p.evidence} /> : null}<span className="x-sr-only">{p.accessible}</span></span>;
 }
 
 export function StatusBadge({ status }: { status: LiveStatus | null }) {

@@ -85,7 +85,7 @@ export function sizeText(bytes: number): string {
 /** One-line status for compact rows and the header chip (D-P4-06; XAIBO-PROD-691 DD5-05): the status pill's parts (label, its full
  *  accessible evidence, one icon, the tint) and the rest of the line (reasons and health/outcome words). The evidence detail stays in the
  *  Details drawer's full status. */
-export function compactStatus(s: LiveStatus | null): { label: string; accessible: string; icon: IconId; evidence: IconId; tone: Tone; rest: string } {
+export function compactStatus(s: LiveStatus | null): { label: string; accessible: string; icon: IconId; evidence: IconId | null; tone: Tone; rest: string } {
   const p = statusPresentation(s?.lifecycle ?? null, s?.confidence ?? null, s?.reason ? [s.reason] : []);
   return { label: p.label, accessible: p.accessible, icon: p.icon, evidence: p.evidence, tone: p.tone, rest: [...p.reasons.map((r) => r.label), ...(s ? statusExtras(s) : [])].join(' · ') };
 }
