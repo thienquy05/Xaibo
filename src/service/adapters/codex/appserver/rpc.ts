@@ -6,9 +6,9 @@
 // Counters only (never a method name, message or param) for diagnostics.
 import type { RequestId } from './generated/RequestId.ts';
 
-export type AllowedMethod = 'initialize' | 'thread/start' | 'thread/loaded/list' | 'turn/start' | 'turn/interrupt';
-/** Review M3: thread/resume, thread/fork and thread/read have no caller (types only) until the owner's live check records them. */
-export const ALLOWED_METHODS: ReadonlySet<string> = new Set<AllowedMethod>(['initialize', 'thread/start', 'thread/loaded/list', 'turn/start', 'turn/interrupt']);
+export type AllowedMethod = 'initialize' | 'thread/start' | 'thread/resume' | 'thread/fork' | 'thread/loaded/list' | 'turn/start' | 'turn/interrupt';
+/** Review M3: thread/read has no caller (types only); thread/resume and thread/fork since the V1A-T05 live check (D-A-15 Part C). */
+export const ALLOWED_METHODS: ReadonlySet<string> = new Set<AllowedMethod>(['initialize', 'thread/start', 'thread/resume', 'thread/fork', 'thread/loaded/list', 'turn/start', 'turn/interrupt']);
 /** item/started: main keeps a file change's path list for its approval card (review H1 a); nothing else of items. */
 export const NOTIFICATIONS: ReadonlySet<string> = new Set(['thread/started', 'thread/status/changed', 'turn/started', 'turn/completed', 'serverRequest/resolved', 'error', 'item/started']);
 export const SERVER_REQUESTS: ReadonlySet<string> = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'item/tool/requestUserInput']);
@@ -36,7 +36,7 @@ export const OPT_OUT: readonly string[] = [
   'windowsSandbox/setupCompleted', 'account/login/completed',
 ];
 
-const DEADLINE: Record<AllowedMethod, number> = { initialize: 10_000, 'thread/start': 60_000, 'thread/loaded/list': 30_000, 'turn/start': 30_000, 'turn/interrupt': 30_000 };
+const DEADLINE: Record<AllowedMethod, number> = { initialize: 10_000, 'thread/start': 60_000, 'thread/resume': 60_000, 'thread/fork': 60_000, 'thread/loaded/list': 30_000, 'turn/start': 30_000, 'turn/interrupt': 30_000 };
 const MAX_CALLS = 32;
 // ponytail: at most this many server requests waiting for an answer; more are dropped unanswered (main shows 16 cards). Raise with evidence.
 const MAX_SERVER_PENDING = 256;

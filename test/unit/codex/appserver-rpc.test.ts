@@ -23,8 +23,8 @@ function rpc() {
 }
 const tick = () => new Promise((res) => setImmediate(res));
 
-test('the runtime allowlist is exactly the five client methods; resume, fork, read, list and steer are not reachable (review M3)', () => {
-  assert.deepEqual([...ALLOWED_METHODS].sort(), ['initialize', 'thread/loaded/list', 'thread/start', 'turn/interrupt', 'turn/start']);
+test('the runtime allowlist is exactly the seven client methods; read, list and steer are not reachable (review M3; D-A-15 C adds resume and fork)', () => {
+  assert.deepEqual([...ALLOWED_METHODS].sort(), ['initialize', 'thread/fork', 'thread/loaded/list', 'thread/resume', 'thread/start', 'turn/interrupt', 'turn/start']);
   assert.deepEqual([...NOTIFICATIONS].sort(), ['error', 'item/started', 'serverRequest/resolved', 'thread/started', 'thread/status/changed', 'turn/completed', 'turn/started']);
   assert.deepEqual([...SERVER_REQUESTS].sort(), ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'item/tool/requestUserInput']);
 });
@@ -33,7 +33,7 @@ test('a non-allowlisted method throws before anything is written', () => {
   const { r, written } = rpc();
   for (const m of METHODS.clientRequests.filter((x) => !ALLOWED_METHODS.has(x)))
     assert.throws(() => r.call(m as never, {}), Error, m);
-  for (const m of ['thread/resume', 'thread/fork', 'thread/read', 'thread/list', 'turn/steer', 'account/rateLimits/read', 'command/exec', 'fs/readFile', 'config/value/write'])
+  for (const m of ['thread/read', 'thread/list', 'turn/steer', 'account/rateLimits/read', 'command/exec', 'fs/readFile', 'config/value/write'])
     assert.throws(() => r.call(m as never, {}), Error, m);
   assert.throws(() => r.notify('exit' as never));
   assert.deepEqual(written, []);
@@ -119,7 +119,7 @@ test('at most 32 outstanding calls: the next is refused without being written', 
   await Promise.all(calls);
 });
 
-test('deadlines: initialize 10 s, thread/start 60 s, other calls 30 s; a late reply is dropped', async (t) => {
+test('deadlines: initialize 10 s, thread/start, thread/resume and thread/fork 60 s, other calls 30 s; a late reply is dropped', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_767_225_600_000 });
   const { r, written } = rpc();
   const settled: Record<string, unknown> = {};
@@ -127,6 +127,8 @@ test('deadlines: initialize 10 s, thread/start 60 s, other calls 30 s; a late re
   track('initialize', r.call('initialize', { clientInfo: { name: 'xaibo', title: 'Xaibo', version: '0.0.0' }, capabilities: null }));
   track('thread/start', r.call('thread/start', { cwd: '/tmp/xaibo-fixture/appserver' }));
   track('turn/interrupt', r.call('turn/interrupt', { threadId: 't', turnId: 'u' }));
+  track('thread/resume', r.call('thread/resume', { threadId: 't', excludeTurns: true }));
+  track('thread/fork', r.call('thread/fork', { threadId: 't', excludeTurns: true }));
   const at = async (ms: number) => { t.mock.timers.tick(ms); for (let i = 0; i < 5; i++) await Promise.resolve(); };
   await at(9_900);
   assert.deepEqual(Object.keys(settled), []);
@@ -135,8 +137,10 @@ test('deadlines: initialize 10 s, thread/start 60 s, other calls 30 s; a late re
   await at(20_000);
   assert.deepEqual(settled['turn/interrupt'], { ok: false, reason: 'timeout' });
   assert.equal('thread/start' in settled, false);
+  assert.equal('thread/resume' in settled || 'thread/fork' in settled, false);
   await at(30_000);
   assert.deepEqual(settled['thread/start'], { ok: false, reason: 'timeout' });
+  assert.deepEqual([settled['thread/resume'], settled['thread/fork']], [{ ok: false, reason: 'timeout' }, { ok: false, reason: 'timeout' }]);
   assert.doesNotThrow(() => r.onLine(JSON.stringify({ id: written[0]!.id, result: {} })), 'a reply after its deadline is dropped');
 });
 

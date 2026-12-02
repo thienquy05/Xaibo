@@ -18,6 +18,8 @@ export interface StoredForResume {
 }
 const whole = (args: readonly string[]) => args.every((t) => t === '{id}' || !t.includes('{'));
 const off = (disabled: string): LiveTemplate => ({ disabled });
+/** D-A-15 C-L3: the Codex session kinds an app-server resume or fork may target (the V1A-T05 live check; others belong to another client). */
+const APPSERVER_KINDS = new Set(['cli', 'exec', 'xaibo-appserver']);
 
 export function resumeTarget(catalog: Catalog, s: StoredForResume, version: string | null): ResumeTarget {
   const kind = sessionKind(catalog.sessionKinds, s);
@@ -37,5 +39,5 @@ export function resumeTarget(catalog: Catalog, s: StoredForResume, version: stri
   const vscode = s.agent !== 'claude' ? 'Open in VS Code is available for Claude Code sessions only'
     : row?.visible === 'verified' ? null : `VS Code history visibility: unverified for ${version ?? 'an unknown version'}`;
   return { agent: s.agent, profileId: s.profileId, nativeId: s.nativeSessionId, cwd: s.cwd, resume, fork, vscode,
-    liveness: resumeLiveness({ status: s.live, ownership: 'observed-externally' }) };
+    liveness: resumeLiveness({ status: s.live, ownership: 'observed-externally' }), appserver: s.agent === 'codex' && !!kind && APPSERVER_KINDS.has(kind.id) && s.nativeAvailable && !s.pending }; // 707 review M2: no app-server writer beside a starting Xaibo resume
 }

@@ -9,6 +9,13 @@
 // (H1); text is shown in full up to a bound or Allow once is disabled, with controls, bidi and zero-width characters escaped (M2).
 // The service gets ids and states only (status.ts) under a control generation; while it is down nothing is sent for the owner.
 // Logs carry fixed codes and counts only. No Electron import (index.ts wires it).
+// XAIBO-PROD-707 (D-A-15 Part C; design .handoff/v1a-d15-design.md Part C with review C-M1..C-M3, C-L1..C-L4): a ticket main issued
+// with from (never the renderer) resumes or forks a stored thread: params exactly { threadId, excludeTurns: true }; the reply id is
+// checked (resume: the same id in the spawn cwd; fork: a new uuid forked from the source). For every start the pin is the exact
+// version of the granted bytes (exactVersion after revalidate, C-M1). Resume takes the shared EC-20 lock (embedded terminal, ACP,
+// app-server, flow reservation) before any await, and the stored session, re-read right before spawn, must be the ticket's Codex
+// app-server-eligible session in its cwd and not live (no override); fork runs at any liveness and locks nothing on its source.
+// controlled() also matches threads started or forked here by thread id (C-M3).
 import { realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { InitializeParams } from '../../service/adapters/codex/appserver/generated/InitializeParams.ts';
@@ -16,6 +23,8 @@ import type { RequestId } from '../../service/adapters/codex/appserver/generated
 import type { CommandExecutionRequestApprovalResponse } from '../../service/adapters/codex/appserver/generated/v2/CommandExecutionRequestApprovalResponse.ts';
 import type { FileChangeRequestApprovalResponse } from '../../service/adapters/codex/appserver/generated/v2/FileChangeRequestApprovalResponse.ts';
 import type { GrantedPermissionProfile } from '../../service/adapters/codex/appserver/generated/v2/GrantedPermissionProfile.ts';
+import type { ThreadForkParams } from '../../service/adapters/codex/appserver/generated/v2/ThreadForkParams.ts';
+import type { ThreadResumeParams } from '../../service/adapters/codex/appserver/generated/v2/ThreadResumeParams.ts';
 import type { PermissionsRequestApprovalResponse } from '../../service/adapters/codex/appserver/generated/v2/PermissionsRequestApprovalResponse.ts';
 import type { ThreadStartParams } from '../../service/adapters/codex/appserver/generated/v2/ThreadStartParams.ts';
 import type { ToolRequestUserInputResponse } from '../../service/adapters/codex/appserver/generated/v2/ToolRequestUserInputResponse.ts';
@@ -24,8 +33,9 @@ import type { TurnStartParams } from '../../service/adapters/codex/appserver/gen
 import { createRpc, OPT_OUT, type Rpc } from '../../service/adapters/codex/appserver/rpc.ts';
 import { toEvs } from '../../service/adapters/codex/appserver/status.ts';
 import type { Held, HoldOptions } from '../../service/spawn.ts';
-import { IPC_VERSION, isObj, parseOwnedOp, uuid, type OwnedEv, type ServiceCommand } from '../../shared/ipc.ts';
+import { IPC_VERSION, isObj, parseOwnedOp, uuid, type OwnedEv, type ResumeTarget, type ServiceCommand } from '../../shared/ipc.ts';
 import { buildCommand } from '../launch/command.ts';
+import type { NativeThread } from '../launch/flow.ts';
 import { revalidate } from '../launch/grants.ts';
 import { ptyEnv, type Profile } from '../pty/env.ts';
 import { teardown, type Snapshot } from '../pty/teardown.ts';
@@ -85,6 +95,14 @@ export interface OwnedDeps {
   confirm(kind: 'deny' | 'end'): Promise<boolean>;
   limits?: Partial<typeof LIMITS>;
   version?: string;
+  /** C-M1: the exact version of the granted bytes (version.ts exactVersion), read with the launch environment. */
+  exactVersion(exeReal: string, sha256: string, env: Record<string, string>): Promise<string | null>;
+  /** The service's resume target of a stored session (null: gone or no answer). */
+  target(session: number): Promise<ResumeTarget | null>;
+  /** C-M2: the shared EC-20 lock (embedded terminal, ACP, app-server, the launch flow's reservation). */
+  locked(session: number, native?: NativeThread): boolean;
+  /** C-L4 (flow M9): the cwd is inside a pending, partial or removing worktree. */
+  worktreeBlocked(cwd: string): Promise<boolean>;
 }
 interface Pending {
   view: Card; rpcId: RequestId; shownAt: number | null; sending: boolean;
@@ -92,12 +110,13 @@ interface Pending {
 }
 interface Files { list: { path: string; change: string }[]; cut: boolean; bad: boolean }
 interface Channel {
-  handle: string; title: string; profile: string; profileLabel: string; held: Held; pid: number; members: Map<number, string>; recorded: boolean;
+  handle: string; title: string; profile: string; profileLabel: string; /** the resumed stored session (EC-20 lock) */ session: number | null; held: Held; pid: number; members: Map<number, string>; recorded: boolean;
   running: boolean; stopping: boolean; /** End or Quit asked for it: its control ends released (review L-4) */ ending: boolean; done: boolean; rpc: Rpc; thread: string | null; gen: string; seq: number; bound: boolean; state: State;
   notice: string | null; warnings: string[]; turn: string | null; prompting: boolean; unknown: boolean; cards: Map<string, Pending>; hidden: number;
   files: Map<string, Files>; bytes: number; windowAt: number; flooded: boolean; wrote: boolean;
 }
-interface Ticket { window: number; profile: string; profileLabel: string; cwd: string; envKeys: string[]; home: Profile; at: number }
+type From = { op: 'resume' | 'fork'; session: number; thread: string };
+interface Ticket { window: number; profile: string; profileLabel: string; cwd: string; envKeys: string[]; home: Profile; at: number; from: From | null }
 type Obj = Record<string, unknown>;
 
 /** A field as shown: escaped, cut at FIELD_MAX (cut: Allow once disabled). */
@@ -109,6 +128,10 @@ export function createOwnedControl(d: OwnedDeps) {
   const channels = new Map<string, Channel>();
   const tokens = new Map<string, Ticket>();
   const starting = new Set<Promise<Reply>>();
+  const resuming = new Set<number>(); // C-M2: stored sessions a starting resume reserved (from before any await)
+  /** EC-20: a resume of this stored session starts or runs here, or (C-M3) a running channel holds that native thread. */
+  const controlled = (session: number, n?: NativeThread) => resuming.has(session) || [...channels.values()].some((c) => c.running
+    && (c.session === session || (n !== undefined && n.agent === 'codex' && c.profile === n.profile && c.thread === n.thread)));
   let reserved = 0, svc = true, admission = true, scheduled = false;
   let timer: ReturnType<typeof setInterval> | null = null;
   const refused = (reason: string): Reply => ({ status: 'refused', reason });
@@ -379,6 +402,7 @@ export function createOwnedControl(d: OwnedDeps) {
 
   // ---- start ----
   async function launch(t: Ticket, cx: { executable: string; names: readonly string[] }): Promise<Reply> {
+    const f = t.from;
     const spec = { exe: cx.executable, template: TEMPLATE, envKeys: t.envKeys };
     // ponytail: no grant dialog here yet (the Agent protocol destination in the launch fieldset brings it); no grant is refused
     const check = await revalidate(d.dataDir, GRANT_KEY, spec);
@@ -390,8 +414,21 @@ export function createOwnedControl(d: OwnedDeps) {
     try { cwd = realpathSync.native(t.cwd); } catch { return refused('spawn-failed'); }
     const env = ptyEnv({ trusted: d.trusted, envKeys: t.envKeys, profile: t.home });
     if (!env.ok) return refused('spawn-failed');
-    const last = await revalidate(d.dataDir, GRANT_KEY, spec); // immediately before spawn (T06 review L-3)
-    if (!last.ok || last.exeReal !== check.exeReal) return refused('grant');
+    if ((await d.exactVersion(check.exeReal, check.exeSha256, env.env).catch(() => null)) !== PIN) return refused('version'); // C-M1
+    if (f) {
+      if (await d.worktreeBlocked(cwd)) return refused('worktree'); // C-L4
+      // re-read right before spawn: the ticket's Codex session, app-server eligible (C-L3), in this cwd; resume only when not live
+      // (OQ-C2: no override; a second writer to a live thread is the Q3 attach). ponytail: the milliseconds to the spawn stay
+      // unchecked, as for the launch flow (G7R-1); the shared lock covers Xaibo's own controllers, not other clients.
+      const tg = await d.target(f.session).catch(() => null);
+      let at: string | null = null;
+      try { at = tg?.cwd ? realpathSync.native(tg.cwd) : null; } catch { /* gone */ }
+      if (!tg || tg.agent !== 'codex' || tg.profileId !== t.profile || tg.nativeId !== f.thread || tg.appserver !== true || at !== cwd) return refused('target');
+      if (f.op === 'resume' && tg.liveness !== 'not-live') return refused('concurrent');
+    }
+    // immediately before spawn, after every await above (T06 review L-3; 707 review M1); A-L3: the bytes exactVersion just read
+    const last = await revalidate(d.dataDir, GRANT_KEY, spec);
+    if (!last.ok || last.exeReal !== check.exeReal || last.exeSha256 !== check.exeSha256) return refused('grant');
     if (!admission) return refused('closed');
     let c: Channel | null = null, counted = false;
     const held = d.spawn(check.exeReal, b.argv.slice(1), {
@@ -405,7 +442,7 @@ export function createOwnedControl(d: OwnedDeps) {
     });
     if (held.pid === undefined) return refused('spawn-failed');
     const ch: Channel = c = {
-      handle: d.uuid(), title: `Codex · ${esc(basename(cwd))}`, profile: t.profile, profileLabel: t.profileLabel, held, pid: held.pid, members: new Map(), recorded: false,
+      handle: d.uuid(), title: `Codex · ${esc(basename(cwd))}`, profile: t.profile, profileLabel: t.profileLabel, session: f?.op === 'resume' ? f.session : null, held, pid: held.pid, members: new Map(), recorded: false,
       running: true, stopping: false, ending: false, done: false, thread: null, gen: '', seq: 0, bound: false, state: 'starting', notice: null, warnings: [], turn: null,
       prompting: false, unknown: false, cards: new Map(), hidden: 0, files: new Map(), bytes: 0, windowAt: d.now(), flooded: false, wrote: true,
       rpc: createRpc({
@@ -438,18 +475,26 @@ export function createOwnedControl(d: OwnedDeps) {
     const init: InitializeParams = { clientInfo: { name: 'xaibo', title: 'Xaibo', version: d.version ?? '0.0.0' },
       capabilities: { experimentalApi: false, requestAttestation: false, optOutNotificationMethods: [...OPT_OUT] } };
     if (!(await ch.rpc.call('initialize', init)).ok || !ch.rpc.notify('initialized')) return fail('handshake');
-    const params: ThreadStartParams = { cwd }; // threat 6: never config, sandbox, approval policy, reviewer, instructions or model
-    const r = await ch.rpc.call('thread/start', params);
+    // threat 6 (C threat 2): never config, sandbox, approval policy, reviewer, instructions, model, path or history
+    const params: ThreadStartParams | ThreadResumeParams | ThreadForkParams = f ? { threadId: f.thread, excludeTurns: true } : { cwd };
+    const r = await ch.rpc.call(f ? (f.op === 'resume' ? 'thread/resume' : 'thread/fork') : 'thread/start', params);
     const res = r.ok && isObj(r.result) ? r.result : null;
-    const thread = res && isObj(res.thread) ? res.thread.id : undefined;
-    if (!res || !uuid(thread)) return fail('handshake'); // review L6
+    const th = res && isObj(res.thread) ? res.thread : null;
+    const thread = th?.id;
+    if (!res || !th || !uuid(thread)) return fail('handshake'); // review L6
+    // threat 3, C-L2; 707 review L1 (fork too), L2 (the reply cwd may be the logical path: compared by real path; unresolvable fails)
+    let root: string | null = null;
+    try { root = typeof res.cwd === 'string' ? realpathSync.native(res.cwd) : null; } catch { /* fails below */ }
+    if (f?.op === 'resume' && (thread !== f.thread || root !== cwd)) return fail('handshake');
+    if (f?.op === 'fork' && (thread === f.thread || th.forkedFromId !== f.thread || root !== cwd)) return fail('handshake');
     ch.thread = thread;
     // review L5: shown before the first prompt
     if (res.approvalPolicy === 'never') ch.warnings.push('approvals-never');
     if (res.approvalsReviewer !== 'user') ch.warnings.push('reviewer-not-user');
     if (isObj(res.sandbox) && res.sandbox.type === 'dangerFullAccess') ch.warnings.push('full-access');
-    if (svc) await bind(ch, true);
+    if (svc) await bind(ch, f?.op !== 'resume');
     else ch.state = 'controlled'; // bound once the service is back
+    if (ch.session !== null && ch.state === 'unavailable') return fail('controlled'); // another live generation holds it: never two writers
     d.log('appserver_started');
     changed();
     return { status: 'started', handle: ch.handle };
@@ -462,10 +507,15 @@ export function createOwnedControl(d: OwnedDeps) {
     const cx = d.codex();
     if (!cx || cx.version !== PIN) return refused('version');
     if (live() + reserved >= limits.live) return refused('capacity');
+    const f = t.from;
+    if (f && !((f.op === 'resume' || f.op === 'fork') && Number.isSafeInteger(f.session) && f.session > 0 && uuid(f.thread))) return refused('target');
+    const lock = f?.op === 'resume' ? f.session : null; // a fork locks nothing on its source
+    if (lock !== null && d.locked(lock, { agent: 'codex', profile: t.profile, thread: f!.thread })) return refused('controlled');
     reserved++;
+    if (lock !== null) resuming.add(lock); // C-M2: synchronously after the check, before any await
     const p = launch(t, cx);
     starting.add(p);
-    try { return await p; } finally { reserved--; starting.delete(p); }
+    try { return await p; } finally { reserved--; starting.delete(p); if (lock !== null) resuming.delete(lock); }
   }
 
   // ---- owner actions ----
@@ -516,9 +566,13 @@ export function createOwnedControl(d: OwnedDeps) {
 
   return {
     /** Review M4: the launch flow's validated request, as a single-use token for its window. */
-    issue(q: { window: number; profile: string; profileLabel: string; cwd: string; envKeys: readonly string[]; home?: Profile }): string {
+    /** from: set only by main's launch flow, from the service's resume target (C-L4); checked again at start. ponytail (707 review
+     *  L4): no caller passes from yet; T05b builds it only from d.target(session) in main (agent codex, uuid nativeId, appserver true,
+     *  never a renderer value) and adds the C-L4 issuing test. Until then start/launch revalidate every field, so a bad from spawns nothing. */
+    issue(q: { window: number; profile: string; profileLabel: string; cwd: string; envKeys: readonly string[]; home?: Profile; from?: From }): string {
       const token = d.uuid();
-      tokens.set(token, { window: q.window, profile: q.profile, profileLabel: q.profileLabel, cwd: q.cwd, envKeys: [...q.envKeys], home: q.home ?? { default: true }, at: d.now() });
+      tokens.set(token, { window: q.window, profile: q.profile, profileLabel: q.profileLabel, cwd: q.cwd, envKeys: [...q.envKeys], home: q.home ?? { default: true }, at: d.now(),
+        from: q.from ? { op: q.from.op, session: q.from.session, thread: q.from.thread } : null });
       if (tokens.size > TOKENS) tokens.delete(tokens.keys().next().value!);
       return token;
     },
@@ -530,6 +584,7 @@ export function createOwnedControl(d: OwnedDeps) {
       return cx.version !== null && /^\d+\.\d+\.\d+$/.test(cx.version) ? `Codex app-server not verified for ${cx.version}` : 'Codex app-server not verified for this version';
     },
     list,
+    controlled,
     async op(window: number, raw: unknown): Promise<Reply> {
       const op = parseOwnedOp(raw);
       if (!op) return refused('invalid');
@@ -569,6 +624,7 @@ export function createOwnedControl(d: OwnedDeps) {
         const data = r.ok && isObj(r.result) && Array.isArray(r.result.data) ? r.result.data : [];
         if (data.includes(c.thread)) await bind(c, false);
         else { c.state = 'detached'; changed(); }
+        if (c.session !== null && c.state === 'unavailable' && c.running) await stop(c); // 707 review L3: a resumed thread never keeps two writers
       }));
     },
     /** Review L8: channels with an active turn or a pending request (the one Quit warning counts them). */

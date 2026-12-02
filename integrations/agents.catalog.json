@@ -30,7 +30,7 @@
       "compatibility": [
         {"version":"0.160.0","surface":"cli","visible":"verified","resumable":"verified","attach":"unverified","ownership":"unverified","note":"no-daemon mode: attach failed, the TUI owns it; shared daemon untested","evidence":"Gate 0 S6 compatibility matrix (phase0_spikes.md)"},
         {"version":"0.160.0","surface":"exec","visible":"verified","resumable":"verified","attach":"unverified","ownership":"unverified","note":"listed only with --include-non-interactive","evidence":"Gate 0 S6 compatibility matrix (phase0_spikes.md)"},
-        {"version":"0.160.0","surface":"app-server","visible":"verified","resumable":"unverified","attach":"unverified","ownership":"unverified","note":"read with thread/read; resume not exercised","evidence":"Gate 0 S6 compatibility matrix (phase0_spikes.md)"}
+        {"version":"0.160.0","surface":"app-server","visible":"verified","resumable":"verified","attach":"unverified","ownership":"unverified","note":"thread/resume and thread/fork of an app-server thread (a new process, not attach)","evidence":"Gate 0 S6 compatibility matrix (phase0_spikes.md); V1A-T05 live check (progress ledger)"}
       ],
       "detection": {
         "binaries": [{ "id": "main", "names": ["codex"], "versionArgs": ["--version"] }],

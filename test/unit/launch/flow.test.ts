@@ -35,7 +35,7 @@ function world(over: Partial<{ open: boolean; confirm: boolean; clickMs: number;
   const reg = new Map<string, ProvisionalRow>(); // the service's rows: a starting resume row locks its session (G7-1, OQ-P7-3)
   let mono = 0, ids = 0;
   let broken = false; // a target read that throws (service channel error)
-  let target: ResumeTarget | null = { agent: 'claude', profileId: 'p1', nativeId: SID, cwd, resume: { args: ['--resume', '{id}'] }, fork: { args: ['--resume', '{id}', '--fork-session'] }, vscode: null, liveness: 'uncertain' };
+  let target: ResumeTarget | null = { agent: 'claude', profileId: 'p1', nativeId: SID, cwd, resume: { args: ['--resume', '{id}'] }, fork: { args: ['--resume', '{id}', '--fork-session'] }, vscode: null, liveness: 'uncertain', appserver: false };
   const flow = launchFlow({
     dataDir, info: async () => info, uuid: () => (ids++ === 0 ? UUID : `00000000-0000-4000-8000-${(0xd0001 + ids).toString(16).padStart(12, '0')}`), now: () => 5_000, mono: () => mono,
     confirm: async (d) => { dialogs.push(d); mono += over.clickMs ?? 1_000; over.onConfirm?.(); return over.confirm ?? true; },

@@ -228,6 +228,8 @@ export type LiveTemplate = { args: string[] } | { disabled: string };
 export interface ResumeTarget {
   agent: string; profileId: string; nativeId: string; cwd: string | null;
   resume: LiveTemplate; fork: LiveTemplate; vscode: string | null; liveness: 'live' | 'uncertain' | 'not-live';
+  /** D-A-15 C-L3: an app-server resume or fork may target it (a Codex cli, exec or xaibo-appserver session; never Desktop, VS Code or a plugin). */
+  appserver: boolean;
 }
 /** Each null = available; a string is the reason it is not. */
 /** protocol (XAIBO-PROD-701): Agent protocol Load and Resume, each null when available or the reason it is not (absent: not offered). */
@@ -239,12 +241,12 @@ function parseTemplate(x: unknown): LiveTemplate | null {
   return isObj(x) && exactKeys(x, ['disabled']) && text(x.disabled, 256) && x.disabled !== '' ? { disabled: x.disabled } : null;
 }
 function parseResumeTarget(x: unknown): ResumeTarget | null {
-  if (!isObj(x) || !exactKeys(x, ['agent', 'profileId', 'nativeId', 'cwd', 'resume', 'fork', 'vscode', 'liveness'])) return null;
+  if (!isObj(x) || !exactKeys(x, ['agent', 'profileId', 'nativeId', 'cwd', 'resume', 'fork', 'vscode', 'liveness', 'appserver'])) return null;
   const resume = parseTemplate(x.resume), fork = parseTemplate(x.fork);
   return text(x.agent, 32) && AGENT_ID.test(x.agent) && text(x.profileId, 64) && x.profileId !== '' && text(x.nativeId, 128) && x.nativeId !== '' && !x.nativeId.includes('\0')
     && (x.cwd === null || (text(x.cwd, 4096) && x.cwd.startsWith('/') && !x.cwd.includes('\0'))) && resume && fork && (x.vscode === null || (text(x.vscode, 256) && x.vscode !== ''))
-    && oneOf(LIVENESS, x.liveness)
-    ? { agent: x.agent, profileId: x.profileId, nativeId: x.nativeId, cwd: x.cwd as string | null, resume, fork, vscode: x.vscode as string | null, liveness: x.liveness } : null;
+    && oneOf(LIVENESS, x.liveness) && typeof x.appserver === 'boolean'
+    ? { agent: x.agent, profileId: x.profileId, nativeId: x.nativeId, cwd: x.cwd as string | null, resume, fork, vscode: x.vscode as string | null, liveness: x.liveness, appserver: x.appserver } : null;
 }
 export function parseResumeOptionsReply(x: unknown): ResumeOptionsReply | null {
   if (!isObj(x)) return null;

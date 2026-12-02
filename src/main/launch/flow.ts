@@ -23,6 +23,9 @@ import { launchInTerminal, type Spawner } from './terminal.ts';
 import { openInVsCode } from './vscode.ts';
 
 export type LaunchDialog = GrantDialog;
+/** D-A-15 C-M3: a stored session's native thread, as an app-server channel holds it. */
+export interface NativeThread { agent: string; profile: string; thread: string }
+const native = (t: ResumeTarget): NativeThread => ({ agent: t.agent, profile: t.profileId, thread: t.nativeId });
 export interface LaunchFlowDeps {
   dataDir: string;
   /** The service's launch info; null when it did not answer. */
@@ -46,8 +49,10 @@ export interface LaunchFlowDeps {
   /** XAIBO-PROD-699 (V1A-T07): starts the granted argv in a main-owned PTY (embed.ts) and registers its terminal unbound under the
    *  provisional row's key; absent: no embedded destination. */
   embed?(r: EmbedRequest & { key: string; title: string; profileId: string }): Promise<EmbedResult>;
-  /** XAIBO-PROD-699 (EC-20): a running embedded terminal of this stored session holds live local control here (a real lock). */
-  controlled?(session: number): boolean;
+  /** XAIBO-PROD-699 (EC-20): a running embedded terminal of this stored session holds live local control here (a real lock).
+   *  D-A-15 C-M2/C-M3: index.ts passes the one lock shared with ACP and app-server (and this flow's reserved()); native lets an
+   *  app-server channel match its thread by id. */
+  controlled?(session: number, native?: NativeThread): boolean;
   /** XAIBO-PROD-701 (V1A-T06): why an Agent protocol operation is not offered for an agent (null: offered); absent: none listed. */
   protocol?(agent: string, op: 'start' | 'load' | 'resume'): string | null;
   /** XAIBO-PROD-702 (V1A-T09 review M9): true when the cwd is inside a pending (outcome unknown), partial or removing worktree. */
@@ -99,7 +104,7 @@ interface Preview {
    *  nothing changed). */
   grantKey: string; rowNativeId: string | null; recheck: () => Promise<LaunchAgentInfo | null | 'concurrent' | 'controlled'>;
   /** XAIBO-PROD-699 (V1A-T07): where it runs; lock: the resumed session (its embedded terminal locks it from spawn, review H1). */
-  destination: LaunchDestination; lock: number | null;
+  destination: LaunchDestination; lock: number | null; native?: NativeThread;
   /** G7R-1: liveness only, after the acknowledged registration (the launch's own reservation disables the resume template, so
    *  recheck cannot run there); null when it may open. */
   safe: () => Promise<null | 'concurrent' | 'changed' | 'controlled'>;
@@ -110,6 +115,7 @@ const sameAgent = (a: LaunchAgentInfo | undefined, p: Pick<Preview, 'exe' | 'nam
 export function launchFlow(d: LaunchFlowDeps) {
   const previews = new Map<string, Preview>();
   let busy = false, lastLaunch = -Infinity, cooldownUntil = -Infinity, lastVsCode = -Infinity;
+  const reserving = new Set<number>(); // D-A-15 C-M2: an embedded resume's session from its last lock check until the PTY is registered
   const refused = <T>(code: Extract<LaunchReply, { status: 'refused' }>['code']) => ({ status: 'refused', code }) as T;
   const hold = (p: Omit<Preview, 'at'>, argv: string[]): LaunchPreviewReply => {
     const now = d.mono();
@@ -131,6 +137,8 @@ export function launchFlow(d: LaunchFlowDeps) {
   };
   const reasonText = { invalid: 'This agent is not in the catalog', 'not-detected': NOT_DETECTED, profile: PROFILE_UNSUPPORTED } as const;
   return {
+    /** D-A-15 C-M2: true while an embedded resume of this stored session is between its last lock check and its registration. */
+    reserved: (session: number) => reserving.has(session),
     async options(): Promise<LaunchOptionsReply> {
       const info = await d.info();
       if (!info) return refused('unavailable');
@@ -172,14 +180,14 @@ export function launchFlow(d: LaunchFlowDeps) {
       const base = typeof f === 'string' ? reasonText[f] : 'disabled' in f.a.launch ? f.a.launch.disabled : t.cwd === null ? 'Original folder unknown; resume disabled' : null;
       const of = (x: ResumeTarget['resume']) => ('disabled' in x ? x.disabled : base);
       // XAIBO-PROD-699 (EC-20): a session Controlled here is locked against a second resume (Fork writes a new session)
-      return { status: 'ok', resume: d.controlled?.(session) ? CONTROLLED : of(t.resume), fork: of(t.fork), vscode: t.vscode, liveness: t.liveness,
+      return { status: 'ok', resume: d.controlled?.(session, native(t)) ? CONTROLLED : of(t.resume), fork: of(t.fork), vscode: t.vscode, liveness: t.liveness,
         ...(d.protocol ? { protocol: { load: d.protocol(t.agent, 'load'), resume: d.protocol(t.agent, 'resume') } } : {}) };
     },
     /** Resume runs in the session's original folder with the catalog's resume template; Fork with the fork template (FR-21). */
     async resumePreview(session: number, mode: 'resume' | 'fork', confirmed = false, destination: LaunchDestination = 'external'): Promise<LaunchPreviewReply> {
       const [t, info] = await Promise.all([d.target(session), d.info()]);
       if (!t || !info) return refused('unavailable');
-      if (mode === 'resume' && d.controlled?.(session)) return refused('controlled'); // XAIBO-PROD-699 (EC-20): the warning cannot override it
+      if (mode === 'resume' && d.controlled?.(session, native(t))) return refused('controlled'); // XAIBO-PROD-699 (EC-20): the warning cannot override it
       if (mode === 'fork' && destination === 'embedded') return refused('embedded'); // T07 review M2: a fork binds by folder, never by id
       const tpl = t[mode];
       // 626 reviews: never headless (checked again here), only agents with a bundled enabled launch template (an imported catalog's
@@ -199,15 +207,15 @@ export function launchFlow(d: LaunchFlowDeps) {
       const names = [...a.names], profileId = t.profileId;
       // ponytail: confirmed comes from the renderer, so the warning is a UX guard, not a main-process control (like D-P7-08)
       const warnedAt = mode === 'resume' && confirmed ? t.liveness : 'not-live';
-      return hold({ agent: a.agent, profileId, cwd, nativeId, exe, args, names, envKeys, grantKey: `${a.agent}-${mode}`, rowNativeId: mode === 'resume' ? nativeId : null, destination, lock: mode === 'resume' ? session : null,
+      return hold({ agent: a.agent, profileId, cwd, nativeId, exe, args, names, envKeys, grantKey: `${a.agent}-${mode}`, rowNativeId: mode === 'resume' ? nativeId : null, destination, lock: mode === 'resume' ? session : null, native: native(t),
         safe: async () => {
           if (mode !== 'resume') return null;
-          if (d.controlled?.(session)) return 'controlled';
+          if (d.controlled?.(session, native(t))) return 'controlled';
           const t3 = await d.target(session);
           return !t3 ? 'changed' : WORSE[t3.liveness] > WORSE[warnedAt] ? 'concurrent' : null;
         },
         recheck: async () => {
-          if (mode === 'resume' && d.controlled?.(session)) return 'controlled'; // an embedded resume bound meanwhile
+          if (mode === 'resume' && d.controlled?.(session, native(t))) return 'controlled'; // an embedded resume bound meanwhile
           const [t2, i2] = await Promise.all([d.target(session), d.info()]);
           if (mode === 'resume' && t2 && WORSE[t2.liveness] > WORSE[warnedAt]) return 'concurrent'; // G7-2: the warning is needed (again) now
           const x = i2?.find((y) => y.agent === a.agent), tpl2 = t2?.[mode];
@@ -260,11 +268,12 @@ export function launchFlow(d: LaunchFlowDeps) {
           if (!d.embed) { d.remove(key); return refused('disabled'); }
           let e: EmbedResult;
           try {
-            if (p.lock !== null && d.controlled?.(p.lock)) { d.remove(key); return refused('controlled'); } // review L1: right before the spawn
+            if (p.lock !== null && d.controlled?.(p.lock, p.native)) { d.remove(key); return refused('controlled'); } // review L1: right before the spawn
+            if (p.lock !== null) reserving.add(p.lock); // C-M2: no await since the check; held through the version read until registered
             const profileRoot = a.profiles.find((x) => x.id === p.profileId)?.root ?? null;
             e = await d.embed({ agent: p.agent, profileId: p.profileId, grantKey: p.grantKey, executable: p.exe, args: p.args, ...(p.nativeId ? { nativeId: p.nativeId } : {}), cwd: p.cwd, names: p.names, envKeys: p.envKeys,
               dataDir: d.dataDir, key, title: `${a.name} · ${basename(p.cwd)}`, loginPath: a.loginPath ?? null, profileRoot, lock: p.lock });
-          } catch (err) { d.remove(key); throw err; }
+          } catch (err) { d.remove(key); throw err; } finally { if (p.lock !== null) reserving.delete(p.lock); }
           if (e.status === 'blocked') { d.remove(key); return refused('grant'); }
           if (e.status === 'refused') { d.remove(key); return refused(e.reason); }
           lastLaunch = d.mono();

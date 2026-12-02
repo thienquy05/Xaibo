@@ -10,7 +10,7 @@ import { release, tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { installCrashPolicy } from '../shared/crash.ts';
 import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, parseWorktreeAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type StartupReply } from '../shared/ipc.ts';
-import { launchFlow } from './launch/flow.ts';
+import { launchFlow, type NativeThread } from './launch/flow.ts';
 import { worktreeFlow } from './launch/worktree.ts';
 import { launchEmbedded } from './launch/embed.ts';
 import { exactVersion } from './launch/version.ts';
@@ -132,6 +132,17 @@ function start(dataDir: string) {
     infoWaits.set(id, (agents) => { clearTimeout(timer); infoWaits.delete(id); resolve(agents); });
     supervisor.send({ v: IPC_VERSION, type: 'launchInfo', id });
   });
+  const resumeTarget = (session: number): Promise<ResumeTarget | null> => new Promise((resolve) => {
+    const id = ++infoId;
+    const timer = setTimeout(() => { targetWaits.delete(id); resolve(null); }, 10_000);
+    targetWaits.set(id, (t) => { clearTimeout(timer); targetWaits.delete(id); resolve(t); });
+    supervisor.send({ v: IPC_VERSION, type: 'resumeTarget', id, session });
+  });
+  // XAIBO-PROD-707 (D-A-15 C-M2, C-M3): one EC-20 lock for the embedded terminal, ACP, app-server channels (also by thread id) and
+  // the launch flow's reservation (an embedded resume between its last check and its registration); the flow, ACP and app-server
+  // all ask this one function.
+  const controlled = (session: number, native?: NativeThread): boolean =>
+    bridge.controlled(session) || acp.controlled(session) || owned.controlled(session, native) || launches.reserved(session);
   const launches = launchFlow({
     dataDir: dataDir!,
     info: launchInfo,
@@ -144,12 +155,7 @@ function start(dataDir: string) {
       supervisor.send({ v: IPC_VERSION, type: 'provisional', row });
     }),
     remove: (key) => supervisor.send({ v: IPC_VERSION, type: 'removeProvisional', key }),
-    target: (session) => new Promise((resolve) => {
-      const id = ++infoId;
-      const timer = setTimeout(() => { targetWaits.delete(id); resolve(null); }, 10_000);
-      targetWaits.set(id, (t) => { clearTimeout(timer); targetWaits.delete(id); resolve(t); });
-      supervisor.send({ v: IPC_VERSION, type: 'resumeTarget', id, session });
-    }),
+    target: resumeTarget,
     openExternal: async (url) => { if (externalStub) appendQuiet(externalStub, `${JSON.stringify({ url })}\n`); else await shell.openExternal(url); },
     // XAIBO-PROD-699 (V1A-T07): embedded launches start in a main-owned PTY, registered unbound under their provisional row; the
     // service's binding of that row makes them Controlled here (onProvisionalBound), which also locks a second resume (EC-20)
@@ -162,7 +168,7 @@ function start(dataDir: string) {
       }
       return res;
     },
-    controlled: (session) => bridge.controlled(session) || acp.controlled(session),
+    controlled,
     protocol: (agent, op) => acp.reason(agent, op), // XAIBO-PROD-701: shown beside Launch, Load and Resume
     worktreeBlocked: (cwd) => worktrees.blocksLaunch(cwd), // XAIBO-PROD-702 (review M9)
   });
@@ -404,7 +410,7 @@ function start(dataDir: string) {
       return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', message: 'End this agent and its child processes? Unsaved work may be lost.', detail: title, buttons: ['Cancel', 'End agent'], defaultId: 0, cancelId: 0, signal })).response === 1 : false;
     },
     stored: () => null,
-    locked: (session) => bridge.controlled(session),
+    locked: (session) => controlled(session), // C-M2: the shared lock (its own channels included)
     send: (c) => supervisor.send(c),
     ended: (generation, lost) => supervisor.send({ v: IPC_VERSION, type: 'acpEnd', generation, lost }),
     log: (event, fields) => log.log(event, fields),
@@ -421,6 +427,7 @@ function start(dataDir: string) {
   const ownedAcks = new Map<string, (ok: boolean) => void>();
   const owned = createOwnedControl({
     dataDir: dataDir!, trusted, codex: () => null, spawn: hold, ps: psSnapshot, uuid: randomUUID, now: () => performance.now(), version: app.getVersion(),
+    exactVersion, target: resumeTarget, locked: controlled, worktreeBlocked: (cwd) => worktrees.blocksLaunch(cwd), // D-A-15 C-M1, C-M2, C-L4
     kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     publish: (c) => {

@@ -5,11 +5,13 @@
 // the fake records what it received in its own temp cwd.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createOwnedControl } from '../../../src/main/appserver/control.ts';
 import { fingerprint, grantLaunch } from '../../../src/main/launch/grants.ts';
+import { exactVersion } from '../../../src/main/launch/version.ts';
 import { psSnapshot } from '../../../src/main/pty/host.ts';
 import { ALLOWED_METHODS } from '../../../src/service/adapters/codex/appserver/rpc.ts';
 import { hold } from '../../../src/service/spawn.ts';
@@ -17,8 +19,8 @@ import { openStore } from '../../../src/service/store/db.ts';
 import { createControl } from '../../../src/service/status/control.ts';
 import { createEngine } from '../../../src/service/status/engine.ts';
 import { applyOwned } from '../../../src/service/status/owned.ts';
-import { parseServiceCommand } from '../../../src/shared/ipc.ts';
-import { loadScenario, writeFakeCodex } from '../../fixtures/fake-codex-appserver.ts';
+import { IPC_VERSION, parseServiceCommand, type ResumeTarget } from '../../../src/shared/ipc.ts';
+import { FORK, loadScenario, writeFakeCodex } from '../../fixtures/fake-codex-appserver.ts';
 import { canaries } from '../../helpers/canary.ts';
 import { tempDir } from '../../helpers/tmp.ts';
 
@@ -54,11 +56,17 @@ async function service() {
   return { db, publish, commands, seen, control, status: () => e.status('codex', 'p1', TID), skip: (ms: number) => { skew += ms; } };
 }
 
-async function world(scenario: string, o: { subst?: Record<string, string>; version?: string; limits?: Record<string, number> } = {}) {
+/** D-A-15 C: the stored session main re-reads before a resume or fork (session 7 = TID, a Codex cli session, not live). */
+const SESSION = 7;
+const stored = (cwd: string): ResumeTarget => ({ agent: 'codex', profileId: 'p1', nativeId: TID, cwd, resume: { args: ['resume', '{id}'] }, fork: { disabled: 'Fork not verified for this agent' },
+  vscode: 'Open in VS Code is available for Claude Code sessions only', liveness: 'not-live', appserver: true });
+
+/** exact: what the fake's own bytes print for --version (C-M1: read by the real exactVersion with the launch environment). */
+async function world(scenario: string, o: { subst?: Record<string, string>; version?: string; limits?: Record<string, number>; exact?: string } = {}) {
   const base = realpathSync.native(tempDir('xaibo-appserver-it-'));
   const bin = join(base, 'bin'), cwd = join(base, 'work'), home = join(base, 'home'), dataDir = join(base, 'data');
   for (const d of [bin, cwd, home]) mkdirSync(d);
-  const exe = writeFakeCodex(bin);
+  const exe = writeFakeCodex(bin, o.exact);
   writeFileSync(join(cwd, 'scenario.json'), JSON.stringify(loadScenario(scenario, o.subst)));
   await grantLaunch(dataDir, 'codex-appserver', { exe, template: ['app-server'], envKeys: [] }, 'bundled', await fingerprint(exe), Date.now());
   const svc = await service();
@@ -79,10 +87,14 @@ async function world(scenario: string, o: { subst?: Record<string, string>; vers
     log: (event: string, fields?: unknown) => { logs.push([event, fields]); },
     confirm: async () => true,
     ...(o.limits ? { limits: o.limits } : {}),
+    exactVersion,
+    target: async (session: number) => (session === SESSION ? stored(cwd) : null),
+    locked: (session: number, native?: Any) => c.controlled(session, native as never),
+    worktreeBlocked: async () => false,
   });
   const file = (f: string) => { try { return readFileSync(join(cwd, f), 'utf8'); } catch { return ''; } };
   const received = (): Any[] => file('fake-appserver.log').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Any);
-  const token = () => c.issue({ window: 1, profile: 'p1', profileLabel: 'Default', cwd, envKeys: [] });
+  const token = (from?: Any) => c.issue({ window: 1, profile: 'p1', profileLabel: 'Default', cwd, envKeys: [], ...(from ? { from: from as never } : {}) });
   const entry = (h: string): Any | undefined => c.list().find((x: Any) => x.handle === h);
   return { c, svc, cwd, logs, pushes, received, file, token, entry };
 }
@@ -260,4 +272,65 @@ test('review L-1: a never-terminated stream larger than the flood budget trips t
   await w.c.op(1, { op: 'prompt', handle: h, text: 'hello' });
   await until(() => JSON.stringify(w.entry(h) ?? {}).includes('protocol flood'), 15_000);
   assert.notEqual(w.entry(h)?.state, 'controlled');
+});
+
+
+// ---- D-A-15 Part C (XAIBO-PROD-707; design .handoff/v1a-d15-design.md Part C, review C-M1, C-L1, C-L2): thread/resume and thread/fork
+// against the process fake. Spawning and /bin/ps are denied inside the macOS command sandbox, so these skip there with the reason (as
+// test/integration/generic/acp.test.ts); they run unsandboxed on macOS.
+
+function available(): string | false {
+  try { execFileSync('/bin/ps', ['-p', String(process.pid)], { stdio: 'ignore' }); } catch { return '/bin/ps denied here (command sandbox)'; }
+  return false;
+}
+const P = { skip: available(), timeout: 30_000 };
+const RESUME = { op: 'resume', session: SESSION, thread: TID }, FORK_OF = { op: 'fork', session: SESSION, thread: TID };
+const evidence = (w: World, sessionId: string) => w.svc.control.evidence({ agent: 'codex', profile: 'p1', sessionId });
+
+test('D-A-15 C: resume keeps the thread id, sends exactly { threadId, excludeTurns: true } and binds control of that thread', P, async (t) => {
+  const w = await world('approval');
+  t.after(() => w.c.endAll());
+  const r: Any = await w.c.op(1, { op: 'start', launchToken: w.token(RESUME) });
+  assert.equal(r.status, 'started', JSON.stringify(r));
+  await until(() => w.entry(r.handle)?.state === 'controlled');
+  const sent = w.received().filter((m) => typeof m.method === 'string').map((m) => m.method);
+  assert.deepEqual(sent, ['initialize', 'initialized', 'thread/resume']);
+  assert.deepEqual(w.received().find((m) => m.method === 'thread/resume')!.params, { threadId: TID, excludeTurns: true });
+  assert.equal(w.entry(r.handle)!.session, TID);
+  assert.equal(evidence(w, TID)?.live, true);
+  assert.deepEqual(JSON.parse(w.file('fake-appserver.argv')), ['app-server']);
+});
+
+test('D-A-15 C: fork binds the new thread id (forked from the source); the source thread is never bound', P, async (t) => {
+  const w = await world('approval');
+  t.after(() => w.c.endAll());
+  const r: Any = await w.c.op(1, { op: 'start', launchToken: w.token(FORK_OF) });
+  assert.equal(r.status, 'started', JSON.stringify(r));
+  await until(() => w.entry(r.handle)?.state === 'controlled');
+  assert.deepEqual(w.received().find((m) => m.method === 'thread/fork')!.params, { threadId: TID, excludeTurns: true });
+  assert.equal(w.entry(r.handle)!.session, FORK);
+  assert.equal(evidence(w, FORK)?.live, true);
+  assert.equal(evidence(w, TID)?.live ?? false, false);
+});
+
+test('D-A-15 C: the service refusing the binding (a second live generation of that thread) tears the resumed process down', P, async (t) => {
+  const w = await world('approval');
+  t.after(() => w.c.endAll());
+  const other = randomUUID();
+  assert.equal(w.svc.publish({ v: IPC_VERSION, type: 'control', agent: 'codex', profile: 'p1', session: TID, gen: other, live: true }), true, 'another owner holds the thread');
+  assert.deepEqual(await w.c.op(1, { op: 'start', launchToken: w.token(RESUME) }), { status: 'refused', reason: 'controlled' });
+  await until(() => w.file('fake-appserver.pid') !== '');
+  await until(() => !alive(Number(w.file('fake-appserver.pid'))), 5000);
+  assert.deepEqual(w.c.list(), []);
+  assert.equal(evidence(w, TID)?.live, true, 'the other generation keeps its control');
+});
+
+test('D-A-15 C-M1: the service says 0.160.0 but the granted bytes print 0.161.0: start, resume and fork spawn nothing', P, async (t) => {
+  for (const from of [undefined, RESUME, FORK_OF]) {
+    const w = await world('approval', { exact: '0.161.0' });
+    t.after(() => w.c.endAll());
+    assert.deepEqual(await w.c.op(1, { op: 'start', launchToken: w.token(from) }), { status: 'refused', reason: 'version' }, from?.op ?? 'start');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(w.file('fake-appserver.argv'), '', 'the app-server never ran');
+  }
 });

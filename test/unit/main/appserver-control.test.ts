@@ -5,7 +5,8 @@
 // content never in logs or service commands. Unit level: an in-process fake transport (no process), a fake process table.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { appServerStub, createOwnedControl } from '../../../src/main/appserver/control.ts';
 import { fingerprint, grantLaunch } from '../../../src/main/launch/grants.ts';
@@ -18,8 +19,9 @@ import { createControl } from '../../../src/service/status/control.ts';
 import { createEngine } from '../../../src/service/status/engine.ts';
 import { applyOwned } from '../../../src/service/status/owned.ts';
 import { ownership } from '../../../src/service/status/ownership.ts';
-import { parseOwnedOp, parseServiceCommand } from '../../../src/shared/ipc.ts';
-import { fakeSpawn, loadScenario, type Scenario } from '../../fixtures/fake-codex-appserver.ts';
+import { parseOwnedOp, parseServiceCommand, type ResumeTarget } from '../../../src/shared/ipc.ts';
+import { launchFlow } from '../../../src/main/launch/flow.ts';
+import { FORK, fakeSpawn, loadScenario, type Scenario } from '../../fixtures/fake-codex-appserver.ts';
 import { canaries } from '../../helpers/canary.ts';
 import { tempDir } from '../../helpers/tmp.ts';
 
@@ -32,7 +34,12 @@ type Any = Record<string, any>; // untyped until the modules land: these tests a
 interface WorldOpts { scenario?: Scenario | ((i: number) => Scenario); grant?: boolean; template?: string[]; version?: string | null; bindOk?: boolean;
   write?: () => boolean; stuck?: boolean; confirm?: boolean; limits?: Record<string, number>; ps?: (n: number, snap: () => Snapshot) => Snapshot | null;
   /** The service's answer to a published command (the bind result for control live); recorded in published either way. */
-  publish?: (cmd: Any) => boolean | Promise<boolean> }
+  publish?: (cmd: Any) => boolean | Promise<boolean>;
+  /** D-A-15 C: exactVersion of the granted bytes (default 0.160.0); the stored session main re-reads (default: session 7 = TID,
+   *  not live); the shared EC-20 lock (default: this control's own); a blocked worktree; thread/resume and thread/fork replies. */
+  exact?: string | null | ((exe: string, sha: string, env: Record<string, string>) => Promise<string | null>);
+  target?: (session: number, cwd: string) => ResumeTarget | null; locked?: (session: number, native?: Any) => boolean; worktree?: boolean | ((dir: string) => boolean);
+  reply?: { resume?: (cwd: string) => Any; fork?: (cwd: string) => Any } }
 
 async function world(o: WorldOpts = {}) {
   const base = realpathSync.native(tempDir('xaibo-owned-'));
@@ -41,7 +48,9 @@ async function world(o: WorldOpts = {}) {
   const exe = join(base, 'bin', 'codex'), cwd = join(base, 'work'), dataDir = join(base, 'data');
   writeFileSync(exe, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   if (o.grant !== false) await grantLaunch(dataDir, 'codex-appserver', { exe, template: o.template ?? ['app-server'], envKeys: [] }, 'bundled', await fingerprint(exe), 1);
-  const fake = fakeSpawn(o.scenario ?? loadScenario('approval'), { ...(o.write ? { write: o.write } : {}), ...(o.stuck ? { stuck: true } : {}) });
+  const replies = (x: Scenario): Scenario => ({ ...x, ...(o.reply?.resume ? { resume: o.reply.resume(cwd) } : {}), ...(o.reply?.fork ? { fork: o.reply.fork(cwd) } : {}) });
+  const sc = o.scenario ?? loadScenario('approval');
+  const fake = fakeSpawn(typeof sc === 'function' ? (i: number) => replies(sc(i)) : replies(sc), { ...(o.write ? { write: o.write } : {}), ...(o.stuck ? { stuck: true } : {}) });
   // every spawned child (pid 4242 + i, no tty) has one descendant; 900 and 901 are unrelated no-tty processes
   const snap = (): Snapshot => {
     const s: Snapshot = new Map([[900, { ppid: 1, tty: '??', start: 'S-900' }], [901, { ppid: 1, tty: '??', start: 'S-901' }]]);
@@ -49,7 +58,8 @@ async function world(o: WorldOpts = {}) {
     return s;
   };
   let clock = 1_000_000, ids = 0x100, psCalls = 0;
-  const rec = { pushes: [] as Any[][], logs: [] as unknown[], published: [] as Any[], kills: [] as [number, string][], order: [] as { t: string; v: unknown }[], confirms: [] as string[], uuids: [] as string[] };
+  const rec = { pushes: [] as Any[][], logs: [] as unknown[], published: [] as Any[], kills: [] as [number, string][], order: [] as { t: string; v: unknown }[], confirms: [] as string[], uuids: [] as string[],
+    versions: [] as { exe: string; sha: string; env: Record<string, string> }[], targets: [] as number[], locks: [] as [number, unknown][], worktrees: [] as string[] };
   const c = createOwnedControl({
     dataDir,
     trusted: { PATH: '/usr/bin:/bin', HOME: base, OPENAI_API_KEY: C['secret-generic']!, ANTHROPIC_API_KEY: C['secret-anthropic']!, NODE_OPTIONS: '--require /tmp/xaibo-fixture/x.js',
@@ -66,11 +76,25 @@ async function world(o: WorldOpts = {}) {
     log: (event: string, fields?: unknown) => { rec.logs.push([event, fields]); },
     confirm: async (kind: string) => { rec.confirms.push(kind); return o.confirm ?? true; },
     ...(o.limits ? { limits: o.limits } : {}),
+    exactVersion: async (exe: string, sha: string, env: Record<string, string>) => {
+      rec.versions.push({ exe, sha, env });
+      return typeof o.exact === 'function' ? o.exact(exe, sha, env) : o.exact === undefined ? '0.160.0' : o.exact;
+    },
+    target: async (session: number) => { rec.targets.push(session); return o.target ? o.target(session, cwd) : session === SESSION ? stored(cwd) : null; },
+    locked: (session: number, native?: Any) => { rec.locks.push([session, native]); return o.locked ? o.locked(session, native) : c.controlled(session, native as never); },
+    worktreeBlocked: async (dir: string) => { rec.worktrees.push(dir); return typeof o.worktree === 'function' ? o.worktree(dir) : o.worktree ?? false; },
   });
-  const token = (window = 1) => c.issue({ window, profile: 'p1', profileLabel: 'Default', cwd, envKeys: [] });
+  const token = (window = 1, from?: Any) => c.issue({ window, profile: 'p1', profileLabel: 'Default', cwd, envKeys: [], ...(from ? { from: from as never } : {}) });
   return { c, fake, exe, cwd, dataDir, ...rec, token, advance: (ms: number) => { clock += ms; } };
 }
 type World = Awaited<ReturnType<typeof world>>;
+/** D-A-15 C: the stored session main re-reads before a resume or fork (the service's resume target for session 7). */
+const SESSION = 7;
+const stored = (cwd: string, o: Partial<ResumeTarget> = {}): ResumeTarget => ({ agent: 'codex', profileId: 'p1', nativeId: TID, cwd, resume: { disabled: 'App-server thread resume in the TUI not verified (S6)' },
+  fork: { disabled: 'Fork not verified for this agent' }, vscode: 'Open in VS Code is available for Claude Code sessions only', liveness: 'not-live', appserver: true, ...o });
+const RESUME = { op: 'resume', session: SESSION, thread: TID }, FORK_OF = { op: 'fork', session: SESSION, thread: TID };
+const NATIVE = { agent: 'codex', profile: 'p1', thread: TID };
+const startFrom = (w: World, from?: Any, window = 1) => w.c.op(window, { op: 'start', launchToken: w.token(window, from) }) as Promise<Any>;
 
 async function until(f: () => boolean, ms = 3000) {
   const end = Date.now() + ms;
@@ -727,4 +751,325 @@ test('review L9 (stronger): a real card answered before it was ever listed or pu
   assert.ok(JSON.stringify(w.pushes.slice(pushes)).includes(card), 'pushed now');
   w.advance(1000);
   assert.deepEqual(await respond(w, h, { card }, 'accept'), { status: 'sent' }, 'the same card, once shown');
+});
+
+
+// ---- D-A-15 Part C (XAIBO-PROD-707; design .handoff/v1a-d15-design.md Part C with review C-M1..C-M3, C-L1..C-L4): thread/resume and
+// thread/fork from a main-issued ticket. Params are exactly { threadId, excludeTurns: true }; the reply id is checked (resume: the same
+// id and the spawn cwd; fork: a new uuid forked from the source); the pin is the exact version of the granted bytes; resume needs a
+// stored session main re-reads right before spawn as not live, under the shared EC-20 lock taken first; fork runs at any liveness.
+
+test('C-M1: the pin is checked against exactVersion of the granted bytes after revalidate, with the launch environment ptyEnv built', async () => {
+  const w = await world();
+  await started(w);
+  assert.equal(w.versions.length, 1, 'one exact-version read per start');
+  const v = w.versions[0]!;
+  assert.deepEqual([v.exe, v.sha], [w.exe, (await fingerprint(w.exe))!.exeSha256]);
+  assert.equal(isPtyEnv(v.env), true);
+  for (const k of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'NODE_OPTIONS', 'XAIBO_CANARY', 'CODEX_HOME']) assert.equal(k in v.env, false, k);
+  const ungranted = await world({ grant: false });
+  assert.deepEqual(await ungranted.c.op(1, { op: 'start', launchToken: ungranted.token() }), { status: 'refused', reason: 'grant' });
+  assert.equal(ungranted.versions.length, 0, 'read only for a granted executable (after revalidate)');
+});
+
+test('C-M1: the service says 0.160.0 but the granted bytes print another version (or none): refused version, nothing spawned (start, resume, fork)', async () => {
+  for (const exact of ['0.161.0', '0.160.0-beta', null])
+    for (const from of [undefined, RESUME, FORK_OF]) {
+      const w = await world({ exact });
+      assert.deepEqual(await startFrom(w, from), { status: 'refused', reason: 'version' }, `${exact} ${from?.op ?? 'start'}`);
+      assert.equal(w.fake.calls.spawned.length, 0);
+      assert.equal(w.c.controlled(SESSION, NATIVE), false, 'a refused resume releases its reservation');
+    }
+});
+
+test('C-M1, A-L3: the bytes changed while their version was read: refused grant, nothing spawned', async () => {
+  const w = await world({ exact: async (exe) => { writeFileSync(exe, '#!/bin/sh\necho swapped\n'); return '0.160.0'; } });
+  assert.deepEqual(await w.c.op(1, { op: 'start', launchToken: w.token() }), { status: 'refused', reason: 'grant' });
+  assert.equal(w.fake.calls.spawned.length, 0);
+});
+
+test('resume sends exactly { threadId, excludeTurns: true } (C-L1, threat 2) in the stored cwd; the reply keeps the id; control binds that thread', async () => {
+  const w = await world();
+  const r = await startFrom(w, RESUME);
+  assert.equal(r.status, 'started', JSON.stringify(r));
+  await until(() => entry(w, r.handle)?.state === 'controlled');
+  assert.deepEqual(methods(w), ['initialize', 'initialized', 'thread/resume'], 'never thread/start for a resume');
+  assert.deepEqual(w.fake.server().received.find((m: Any) => m.method === 'thread/resume')!.params, { threadId: TID, excludeTurns: true });
+  assert.equal(w.fake.calls.spawned[0]!.cwd, w.cwd);
+  assert.equal(entry(w, r.handle)!.session, TID);
+  assert.ok(w.published.some((x) => x.type === 'control' && x.live === true && x.session === TID));
+  assert.deepEqual(w.targets, [SESSION], 'the stored session re-read before spawn');
+  assert.deepEqual(w.locks[0], [SESSION, NATIVE], 'the shared lock asked with the session and its thread');
+});
+
+test('fork sends exactly { threadId, excludeTurns: true }; control binds the new uuid forked from the source', async () => {
+  const w = await world();
+  const r = await startFrom(w, FORK_OF);
+  assert.equal(r.status, 'started', JSON.stringify(r));
+  await until(() => entry(w, r.handle)?.state === 'controlled');
+  assert.deepEqual(methods(w), ['initialize', 'initialized', 'thread/fork']);
+  assert.deepEqual(w.fake.server().received.find((m: Any) => m.method === 'thread/fork')!.params, { threadId: TID, excludeTurns: true });
+  assert.equal(entry(w, r.handle)!.session, FORK);
+  assert.ok(w.published.some((x) => x.type === 'control' && x.live === true && x.session === FORK));
+  assert.equal(w.published.some((x) => x.type === 'control' && x.session === TID), false, 'the source thread is never bound');
+  assert.equal(w.c.controlled(SESSION, NATIVE), false, 'a fork takes no lock on its source');
+  assert.equal(w.c.controlled(99, { ...NATIVE, thread: FORK }), true, 'C-M3: the forked thread is locked by its id');
+});
+
+test('C-L2: a resume reply with another thread id or another cwd fails the handshake and tears down', async () => {
+  const s = loadScenario('approval');
+  const replies = [(cwd: string) => ({ thread: { ...s.thread, id: U(0xbad), cwd }, ...s.threadStart, cwd }), (cwd: string) => ({ thread: { ...s.thread, id: TID, cwd }, ...s.threadStart, cwd: '/tmp/xaibo-fixture/elsewhere' }),
+    (cwd: string) => ({ thread: { ...s.thread, id: TID, cwd } }), () => ({ thread: null })];
+  for (const resume of replies) {
+    const w = await world({ reply: { resume } });
+    assert.deepEqual(await startFrom(w, RESUME), { status: 'refused', reason: 'handshake' });
+    await until(() => w.fake.exited());
+    assert.deepEqual(w.c.list(), []);
+    assert.equal(w.published.some((x) => x.type === 'control' && x.live === true), false);
+    assert.equal(w.c.controlled(SESSION, NATIVE), false);
+  }
+});
+
+test('C-L2: a fork reply with the source id, a non-uuid id or another forkedFromId fails the handshake and tears down', async () => {
+  const s = loadScenario('approval');
+  const t = (o: Any) => (cwd: string): Any => ({ thread: { ...s.thread, cwd, ...o }, ...s.threadStart, cwd });
+  const elsewhere = (cwd: string): Any => ({ ...t({ id: FORK, forkedFromId: TID })(cwd), cwd: '/tmp/xaibo-fixture/elsewhere' }); // review L1 (707): the fork's sandbox root
+  for (const fork of [t({ id: TID, forkedFromId: TID }), t({ id: 'not-a-uuid', forkedFromId: TID }), t({ id: FORK, forkedFromId: null }), t({ id: FORK, forkedFromId: U(0x77) }), elsewhere]) {
+    const w = await world({ reply: { fork } });
+    assert.deepEqual(await startFrom(w, FORK_OF), { status: 'refused', reason: 'handshake' }, JSON.stringify(fork('/x').thread.id));
+    await until(() => w.fake.exited());
+    assert.deepEqual(w.c.list(), []);
+    assert.equal(w.published.some((x) => x.type === 'control' && x.live === true), false);
+  }
+});
+
+test('review L5 on resume and fork: approvals never, another reviewer or full access are shown before the first prompt', async () => {
+  const s = loadScenario('approval');
+  const risky = { approvalPolicy: 'never', approvalsReviewer: 'auto_review', sandbox: { type: 'dangerFullAccess' } };
+  const w = await world({ reply: { resume: (cwd) => ({ thread: { ...s.thread, id: TID, cwd }, ...s.threadStart, cwd, ...risky }),
+    fork: (cwd) => ({ thread: { ...s.thread, id: FORK, forkedFromId: TID, cwd }, ...s.threadStart, cwd, ...risky }) } });
+  for (const from of [RESUME, FORK_OF]) {
+    const r = await startFrom(w, from);
+    assert.equal(r.status, 'started', JSON.stringify(r));
+    assert.deepEqual([...entry(w, r.handle)!.warnings].sort(), ['approvals-never', 'full-access', 'reviewer-not-user'], from.op);
+  }
+});
+
+test('EC-20, OQ-C2: resume of a session that is live or uncertain is refused with no override; fork runs at any liveness', async () => {
+  for (const liveness of ['live', 'uncertain'] as const) {
+    const w = await world({ target: (n, cwd) => (n === SESSION ? stored(cwd, { liveness }) : null) });
+    assert.deepEqual(await startFrom(w, RESUME), { status: 'refused', reason: 'concurrent' }, liveness);
+    assert.equal(w.fake.calls.spawned.length, 0);
+    assert.equal(w.c.controlled(SESSION, NATIVE), false, 'released');
+    assert.equal((await startFrom(w, FORK_OF)).status, 'started', `fork while ${liveness}`);
+  }
+});
+
+test('the stored session is re-read right before spawn (after the version read): a liveness change then refuses', async () => {
+  let liveness: ResumeTarget['liveness'] = 'not-live';
+  const w = await world({ exact: async () => { liveness = 'live'; return '0.160.0'; }, target: (n, cwd) => (n === SESSION ? stored(cwd, { liveness }) : null) });
+  assert.deepEqual(await startFrom(w, RESUME), { status: 'refused', reason: 'concurrent' });
+  assert.equal(w.fake.calls.spawned.length, 0);
+});
+
+test('C-L3, C-L4: the re-read target must be the ticket\'s Codex session (same profile and thread, app-server eligible, its cwd); else refused target', async () => {
+  const cases: [string, (cwd: string) => ResumeTarget | null][] = [
+    ['gone', () => null], ['another agent', (cwd) => stored(cwd, { agent: 'claude' })], ['another profile', (cwd) => stored(cwd, { profileId: 'p2' })],
+    ['another thread', (cwd) => stored(cwd, { nativeId: U(0x99) })], ['not an app-server kind (Desktop, VS Code, plugin)', (cwd) => stored(cwd, { appserver: false })],
+    ['cwd unknown', (cwd) => stored(cwd, { cwd: null })], ['another cwd', (cwd) => stored(cwd, { cwd: join(cwd, '..') })],
+  ];
+  for (const [why, t] of cases)
+    for (const from of [RESUME, FORK_OF]) {
+      const w = await world({ target: (n, cwd) => (n === SESSION ? t(cwd) : null) });
+      assert.deepEqual(await startFrom(w, from), { status: 'refused', reason: 'target' }, `${why} (${from.op})`);
+      assert.equal(w.fake.calls.spawned.length, 0);
+    }
+});
+
+test('C-L4: a ticket\'s from is checked: a non-uuid thread or a bad session number spawns nothing', async () => {
+  for (const from of [{ ...RESUME, thread: 'not-a-uuid' }, { ...RESUME, thread: TID.toUpperCase() }, { ...RESUME, session: 0 }, { ...RESUME, session: 1.5 }, { ...FORK_OF, thread: '' }, { ...RESUME, op: 'read' }]) {
+    const w = await world();
+    assert.equal((await startFrom(w, from)).status, 'refused', JSON.stringify(from));
+    assert.equal(w.fake.calls.spawned.length, 0);
+  }
+});
+
+test('C-L4 (flow M9): a stored cwd inside a blocked worktree refuses resume and fork', async () => {
+  for (const from of [RESUME, FORK_OF]) {
+    const w = await world({ worktree: true });
+    assert.deepEqual(await startFrom(w, from), { status: 'refused', reason: 'worktree' }, from.op);
+    assert.deepEqual([w.worktrees, w.fake.calls.spawned.length], [[w.cwd], 0]);
+  }
+});
+
+test('C-M2: resume while the session is controlled elsewhere (embedded terminal, ACP, a flow reservation) is refused; fork is not locked', async () => {
+  const w = await world({ locked: () => true });
+  assert.deepEqual(await startFrom(w, RESUME), { status: 'refused', reason: 'controlled' });
+  assert.equal(w.fake.calls.spawned.length, 0);
+  assert.deepEqual(w.locks, [[SESSION, NATIVE]]);
+  assert.equal((await startFrom(w, FORK_OF)).status, 'started');
+});
+
+test('C-M2: the resume reserves its session before any await; a second resume is refused while the first starts or runs; End releases it', async () => {
+  let open!: () => void;
+  const gate = new Promise<void>((r) => { open = r; });
+  const w = await world({ exact: async () => { await gate; return '0.160.0'; } });
+  const first = startFrom(w, RESUME);
+  await until(() => w.versions.length === 1);
+  assert.equal(w.c.controlled(SESSION), true, 'reserved from the start, before the version read and the spawn');
+  assert.deepEqual(await startFrom(w, RESUME), { status: 'refused', reason: 'controlled' });
+  open();
+  const r = await first;
+  assert.equal(r.status, 'started', JSON.stringify(r));
+  assert.deepEqual(await startFrom(w, RESUME), { status: 'refused', reason: 'controlled' }, 'running');
+  assert.equal(w.fake.calls.spawned.length, 1);
+  assert.equal((await w.c.op(1, { op: 'end', handle: r.handle }) as Any).status, 'ended');
+  assert.equal(w.c.controlled(SESSION, NATIVE), false);
+});
+
+test('C-M3: a thread started here is locked by (profile, thread id) whatever the session number: app-server resume of its stored session refused', async () => {
+  const w = await world();
+  const h = await started(w);
+  assert.equal(w.c.controlled(99, NATIVE), true);
+  assert.equal(w.c.controlled(99, { ...NATIVE, profile: 'p2' }), false);
+  assert.equal(w.c.controlled(99), false, 'no session number recorded for a started thread');
+  assert.deepEqual(await startFrom(w, RESUME), { status: 'refused', reason: 'controlled' }, 'not live, still locked');
+  assert.equal((await w.c.op(1, { op: 'end', handle: h }) as Any).status, 'ended');
+  assert.equal(w.c.controlled(99, NATIVE), false);
+  assert.equal((await startFrom(w, RESUME)).status, 'started');
+});
+
+test('the service refusing a resumed thread\'s binding (another live generation) tears the process down: refused controlled', async () => {
+  const w = await world({ bindOk: false });
+  assert.deepEqual(await startFrom(w, RESUME), { status: 'refused', reason: 'controlled' });
+  await until(() => w.fake.exited());
+  assert.deepEqual(w.c.list(), []);
+  assert.equal(w.c.controlled(SESSION, NATIVE), false);
+});
+
+test('C-L4: the renderer can never name a thread, session or op for a start (from is set only by main\'s issue)', () => {
+  const t = U(1);
+  for (const bad of [{ op: 'start', launchToken: t, from: RESUME }, { op: 'start', launchToken: t, thread: TID }, { op: 'start', launchToken: t, session: 7 },
+    { op: 'resume', launchToken: t }, { op: 'fork', launchToken: t, thread: TID }, { op: 'start', launchToken: t, threadId: TID }])
+    assert.equal(parseOwnedOp(bad), null, JSON.stringify(bad));
+});
+
+// ---- the shared EC-20 lock across the embedded terminal, ACP and app-server (C-M2, C-M3), as index.ts composes it ----
+
+/** main's launch flow over the same data dir, for a Codex embedded resume of session 7 (grant codex-resume, confirmed). */
+function codexFlow(w: World, lock: (s: number, n?: Any) => boolean, embed: (r: Any) => Promise<Any>) {
+  let mono = 0;
+  return launchFlow({
+    dataDir: w.dataDir, now: () => 5_000, mono: () => mono, uuid: () => randomUUID(),
+    info: async () => [{ agent: 'codex', name: 'Codex', version: '0.160.0', executable: w.exe, names: ['codex'], launch: { args: [], preallocatedId: false },
+      profiles: [{ id: 'p1', label: 'Default', default: true, envKey: null }] }],
+    confirm: async () => { mono += 1_000; return true; },
+    spawner: { open: async () => true }, register: async () => true, remove: () => {}, openExternal: async () => {},
+    target: async (s) => (s === SESSION ? stored(w.cwd, { resume: { args: ['resume', '{id}'] } }) : null),
+    embed: embed as never,
+    controlled: (s: number, n?: Any) => lock(s, n),
+  }) as Any;
+}
+
+test('C-M2: an embedded resume held in its embed step (version read) reserves the session: an app-server resume of it is refused', async () => {
+  let flow: Any, w!: World, release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  const lock = (s: number, n?: Any) => flow.reserved(s) || w.c.controlled(s, n as never);
+  w = await world({ locked: lock });
+  flow = codexFlow(w, lock, async () => { await held; return { status: 'started', handle: 'h-1' }; });
+  const p = await flow.resumePreview(SESSION, 'resume', true, 'embedded');
+  assert.equal(p.status, 'ok', JSON.stringify(p));
+  const launching = flow.launch(p.previewId);
+  await until(() => flow.reserved(SESSION) === true);
+  assert.deepEqual(await startFrom(w, RESUME), { status: 'refused', reason: 'controlled' });
+  assert.equal(w.fake.calls.spawned.length, 0);
+  release();
+  assert.equal((await launching).status, 'started');
+  assert.equal(flow.reserved(SESSION), false, 'the reservation ends with the embed step (the bridge holds it from then)');
+});
+
+test('C-M2: an app-server resume held at its version read reserves the session: the flow\'s embedded resume of it is refused at launch', async () => {
+  let flow: Any, w!: World, open!: () => void;
+  const gate = new Promise<void>((r) => { open = r; });
+  const lock = (s: number, n?: Any) => flow.reserved(s) || w.c.controlled(s, n as never);
+  const embeds: Any[] = [];
+  w = await world({ locked: lock, exact: async () => { await gate; return '0.160.0'; } });
+  flow = codexFlow(w, lock, async (r) => { embeds.push(r); return { status: 'started', handle: 'h-1' }; });
+  const p = await flow.resumePreview(SESSION, 'resume', true, 'embedded');
+  assert.equal(p.status, 'ok', JSON.stringify(p));
+  const owning = startFrom(w, RESUME);
+  await until(() => w.versions.length === 1);
+  assert.deepEqual(await flow.launch(p.previewId), { status: 'refused', code: 'controlled' });
+  assert.equal(embeds.length, 0);
+  open();
+  assert.equal((await owning).status, 'started');
+});
+
+test('C-M3: a running thread/start channel locks its stored session against an embedded or external resume, whatever the liveness', async () => {
+  let flow: Any, w!: World;
+  const lock = (s: number, n?: Any) => flow.reserved(s) || w.c.controlled(s, n as never);
+  w = await world({ locked: lock });
+  flow = codexFlow(w, lock, async () => ({ status: 'started', handle: 'h-1' }));
+  await started(w);
+  for (const destination of ['embedded', 'external'])
+    assert.deepEqual(await flow.resumePreview(SESSION, 'resume', true, destination), { status: 'refused', code: 'controlled' }, destination);
+});
+
+test('C-M2 wiring: index.ts composes one controlled() over the embedded terminal, ACP, app-server and the flow reservation, used by all three', () => {
+  const index = readFileSync(new URL('../../../src/main/index.ts', import.meta.url), 'utf8');
+  assert.match(index, /owned\.controlled\(/, 'app-server channels are part of the lock');
+  assert.match(index, /launches\.reserved\(/, 'the flow reservation is part of the lock');
+  assert.match(index, /acp\.controlled\(/);
+  assert.doesNotMatch(index, /locked: \(session\) => bridge\.controlled\(session\)/, 'ACP no longer checks the embedded terminal alone');
+  assert.match(index, /exactVersion/);
+});
+
+test('catalog: the Codex app-server compatibility row says resumable verified with the V1A-T05 live check; TUI resume of app-server threads stays disabled', () => {
+  const row = loadCatalog().agents.find((a) => a.id === 'codex')!.compatibility!.find((r) => r.surface === 'app-server' && r.version === '0.160.0')!;
+  assert.equal(row.resumable, 'verified');
+  assert.match(row.evidence, /V1A-T05 live check/);
+  assert.doesNotMatch(row.note ?? '', /resume not exercised/);
+  assert.equal(loadCatalog().sessionKinds.find((k) => k.agent === 'codex' && k.id === 'xaibo-appserver')!.resumeDisabled, 'App-server thread resume in the TUI not verified (S6)');
+});
+
+
+// ---- XAIBO-PROD-707 code review (.handoff/v1a-707-review.md): M1, L2, L3 (M2 in resume-target.test.ts, L1 in the fork-reply test above) ----
+
+test('review M1 (707): the bytes swapped during the worktree check or the stored-session re-read: refused grant, nothing spawned (last revalidate right before spawn)', async () => {
+  for (const at of ['worktree', 'target'] as const)
+    for (const from of [RESUME, FORK_OF]) {
+      let w!: World;
+      const swap = () => writeFileSync(w.exe, '#!/bin/sh\necho swapped\n');
+      w = await world(at === 'worktree' ? { worktree: () => { swap(); return false; } } : { target: (n, cwd) => { swap(); return n === SESSION ? stored(cwd) : null; } });
+      assert.deepEqual(await startFrom(w, from), { status: 'refused', reason: 'grant' }, `${at} (${from.op})`);
+      assert.equal(w.fake.calls.spawned.length, 0);
+    }
+});
+
+test('review L2 (707): a resume reply cwd given through a symlink to the spawn cwd is accepted; another real folder fails the handshake', async () => {
+  const s = loadScenario('approval');
+  const via = (name: string) => (cwd: string): Any => ({ thread: { ...s.thread, id: TID, cwd: join(cwd, '..', name) }, ...s.threadStart, cwd: join(cwd, '..', name) });
+  const ok = await world({ reply: { resume: via('link-to-work') } });
+  symlinkSync(ok.cwd, join(ok.cwd, '..', 'link-to-work'));
+  const r = await startFrom(ok, RESUME);
+  assert.equal(r.status, 'started', JSON.stringify(r));
+  assert.equal(entry(ok, r.handle)!.session, TID);
+  const bad = await world({ reply: { resume: via('link-to-bin') } });
+  symlinkSync(join(bad.cwd, '..', 'bin'), join(bad.cwd, '..', 'link-to-bin'));
+  assert.deepEqual(await startFrom(bad, RESUME), { status: 'refused', reason: 'handshake' });
+  await until(() => bad.fake.exited());
+});
+
+test('review L3 (707): a resumed channel whose control is refused after a service restart is torn down (never two writers)', async () => {
+  let binds = 0;
+  const w = await world({ publish: (cmd) => (cmd.type === 'control' && cmd.live ? binds++ === 0 : true) });
+  const r = await startFrom(w, RESUME);
+  assert.equal(r.status, 'started', JSON.stringify(r));
+  await until(() => entry(w, r.handle)?.state === 'controlled');
+  await w.c.service(false);
+  await w.c.service(true);
+  assert.equal(binds, 2, 'bound again after the restart, and refused');
+  await until(() => w.fake.exited());
+  await until(() => !w.c.controlled(SESSION, NATIVE)); // released once the exit is observed
+  assert.notEqual(entry(w, r.handle)?.state, 'controlled');
 });

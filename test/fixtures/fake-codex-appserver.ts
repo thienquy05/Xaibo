@@ -9,6 +9,9 @@
 // (fake-appserver.log), its argv (fake-appserver.argv), its environment key names only (fake-appserver.env) and the pid of a
 // background child it was told to leave (fake-appserver.child). It exits on stdin EOF, like the real server, without ending
 // that child. Synthetic temp folders only; it never reads an agent store.
+// D-A-15 Part C (XAIBO-PROD-707): thread/resume answers with the requested thread id and thread/fork with FORK (forkedFromId the
+// source), both with the cwd the fake runs in; a scenario's resume/fork replaces that reply whole (mismatch cases). The process
+// wrapper answers `--version` itself (writeFakeCodex's version; exactVersion runs it in /) and the process fake records its pid.
 import { spawn } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,7 +25,11 @@ export interface Scenario {
   /** A JSON-RPC error the fake answers a client method with instead of its result. */
   errors?: Record<string, Json>;
   steps: Record<string, Json[]>;
+  /** D-A-15 C: replaces the derived thread/resume or thread/fork result whole. */
+  resume?: Json; fork?: Json;
 }
+/** D-A-15 C: the id the fake gives a forked thread. */
+export const FORK = '00000000-0000-4000-8000-0000000f0e01';
 export const FAKE_APPSERVER = fileURLToPath(import.meta.url);
 const FX = new URL('./synthetic/appserver/0.160.0/', import.meta.url);
 export const DEFAULTS: Record<string, string> = { COMMAND: 'ls -la', REASON: 'List the folder', QUESTION: 'Paste the token', CANARY: 'fixture-canary' };
@@ -49,7 +56,8 @@ export interface FakeServer {
   received: Json[];
 }
 
-export function fakeServer(s: Scenario, io: FakeIo): FakeServer {
+/** cwd: the folder the fake runs in (resume and fork report it as the thread's cwd). */
+export function fakeServer(s: Scenario, io: FakeIo, cwd: string | null = null): FakeServer {
   const received: Json[] = [];
   let chain = Promise.resolve(), stopped = false;
   const send = (m: Json) => { if (!stopped) io.out(JSON.stringify(m)); };
@@ -72,10 +80,14 @@ export function fakeServer(s: Scenario, io: FakeIo): FakeServer {
       }
     });
   };
-  const result = (method: string): unknown => {
+  const at = cwd === null ? {} : { cwd };
+  const result = (method: string, p: Json): unknown => {
+    const source = typeof p.threadId === 'string' ? p.threadId : null;
     switch (method) {
       case 'initialize': return s.initialize;
       case 'thread/start': return { thread: s.thread, ...s.threadStart };
+      case 'thread/resume': return s.resume ?? { thread: { ...s.thread, id: source, sessionId: source, ...at }, ...s.threadStart, ...at };
+      case 'thread/fork': return s.fork ?? { thread: { ...s.thread, id: FORK, sessionId: FORK, forkedFromId: source, ...at }, ...s.threadStart, ...at };
       case 'turn/start': return { turn: s.turn };
       case 'turn/interrupt': return {};
       case 'thread/loaded/list': return { data: [s.ids.thread], nextCursor: null };
@@ -92,7 +104,7 @@ export function fakeServer(s: Scenario, io: FakeIo): FakeServer {
       received.push(m);
       const method = typeof m.method === 'string' ? m.method : null;
       if (method !== null && m.id !== undefined) {
-        const err = s.errors?.[method], r = result(method);
+        const err = s.errors?.[method], r = result(method, typeof m.params === 'object' && m.params !== null ? m.params as Json : {});
         if (err) send({ id: m.id, error: err });
         else if (r === undefined) send({ id: m.id, error: { code: -32601, message: 'Method not found' } });
         else {
@@ -129,7 +141,7 @@ export function fakeSpawn(s: Scenario | ((i: number) => Scenario), o: { pid?: (i
       out: (line) => setImmediate(() => { if (p.exited) return; if (line.length > max && op.onOverflow) op.onOverflow(); else op.onLine(line.slice(0, max)); }),
       exit: (code) => p.exit(code, null),
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-    });
+    }, op.cwd ?? null);
     procs.push(p);
     return {
       pid: o.pid ? o.pid(i) : 4242 + i,
@@ -156,10 +168,11 @@ export function fakeSpawn(s: Scenario | ((i: number) => Scenario), o: { pid?: (i
 // The Node that runs the process fake: under test:electron process.execPath is Electron (as in fake-claude.ts).
 const NODE = process.versions['electron'] ? (process.env['npm_node_execpath'] || process.env['NODE'] || process.execPath) : process.execPath;
 const sh = (x: string) => `'${x.replaceAll("'", "'\\''")}'`;
-/** Writes <binDir>/codex: a /bin/sh wrapper that runs this file as the app-server (a regular executable named codex). */
-export function writeFakeCodex(binDir: string): string {
+/** Writes <binDir>/codex: a /bin/sh wrapper that runs this file as the app-server (a regular executable named codex); `--version`
+ *  prints `codex-cli <version>` and exits (D-A-15 C-M1: what exactVersion reads from these bytes). */
+export function writeFakeCodex(binDir: string, version = '0.160.0'): string {
   const exe = join(binDir, 'codex');
-  writeFileSync(exe, `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${sh(NODE)} ${sh(FAKE_APPSERVER)} "$@"\n`, { mode: 0o755 });
+  writeFileSync(exe, `#!/bin/sh\nif [ "$1" = --version ]; then echo ${sh(`codex-cli ${version}`)}; exit 0; fi\nELECTRON_RUN_AS_NODE=1 exec ${sh(NODE)} ${sh(FAKE_APPSERVER)} "$@"\n`, { mode: 0o755 });
   return exe;
 }
 
@@ -167,6 +180,7 @@ if (import.meta.main) {
   const dir = process.cwd(), rec = (f: string) => join(dir, f);
   writeFileSync(rec('fake-appserver.env'), JSON.stringify(Object.keys(process.env).sort()));
   writeFileSync(rec('fake-appserver.argv'), JSON.stringify(process.argv.slice(2)));
+  writeFileSync(rec('fake-appserver.pid'), String(process.pid));
   const s = JSON.parse(readFileSync(rec('scenario.json'), 'utf8')) as Scenario;
   const server = fakeServer(s, {
     out: (line) => { process.stdout.write(`${line}\n`); },
@@ -174,7 +188,7 @@ if (import.meta.main) {
     exit: (code) => { process.stdout.write('', () => process.exit(code)); },
     child: () => { const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); writeFileSync(rec('fake-appserver.child'), String(c.pid)); },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-  });
+  }, dir);
   createInterface({ input: process.stdin })
     .on('line', (l) => { appendFileSync(rec('fake-appserver.log'), `${l}\n`); server.input(l); })
     .on('close', () => { process.stdout.write('', () => process.exit(0)); });
