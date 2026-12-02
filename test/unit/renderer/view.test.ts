@@ -92,12 +92,13 @@ test('workspace components emphasise with <strong>, never <b> (the untrusted-con
   }
 });
 
-test('compact status: one line with the label, reasons and health/outcome words, plus a dot tone (no evidence detail line)', () => {
-  assert.deepEqual(compactStatus(null), { text: 'Unknown · heuristic', tone: 'muted' });
-  assert.deepEqual(compactStatus({ ...live('busy'), reason: 'Finishing…', health: 'stale' }), { text: 'Busy · confirmed · Finishing… · Stale', tone: 'busy' });
-  assert.deepEqual(compactStatus({ ...live('waiting-for-permission'), confidence: 'heuristic', reason: 'Probably waiting' }), { text: 'Probably waiting · heuristic', tone: 'warn' });
-  assert.deepEqual(compactStatus({ ...live('error'), outcome: 'interrupted' }), { text: 'Error · confirmed · Last turn interrupted', tone: 'bad' });
-  assert.deepEqual(compactStatus(live('ended')), { text: 'Ended · confirmed', tone: 'muted' });
+test('compact status: the pill parts, then the reasons and health/outcome words (no evidence detail line)', () => {
+  // XAIBO-PROD-691 (DD5-01, DD5-05): a pill (label, full accessible evidence, one icon, tint) then the reasons and health/outcome words
+  assert.deepEqual(compactStatus(null), { label: 'Unknown · inferred', accessible: 'Unknown, heuristic evidence', icon: 'unknown', evidence: 'evidence-dashed', tone: 'muted', rest: '' });
+  assert.deepEqual(compactStatus({ ...live('busy'), reason: 'Finishing…', health: 'stale' }), { label: 'Busy', accessible: 'Busy, confirmed evidence', icon: 'busy', evidence: 'evidence-solid', tone: 'accent', rest: 'Finishing… · Stale' });
+  assert.deepEqual(compactStatus({ ...live('waiting-for-permission'), confidence: 'heuristic', reason: 'Probably waiting' }), { label: 'Probably waiting', accessible: 'Probably waiting, heuristic evidence', icon: 'permission', evidence: 'evidence-dashed', tone: 'warning', rest: '' });
+  assert.deepEqual(compactStatus({ ...live('error'), outcome: 'interrupted' }), { label: 'Error', accessible: 'Error, confirmed evidence', icon: 'error', evidence: 'evidence-solid', tone: 'danger', rest: 'Last turn interrupted' });
+  assert.deepEqual(compactStatus(live('ended')), { label: 'Ended', accessible: 'Ended, confirmed evidence', icon: 'ended', evidence: 'evidence-solid', tone: 'success', rest: '' });
 });
 
 test('review M3: the transcript window keeps at most 3 pages; the trimmed side gets a cursor at its new edge', () => {

@@ -15,7 +15,7 @@ import { RetryNotice } from '../components/RetryNotice.tsx';
 import { Title } from '../SessionList.tsx';
 import { rovingKey } from '../components/virtual-list-model.ts';
 import { retryIdle, retryStep } from '../retry.ts';
-import { Icon, StatusLine } from '../status/StatusBadge.tsx';
+import { Icon, StatusLine, StatusPill } from '../status/StatusBadge.tsx';
 import { AboutOwnership, OwnershipBadge } from '../status/Ownership.tsx';
 import { resumeLine, SessionActions, type Options } from './SessionActions.tsx';
 import type { LaunchApi } from './launch.ts';
@@ -26,6 +26,7 @@ import { CostPane } from './cost/CostSection.tsx';
 import { Conversation, Files, MarkerNotice, Subagents, Timeline, Tools, type Anchor, type Paged, type SliceFn } from './sections.tsx';
 import { mergeTimeline } from './timeline.ts';
 import { TerminalPanel, useSessionTerminal } from '../terminal/TerminalPanel.tsx';
+import { IconButton } from '../components/IconButton.tsx';
 import { compactStatus, countText, incompleteReasons, initialAt, liveAction, liveAppend, loadAnchor, loadPages, MARKER_PAGES, reloadPlan, retryRequest, settled, trimWindow, WINDOW_MAX, type PageStart } from './view.ts';
 
 import type { WorkspaceApi } from './workspace-api.ts';
@@ -305,18 +306,18 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
     <section className="x-pane x-open" aria-labelledby="open-session-title" onKeyDown={onKey}>
       <div className="x-open-head" inert={drawer}>
         <div className="x-open-title">
-          <button type="button" className="x-btn x-btn-quiet x-icon-btn x-narrow-only" aria-label="Back to session list" onClick={onBack}><Icon id="back" /></button>
-          {!listShown ? <button type="button" className="x-btn x-btn-quiet x-icon-btn x-wide-only" aria-label="Show session list" onClick={onShowList}><Icon id="session" /></button> : null}
-          {onReturn ? <button type="button" className="x-btn x-btn-quiet x-return" onClick={onReturn}><Icon id={returnTo === 'Dashboard' ? 'dashboard' : 'branch'} />Return to {returnTo}</button> : null}
+          <IconButton icon="back" label="Back to session list" wrapClassName="x-narrow-only" onClick={onBack} />
+          {!listShown ? <IconButton icon="session" label="Show session list" wrapClassName="x-wide-only" onClick={onShowList} /> : null}
+          {onReturn ? <button type="button" className="x-btn x-btn-quiet x-return" onClick={onReturn}><Icon id={returnTo === 'Dashboard' ? 'dashboard' : 'map'} />Return to {returnTo}</button> : null}
           <h2 id="open-session-title" ref={titleRef} tabIndex={-1}><Title row={row} /></h2>
         </div>
         <div className="x-actions">
           <button type="button" ref={detailsRef} className="x-btn x-btn-quiet" aria-expanded={drawer} aria-controls="session-details" onClick={() => openDrawer(!drawer)}><Icon id="information" />Details</button>
-          {keepRow ? <button type="button" ref={moreRef} className="x-btn x-btn-quiet x-icon-btn" popoverTarget={OPEN_MENU} aria-haspopup="menu" aria-label="More actions for this session"
-            aria-disabled={keepBusy || undefined}><Icon id="more" /></button> : null}
+          {keepRow ? <IconButton ref={moreRef} icon="more" label="More actions for this session" popoverTarget={OPEN_MENU} aria-haspopup="menu"
+            aria-disabled={keepBusy || undefined} /> : null}
         </div>
         <div className="x-chips">
-          <span className="x-chip" data-field="status"><span className={`x-dot x-dot-${status.tone}`} aria-hidden="true" />{lastKnown ? 'Last known: ' : null}{status.text}</span>
+          <span className="x-chip" data-field="status">{lastKnown ? 'Last known: ' : null}<StatusPill p={status} />{status.rest ? ` · ${status.rest}` : null}</span>
           {gaps.length ? <span className="x-chip x-chip-warn"><Icon id="finding" />Content incomplete</span> : null}
           {drift ? <span className="x-chip x-chip-warn"><Icon id="finding" />Source format drift detected</span> : null}
           <span className="x-chip">{visible(row.model)}</span>
@@ -402,7 +403,7 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
       {term && section === 'conversation' ? <TerminalPanel key={term.handle} info={term} focusHeading={termFocus} onFocused={() => setTermFocus(false)} inert={drawer} /> : null}
       <aside id="session-details" className={`x-drawer${drawer ? ' x-drawer-open' : ''}`} aria-labelledby="session-details-title" hidden={!drawer}>
         <div className="x-pane-head"><h2 id="session-details-title">Session details</h2>
-          <button type="button" ref={closeRef} className="x-btn x-btn-quiet x-icon-btn" aria-label="Close details" onClick={() => openDrawer(false)}><Icon id="close" /></button></div>
+          <IconButton ref={closeRef} icon="close" label="Close details" onClick={() => openDrawer(false)} /></div>
         <div className="x-scroll">
           <dl className="x-facts">
             <div><dt>Agent</dt><dd>{visible(row.agent)}</dd></div>

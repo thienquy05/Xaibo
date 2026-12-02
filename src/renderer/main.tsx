@@ -412,9 +412,9 @@ function App() {
           </span>
           <a href="#dashboard" aria-current={area === 'dashboard' ? 'page' : undefined} onClick={go('dashboard')}><Icon id="dashboard" />Dashboard</a>
           <a href="#session" aria-current={area === 'session' ? 'page' : undefined} onClick={go('session')}><Icon id="session" />Session</a>
-          <a href="#agent-map" aria-current={area === 'map' ? 'page' : undefined} onClick={go('map')}><Icon id="branch" />Agent Map</a>
+          <a href="#agent-map" aria-current={area === 'map' ? 'page' : undefined} onClick={go('map')}><Icon id="map" />Agent Map</a>
           <a href="#settings" aria-current={area === 'settings' ? 'page' : undefined} onClick={go('settings')}><Icon id="settings" />Settings</a>
-          <a href="#missions" aria-current={area === 'missions' ? 'page' : undefined} onClick={(e) => { setMissionRun(null); go('missions')(e); }}><Icon id="control" />Missions</a>
+          <a href="#missions" aria-current={area === 'missions' ? 'page' : undefined} onClick={(e) => { setMissionRun(null); go('missions')(e); }}><Icon id="missions" />Missions</a>
         </nav>
       </header>
       <div className="x-health"><HealthStatus health={health} banners={banners} /></div>

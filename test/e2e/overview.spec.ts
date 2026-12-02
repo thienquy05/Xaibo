@@ -42,10 +42,10 @@ test('Dashboard: live stream updates Live sessions; queue lists confirmed before
   await hook('SessionStart', { source: 'startup' });
   await hook('UserPromptSubmit', { prompt: 'fixture prompt' });
   const status = () => liveRow(page, '/tmp/xaibo-fixture/ov-live').locator('[data-field="status"]');
-  await expect(status()).toContainText('Busy · confirmed', { timeout: 15_000 });
+  await expect(status()).toContainText('Busy, confirmed evidence', { timeout: 15_000 });
   await hook('PreToolUse', { tool_name: 'Write', tool_input: { file_path: '/tmp/xaibo-fixture/ov-live/a' }, tool_use_id: 'w1' });
   await hook('PermissionRequest', { tool_name: 'Write' });
-  await expect(status()).toContainText('Waiting for permission · confirmed');
+  await expect(status()).toContainText('Waiting for permission, confirmed evidence');
   await expect(page.getByRole('region', { name: 'Live-session set' })).toContainText('Active agents');
 
   // No hooks for this session: a pending tool call with no transcript writes for > 5 s is a heuristic wait.
@@ -55,14 +55,14 @@ test('Dashboard: live stream updates Live sessions; queue lists confirmed before
     line({ type: 'user', uuid: '00000000-0000-4000-8000-0000000f4501', message: { role: 'user', content: 'fixture prompt' } })
     + line({ type: 'assistant', uuid: '00000000-0000-4000-8000-0000000f4502', message: { id: 'msg_fixture_ov', role: 'assistant',
       content: [{ type: 'tool_use', id: 'toolu_fixture_ov', name: 'Bash', input: { command: 'npm run build' } }], stop_reason: 'tool_use' } })));
-  await expect(liveRow(page, '/tmp/xaibo-fixture/ov-file').locator('[data-field="status"]')).toContainText('Probably waiting · heuristic', { timeout: 20_000 });
+  await expect(liveRow(page, '/tmp/xaibo-fixture/ov-file').locator('[data-field="status"]')).toContainText('Probably waiting, heuristic evidence', { timeout: 20_000 });
 
   await view(page, /^Needs attention/).click();
   await expect(view(page, /^Needs attention 2$/)).toHaveAttribute('aria-pressed', 'true');
   const groups = page.locator('#view-attention h3');
   await expect(groups).toHaveText(['Confirmed requests', 'Probably waiting']);
   await expect(page.getByRole('list', { name: 'Confirmed requests' })).toContainText('Since ');
-  await expect(page.getByRole('list', { name: 'Probably waiting' })).toContainText('Probably waiting · heuristic');
+  await expect(page.getByRole('list', { name: 'Probably waiting' })).toContainText('Probably waiting, heuristic evidence');
 
   // Left/Right rove the view group; Enter selects and keeps focus on the button.
   await view(page, /^Needs attention/).focus();
@@ -81,7 +81,7 @@ test('collector loss: every live label reads Last known until the collector runs
   const { run, page, hook } = await start(xaibo, { serviceKills: 2 });
   await hook('SessionStart', { source: 'startup' });
   await hook('UserPromptSubmit', { prompt: 'fixture prompt' });
-  await expect(liveRow(page, '/tmp/xaibo-fixture/ov-live').locator('[data-field="status"]')).toContainText('Busy · confirmed', { timeout: 15_000 });
+  await expect(liveRow(page, '/tmp/xaibo-fixture/ov-live').locator('[data-field="status"]')).toContainText('Busy, confirmed evidence', { timeout: 15_000 });
   await page.evaluate(() => {
     const seen: string[] = [];
     (window as unknown as { seen: string[] }).seen = seen;
@@ -100,7 +100,7 @@ test('collector loss: every live label reads Last known until the collector runs
 
   // Review M2: the Session area's records are qualified too.
   await openSessions(page);
-  await expect(page.getByRole('list', { name: 'Sessions' }).getByRole('listitem').filter({ hasText: '/tmp/xaibo-fixture/ov-live' })).toContainText('Busy · confirmed');
+  await expect(page.getByRole('list', { name: 'Sessions' }).getByRole('listitem').filter({ hasText: '/tmp/xaibo-fixture/ov-live' })).toContainText('Busy, confirmed evidence');
   await page.evaluate(() => {
     const seen: string[] = [];
     (window as unknown as { seen2: string[] }).seen2 = seen;

@@ -15,7 +15,7 @@ import { Menu, type MenuEntry } from '../components/Menu.tsx';
 import { VirtualList } from '../components/VirtualList.tsx';
 import { Title } from '../SessionList.tsx';
 import { day, findingBadges, formatTime, PAGE, recordLabel } from '../model.ts';
-import { Icon } from '../status/StatusBadge.tsx';
+import { StatusPill, Icon } from '../status/StatusBadge.tsx';
 import { OwnershipBadge } from '../status/Ownership.tsx';
 import { ownershipOf } from '../status/ownership-view.ts';
 import { show, visible } from '../text.ts';
@@ -30,6 +30,7 @@ import { PurgeDialog, type PurgeTarget } from './PurgeDialog.tsx';
 import { neighbourId } from './trash.ts';
 import { holdsSessions } from '../agent-map/tree.ts';
 import { nextFocus } from '../components/virtual-list-model.ts';
+import { IconButton } from '../components/IconButton.tsx';
 
 export interface BrowseApi extends MoveApi, SuppressedApi {
   history(filter: HistoryFilter, cursor: HistoryKey | null, limit: number): Promise<{ rows: HistoryRow[]; next: HistoryKey | null }>;
@@ -64,9 +65,8 @@ function Row({ row, open, lastKnown, search, snippet, onOpen, onMore, trash }: {
         {row.pinned ? <span className="x-pin"><Icon id="pin" /><span className="x-sr-only">Pinned: </span></span> : null}<Title row={row} />
       </span>
       <span className="x-s-meta">
-        <span className={`x-dot x-dot-${status.tone}`} aria-hidden="true" />
         <span data-field="agent">{visible(row.agent)}</span>
-        <span data-field="status">{lastKnown ? 'Last known: ' : null}{status.text}
+        <span data-field="status">{lastKnown ? 'Last known: ' : null}<StatusPill p={status} />{status.rest ? ` · ${status.rest}` : null}
           {findingBadges(row.live).map((t) => <span key={t} className="x-tone-warning"> · {t}</span>)}</span>
         <span data-field="activity">{formatTime(row.lastActivity)}</span>
         <OwnershipBadge kind={ownershipOf(row)} />
@@ -84,8 +84,8 @@ function Row({ row, open, lastKnown, search, snippet, onOpen, onMore, trash }: {
       ) : null}
     </button>
     {onMore ? (
-      <button type="button" className="x-btn x-btn-quiet x-icon-btn x-srow-more" popoverTarget={MENU} aria-haspopup="menu" aria-label={`More actions for ${recordLabel(row)}`}
-        onClick={(e) => onMore(row, e.currentTarget)}><Icon id="more" /></button>
+      <IconButton icon="more" label={`More actions for ${recordLabel(row)}`} className="x-srow-more" popoverTarget={MENU} aria-haspopup="menu"
+        onClick={(e) => onMore(row, e.currentTarget)} />
     ) : null}
     {trash ? ( // design §6.4: Trash rows offer Restore and Purge (Purge only through its confirmation)
       <div className="x-acts x-srow-trash">
@@ -457,7 +457,7 @@ export function SessionBrowser({ api, agents, live, changes, lastKnown, openId, 
       <div className="x-pane-head">
         <h2 id="session-list-heading">Session list</h2>
         {onReturnList ? <button type="button" className="x-btn x-btn-quiet" onClick={onReturnList}>Return to Dashboard</button> : null}
-        {hide ? <button type="button" className="x-btn x-btn-quiet x-icon-btn x-wide-only" aria-label="Hide session list" onClick={hide}><Icon id="back" /></button> : null}
+        {hide ? <IconButton icon="back" label="Hide session list" wrapClassName="x-wide-only" onClick={hide} /> : null}
       </div>
       <div className="x-browse">
         <div className="x-modes" role="group" aria-label="Session list mode">

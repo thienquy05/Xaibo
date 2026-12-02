@@ -13,6 +13,7 @@ import { visible } from '../text.ts';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { dialogStep, type DialogEvent } from '../components/dialog-model.ts';
 import { REIMPORT_BODY, REIMPORT_TITLE, reimportText, routeReimport, type ReimportPhase, type ReimportState, type Settled } from './suppressed.ts';
+import { IconButton } from '../components/IconButton.tsx';
 
 /** A Re-import result for the pane showing its record; n: each result once. */
 export interface Outcome { key: string; result: Settled; n: number }
@@ -59,7 +60,7 @@ export function SuppressedPane({ row, inflight, send, outcome, onBack, onGone }:
     <section className="x-pane x-open x-supp" aria-labelledby="suppressed-title">
       <div className="x-open-head">
         <div className="x-open-title">
-          <button type="button" className="x-btn x-btn-quiet x-icon-btn x-narrow-only" aria-label="Back to session list" onClick={onBack}><Icon id="back" /></button>
+          <IconButton icon="back" label="Back to session list" wrapClassName="x-narrow-only" onClick={onBack} />
           <h2 id="suppressed-title" ref={title} tabIndex={-1}>Suppressed session</h2>
         </div>
       </div>

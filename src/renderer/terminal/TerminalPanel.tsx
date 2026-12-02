@@ -7,6 +7,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import '@xterm/xterm/css/xterm.css';
 import { Icon } from '../status/StatusBadge.tsx';
+import { IconButton } from '../components/IconButton.tsx';
 import { visible } from '../text.ts';
 import { bufferText, createAnnouncer, dragHeight, roomFor, TERM_INITIAL, TERM_MIN, terminalLine, termHeightKey } from './terminal-a11y.ts';
 import { createTerminalController, isLeaveChord, oscColourSet, ownershipText, parsePtyList, parsePtyMessage, parseReplay, processText, sanitizePaste, xtermTheme, type PtyApi, type PtyInfo, type PtyMessage, type TerminalController } from './terminal-model.ts';
@@ -126,16 +127,16 @@ export function TerminalPanel({ info, focusHeading, onFocused, inert }: { info: 
         <span className="x-term-tools">
           {hidden ? null : (
             <>
-              <button type="button" ref={enterRef} className="x-btn x-btn-quiet x-icon-btn x-term-btn" aria-label="Enter terminal" title="Enter terminal" aria-describedby="x-term-help"
-                aria-disabled={!inputOpen || undefined} onClick={() => { if (inputOpen) { if (accessible) inputRef.current?.focus(); else termRef.current?.focus(); } }}><Icon id="external" /></button>
-              <button type="button" className="x-btn x-btn-quiet x-icon-btn x-term-btn" aria-label="Accessible output" title="Accessible output" aria-pressed={accessible}
-                onClick={() => { if (!accessible) setShown(termRef.current?.snapshot() ?? ''); announcer.read(); setMessage(''); setAccessible(!accessible); }} /* code review 5: nothing stale left in the status */><Icon id="file" /></button>
+              <IconButton ref={enterRef} icon="terminal" label="Enter terminal" className="x-term-btn" aria-describedby="x-term-help"
+                aria-disabled={!inputOpen || undefined} onClick={() => { if (inputOpen) { if (accessible) inputRef.current?.focus(); else termRef.current?.focus(); } }} />
+              <IconButton icon="accessibility" label="Accessible output" className="x-term-btn" aria-pressed={accessible}
+                onClick={() => { if (!accessible) setShown(termRef.current?.snapshot() ?? ''); announcer.read(); setMessage(''); setAccessible(!accessible); }} /* code review 5: nothing stale left in the status */ />
             </>
           )}
-          <button type="button" ref={toggleRef} className="x-btn x-btn-quiet x-icon-btn x-term-btn" aria-label={hidden ? 'Show terminal' : 'Hide terminal'} title={hidden ? 'Show terminal' : 'Hide terminal'}
-            aria-expanded={!hidden} onClick={() => { restore.current = 'toggle'; setHidden((h) => !h); }}><span className={hidden ? 'x-term-up' : 'x-term-down'}><Icon id="chevron" /></span></button>
+          <IconButton ref={toggleRef} icon={hidden ? 'panel-open' : 'panel-close'} label={hidden ? 'Show terminal' : 'Hide terminal'} className="x-term-btn"
+            aria-expanded={!hidden} onClick={() => { restore.current = 'toggle'; setHidden((h) => !h); }} />
           <button type="button" className="x-btn x-btn-quiet x-term-btn x-term-end" aria-label="End terminal" title="End terminal" aria-disabled={!running || ending || undefined}
-            onClick={() => void end()}><Icon id="ended" />End</button>
+            onClick={() => void end()}><Icon id="stop" />End</button>
         </span>
         {hidden ? null : <span className="x-term-help" id="x-term-help">{HELP}</span>}
         <span className="x-action-note" aria-live="polite">{note}</span>

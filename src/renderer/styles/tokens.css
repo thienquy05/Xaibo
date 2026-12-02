@@ -82,6 +82,9 @@
   --x-terminal-bg: #0B1526; --x-terminal-fg: #F4F7FF; --x-terminal-muted: #B9C9E2; --x-terminal-red: #FFACB9; --x-terminal-green: #8DDFC0;
   --x-terminal-yellow: #FFD166; --x-terminal-blue: #93B8FF; --x-terminal-cyan: #63E6F5; --x-terminal-panel: #1A2E4B; --x-terminal-tint: #2E4164;
   --x-terminal-line: #B9C9E2;
+  /* XAIBO-PROD-691 (DD5 rev 2, D-A-04): opaque semantic tints for status pills and chips; foregrounds alias the semantic literals */
+  --x-accent-tint: #E4EAF5; --x-cyan-tint: #E0EDEF; --x-success-tint: #E4ECEA; --x-warning-tint: #EFEBE0; --x-danger-tint: #F3E7E9;
+  --x-accent-fg: var(--x-accent); --x-cyan-fg: var(--x-cyan); --x-success-fg: var(--x-success); --x-warning-fg: var(--x-warning); --x-danger-fg: var(--x-danger);
 }
 
 body {
@@ -112,18 +115,32 @@ body {
   align-items: center;
   gap: var(--x-space-1);
 }
-.x-icon {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.75;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.x-icon .x-fill { fill: currentColor; }
-.x-icon .x-dash { stroke-dasharray: 2 2; }
+/* XAIBO-PROD-691 (§4 DD5 rev 2): Lucide icons, 16 px, stroke 2 (set on the element by lucide-react), aria-hidden */
+.x-icon { width: 16px; height: 16px; flex: none; }
+/* DD5-05: a status pill hugs its content: soft semantic tint, one leading icon, the coloured word; no border, dot or button look */
+.x-pill { display: inline-flex; align-items: center; width: auto; max-width: 100%; gap: 6px; padding: 3px 10px; border: 0; border-radius: 999px; font-size: var(--x-text-small); line-height: 20px; font-weight: 500; overflow-wrap: anywhere; background: var(--x-tint); color: var(--x-muted); }
+.x-pill .x-icon { width: 14px; height: 14px; }
+.x-pill.x-tone-accent { background: var(--x-accent-tint); color: var(--x-accent-fg); }
+.x-pill.x-tone-success { background: var(--x-success-tint); color: var(--x-success-fg); }
+.x-pill.x-tone-warning { background: var(--x-warning-tint); color: var(--x-warning-fg); }
+.x-pill.x-tone-danger { background: var(--x-danger-tint); color: var(--x-danger-fg); }
+/* DD5-02: the icon-button tooltip, the same label as the button, on hover and keyboard focus; an inverse bubble */
+.x-tip-wrap { position: relative; display: inline-flex; }
+.x-tooltip { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 50; display: none; width: max-content; max-width: 240px; padding: 4px 8px; border-radius: 5px; font-size: 13px; line-height: 20px; font-weight: var(--x-weight-normal); white-space: normal; overflow-wrap: anywhere; text-align: center; background: var(--x-ink); color: var(--x-surface); }
+.x-tooltip::after { content: ''; position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); border: 4px solid transparent; border-bottom-color: var(--x-ink); }
+.x-tooltip::before { content: ''; position: absolute; bottom: 100%; left: 0; width: 100%; height: 6px; } /* hover bridge to the button */
+/* code review 2: at a pane's right edge the bubble aligns right (panes clip overflow); a hovered or focused list row lifts above its siblings */
+.x-open-head .x-tooltip, .x-pane-head .x-tooltip, .x-srow .x-tooltip, .x-term-tools .x-tooltip { left: auto; right: 0; transform: none; }
+.x-open-head .x-tooltip::after, .x-pane-head .x-tooltip::after, .x-srow .x-tooltip::after, .x-term-tools .x-tooltip::after { left: auto; right: 12px; transform: none; }
+.x-vlist-item:hover, .x-vlist-item:focus-within { z-index: 1; }
+/* code review 10: on the dark terminal the bubble is the light one in both app themes */
+.x-term .x-tooltip { background: #F4F7FF; color: #102443; }
+.x-term .x-tooltip::after { border-bottom-color: #F4F7FF; }
+/* code review 5: a status pill is not wrapped in an outlined chip (outlines denote actions) */
+.x-chip[data-field="status"] { border: 0; padding: 0; }
+/* display, not visibility: a hidden tooltip takes no layout room (aria-describedby still reads it) */
+.x-tip-wrap:hover > .x-tooltip, .x-tip-wrap:focus-within > .x-tooltip { display: block; }
+.x-tip-wrap.x-tip-dismissed > .x-tooltip { display: none; }
 .x-tone-muted { color: var(--x-muted); }
 .x-tone-accent { color: var(--x-accent); }
 .x-tone-success { color: var(--x-success); }
@@ -344,6 +361,11 @@ body {
     --x-line: #7188AD;
     --x-cyan: #63E6F5;
     --x-divider: #293B56;
+    --x-accent-tint: #2E4164;
+    --x-cyan-tint: #234B62;
+    --x-success-tint: #2C4956;
+    --x-warning-tint: #454642;
+    --x-danger-tint: #453E54;
   }
 }
 
@@ -927,8 +949,6 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
 .x-term .x-term-btn:hover { background: var(--x-terminal-tint); }
 .x-term .x-term-btn[aria-disabled="true"] { color: var(--x-terminal-muted); cursor: not-allowed; background: transparent; }
 .x-term .x-term-btn:focus-visible, .x-term-head h2:focus-visible { outline: 2px solid var(--x-terminal-blue); outline-offset: 2px; }
-.x-term-down .x-icon { transform: rotate(90deg); }
-.x-term-up .x-icon { transform: rotate(-90deg); }
 .x-term .x-action-note { color: var(--x-terminal-fg); font-size: var(--x-text-small); }
 .x-term-truncated { margin: var(--x-space-2) 0 0; color: var(--x-terminal-yellow); font-size: var(--x-text-small); }
 /* XAIBO-PROD-690: the output height is the Resize terminal separator's value (160 px initially, at least 80 px), set by the panel */
@@ -944,3 +964,5 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
 .x-term-send label { color: var(--x-terminal-fg); font-size: var(--x-text-small); }
 .x-term-send input { flex: 1 1 12rem; min-width: 0; min-height: var(--x-target-min); padding: 0 var(--x-space-2); font: inherit; font-family: var(--x-font-mono); color: var(--x-terminal-fg); background: var(--x-terminal-bg); border: 1px solid var(--x-terminal-line); border-radius: var(--x-radius-control); }
 .x-term .x-term-btn[aria-pressed="true"] { color: var(--x-terminal-fg); background: var(--x-terminal-tint); }
+/* XAIBO-PROD-691 (DD5-02): the dark-theme tooltip is an explicit light bubble (kept after the theme block, which the contrast test reads) */
+@media (prefers-color-scheme: dark) { .x-tooltip { background: #F4F7FF; color: #102443; } .x-tooltip::after { border-bottom-color: #F4F7FF; } }

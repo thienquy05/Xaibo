@@ -62,7 +62,7 @@ for (const s of sections) {
     assert.match(busy, /<button[^>]*aria-disabled="true"[^>]*aria-busy="true"[^>]*>.*Retrying…<\/button>/);
     const at = new Date(2026, 0, 2, 14, 32).getTime();
     assert.match(s.render(page({ failed: true, retry: { failures: 2, at, busy: false } })), /Still couldn&#x27;t load records · 14:32/);
-    assert.match(s.render(page({ loading: true })), /class="x-icon x-loading"[\s\S]*Loading records/);
+    assert.match(s.render(page({ loading: true })), /x-icon x-loading"[\s\S]*Loading records/);
   });
 }
 
