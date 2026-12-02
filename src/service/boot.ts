@@ -16,6 +16,8 @@ import type { Ingester } from './adapters/tail-adapter.ts';
 import { detectAgent, manualPath, manualRoots, profileRoots, setManualPath, syncProfiles, type Detection, type ProbeGrant, type Profile } from './catalog/detect.ts';
 import { coverageBanners } from './status/coverage.ts';
 import { createEngine, type StatusEngine } from './status/engine.ts';
+import { createControl } from './status/control.ts';
+import { createAcpIntake } from './adapters/generic/acp.ts';
 import { fileObservations } from './status/feed.ts';
 import { readLoginEnv, type LoginEnv } from './catalog/env.ts';
 import { loadCatalog, type Catalog, type SessionKind } from './catalog/validate.ts';
@@ -103,6 +105,10 @@ export interface Service {
   status(agent: string, nativeSessionId: string, profileId: string): LiveStatus | null;
   /** XAIBO-PROD-704 (V1A-T11): main's terminal report for a bound PTY (parent channel only); a change re-broadcasts that session. */
   terminal(m: Extract<ServiceCommand, { type: 'terminalStatus' }>): void;
+  /** XAIBO-PROD-701 (V1A-T06, review H1): main's Agent protocol evidence (parent channel only): bound, accepted or refused. */
+  acp(m: Extract<ServiceCommand, { type: 'acp' }>): 'bound' | 'accepted' | 'refused';
+  /** XAIBO-PROD-701: main's Agent protocol channel of that generation ended (lost: not by End). */
+  acpEnd(generation: string, lost: boolean): void;
   /** Session keys (`agent\0profile\0native id`) whose status changed with time alone since the last call (settle,
    *  heuristic wait, R1/R5); called on a timer. */
   ticking(): string[];
@@ -246,7 +252,25 @@ export async function boot(o: BootOptions): Promise<Service> {
   // P3-T11: the approved project label (FR-10, D-P3-10): the session's overlay project name (XAIBO-PROD-504), else null.
   const onWait = (agent: string, profile: string, sid: string, state: NotifyState) =>
     o.onNotify?.({ agent: catalog?.agents.find((a) => a.id === agent)?.displayName ?? agent, label: approvedLabel(db, agent, profile, sid), state });
-  const engine: StatusEngine | null = readOnly ? null : createEngine({ db, now: clock, settleMs: SETTLE_MS, log: (l) => o.log?.log(l.split(' ')[0]!), onWait });
+  // XAIBO-PROD-701 (V1A-T06): the control registry (T04) for owned channels; main's acp commands are its only binder here
+  const control = createControl();
+  const engine: StatusEngine | null = readOnly ? null : createEngine({ db, now: clock, settleMs: SETTLE_MS, log: (l) => o.log?.log(l.split(' ')[0]!), onWait, control });
+  // review M-1: the sessions an Agent protocol channel of this Xaibo bound are recorded in kv (no new table), so a restarted service
+  // recognises its own channel's session (rebind, Load); a session stored only by observation never has the mark (M4).
+  // ponytail: a purge leaves the mark (an identity, like the suppression marker); remove it with the session once Load ships.
+  const acpKey = (agent: string, profile: string, sid: string) => `acp-session:${JSON.stringify([agent, profile, sid])}`;
+  const acpIntake = createAcpIntake({
+    control,
+    ingest: (x) => { try { engine?.ingest(x); } catch (err) { o.log?.log('status_feed_failed', { error: errorCode(err) }); } },
+    stored: (agent, profile, sid) => {
+      try {
+        if (db.prepare('SELECT 1 FROM sessions WHERE agent = ? AND profile_id = ? AND native_session_id = ?').get(agent, profile, sid) === undefined) return null;
+      } catch { return 'observed'; } // unknown: never bind over it (review M4)
+      try { return db.prepare('SELECT 1 FROM kv WHERE key = ?').get(acpKey(agent, profile, sid)) === undefined ? 'observed' : 'acp'; } catch { return 'observed'; }
+    },
+    now: clock,
+    log: (code) => o.log?.log(code),
+  });
   // XAIBO-PROD-704 (V1A-T11): terminal report facets; evidence is checked only for a session that has one (review M4)
   const facets = createTerminalFacets();
   const read = (agent: string, profile: string, sid: string): LiveStatus | null => {
@@ -608,6 +632,16 @@ export async function boot(o: BootOptions): Promise<Service> {
     setAutonomy: (x) => (readOnly ? { ok: false, problems: [{ code: 'read-only' }] } : writeAutonomy(writer, x)),
     kinds: () => catalog?.sessionKinds ?? [],
     terminal: (m) => { if (facets.apply(m)) o.onTick?.([`${m.agent}\0${m.profile}\0${m.sid}`]); },
+    acp: (m) => {
+      const r = acpIntake.command(m);
+      if (r === 'bound') {
+        try { db.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING').run(acpKey(m.agent, m.profile, m.session), String(clock())); }
+        catch (err) { o.log?.log('acp_mark_failed', { error: errorCode(err) }); } // read-only or full store: the rebind after a restart refuses (fail closed)
+      }
+      if (r !== 'refused') o.onTick?.([`${m.agent}\0${m.profile}\0${m.session}`]);
+      return r;
+    },
+    acpEnd: (generation, lost) => acpIntake.end(generation, lost),
     catalog: () => catalog ?? null,
     models: () => prices?.table.models ?? [],
     prices: () => prices,

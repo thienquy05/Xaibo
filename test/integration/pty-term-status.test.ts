@@ -186,7 +186,7 @@ test('EC-112 a report split across two writes with a pause still parses', { skip
 test('review L6, M1: a descendant that outlives the PTY program reports after exit: nothing is sent', { skip, timeout: 20_000 }, async () => {
   const r = rig();
   const marker = join(home, `outlived-${crypto.randomUUID()}`);
-  const t = r.run(`(trap '' HUP; sleep 1; ${rep('state=working')}; : > '${marker}') & exit 0`); // ignores the hangup at the program's exit
+  const t = r.run(`trap '' HUP; (sleep 1; ${rep('state=working')}; : > '${marker}') & exit 0`); // the child inherits the ignored hangup at fork: no race with the exit
   await until(t.exited, 'exit');
   await until(() => existsSync(marker), 'the descendant ran its report (code review L-6: positive control)');
   await sleep(500);

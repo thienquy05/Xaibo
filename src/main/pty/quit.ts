@@ -15,6 +15,16 @@ export interface QuitDeps {
   log(event: string): void;
 }
 
+/** XAIBO-PROD-701 (V1A-T06): Quit over several process owners (the PTY host, the Agent protocol channels): one count, so one
+ *  warning; admission closes and reopens for all; every part ends (in parallel), and any failure is the quit's failure. */
+export function composeQuit(parts: readonly Pick<QuitDeps, 'pending' | 'admission' | 'endAll'>[]): Pick<QuitDeps, 'pending' | 'admission' | 'endAll'> {
+  return {
+    pending: () => parts.reduce((n, p) => n + p.pending(), 0),
+    admission: (open) => { for (const p of parts) p.admission(open); },
+    endAll: async () => ({ failed: (await Promise.all(parts.map((p) => p.endAll().catch(() => ({ failed: true }))))).some((r) => r.failed) }),
+  };
+}
+
 export function createQuitFlow(d: QuitDeps) {
   let phase: 'idle' | 'asking' | 'stopping' | 'done' = 'idle';
   let asking: AbortController | null = null;

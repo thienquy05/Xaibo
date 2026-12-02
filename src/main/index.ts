@@ -30,7 +30,8 @@ import { hideWindow, showWindow } from './window.ts';
 import { createRemotePort } from './missions/remote-port.ts';
 import { createPtyHost, nodePtySpawn, psSnapshot, queuedBytes } from './pty/host.ts';
 import { createTermBinder, createTermStatus } from './pty/osc7501.ts';
-import { createQuitFlow } from './pty/quit.ts';
+import { composeQuit, createQuitFlow } from './pty/quit.ts';
+import { createAcpRegistry } from './acp.ts';
 import { createPtyBridge, ptyStubRow } from './pty/bridge.ts';
 import { ptyEnv } from './pty/env.ts';
 import { createMissionRuntime } from './missions/runtime.ts';
@@ -158,7 +159,8 @@ function start(dataDir: string) {
       }
       return res;
     },
-    controlled: (session) => bridge.controlled(session),
+    controlled: (session) => bridge.controlled(session) || acp.controlled(session),
+    protocol: (agent, op) => acp.reason(agent, op), // XAIBO-PROD-701: shown beside Launch, Load and Resume
   });
   const notifyStub = trusted.XAIBO_NOTIFY_STUB === '1' ? path.join(app.getPath('logs'), 'notify-stub.jsonl') : null;
   // XAIBO-PROD-647 (V1M-T15b; design v2 D): the mission port to the service over the parent channel and main's mission lifecycle.
@@ -307,9 +309,10 @@ function start(dataDir: string) {
       // review M3: the admission reaches the service before boot reconciles (the parent channel keeps order)
       if (h.state === 'running') void provision.ready().catch(() => null); // V1M-T15e: NO_ADMISSION first (synchronously), then reconcile and admit
       if (h.state === 'running') term.resend((x) => bridge.inputAllowed(x)); // XAIBO-PROD-704 review L4: a new service rebuilds the facets of controlled terminals (code review L-1)
+      if (h.state === 'running') acp.serviceBack(); // XAIBO-PROD-701 review M3: stale channels bind again under a new generation
     },
     onMission: (m) => remoteMissions.receive(m),
-    onExit: () => { void missions.serviceExit(); bridge.lost(); }, // review H1 (T11): a service exit stops every lease before any respawn; T07 review M1: terminal control is lost (input off)
+    onExit: () => { void missions.serviceExit(); bridge.lost(); acp.serviceLost(); }, // review H1 (T11): a service exit stops every lease before any respawn; T07 review M1: terminal control is lost (input off); XAIBO-PROD-701 review M3: Agent protocol control is stale
     onSpawn: () => { remoteMissions.reset('restart'); serviceMetrics = null; grants.reset(); applies.reset(); for (const w of [...infoWaits.values()]) w(null); for (const w of [...targetWaits.values()]) w(null); for (const w of [...ackWaits.values()]) w(false); sendPort(); }, // a new service process: no stale metrics (review L1), grant or apply flow
     onGrant: (g) => grants.receive(g),
     onApply: (a) => applies.receive(a),
@@ -317,6 +320,7 @@ function start(dataDir: string) {
     onResumeTarget: (r) => targetWaits.get(r.id)?.(r.target),
     onProvisionalAck: (a) => ackWaits.get(a.key)?.(true),
     onProvisionalBound: (b) => { for (const x of b.bound) { bridge.bind(x.key, x.session); bindTerm(x.key); } },
+    onAcpAck: (a) => acp.acknowledge(a.generation, a.ok), // XAIBO-PROD-701
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),
     now: Date.now,
@@ -358,8 +362,33 @@ function start(dataDir: string) {
   // Quit (design §6.15.6; review H4, M3): one Cancel-default warning while terminals live, before anything stops; `quitting` (the
   // window really closes) is set only once the quit is confirmed. SIGTERM and OS shutdown cannot answer a dialog: teardown directly.
   // ponytail: the warning names a count only; it lists each terminal by agent, profile and cwd once T07 records launch metadata.
+  // XAIBO-PROD-701 (V1A-T06; design .handoff/v1a-t06-design.md): Agent protocol channels main owns (acp.ts): real hold, ps and
+  // teardown; dialogs are sheets on our window. ponytail: the bundled catalog ships no Agent protocol declaration (validate.ts:
+  // bundled only, none shipped), so no row reaches main and every agent stays disabled with "No verified agent protocol support";
+  // nothing durable records which stored sessions a channel started, so Load stays refused. Carry the declaration, a version probe
+  // bound to the grant and that record through the launch info when ACP-T1 qualifies the first release.
+  const acp = createAcpRegistry({
+    dataDir: dataDir!, trusted,
+    agent: () => null,
+    version: async () => null,
+    profile: () => null,
+    confirmGrant: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    confirmEnd: async (title, signal) => {
+      show();
+      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', message: 'End this agent and its child processes? Unsaved work may be lost.', detail: title, buttons: ['Cancel', 'End agent'], defaultId: 0, cancelId: 0, signal })).response === 1 : false;
+    },
+    stored: () => null,
+    locked: (session) => bridge.controlled(session),
+    send: (c) => supervisor.send(c),
+    ended: (generation, lost) => supervisor.send({ v: IPC_VERSION, type: 'acpEnd', generation, lost }),
+    log: (event, fields) => log.log(event, fields),
+    ps: psSnapshot,
+    kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    uuid: randomUUID,
+  });
   const quitFlow = createQuitFlow({
-    pending: () => ptys.pending(),
+    ...composeQuit([{ pending: () => ptys.pending(), admission: (open) => { ptys.admission(open); if (!open) bridge.abort(); else bridge.reopen(); }, endAll: () => ptys.endAll() }, acp]), // T03b review L11: End sheets close while Quit runs; XAIBO-PROD-701: one warning, PTYs and channels
     ask: async (n, signal) => {
       const o = { type: 'warning' as const, message: 'Quit with live terminals?', detail: `Quitting ends ${n} terminal${n === 1 ? '' : 's'} and their child processes. Unsaved work may be lost.`, buttons: ['Cancel', 'Quit Xaibo'], defaultId: 0, cancelId: 0 };
       // code review M-h, fix re-review H-1: always a sheet on the shown window (an app-modal box blocks main on macOS and cannot be
@@ -367,8 +396,6 @@ function start(dataDir: string) {
       show();
       return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { ...o, signal })).response === 1 : false;
     },
-    admission: (open) => { ptys.admission(open); if (!open) bridge.abort(); else bridge.reopen(); }, // T03b review L11: End sheets close while Quit runs
-    endAll: () => ptys.endAll(),
     // V1M-T15b review H2: the mission stops always finish (bounded by the supervisor budget) before the service is stopped
     shutdown: async () => { quitting = true; await missions.quit().catch(() => null); await supervisor.stop(); },
     exit: () => { stopped = true; app.quit(); },
@@ -577,6 +604,7 @@ function start(dataDir: string) {
   const loginItems: LoginItems = trusted.XAIBO_LOGIN_ITEM_STUB === '1' ? stubLoginItems(path.join(app.getPath('logs'), 'login-item-stub.json'))
     : { get: () => app.getLoginItemSettings().openAtLogin, set: (on) => app.setLoginItemSettings({ openAtLogin: on }) };
   ipcMain.handle('pty', (e, request: unknown) => (win && fromOurWindow(e, win) ? bridge.handle(request) : { ok: false, code: 'invalid' })); // XAIBO-PROD-689
+  ipcMain.handle('acp', (e, request: unknown) => (win && fromOurWindow(e, win) ? acp.handle(request, e.sender.id) : { ok: false, code: 'invalid' })); // XAIBO-PROD-701: current window only
   ipcMain.handle('startup', (e, request: unknown): StartupReply => (fromOurWindow(e, win) ? answerStartup(request, loginItems) : { status: 'failed', code: 'invalid', enabled: null }));
 
   void app.whenReady().then(() => {
@@ -594,7 +622,7 @@ function start(dataDir: string) {
     win.once('ready-to-show', show);
     win.on('close', (e) => { if (!quitting) { e.preventDefault(); hideWindow(win); } });
     win.webContents.on('did-start-loading', () => { pageReady = false; });
-    win.webContents.on('did-finish-load', () => { pageReady = true; win?.webContents.send('health', supervisor.health); sendPort(); });
+    win.webContents.on('did-finish-load', () => { pageReady = true; win?.webContents.send('health', supervisor.health); sendPort(); if (win) acp.window(win.webContents.id); }); // XAIBO-PROD-701: a page load reissues tokens
     void win.loadURL(dev ? `${dev}/` : `${APP_ORIGIN}/index.html`);
     // XAIBO-PROD-689 (E2E only; T03b review L7): the test terminal route, honoured only under the XAIBO_E2E marker with an explicit data
     // dir; /bin/sh bound to the given session row as controlled. The only place a PTY is registered controlled before T04.

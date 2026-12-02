@@ -147,6 +147,30 @@
             "evidence": { "type": "string", "minLength": 1, "maxLength": 256 }
           }
         },
+        "acp": {
+          "description": "XAIBO-PROD-701 (V1A-T06, PRD §7.3): the Agent protocol (ACP v1) declaration: whole argument tokens after the agent's own executable (no placeholders, no shell), the pinned protocol version, and per exact release the operations Xaibo verified (ACP-T1). Bundled catalog only; the shipped catalog has none, so no agent offers the Agent protocol until a release is qualified. Never executed outside a launch grant.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["args", "protocolVersion", "verified"],
+          "properties": {
+            "args": { "type": "array", "maxItems": 8, "items": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9@%+=:,./_-]+$" } },
+            "protocolVersion": { "const": 1 },
+            "verified": {
+              "type": "array",
+              "maxItems": 16,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["version", "operations", "evidence"],
+                "properties": {
+                  "version": { "$ref": "#/$defs/version" },
+                  "operations": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "enum": ["start", "load", "resume", "permission"] } },
+                  "evidence": { "type": "string", "minLength": 1, "maxLength": 256 }
+                }
+              }
+            }
+          }
+        },
         "launchDisabled": { "description": "P7-T08: why interactive launch is not offered (shown beside the disabled option). Bundled only.", "type": "string", "minLength": 1, "maxLength": 128 },
         "compatibility": {
           "description": "P6-T08 (EC-79, US-8; D-P6-19): per exact tested release and surface, whether that surface lists the history, resumes it, attaches live, and records ownership (Gate 0 S6/S7). Bundled catalog only; an untested version or surface is unverified. Display data only, never a launch or control permission.",

@@ -27,6 +27,8 @@ export interface AgentEntry {
   /** XAIBO-PROD-620 (P7-T08, FR-20): the tested interactive launch template, or why launch is disabled; bundled only. */
   launch?: { args: string[]; preallocatedId?: boolean; evidence: string };
   launchDisabled?: string;
+  /** XAIBO-PROD-701 (V1A-T06): the Agent protocol declaration; bundled only (OQ-1), none shipped. */
+  acp?: { args: string[]; protocolVersion: 1; verified: { version: string; operations: ('start' | 'load' | 'resume' | 'permission')[]; evidence: string }[] };
 }
 export type Assurance = 'verified' | 'unverified' | 'unsupported';
 export interface CompatibilityRow {
@@ -131,15 +133,15 @@ export function catalogIssues(value: unknown, bundled?: Catalog): CatalogIssue[]
     }
     // XAIBO-PROD-620: launch data is Xaibo's own tested template (bundled only); one of the two; interactive only (FR-20: never a
     // headless fallback); pre-allocation needs the {id} token and the {id} token needs pre-allocation
-    for (const k of ['launch', 'launchDisabled'] as const) if (a[k] !== undefined && bundled) add('unsafe-value', `${p}/${k}`);
+    for (const k of ['launch', 'launchDisabled', 'acp'] as const) if (a[k] !== undefined && bundled) add('unsafe-value', `${p}/${k}`); // acp: XAIBO-PROD-701, OQ-1
     if (a.launch && a.launchDisabled !== undefined && !bundled) add('unsafe-value', `${p}/launchDisabled`);
     if (a.launch && !bundled) {
       a.launch.args.forEach((t, j) => { if (HEADLESS.test(t)) add('unsafe-value', `${p}/launch/args/${j}`); });
       if ((a.launch.preallocatedId === true) !== a.launch.args.includes('{id}')) add('unsafe-value', `${p}/launch/preallocatedId`);
     }
     if (!bundled) return;
-    // 626 reviews: <agent>-resume / <agent>-fork are main's launch-grant keys, never an imported agent's id
-    if (bundled.agents.some((b) => b.id === a.id.toLowerCase()) || /-(?:resume|fork)$/.test(a.id)) add('shadow', `${p}/id`);
+    // 626 reviews: <agent>-resume / <agent>-fork (and XAIBO-PROD-701 <agent>-acp) are main's launch-grant keys, never an imported agent's id
+    if (bundled.agents.some((b) => b.id === a.id.toLowerCase()) || /-(?:resume|fork|acp)$/.test(a.id)) add('shadow', `${p}/id`);
     a.detection.binaries.forEach((b, k) => b.names.forEach((n, j) => { if (names.has(binaryName(n))) add('shadow', `${p}/detection/binaries/${k}/names/${j}`); }));
     a.profileRoots.forEach((r, j) => { if (roots.some((x) => overlaps(rootKey(r.relative), x))) add('shadow', `${p}/profileRoots/${j}/relative`); });
   });

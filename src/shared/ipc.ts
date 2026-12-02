@@ -2,6 +2,7 @@
 // (and counts) anything malformed, of an unknown version or of an unknown type. Parsers return fresh objects holding
 // only the known fields. Main <-> service over the parent port; main -> renderer health; renderer <-> service over the
 // brokered port (P1-T12).
+import { parseReport, type ReportEvent } from './report/schema.ts';
 export const IPC_VERSION = 1;
 
 export type ReadOnlyReason = 'migration-failed' | 'insufficient-space' | 'newer-schema';
@@ -37,7 +38,12 @@ export type ServiceCommand = { v: 1; type: 'quit' | 'wake' | 'port' | 'reloadPri
   /** XAIBO-PROD-647 (V1M-T15b): one mission port call on the parent channel (main only; never a renderer port); correlated by id. */
   | { v: 1; type: 'mission'; id: number; op: MissionOp; args: unknown[] }
   /** XAIBO-PROD-647: main's admission result (probed in main), used by the service's authority checks. */
-  | { v: 1; type: 'missionAdmission'; admission: MissionAdmission };
+  | { v: 1; type: 'missionAdmission'; admission: MissionAdmission }
+  /** XAIBO-PROD-701 (V1A-T06, review H1, M5): report-v1 events of one Agent protocol channel main owns, under main's generation
+   *  (parent channel only, never a port); at most ACP_EVENTS_MAX events and ACP_COMMAND_MAX serialized characters. */
+  | { v: 1; type: 'acp'; agent: string; profile: string; session: string; generation: string; history: boolean; events: ReportEvent[] }
+  /** XAIBO-PROD-701: the channel of that generation ended (End: lost false) or was lost (exit, protocol error). */
+  | { v: 1; type: 'acpEnd'; generation: string; lost: boolean };
 /** service -> main; notify (P3-T11, EC-59) carries only the agent display name, the approved project label (null until
  *  one exists, FR-10) and the wait state. */
 export type NotifyState = 'waiting-for-permission' | 'needs-input';
@@ -61,6 +67,8 @@ export type ServiceEvent =
   | { v: 1; type: 'provisionalAck'; key: string }
   /** XAIBO-PROD-699 (V1A-T07): evidence bound provisional rows to sessions (main makes their embedded terminals Controlled here). */
   | { v: 1; type: 'provisionalBound'; bound: { key: string; session: number }[] }
+  /** XAIBO-PROD-701 (V1A-T06): the service bound (ok) or refused a new Agent protocol generation (never sent to a renderer port). */
+  | { v: 1; type: 'acpAck'; generation: string; ok: boolean }
   /** XAIBO-PROD-647: the reply to one mission call (never sent to a renderer port). */
   | { v: 1; type: 'mission'; id: number; ok: true; value: unknown } | { v: 1; type: 'mission'; id: number; ok: false; code: string };
 
@@ -213,7 +221,8 @@ export interface ResumeTarget {
   resume: LiveTemplate; fork: LiveTemplate; vscode: string | null; liveness: 'live' | 'uncertain' | 'not-live';
 }
 /** Each null = available; a string is the reason it is not. */
-export type ResumeOptionsReply = { status: 'ok'; resume: string | null; fork: string | null; vscode: string | null; liveness: ResumeTarget['liveness'] } | { status: 'refused'; code: LaunchRefusal };
+/** protocol (XAIBO-PROD-701): Agent protocol Load and Resume, each null when available or the reason it is not (absent: not offered). */
+export type ResumeOptionsReply = { status: 'ok'; resume: string | null; fork: string | null; vscode: string | null; liveness: ResumeTarget['liveness']; protocol?: { load: string | null; resume: string | null } } | { status: 'refused'; code: LaunchRefusal };
 export type VsCodeReply = { status: 'opened' } | { status: 'failed' } | { status: 'refused'; code: LaunchRefusal };
 const LIVENESS = ['live', 'uncertain', 'not-live'] as const;
 function parseTemplate(x: unknown): LiveTemplate | null {
@@ -232,8 +241,10 @@ export function parseResumeOptionsReply(x: unknown): ResumeOptionsReply | null {
   if (!isObj(x)) return null;
   if (x.status === 'refused') return launchRefusal(x);
   const reason = (v: unknown): v is string | null => v === null || (text(v, 256) && v !== '');
-  return x.status === 'ok' && exactKeys(x, ['status', 'resume', 'fork', 'vscode', 'liveness']) && reason(x.resume) && reason(x.fork) && reason(x.vscode) && oneOf(LIVENESS, x.liveness)
-    ? { status: 'ok', resume: x.resume, fork: x.fork, vscode: x.vscode, liveness: x.liveness } : null;
+  const p = x.protocol, withP = Object.hasOwn(x, 'protocol');
+  if (withP && !(isObj(p) && exactKeys(p, ['load', 'resume']) && reason(p.load) && reason(p.resume))) return null;
+  return x.status === 'ok' && exactKeys(x, ['status', 'resume', 'fork', 'vscode', 'liveness', ...(withP ? ['protocol'] : [])]) && reason(x.resume) && reason(x.fork) && reason(x.vscode) && oneOf(LIVENESS, x.liveness)
+    ? { status: 'ok', resume: x.resume, fork: x.fork, vscode: x.vscode, liveness: x.liveness, ...(withP && isObj(p) ? { protocol: { load: p.load as string | null, resume: p.resume as string | null } } : {}) } : null;
 }
 export function parseVsCodeReply(x: unknown): VsCodeReply | null {
   if (!isObj(x)) return null;
@@ -246,6 +257,8 @@ export type LaunchRefusal = (typeof LAUNCH_REFUSALS)[number];
 export interface LaunchOption {
   agent: string; name: string; version: string | null; disabled: string | null; preallocatedId: boolean;
   profiles: { id: string; label: string; disabled: string | null }[];
+  /** XAIBO-PROD-701 (V1A-T06): an Agent protocol start, null when available or the reason it is not (absent: not offered). */
+  protocol?: string | null;
 }
 export type LaunchOptionsReply = { status: 'ok'; agents: LaunchOption[] } | { status: 'refused'; code: LaunchRefusal };
 export type LaunchPreviewReply = { status: 'ok'; previewId: string; command: string; cwd: string; env: string[] } | { status: 'refused'; code: LaunchRefusal };
@@ -283,10 +296,12 @@ export function parseLaunchOptionsReply(x: unknown): LaunchOptionsReply | null {
   if (x.status !== 'ok' || !exactKeys(x, ['status', 'agents']) || !Array.isArray(x.agents) || x.agents.length > LAUNCH_AGENTS_MAX) return null;
   const reason = (v: unknown): v is string | null => v === null || (text(v, 256) && v !== '');
   const agents = x.agents.map((a): LaunchOption | null => {
-    if (!isObj(a) || !exactKeys(a, ['agent', 'name', 'version', 'disabled', 'preallocatedId', 'profiles']) || !Array.isArray(a.profiles) || a.profiles.length > 64) return null;
+    const withP = isObj(a) && Object.hasOwn(a, 'protocol');
+    if (!isObj(a) || !exactKeys(a, ['agent', 'name', 'version', 'disabled', 'preallocatedId', 'profiles', ...(withP ? ['protocol'] : [])]) || !Array.isArray(a.profiles) || a.profiles.length > 64) return null;
+    if (withP && !reason(a.protocol)) return null;
     const profiles = a.profiles.map((p) => (isObj(p) && exactKeys(p, ['id', 'label', 'disabled']) && text(p.id, 64) && p.id !== '' && text(p.label, 4096) && reason(p.disabled) ? { id: p.id, label: p.label, disabled: p.disabled } : null));
     return text(a.agent, 32) && AGENT_ID.test(a.agent) && text(a.name, 128) && (a.version === null || text(a.version, 64)) && reason(a.disabled) && typeof a.preallocatedId === 'boolean' && profiles.every((p) => p !== null)
-      ? { agent: a.agent, name: a.name, version: a.version as string | null, disabled: a.disabled, preallocatedId: a.preallocatedId, profiles: profiles as LaunchOption['profiles'] } : null;
+      ? { agent: a.agent, name: a.name, version: a.version as string | null, disabled: a.disabled, preallocatedId: a.preallocatedId, profiles: profiles as LaunchOption['profiles'], ...(withP ? { protocol: a.protocol as string | null } : {}) } : null;
   });
   return agents.every((a) => a !== null) ? { status: 'ok', agents: agents as LaunchOption[] } : null;
 }
@@ -310,6 +325,25 @@ const count = (x: unknown): x is number => Number.isSafeInteger(x) && (x as numb
 /** A plain object (not null, not an array); the one shared guard for untrusted JSON (the SEA mains keep a copy). */
 export const isObj = (x: unknown): x is Msg => typeof x === 'object' && x !== null && !Array.isArray(x);
 const timeOrNull = (x: unknown): x is number | null => x === null || Number.isFinite(x);
+
+export const ACP_EVENTS_MAX = 256;
+export const ACP_COMMAND_MAX = 1 << 20;
+const acpId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 256;
+/** XAIBO-PROD-701 (V1A-T06; design §6.15.4): the renderer's Agent protocol ops (ipcMain.handle('acp'), the current window only). Opaque
+ *  handles and tokens and bounded text only: never a method, executable, argument, environment, pid or raw JSON. */
+export type AcpOp = { op: 'list' } | { op: 'prompt'; handle: string; text: string } | { op: 'cancel' | 'end'; handle: string }
+  | { op: 'respond'; handle: string; token: string; optionId: string };
+export const ACP_TEXT_MAX = 64 * 1024;
+export function parseAcpOp(x: unknown): AcpOp | null {
+  if (!isObj(x) || Object.getPrototypeOf(x) !== Object.prototype) return null;
+  if (x.op === 'list') return exactKeys(x, ['op']) ? { op: 'list' } : null;
+  if (!uuid(x.handle)) return null;
+  const handle = x.handle;
+  if (x.op === 'prompt') return exactKeys(x, ['op', 'handle', 'text']) && text(x.text, ACP_TEXT_MAX) ? { op: 'prompt', handle, text: x.text } : null;
+  if (x.op === 'cancel' || x.op === 'end') return exactKeys(x, ['op', 'handle']) ? { op: x.op, handle } : null;
+  if (x.op !== 'respond' || !exactKeys(x, ['op', 'handle', 'token', 'optionId']) || !uuid(x.token)) return null;
+  return typeof x.optionId === 'string' && x.optionId.length > 0 && x.optionId.length <= 128 ? { op: 'respond', handle, token: x.token, optionId: x.optionId } : null;
+}
 
 export function parseServiceCommand(x: unknown): ServiceCommand | null {
   const m = envelope(x);
@@ -349,6 +383,15 @@ export function parseServiceCommand(x: unknown): ServiceCommand | null {
       state: m.state as TermFacet['state'] | null, kind: m.kind as TermFacet['kind'], at: m.at as number } : null;
   }
   if (m.type === 'removeProvisional') return exactKeys(m, ['v', 'type', 'key']) && uuid(m.key) ? { v: 1, type: 'removeProvisional', key: m.key } : null;
+  if (m.type === 'acp') { // XAIBO-PROD-701 (review M5): bounded before the service reads it; every event parses as report v1
+    const ok = exactKeys(m, ['v', 'type', 'agent', 'profile', 'session', 'generation', 'history', 'events']) && agentOk(m.agent) && acpId(m.profile) && acpId(m.session)
+      && acpId(m.generation) && typeof m.history === 'boolean' && Array.isArray(m.events) && m.events.length <= ACP_EVENTS_MAX && m.events.every((e) => parseReport(e).ok);
+    let size = Infinity;
+    try { if (ok) size = JSON.stringify(m).length; } catch { /* not serializable */ }
+    return ok && size <= ACP_COMMAND_MAX ? { v: 1, type: 'acp', agent: m.agent as string, profile: m.profile as string, session: m.session as string, generation: m.generation as string,
+      history: m.history as boolean, events: [...m.events as ReportEvent[]] } : null;
+  }
+  if (m.type === 'acpEnd') return exactKeys(m, ['v', 'type', 'generation', 'lost']) && acpId(m.generation) && typeof m.lost === 'boolean' ? { v: 1, type: 'acpEnd', generation: m.generation, lost: m.lost } : null;
   if (m.type === 'importCatalog') return text(m.path, 4096) && m.path.startsWith('/') && !m.path.includes('\0') ? { v: 1, type: 'importCatalog', path: m.path } : null;
   if (m.type !== 'setPath' || !text(m.agent) || !AGENT_ID.test(m.agent)) return null;
   if (!text(m.path, 4096) || !m.path.startsWith('/') || m.path.includes('\0')) return null;
@@ -370,6 +413,7 @@ export function parseServiceEvent(x: unknown): ServiceEvent | null {
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: 'apply', id: m.id, result } : null;
   }
   if (m?.type === 'provisionalAck') return exactKeys(m, ['v', 'type', 'key']) && uuid(m.key) ? { v: 1, type: 'provisionalAck', key: m.key } : null;
+  if (m?.type === 'acpAck') return exactKeys(m, ['v', 'type', 'generation', 'ok']) && acpId(m.generation) && typeof m.ok === 'boolean' ? { v: 1, type: 'acpAck', generation: m.generation, ok: m.ok } : null;
   if (m?.type === 'provisionalBound') { // XAIBO-PROD-699: bounded like the provisional rows (at most 32)
     const ok = exactKeys(m, ['v', 'type', 'bound']) && Array.isArray(m.bound) && m.bound.length <= 32
       && m.bound.every((b) => isObj(b) && exactKeys(b, ['key', 'session']) && uuid(b.key) && count(b.session) && (b.session as number) > 0);

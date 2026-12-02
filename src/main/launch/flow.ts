@@ -48,6 +48,8 @@ export interface LaunchFlowDeps {
   embed?(r: EmbedRequest & { key: string; title: string; profileId: string }): Promise<EmbedResult>;
   /** XAIBO-PROD-699 (EC-20): a running embedded terminal of this stored session holds live local control here (a real lock). */
   controlled?(session: number): boolean;
+  /** XAIBO-PROD-701 (V1A-T06): why an Agent protocol operation is not offered for an agent (null: offered); absent: none listed. */
+  protocol?(agent: string, op: 'start' | 'load' | 'resume'): string | null;
 }
 
 const NOT_DETECTED = 'Not detected';
@@ -135,6 +137,7 @@ export function launchFlow(d: LaunchFlowDeps) {
         disabled: 'disabled' in a.launch ? a.launch.disabled : a.executable === null ? NOT_DETECTED : null,
         preallocatedId: 'args' in a.launch && a.launch.preallocatedId,
         profiles: a.profiles.map((p) => ({ id: p.id, label: p.label, disabled: launchable(p) ? null : PROFILE_UNSUPPORTED })),
+        ...(d.protocol ? { protocol: d.protocol(a.agent, 'start') } : {}),
       })) };
     },
     async preview(ask: { agent: string; profileId: string; cwd: string; destination?: LaunchDestination }): Promise<LaunchPreviewReply> {
@@ -166,7 +169,8 @@ export function launchFlow(d: LaunchFlowDeps) {
       const base = typeof f === 'string' ? reasonText[f] : 'disabled' in f.a.launch ? f.a.launch.disabled : t.cwd === null ? 'Original folder unknown; resume disabled' : null;
       const of = (x: ResumeTarget['resume']) => ('disabled' in x ? x.disabled : base);
       // XAIBO-PROD-699 (EC-20): a session Controlled here is locked against a second resume (Fork writes a new session)
-      return { status: 'ok', resume: d.controlled?.(session) ? CONTROLLED : of(t.resume), fork: of(t.fork), vscode: t.vscode, liveness: t.liveness };
+      return { status: 'ok', resume: d.controlled?.(session) ? CONTROLLED : of(t.resume), fork: of(t.fork), vscode: t.vscode, liveness: t.liveness,
+        ...(d.protocol ? { protocol: { load: d.protocol(t.agent, 'load'), resume: d.protocol(t.agent, 'resume') } } : {}) };
     },
     /** Resume runs in the session's original folder with the catalog's resume template; Fork with the fork template (FR-21). */
     async resumePreview(session: number, mode: 'resume' | 'fork', confirmed = false, destination: LaunchDestination = 'external'): Promise<LaunchPreviewReply> {
