@@ -91,7 +91,7 @@ type World = Awaited<ReturnType<typeof world>>;
 /** D-A-15 C: the stored session main re-reads before a resume or fork (the service's resume target for session 7). */
 const SESSION = 7;
 const stored = (cwd: string, o: Partial<ResumeTarget> = {}): ResumeTarget => ({ agent: 'codex', profileId: 'p1', nativeId: TID, cwd, resume: { disabled: 'App-server thread resume in the TUI not verified (S6)' },
-  fork: { disabled: 'Fork not verified for this agent' }, vscode: 'Open in VS Code is available for Claude Code sessions only', liveness: 'not-live', appserver: true, ...o });
+  fork: { disabled: 'Fork not verified for this agent' }, vscode: 'Open in VS Code is available for Claude Code sessions only', liveness: 'not-live', appserver: true, acp: false, ...o });
 const RESUME = { op: 'resume', session: SESSION, thread: TID }, FORK_OF = { op: 'fork', session: SESSION, thread: TID };
 const NATIVE = { agent: 'codex', profile: 'p1', thread: TID };
 const startFrom = (w: World, from?: Any, window = 1) => w.c.op(window, { op: 'start', launchToken: w.token(window, from) }) as Promise<Any>;

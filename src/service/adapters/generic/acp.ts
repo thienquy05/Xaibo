@@ -101,6 +101,10 @@ function permissionView(params: Record<string, unknown>, token: string): AcpPend
     locations: paths.map((p) => p.text), input: input.text, incomplete, options };
 }
 
+/** XAIBO-PROD-701 review M-1: the kv key marking a session an Agent protocol channel of this Xaibo bound (boot.ts writes it,
+ *  XAIBO-PROD-708 code review L4: purge.ts deletes it with the session). */
+export const acpMarkKey = (agent: string, profile: string, sid: string) => `acp-session:${JSON.stringify([agent, profile, sid])}`;
+
 export function createAcpClient(d: AcpClientDeps) {
   const L = { ...ACP_LIMITS, ...d.limits };
   let gen = d.generation, closed = false, session: string | null = null;
@@ -210,6 +214,20 @@ export function createAcpClient(d: AcpClientDeps) {
     if (!isObj(u) || typeof u.sessionUpdate !== 'string') { bump('invalid_update'); return; }
     if (replaying) replay(u); else live(u);
   }
+  /** session/load or session/resume: updates before the response are history; a failure leaves no session. */
+  function attach(method: 'session/load' | 'session/resume', sessionId: string, cwd: string) {
+    if (session !== null) return Promise.resolve<AcpFail>({ ok: false, reason: 'busy' });
+    session = sessionId;
+    replaying = true;
+    return request(method, { sessionId, cwd, mcpServers: [] }, (r): { ok: true; sessionId: string } | AcpFail => {
+      replaying = false;
+      const history = replayBuf.splice(0);
+      if (!r.ok) { session = null; return r; }
+      emit([event('session.start')]);
+      if (history.length && !closed) d.onEvents({ history: true, events: history });
+      return { ok: true, sessionId };
+    });
+  }
   function agentRequest(id: Id, method: string, params: Record<string, unknown>) {
     if (method !== 'session/request_permission') {
       bump(method.startsWith('fs/') ? 'fs_request' : method.startsWith('terminal/') ? 'terminal_request' : 'unknown_request');
@@ -269,8 +287,9 @@ export function createAcpClient(d: AcpClientDeps) {
           close(reason);
           return { ok: false, reason };
         }
-        // OQ-4: no resume capability key is recognized until ACP-T1 records the pinned protocol's key
-        return { ok: true, load: isObj(x.agentCapabilities) && x.agentCapabilities.loadSession === true, resume: false };
+        // XAIBO-PROD-708 (D-A-15 Part B, ACP 2.4): camelCase fields only; agy's snake_case duplicates and any _meta are ignored
+        const caps = isObj(x.agentCapabilities) ? x.agentCapabilities : {};
+        return { ok: true, load: caps.loadSession === true, resume: isObj(caps.sessionCapabilities) && isObj(caps.sessionCapabilities.resume) };
       }),
     newSession: (cwd: string) => request('session/new', { cwd, mcpServers: [] }, (r): { ok: true; sessionId: string } | AcpFail => {
       if (!r.ok) return r;
@@ -280,19 +299,9 @@ export function createAcpClient(d: AcpClientDeps) {
       emit([event('session.start')]);
       return { ok: true, sessionId: sid };
     }),
-    loadSession(sessionId: string, cwd: string) {
-      if (session !== null) return Promise.resolve<AcpFail>({ ok: false, reason: 'busy' });
-      session = sessionId;
-      replaying = true; // updates before the load response are history
-      return request('session/load', { sessionId, cwd, mcpServers: [] }, (r): { ok: true; sessionId: string } | AcpFail => {
-        replaying = false;
-        const history = replayBuf.splice(0);
-        if (!r.ok) { session = null; return r; }
-        emit([event('session.start')]);
-        if (history.length && !closed) d.onEvents({ history: true, events: history });
-        return { ok: true, sessionId };
-      });
-    },
+    loadSession: (sessionId: string, cwd: string) => attach('session/load', sessionId, cwd),
+    /** XAIBO-PROD-708 (D-A-15 Part B): session/resume under the load path's replay rules (agy replays nothing, ACP 2.4b). */
+    resumeSession: (sessionId: string, cwd: string) => attach('session/resume', sessionId, cwd),
     prompt(text: string): Promise<{ ok: true; stopReason: string } | AcpFail> {
       if (session === null || replaying) return Promise.resolve({ ok: false, reason: 'unavailable' });
       if (closed || waits.size >= L.inFlight) return Promise.resolve({ ok: false, reason: closed ? 'closed' : 'busy' });

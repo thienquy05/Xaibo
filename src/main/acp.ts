@@ -3,8 +3,9 @@
 // the bundled catalog declaration and the launch grant (key <agent>-acp, revalidated immediately before spawn, argv[0] the bound
 // realpath), the version check is bound to the hash that revalidation just proved (review M6), the environment is only one ptyEnv
 // built (review L3; no credential or Xaibo key, CRED14) and the cwd is the validated launch folder (or a Load's stored one, review L4).
-// At most four live channels, reserved before spawn and released on any failure. Load only for a session an Agent protocol channel of
-// the same agent and profile recorded, never under the EC-20 lock. Teardown signals only recorded pid + start identities and their
+// At most four live channels, reserved before spawn and released on any failure. Load (and Resume, XAIBO-PROD-708) only for a session
+// an Agent protocol channel of the same agent and profile recorded, never under the EC-20 lock, only while not live anywhere (read
+// again right before spawn, D-A-15 review B-M2). Teardown signals only recorded pid + start identities and their
 // descendants, and never reports stopped without them: the direct child is then killed through its own handle and the failure stays
 // counted for Quit (review H2). The renderer reaches channels only by opaque handle and token from the current window, with typed ops;
 // answers are the owner's alone, sent once, bound to the current generation. Service loss keeps requests pending at the agent;
@@ -17,8 +18,11 @@ import { hold as spawnHold, type Held, type HoldOptions } from '../service/spawn
 import { MAX_FRAME } from '../shared/hook-protocol.ts';
 import { ACP_COMMAND_MAX, ACP_EVENTS_MAX, IPC_VERSION, parseAcpOp, type ServiceCommand } from '../shared/ipc.ts';
 import type { ReportEvent } from '../shared/report/schema.ts';
+import { loadCatalog } from '../service/catalog/validate.ts';
+import type { LaunchAgentInfo, ResumeTarget } from '../shared/ipc.ts';
 import { SANDBOX, q as quoted, type GrantDialog } from './grants.ts';
 import { buildCommand } from './launch/command.ts';
+import { CLICK_MS, COOLDOWN_MS, launchable, type NativeThread } from './launch/flow.ts';
 import { fingerprint, grantLaunch, readGrants, revalidate, type Check, type Fingerprint } from './launch/grants.ts';
 import { isPtyEnv, ptyEnv, type Profile } from './pty/env.ts';
 import { teardown, type Snapshot } from './pty/teardown.ts';
@@ -38,22 +42,50 @@ const REFRESH_MS = 5_000;
 
 export type AcpOperation = 'start' | 'load' | 'resume';
 export interface AcpDeclaration { args: readonly string[]; protocolVersion: number; verified: readonly { version: string; operations: readonly string[]; evidence: string }[] }
-export interface AcpAgent { displayName: string; exe: string; names: readonly string[]; acp?: AcpDeclaration | null }
-/** A stored session: acp when an Agent protocol channel of this Xaibo recorded its identity (never an observed one). */
-export interface AcpStored { agent: string; profile: string; nativeId: string; cwd: string | null; acp: boolean }
+/** loginPath (D-A-15 review B-L2): the login environment's PATH the service detected with, as an embedded launch gets it. */
+export interface AcpAgent { displayName: string; exe: string; names: readonly string[]; acp?: AcpDeclaration | null; loginPath?: string | null }
+/** A stored session: acp when an Agent protocol channel of this Xaibo recorded its identity (never an observed one); liveness
+ *  (D-A-15 review B-M2) as the service classifies it (silence is uncertain). */
+export interface AcpStored { agent: string; profile: string; nativeId: string; cwd: string | null; acp: boolean; liveness: 'live' | 'uncertain' | 'not-live' }
+
+// XAIBO-PROD-708 (D-A-15 Part B, OQ-B1, review B-L3): main reads the declarations from the bundled catalog itself (the same file
+// and schema the service validates), never from the service's launch info, so a compromised service cannot widen them. Any load
+// failure = none (every agent disabled).
+export function bundledAcp(): Map<string, AcpDeclaration> {
+  try { return new Map(loadCatalog().agents.flatMap((a) => (a.acp ? [[a.id, a.acp] as const] : []))); } catch { return new Map(); }
+}
+/** The registry row: the bundled declaration with the executable, names and login PATH the launch info detected; null otherwise. */
+export function acpAgent(id: string, decls: ReadonlyMap<string, AcpDeclaration>, info: readonly LaunchAgentInfo[] | null): AcpAgent | null {
+  const decl = decls.get(id), a = info?.find((x) => x.agent === id);
+  if (!decl || !a || a.executable === null) return null;
+  return { displayName: a.name, exe: a.executable, names: [...a.names], loginPath: a.loginPath ?? null, acp: decl };
+}
+/** The service's resume target as the registry reads a stored session (index.ts stored); null (gone, or no answer in time) stays null. */
+export function acpStored(t: ResumeTarget | null): AcpStored | null {
+  return t ? { agent: t.agent, profile: t.profileId, nativeId: t.nativeId, cwd: t.cwd, acp: t.acp, liveness: t.liveness } : null;
+}
+/** The profile as the launch flow resolves it: the default, or a known profile-directory variable with its detected root. */
+export function acpProfile(info: readonly LaunchAgentInfo[] | null, agent: string, profileId: string): Profile | null {
+  const p = info?.find((x) => x.agent === agent)?.profiles.find((x) => x.id === profileId);
+  if (!p || !launchable(p)) return null;
+  return p.default || p.envKey === null ? { default: true } : { key: p.envKey, root: p.root ?? null };
+}
 export interface AcpRegistryDeps {
   dataDir: string;
   trusted: Record<string, string | undefined>;
   /** The bundled catalog row with its detected executable; null when unknown or not detected. */
   agent(id: string): AcpAgent | null;
-  /** The exact release of exactly this executable (realpath and sha256 the grant check just proved); null when unknown. */
-  version(exeReal: string, sha256: string): Promise<string | null>;
-  profile(profileId: string): Profile | null;
+  /** The exact release of exactly this executable (realpath and sha256 the grant check just proved), read with the launch's own
+   *  environment (version.ts exactVersion, review A-L2); null when unknown. */
+  version(exeReal: string, sha256: string, env: Record<string, string>): Promise<string | null>;
+  profile(profileId: string, agent: string): Profile | null;
+  /** Monotonic clock (ms) for the grant dialog's click delay and cooldown (flow.ts CLICK_MS, COOLDOWN_MS); default performance.now. */
+  mono?(): number;
   confirmGrant(d: GrantDialog): Promise<boolean>;
   confirmEnd(title: string, signal: AbortSignal): Promise<boolean>;
   stored(session: number): AcpStored | null | Promise<AcpStored | null>;
-  /** EC-20: another Xaibo control (an embedded terminal) holds this stored session. */
-  locked(session: number): boolean;
+  /** EC-20: another Xaibo control (an embedded terminal) holds this stored session (native: its thread, for controls keyed by it). */
+  locked(session: number, native?: NativeThread): boolean;
   send(c: ServiceCommand): void;
   /** The channel of a bound generation ended (lost: not by End); index.ts sends the service its acpEnd. */
   ended?(generation: string, lost: boolean): void;
@@ -68,6 +100,8 @@ export interface AcpRegistryDeps {
 type Authority = 'pending' | 'controlled' | 'stale' | 'lost' | 'unavailable';
 interface Channel {
   handle: string; title: string; session: number | null; agent: string; profile: string; gen: string;
+  /** XAIBO-PROD-708 review L3: the agent's session id once session/new, load or resume answered (the EC-20 lock matches it). */
+  nativeId: string | null;
   held: Held; client: AcpClient; pid: number; members: Map<number, string>; recorded: boolean;
   running: boolean; ready: boolean; authority: Authority; permission: boolean; failed: boolean; gap: boolean;
 }
@@ -92,6 +126,8 @@ function grantDialog(name: string, agent: string, fp: Fingerprint, args: readonl
 
 export function createAcpRegistry(d: AcpRegistryDeps) {
   const hold = d.hold ?? spawnHold;
+  const mono = d.mono ?? (() => performance.now());
+  let cooldownUntil = -Infinity; // D-A-15 Part B: no grant dialog within COOLDOWN_MS of a cancelled or declined one
   const deadlines = { ...DEADLINES, ...d.limits?.deadlines };
   const channels = new Map<string, Channel>();
   let reserved = 0, admission = true, current: number | null = null;
@@ -99,7 +135,10 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
   let timer: ReturnType<typeof setInterval> | null = null;
   const launching = new Set<Promise<AcpStart>>(); // review M-2: Quit waits for launches in flight
   const loading = new Set<number>(); // review L-4: stored sessions a Load reserved (EC-20 from reservation, not from spawn)
-  const controlled = (session: number) => loading.has(session) || [...channels.values()].some((c) => c.running && c.session === session);
+  // XAIBO-PROD-708 review L3: a channel holds its session while any of its processes may live (running, members left or a failed
+  // teardown), matched by stored session or, for a start channel (no stored number), by (agent, profile, session id)
+  const controlled = (session: number, native?: NativeThread) => loading.has(session) || [...channels.values()].some((c) => busyProcs(c)
+    && (c.session === session || (!!native && c.nativeId !== null && c.agent === native.agent && c.profile === native.profile && c.nativeId === native.thread)));
   const armAck = (c: Channel) => {
     const gen = c.gen;
     const t = setTimeout(() => { if (c.gen === gen && c.authority === 'pending') { c.authority = 'stale'; d.log('acp_ack_timeout'); } }, deadlines.ack);
@@ -178,10 +217,13 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     const key = `${q.agent}-acp`, spec = { exe: a.exe, template: [...decl.args], envKeys: [] };
     let check = await revalidate(d.dataDir, key, spec);
     if (!check.ok) {
+      if (mono() < cooldownUntil) return no('busy');
       const fp = await fingerprint(a.exe); // taken before the dialog opens: the grant binds what it showed
       if (!fp) return no('renewal required');
-      // ponytail: no click delay here (the launch flow's CLICK_MS); add it when T07's destination routes Agent protocol launches
-      if (!(await d.confirmGrant(grantDialog(a.displayName, q.agent, fp, decl.args, check, cwd)))) return no(check.blocked);
+      // D-A-15 Part B: the launch flow's guards: a click within CLICK_MS of opening counts as Cancel; then COOLDOWN_MS
+      const opened = mono();
+      const yes = await d.confirmGrant(grantDialog(a.displayName, q.agent, fp, decl.args, check, cwd));
+      if (!yes || mono() - opened < CLICK_MS) { cooldownUntil = mono() + COOLDOWN_MS; return no(yes ? 'cancelled' : check.blocked); }
       try { await grantLaunch(d.dataDir, key, spec, 'bundled', fp); } catch { return no('renewal required'); }
       check = await revalidate(d.dataDir, key, spec);
       if (!check.ok) return no(check.blocked);
@@ -191,14 +233,20 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     if (b.argv[0] !== check.exeReal) return no('renewal required'); // not what was granted
     const all = readGrants(d.dataDir), g = Object.hasOwn(all, key) ? all[key] : undefined;
     if (!g || g.exeReal !== check.exeReal) return no('renewal required');
-    // review M6: the release of exactly the bytes the grant check just proved
-    const version = await d.version(check.exeReal, g.exeSha256).catch(() => null);
+    // review L3: never another environment; D-A-15 B-L2: PATH from the login environment, as the embedded launch
+    const env = ptyEnv({ trusted: d.trusted, envKeys: [], profile, loginPath: a.loginPath ?? null });
+    if (!env.ok || !isPtyEnv(env.env)) return no('profile');
+    // review M6: the release of exactly the bytes the grant check just proved (D-A-15 A-L2: read with this launch's environment)
+    const version = await d.version(check.exeReal, g.exeSha256, env.env).catch(() => null);
     const row = version === null ? undefined : decl.verified.find((v) => v.version === version);
     if (!row?.operations.includes(q.op)) return no(NO_VERIFIED);
     let dir: string;
     try { dir = realpathSync.native(cwd); } catch { return no('cwd'); }
-    const env = ptyEnv({ trusted: d.trusted, envKeys: [], profile });
-    if (!env.ok || !isPtyEnv(env.env)) return no('profile'); // review L3: never another environment
+    if (session !== null) { // D-A-15 review B-M2: read again after the probe (no override); code review L2: before the last revalidate
+      const again = await d.stored(session);
+      if (!again || again.agent !== q.agent || again.profile !== q.profileId || again.nativeId !== nativeId || again.cwd !== cwd || !again.acp) return no('unavailable');
+      if (again.liveness !== 'not-live') return no('concurrent');
+    }
     // review L-3: revalidated last, after the version probe, immediately before spawn; the probe's hash must still be the grant's
     const last = await revalidate(d.dataDir, key, spec);
     if (!last.ok) return no(last.blocked);
@@ -214,7 +262,7 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     if (held.pid === undefined) return no('spawn-failed');
     const handle = d.uuid(), gen = d.uuid();
     const ch: Channel = c = {
-      handle, title: `${a.displayName} · ${basename(dir)}`, session, agent: q.agent, profile: q.profileId, gen, held, pid: held.pid, members: new Map(), recorded: false,
+      handle, title: `${a.displayName} · ${basename(dir)}`, session, nativeId: null, agent: q.agent, profile: q.profileId, gen, held, pid: held.pid, members: new Map(), recorded: false,
       running: true, ready: false, authority: 'pending', permission: row.operations.includes('permission'), failed: false, gap: false,
       client: createAcpClient({
         // review L-1: stdin ends in stop(), after the processes are recorded, never on the client's close
@@ -237,8 +285,12 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     const init = await within(ch.client.initialize(), deadlines.initialize);
     if (!init.ok) return fail(init.reason === 'version' ? BAD_VERSION : init.reason);
     if (q.op === 'load' && !init.load) return fail(NO_LOAD);
-    const r = q.op === 'load' ? await within(ch.client.loadSession(nativeId!, dir), deadlines.load) : await within(ch.client.newSession(dir), deadlines.newSession);
+    if (q.op === 'resume' && !init.resume) return fail(NO_RESUME); // camelCase sessionCapabilities.resume only
+    const r = q.op === 'load' ? await within(ch.client.loadSession(nativeId!, dir), deadlines.load)
+      : q.op === 'resume' ? await within(ch.client.resumeSession(nativeId!, dir), deadlines.load)
+      : await within(ch.client.newSession(dir), deadlines.newSession);
     if (!r.ok) return fail(r.reason === 'error' ? ('code' in r && r.code === -32000 ? SIGN_IN : 'Agent protocol error') : r.reason);
+    ch.nativeId = r.sessionId;
     ch.ready = true;
     d.log('acp_started');
     return { ok: true, handle };
@@ -252,23 +304,26 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
 
   return {
     /** Load, Resume (or a start): the launch flow calls it; every refusal carries its reason. */
-    async start(q: { agent: string; profileId: string; cwd: string; op: AcpOperation; session?: number }): Promise<AcpStart> {
+    /** exe (code review M1): the executable the launch flow's preview showed; another one now is 'changed'. */
+    async start(q: { agent: string; profileId: string; cwd: string; op: AcpOperation; session?: number; exe: string }): Promise<AcpStart> {
       if (!admission) return no('closed');
       if (!['start', 'load', 'resume'].includes(q.op)) return no('invalid');
       const a = d.agent(q.agent), decl = a?.acp;
       if (!a || !decl || !verified(decl, q.op)) return no(NO_VERIFIED);
-      if (q.op === 'resume') return no(NO_RESUME); // OQ-4: no resume capability key is recognized yet
+      if (a.exe !== q.exe) return no('changed');
       let cwd = q.cwd, nativeId: string | null = null, session: number | null = null;
-      if (q.op === 'load') {
+      if (q.op !== 'start') { // Load, Resume (D-A-15 Part B): same stored-session rules
         if (!Number.isSafeInteger(q.session) || q.session! <= 0) return no('invalid');
         session = q.session!;
         const st = await d.stored(session);
         if (!st || !st.acp || st.agent !== q.agent || st.profile !== q.profileId || st.cwd === null) return no('unavailable');
-        if (d.locked(session) || controlled(session)) return no('controlled'); // EC-20
+        const native = { agent: q.agent, profile: q.profileId, thread: st.nativeId };
+        if (d.locked(session, native) || controlled(session, native)) return no('controlled'); // EC-20 (code review L3: by session id too)
+        if (st.liveness !== 'not-live') return no('concurrent'); // D-A-15 review B-M2: live elsewhere or uncertain, no override
         cwd = st.cwd; // review L4: the stored session's folder
         nativeId = st.nativeId;
       }
-      const profile = d.profile(q.profileId);
+      const profile = d.profile(q.profileId, q.agent);
       if (!profile) return no('profile');
       if (live() + reserved >= LIVE) return no('capacity');
       reserved++;
@@ -303,9 +358,7 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     controlled,
     /** Why an operation is not offered for this agent (null: offered, checked again at start). */
     reason(agent: string, op: AcpOperation): string | null {
-      const decl = d.agent(agent)?.acp;
-      if (!verified(decl, op)) return NO_VERIFIED;
-      return op === 'resume' ? NO_RESUME : null;
+      return verified(d.agent(agent)?.acp, op) ? null : NO_VERIFIED;
     },
     async handle(request: unknown, from: number): Promise<AcpReply> {
       if (current === null || from !== current) return { ok: false, code: 'unknown' };

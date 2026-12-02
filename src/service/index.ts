@@ -409,7 +409,7 @@ const command = accept(parseServiceCommand, (m, transferred: MessagePortMain[]) 
       if (!r) return null;
       const d = s.detections.find((x) => x.agent === r.agent), st = s.status(r.agent, r.sid, r.profileId);
       return resumeTarget(cat, { agent: r.agent, profileId: r.profileId, nativeSessionId: r.sid, cwd: r.cwd, entrypoint: r.entrypoint, originator: r.originator, nativeAvailable: r.na !== 0,
-        live: st ? { lifecycle: st.lifecycle, health: st.health } : null, pending: provisional.pending(r.agent, r.profileId, r.sid) }, d?.state === 'detected' ? d.version : null);
+        live: st ? { lifecycle: st.lifecycle, health: st.health } : null, pending: provisional.pending(r.agent, r.profileId, r.sid), acp: s.acpMarked(r.agent, r.profileId, r.sid) }, d?.state === 'detected' ? d.version : null);
     }).catch((): null => null).then(reply);
   }
   else if (m.type === 'launchInfo') {

@@ -446,3 +446,85 @@ test('review L-2: request_id is acp:<generation>:<client ordinal>; an agent id (
   for (const e of again) assert.equal(parseReport(e).ok, true, 'the rebind evidence parses');
   assert.notEqual(parseServiceCommand({ ...cmd, generation: 'gen-2', events: again }), null, 'the rebind command (with its session start) is never dropped');
 });
+
+// ---- XAIBO-PROD-708 (V1A D-A-15 Part B; design .handoff/v1a-d15-design.md Part B with its review notes; evidence phase0_spikes.md
+// ACP 2.4, 2.4b): agy 1.5.6. Capabilities from camelCase fields only (agy also sends snake_case duplicates and a vendor _meta);
+// session/resume with exactly { sessionId, cwd, mcpServers: [] }, under the same replay rules as load (updates before its response
+// are history, a request then is refused); a load replay of a tool_call without its tool_call_update stays history content.
+
+const SESSION_CAPS = { resume: {}, close: {}, load: {}, list: {}, additionalDirectories: {} };
+const AGY_CAPS = { loadSession: true, load_session: true, sessionCapabilities: SESSION_CAPS, session_capabilities: SESSION_CAPS,
+  promptCapabilities: { image: true, embeddedContext: true }, _meta: { 'vendor.example/auth': { logout: {} } } };
+async function initialized(caps: unknown) {
+  const h = client();
+  const i = h.c.initialize();
+  await h.reply('initialize', { protocolVersion: 1, agentCapabilities: caps, authMethods: [{ id: 'oauth-personal', name: 'Sign in' }], _meta: { 'vendor.example/x': {} } });
+  return { h, init: await i };
+}
+
+test('D-A-15 Part B: initialize reads camelCase capabilities only: agy sessionCapabilities.resume is resume; snake_case duplicates and _meta are ignored', async () => {
+  assert.deepEqual((await initialized(AGY_CAPS)).init, { ok: true, load: true, resume: true });
+  const cases: [string, unknown, { load: boolean; resume: boolean }][] = [
+    ['snake_case only', { load_session: true, session_capabilities: { resume: {} } }, { load: false, resume: false }],
+    ['_meta only', { _meta: { loadSession: true, sessionCapabilities: { resume: {} } } }, { load: false, resume: false }],
+    ['resume not an object', { loadSession: true, sessionCapabilities: { resume: true } }, { load: true, resume: false }],
+    ['sessionCapabilities not an object', { loadSession: true, sessionCapabilities: ['resume'] }, { load: true, resume: false }],
+    ['no sessionCapabilities', { loadSession: true }, { load: true, resume: false }],
+    ['no agentCapabilities', undefined, { load: false, resume: false }],
+  ];
+  for (const [why, caps, want] of cases) assert.deepEqual((await initialized(caps)).init, { ok: true, ...want }, why);
+});
+
+test('D-A-15 Part B: resumeSession sends exactly { sessionId, cwd, mcpServers: [] }; success binds the session (session.start) and prompts use it', async () => {
+  const { h } = await initialized(AGY_CAPS);
+  const r = h.c.resumeSession(SESSION, CWD);
+  await h.reply('session/resume', { modes: {}, _meta: {} });
+  assert.deepEqual(await r, { ok: true, sessionId: SESSION });
+  const m = h.last('session/resume');
+  assert.deepEqual(m.params, { sessionId: SESSION, cwd: CWD, mcpServers: [] });
+  assert.deepEqual(h.events(false).map((e) => e.event), ['session.start']);
+  assert.deepEqual(h.events(true), [], 'agy replays nothing on resume (ACP 2.4b)');
+  void h.c.prompt('go');
+  await settle();
+  assert.equal(h.last('session/prompt').params!['sessionId'], SESSION);
+  assert.deepEqual(h.written.map((w) => w.method), ['initialize', 'session/resume', 'session/prompt'], 'never session/new, list, close or authenticate');
+});
+
+test('D-A-15 Part B: updates before the resume response are history (content only); a request then is answered with an error, never pending', async () => {
+  const { h } = await initialized(AGY_CAPS);
+  const r = h.c.resumeSession(SESSION, CWD);
+  await settle();
+  h.agent(update(chunk('Earlier')));
+  h.agent(update(tool('T-9')));
+  h.agent(permission('resume-perm'));
+  await h.reply('session/resume', {});
+  assert.equal((await r).ok, true);
+  assert.deepEqual([...new Set(h.events(true).map((e) => e.event))], ['content.upsert'], 'history is content only');
+  assert.equal(h.events(false).some((e) => e.event.startsWith('tool.') || e.event.startsWith('turn.') || e.event.startsWith('permission.')), false);
+  assert.deepEqual(pending(h), []);
+  assert.ok(h.answers('resume-perm')[0]?.error, 'answered with an error (review L2)');
+});
+
+test('D-A-15 Part B: a failed resume leaves no session (prompt unavailable, no evidence); a later resume may run; one session per channel', async () => {
+  const { h } = await initialized(AGY_CAPS);
+  const r = h.c.resumeSession(SESSION, CWD);
+  await settle();
+  h.agent({ id: h.last('session/resume').id, error: { code: -32000, message: CANARY } });
+  assert.deepEqual(await r, { ok: false, reason: 'error', code: -32000 });
+  assert.deepEqual(await h.c.prompt('x'), { ok: false, reason: 'unavailable' });
+  assert.deepEqual(h.events(), []);
+  const again = h.c.resumeSession(SESSION, CWD);
+  await h.reply('session/resume', {});
+  assert.equal((await again).ok, true);
+  assert.deepEqual(await h.c.resumeSession(SESSION, CWD), { ok: false, reason: 'busy' });
+  assert.deepEqual(await h.c.loadSession(SESSION, CWD), { ok: false, reason: 'busy' });
+});
+
+test('D-A-15 Part B (ACP 2.4b): a load replay of a tool_call without its tool_call_update stays history content; no tool lifecycle is synthesized', async () => {
+  const userChunk = { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Write the file' } };
+  const h = await loaded('gen-a', [update(userChunk), update(chunk('Hello')), update(thought('thinking')), update(tool('T-1'))]);
+  const history = h.events(true);
+  assert.deepEqual(history.filter((e) => e.item_id === 'T-1').map((e) => [e.event, e.payload['role'], e.payload['revision']]), [['content.upsert', 'tool', 1]]);
+  assert.equal(h.events().some((e) => e.event === 'tool.start' || e.event === 'tool.end'), false);
+  assert.deepEqual(h.events(false).map((e) => e.event), ['session.start']);
+});

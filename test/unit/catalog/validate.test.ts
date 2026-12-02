@@ -204,7 +204,8 @@ test('P6-T08: compatibility rows validate as bundled data; imported, duplicate o
 // XAIBO V1A-T06 (design .handoff/v1a-t06-design.md; PRD §7.3, OQ-1): the Agent protocol declaration is bundled-only data: whole
 // argument tokens (no placeholders, at most 8 x 128), protocolVersion 1, and per exact release the operations Xaibo verified.
 // An imported entry may carry none (unsafe-value) and may not take an id ending -acp (main's grant-key namespace). The bundled
-// catalog ships no acp block, so every real agent stays disabled with "No verified agent protocol support".
+// catalog ships one acp block since XAIBO-PROD-708 (D-A-15 Part B): agy 1.5.6 only; every other agent stays disabled with "No verified
+// agent protocol support".
 const ACP_DECL = { args: ['acp'], protocolVersion: 1, verified: [{ version: '1.0.0', operations: ['start', 'load', 'permission'], evidence: 'synthetic fixture' }] };
 const withAcp = (acp: unknown) => { const c = read('valid/synthagent.json') as Catalog; return { ...c, agents: [{ ...c.agents[0]!, acp }] }; };
 
@@ -238,6 +239,9 @@ test('V1A-T06: an imported id ending -acp is shadow (main grant-key namespace, l
   assert.deepEqual(catalogIssues({ ...c, agents: [{ ...c.agents[0]!, id: 'synthagent-acp' }] }, bundled), [{ code: 'shadow', at: '/agents/0/id' }]);
 });
 
-test('V1A-T06: the bundled catalog ships no acp declaration, so every real agent stays disabled', () => {
-  assert.deepEqual(bundled.agents.filter((a) => 'acp' in a).map((a) => a.id), []);
+test('XAIBO-PROD-708 (D-A-15 Part B): the bundled catalog has exactly one acp block: agy, args [acp], protocol 1, one row 1.5.6 with start, load, resume and permission', () => {
+  assert.deepEqual(bundled.agents.filter((a) => 'acp' in a).map((a) => a.id), ['agy']);
+  assert.deepEqual(bundled.agents.find((a) => a.id === 'agy')!.acp, { args: ['acp'], protocolVersion: 1,
+    verified: [{ version: '1.5.6', operations: ['start', 'load', 'resume', 'permission'], evidence: 'V1A-ACP-T1 2.4b; D-A-14, D-A-15' }] });
+  assert.deepEqual(catalogIssues(bundled), [], 'the bundled file still validates');
 });

@@ -33,7 +33,7 @@ import { createRemotePort } from './missions/remote-port.ts';
 import { createPtyHost, nodePtySpawn, psSnapshot, queuedBytes } from './pty/host.ts';
 import { createTermBinder, createTermStatus } from './pty/osc7501.ts';
 import { composeQuit, createQuitFlow } from './pty/quit.ts';
-import { createAcpRegistry } from './acp.ts';
+import { acpAgent, acpProfile, acpStored, bundledAcp, createAcpRegistry } from './acp.ts';
 import { appServerStub, createOwnedControl } from './appserver/control.ts';
 import { createPtyBridge, ptyStubRow } from './pty/bridge.ts';
 import { ptyEnv } from './pty/env.ts';
@@ -126,10 +126,14 @@ function start(dataDir: string) {
   const ackWaits = new Map<string, (ok: boolean) => void>(); // G7-3: a provisional row is registered (acknowledged) before Terminal opens
   const externalStub = trusted.XAIBO_EXTERNAL_STUB === '1' ? path.join(app.getPath('logs'), 'external-stub.jsonl') : null;
   const launchStub = trusted.XAIBO_LAUNCH_STUB === '1' ? path.join(app.getPath('logs'), 'launch-stub.jsonl') : null;
+  // XAIBO-PROD-708 (D-A-15 Part B): the Agent protocol registry's rows take the executable, names, login PATH and profiles from the
+  // latest launch info (the flow reads it right before every preview and launch); the declarations only from the bundled catalog.
+  let lastInfo: LaunchAgentInfo[] | null = null;
+  const acpDecls = bundledAcp();
   const launchInfo = (): Promise<LaunchAgentInfo[] | null> => new Promise((resolve) => {
     const id = ++infoId;
     const timer = setTimeout(() => { infoWaits.delete(id); resolve(null); }, 10_000);
-    infoWaits.set(id, (agents) => { clearTimeout(timer); infoWaits.delete(id); resolve(agents); });
+    infoWaits.set(id, (agents) => { clearTimeout(timer); infoWaits.delete(id); lastInfo = agents; resolve(agents); });
     supervisor.send({ v: IPC_VERSION, type: 'launchInfo', id });
   });
   const resumeTarget = (session: number): Promise<ResumeTarget | null> => new Promise((resolve) => {
@@ -142,7 +146,7 @@ function start(dataDir: string) {
   // the launch flow's reservation (an embedded resume between its last check and its registration); the flow, ACP and app-server
   // all ask this one function.
   const controlled = (session: number, native?: NativeThread): boolean =>
-    bridge.controlled(session) || acp.controlled(session) || owned.controlled(session, native) || launches.reserved(session);
+    bridge.controlled(session) || acp.controlled(session, native) || owned.controlled(session, native) || launches.reserved(session);
   const launches = launchFlow({
     dataDir: dataDir!,
     info: launchInfo,
@@ -171,6 +175,7 @@ function start(dataDir: string) {
     controlled,
     protocol: (agent, op) => acp.reason(agent, op), // XAIBO-PROD-701: shown beside Launch, Load and Resume
     worktreeBlocked: (cwd) => worktrees.blocksLaunch(cwd), // XAIBO-PROD-702 (review M9)
+    acp: { args: (agent) => acpDecls.get(agent)?.args ?? null, start: (q) => acp.start(q) }, // XAIBO-PROD-708 (review B-M1): only from launch()
   });
   // XAIBO-PROD-702/703 (V1A-T09/T10): New worktree. Main mints the ids, keeps digests and the picked parent, and confirms creation
   // (M7) and removal (M6) in native sheets; the service runs git. One reply per request id; none after a service restart.
@@ -395,22 +400,22 @@ function start(dataDir: string) {
   // window really closes) is set only once the quit is confirmed. SIGTERM and OS shutdown cannot answer a dialog: teardown directly.
   // ponytail: the warning names a count only; it lists each terminal by agent, profile and cwd once T07 records launch metadata.
   // XAIBO-PROD-701 (V1A-T06; design .handoff/v1a-t06-design.md): Agent protocol channels main owns (acp.ts): real hold, ps and
-  // teardown; dialogs are sheets on our window. ponytail: the bundled catalog ships no Agent protocol declaration (validate.ts:
-  // bundled only, none shipped), so no row reaches main and every agent stays disabled with "No verified agent protocol support";
-  // nothing durable records which stored sessions a channel started, so Load stays refused. Carry the declaration, a version probe
-  // bound to the grant and that record through the launch info when ACP-T1 qualifies the first release.
+  // teardown; dialogs are sheets on our window. XAIBO-PROD-708 (D-A-15 Part B): the bundled catalog declares agy 1.5.6 only (main reads
+  // it itself); start, Load and Resume run only from the launch flow's previews (review B-M1). ponytail: no renderer surface yet
+  // (preload exposes no acp channel, the radio stays disabled); V1A-T06b adds it after the owner's look at the ACP mock.
   const acp = createAcpRegistry({
     dataDir: dataDir!, trusted,
-    agent: () => null,
-    version: async () => null,
-    profile: () => null,
+    agent: (id) => acpAgent(id, acpDecls, lastInfo),
+    version: exactVersion, // D-A-15: the exact release of the granted bytes, read with the launch environment
+    profile: (profileId, agent) => acpProfile(lastInfo, agent, profileId),
+    mono: () => performance.now(),
     confirmGrant: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
     confirmEnd: async (title, signal) => {
       show();
       return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', message: 'End this agent and its child processes? Unsaved work may be lost.', detail: title, buttons: ['Cancel', 'End agent'], defaultId: 0, cancelId: 0, signal })).response === 1 : false;
     },
-    stored: () => null,
-    locked: (session) => controlled(session), // C-M2: the shared lock (its own channels included)
+    stored: async (session) => acpStored(await resumeTarget(session)), // D-A-15 Part B: acp = the service's kv mark; liveness as classified there
+    locked: controlled, // C-M2: the shared lock (its own channels included; code review L3: by session id too) // C-M2: the shared lock (its own channels included)
     send: (c) => supervisor.send(c),
     ended: (generation, lost) => supervisor.send({ v: IPC_VERSION, type: 'acpEnd', generation, lost }),
     log: (event, fields) => log.log(event, fields),
@@ -534,6 +539,7 @@ function start(dataDir: string) {
     if (ask.op === 'preview') return launches.preview(ask);
     if (ask.op === 'resumeOptions') return launches.resumeOptions(ask.session);
     if (ask.op === 'resumePreview') return launches.resumePreview(ask.session, ask.mode, ask.confirmed, ask.destination);
+    if (ask.op === 'protocolPreview') return launches.protocolPreview(ask.session, ask.mode); // XAIBO-PROD-708
     if (ask.op === 'vscode') { const v = await launches.openVsCode(ask.session); log.log(`vscode_${v.status === 'refused' ? v.code : v.status}`); return v; }
     const out = await launches.launch(ask.previewId);
     log.log(`launch_${out.status === 'refused' ? out.code : out.status}`);

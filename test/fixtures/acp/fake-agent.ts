@@ -4,6 +4,10 @@
 // paths). It appends its pid and environment, then every message it receives, to acp-log.jsonl in its cwd, so the tests see
 // exactly what Xaibo sent. Synthetic only: no network, no real agent, no real store. stdout is written with writeSync on fd 1
 // (process.stdout is never touched, so the pipe stays blocking and a large frame is written whole).
+// XAIBO-PROD-708 (D-A-15 Part B): started as agy (argv ["acp"], the bundled declaration's arguments) it answers in agy 1.5.6's shape
+// (phase0_spikes.md ACP 2.4, 2.4b: camelCase capabilities with snake_case duplicates and a vendor _meta; load replays without the
+// live tool_call_updates; resume replays nothing) and takes its scenario from fake-acp.json; `--version` prints 1.5.6 and exits
+// before anything is logged (main's exact-version read runs it in cwd /).
 import { appendFileSync, existsSync, readFileSync, writeSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -11,8 +15,10 @@ import { createInterface } from 'node:readline';
 type Id = string | number;
 interface Msg { jsonrpc?: string; id?: Id; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown }
 
-const scenario = process.argv[2] ?? 'basic';
+if (process.argv[2] === '--version') { writeSync(1, '1.5.6\n'); process.exit(0); }
 const data = (existsSync('fake-acp.json') ? JSON.parse(readFileSync('fake-acp.json', 'utf8')) : {}) as Record<string, string | boolean | undefined>;
+const AGY = process.argv[2] === 'acp';
+const scenario = AGY ? String(data.scenario ?? 'basic') : process.argv[2] ?? 'basic';
 const SESSION = typeof data.sessionId === 'string' ? data.sessionId : 'sess-0001';
 const log = (x: unknown) => appendFileSync('acp-log.jsonl', `${JSON.stringify(x)}\n`);
 const line = (s: string | Buffer) => { writeSync(1, typeof s === 'string' ? Buffer.from(s) : s); };
@@ -31,12 +37,23 @@ const permission = (sessionId = SESSION, title = 'Write file') => ({
 });
 // The same updates live (a prompt) and replayed (session/load): one id-less message, one tool call with a native id, a thought.
 const HISTORY = [chunk('Hello'), tool('T-1'), toolDone('T-1'), thought('thinking')];
+// agy 1.5.6 (ACP 2.4b): the user message, the reply, a thought and the tool_call; the live tool_call_updates are not replayed.
+const AGY_HISTORY = [{ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Write the file' } }, chunk('Hello'), thought('thinking'), tool('T-1')];
+const SESSION_CAPS = { resume: {}, close: {}, load: {}, list: {}, additionalDirectories: {} };
+const AGY_INIT = {
+  protocolVersion: 1,
+  agentCapabilities: { loadSession: true, load_session: true, sessionCapabilities: SESSION_CAPS, session_capabilities: SESSION_CAPS,
+    promptCapabilities: { image: true, embeddedContext: true, embedded_context: true }, _meta: { 'vendor.example/auth': { logout: {} } } },
+  authMethods: ['oauth-personal', 'oauth-business', 'gemini-api-key', 'agent-platform'].map((id) => ({ id, name: id })),
+  _meta: { 'vendor.example/agent': { name: 'synthetic' } },
+};
 
 log({ pid: process.pid, env: process.env, argv: process.argv.slice(2) });
 let prompt: Msg | null = null;
 const end = (stopReason: string) => { if (prompt) { send({ id: prompt.id, result: { stopReason } }); prompt = null; } };
 
 function initialize(m: Msg) {
+  if (AGY) { send({ id: m.id, result: AGY_INIT }); return; }
   const result = {
     protocolVersion: scenario === 'proto2' ? 2 : 1,
     agentCapabilities: { loadSession: scenario !== 'no-load', ...(data.resume ? { sessionCapabilities: { resume: {} } } : {}) },
@@ -58,7 +75,7 @@ function initialize(m: Msg) {
 }
 
 function load(m: Msg) {
-  for (const u of HISTORY) update(u);
+  for (const u of AGY ? AGY_HISTORY : HISTORY) update(u);
   // a request during replay (before the load response): Xaibo must answer it with an error, never list it (review L2)
   if (data.replayPermission) send({ id: 'replay-perm', method: 'session/request_permission', params: permission() });
   send({ id: m.id, result: {} });
@@ -124,9 +141,10 @@ rl.on('line', (text) => {
     case 'initialize': initialize(m); break;
     case 'session/new':
       if (scenario === 'fork') { const c = spawn('/bin/sleep', ['1000'], { stdio: 'ignore' }); log({ descendant: c.pid }); }
-      send({ id: m.id, result: { sessionId: SESSION } });
+      send({ id: m.id, result: { sessionId: SESSION, ...(AGY ? { modes: {}, models: {}, configOptions: [], _meta: {} } : {}) } });
       break;
     case 'session/load': load(m); break;
+    case 'session/resume': send({ id: m.id, result: {} }); break; // no history replayed (ACP 2.4b)
     case 'session/prompt': prompt = m; void turn(); break;
     case 'session/cancel': end('cancelled'); break;
     default: if (m.id !== undefined) send({ id: m.id, error: { code: -32601, message: 'method not found' } });

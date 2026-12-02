@@ -57,6 +57,8 @@
       },
       "profileRoots": [{ "id": "user", "base": "home", "relative": ".gemini/antigravity-cli" }],
       "existenceEvidence": [{ "root": "user", "path": "brain", "kind": "directory" }],
+      "acp": { "args": ["acp"], "protocolVersion": 1,
+        "verified": [{ "version": "1.5.6", "operations": ["start", "load", "resume", "permission"], "evidence": "V1A-ACP-T1 2.4b; D-A-14, D-A-15" }] },
       "hookMappings": {
         "evidence": "P2-T00 agy 1.5.6 hook capture (spikes/p2-agy, D-P2-02); permission, input, compaction, subagent and interrupt behaviour unobserved, so unmapped",
         "model": "modelName",

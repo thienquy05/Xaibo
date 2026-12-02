@@ -217,11 +217,17 @@ function parseProvisionalRow(x: unknown): ProvisionalRow | null {
 // XAIBO-PROD-623 (P7-T04, design §6.7): the renderer's launch asks to main (ipcMain.handle('launch'), our window only) and the
 // replies. The renderer never assembles a command: the preview's command text comes from main's launch layer (P7-T02).
 /** XAIBO-PROD-699 (V1A-T07, OQ-V1A-4): where a launch runs; the renderer always names one (External terminal is its default). */
-export type LaunchDestination = 'external' | 'embedded';
+/** XAIBO-PROD-708 (D-A-15 Part B): protocol = an Agent protocol channel main holds (acp.ts), offered only where main verified it. */
+export type LaunchDestination = 'external' | 'embedded' | 'protocol';
 export type LaunchAsk = { op: 'options' } | { op: 'preview'; agent: string; profileId: string; cwd: string; destination: LaunchDestination } | { op: 'launch'; previewId: string }
   /** XAIBO-PROD-626 (P7-T05, P7-T09): Resume, Fork and Open in VS Code for one stored session (ids only). */
-  | { op: 'resumeOptions'; session: number } | { op: 'resumePreview'; session: number; mode: 'resume' | 'fork'; confirmed: boolean; destination: LaunchDestination } | { op: 'vscode'; session: number };
-const DESTINATIONS = ['external', 'embedded'] as const;
+  | { op: 'resumeOptions'; session: number } | { op: 'resumePreview'; session: number; mode: 'resume' | 'fork'; confirmed: boolean; destination: TerminalDestination } | { op: 'vscode'; session: number }
+  /** XAIBO-PROD-708 (D-A-15 Part B, review B-M1): Agent protocol Load or Resume of a stored session, as a preview launch() takes. */
+  | { op: 'protocolPreview'; session: number; mode: 'load' | 'resume' };
+const DESTINATIONS = ['external', 'embedded', 'protocol'] as const;
+/** XAIBO-PROD-708 code review L1: Resume and Fork run in a terminal only (Agent protocol Load/Resume is protocolPreview). */
+const TERMINAL_DESTINATIONS = ['external', 'embedded'] as const;
+export type TerminalDestination = (typeof TERMINAL_DESTINATIONS)[number];
 /** XAIBO-PROD-626: one stored session's resume target (service → main). Templates are whole tokens with {id}; a disabled one
  *  carries its reason; vscode null = the handoff is verified for the detected version, else why not. */
 export type LiveTemplate = { args: string[] } | { disabled: string };
@@ -230,6 +236,8 @@ export interface ResumeTarget {
   resume: LiveTemplate; fork: LiveTemplate; vscode: string | null; liveness: 'live' | 'uncertain' | 'not-live';
   /** D-A-15 C-L3: an app-server resume or fork may target it (a Codex cli, exec or xaibo-appserver session; never Desktop, VS Code or a plugin). */
   appserver: boolean;
+  /** XAIBO-PROD-708 (D-A-15 Part B): an Agent protocol channel of this Xaibo recorded it (the service's kv mark); never an observed one. */
+  acp: boolean;
 }
 /** Each null = available; a string is the reason it is not. */
 /** protocol (XAIBO-PROD-701): Agent protocol Load and Resume, each null when available or the reason it is not (absent: not offered). */
@@ -241,12 +249,12 @@ function parseTemplate(x: unknown): LiveTemplate | null {
   return isObj(x) && exactKeys(x, ['disabled']) && text(x.disabled, 256) && x.disabled !== '' ? { disabled: x.disabled } : null;
 }
 function parseResumeTarget(x: unknown): ResumeTarget | null {
-  if (!isObj(x) || !exactKeys(x, ['agent', 'profileId', 'nativeId', 'cwd', 'resume', 'fork', 'vscode', 'liveness', 'appserver'])) return null;
+  if (!isObj(x) || !exactKeys(x, ['agent', 'profileId', 'nativeId', 'cwd', 'resume', 'fork', 'vscode', 'liveness', 'appserver', 'acp'])) return null;
   const resume = parseTemplate(x.resume), fork = parseTemplate(x.fork);
   return text(x.agent, 32) && AGENT_ID.test(x.agent) && text(x.profileId, 64) && x.profileId !== '' && text(x.nativeId, 128) && x.nativeId !== '' && !x.nativeId.includes('\0')
     && (x.cwd === null || (text(x.cwd, 4096) && x.cwd.startsWith('/') && !x.cwd.includes('\0'))) && resume && fork && (x.vscode === null || (text(x.vscode, 256) && x.vscode !== ''))
-    && oneOf(LIVENESS, x.liveness) && typeof x.appserver === 'boolean'
-    ? { agent: x.agent, profileId: x.profileId, nativeId: x.nativeId, cwd: x.cwd as string | null, resume, fork, vscode: x.vscode as string | null, liveness: x.liveness, appserver: x.appserver } : null;
+    && oneOf(LIVENESS, x.liveness) && typeof x.appserver === 'boolean' && typeof x.acp === 'boolean'
+    ? { agent: x.agent, profileId: x.profileId, nativeId: x.nativeId, cwd: x.cwd as string | null, resume, fork, vscode: x.vscode as string | null, liveness: x.liveness, appserver: x.appserver, acp: x.acp } : null;
 }
 export function parseResumeOptionsReply(x: unknown): ResumeOptionsReply | null {
   if (!isObj(x)) return null;
@@ -283,7 +291,8 @@ export function parseLaunchAsk(x: unknown): LaunchAsk | null {
   const session = count(x.session) && (x.session as number) > 0 ? x.session as number : null;
   if (x.op === 'resumeOptions' || x.op === 'vscode') return exactKeys(x, ['op', 'session']) && session !== null ? { op: x.op, session } : null;
   if (x.op === 'resumePreview') return exactKeys(x, ['op', 'session', 'mode', 'confirmed', 'destination']) && session !== null && (x.mode === 'resume' || x.mode === 'fork') && typeof x.confirmed === 'boolean'
-    && oneOf(DESTINATIONS, x.destination) ? { op: 'resumePreview', session, mode: x.mode, confirmed: x.confirmed, destination: x.destination } : null;
+    && oneOf(TERMINAL_DESTINATIONS, x.destination) ? { op: 'resumePreview', session, mode: x.mode, confirmed: x.confirmed, destination: x.destination } : null;
+  if (x.op === 'protocolPreview') return exactKeys(x, ['op', 'session', 'mode']) && session !== null && (x.mode === 'load' || x.mode === 'resume') ? { op: 'protocolPreview', session, mode: x.mode } : null;
   return null;
 }
 // XAIBO-PROD-702/703 (V1A-T09/T10; design §6.15.3, §6.15.5): the renderer's worktree asks to main (ipcMain.handle('worktree'), our

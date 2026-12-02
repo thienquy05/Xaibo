@@ -16,7 +16,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { SANDBOX, q, type GrantDialog } from '../grants.ts';
 import { BASE_ENV, HEADLESS, type LaunchDestination } from '../../shared/ipc.ts';
 import type { EmbedRequest, EmbedResult } from './embed.ts';
-import type { LaunchAgentInfo, LaunchOptionsReply, LaunchPreviewReply, LaunchReply, ProvisionalRow, ResumeOptionsReply, ResumeTarget, VsCodeReply } from '../../shared/ipc.ts';
+import type { AcpOperation, AcpStart } from '../acp.ts';
+import type { LaunchAgentInfo, LaunchOptionsReply, LaunchPreviewReply, LaunchRefusal, LaunchReply, ProvisionalRow, ResumeOptionsReply, ResumeTarget, VsCodeReply } from '../../shared/ipc.ts';
 import { buildCommand, quote } from './command.ts';
 import { fingerprint, grantLaunch, revalidate, type Check, type Field, type Fingerprint } from './grants.ts';
 import { launchInTerminal, type Spawner } from './terminal.ts';
@@ -57,6 +58,9 @@ export interface LaunchFlowDeps {
   protocol?(agent: string, op: 'start' | 'load' | 'resume'): string | null;
   /** XAIBO-PROD-702 (V1A-T09 review M9): true when the cwd is inside a pending (outcome unknown), partial or removing worktree. */
   worktreeBlocked?(cwd: string): Promise<boolean>;
+  /** XAIBO-PROD-708 (D-A-15 Part B): main's Agent protocol registry: the bundled declaration's arguments (for the preview) and its
+   *  start, which runs only from launch(); absent: no protocol destination. */
+  acp?: { args(agent: string): readonly string[] | null; start(q: { agent: string; profileId: string; cwd: string; op: AcpOperation; session?: number; exe: string }): Promise<AcpStart> };
 }
 
 const NOT_DETECTED = 'Not detected';
@@ -65,7 +69,7 @@ const PROFILE_UNSUPPORTED = 'Launch from this profile is not supported yet';
 // read in Terminal, from the same login environment Xaibo detected it in); a manually added profile cannot launch yet.
 // 624 security review: only a known profile-directory variable, never one a compromised service names (NODE_OPTIONS, DYLD_*…)
 const PROFILE_ENV = new Set(['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME']);
-const launchable = (p: { default: boolean; envKey: string | null }) => p.default || (p.envKey !== null && PROFILE_ENV.has(p.envKey));
+export const launchable = (p: { default: boolean; envKey: string | null }) => p.default || (p.envKey !== null && PROFILE_ENV.has(p.envKey));
 export const PREVIEW_MS = 10 * 60_000;
 export const PREVIEWS_MAX = 8;
 export const CLICK_MS = 750;
@@ -75,6 +79,10 @@ export const CLICK_MS = 750;
 export const GAP_MS = 2_000, COOLDOWN_MS = 5_000;
 const WORSE = { 'not-live': 0, uncertain: 1, live: 2 } as const; // G7-2, review M2: a warning confirmed at one liveness covers no worse one
 const CONTROLLED = 'Controlled here: this session already runs in an embedded terminal';
+// XAIBO-PROD-708: the registry's refusals as launch replies. ponytail: any other reason (an agent's sign-in hint, a protocol error
+// after spawn) is 'unavailable' here; T06b's channel region shows the registry's own text.
+const ACP_REFUSAL: Record<string, LaunchRefusal> = { capacity: 'capacity', controlled: 'controlled', concurrent: 'concurrent', busy: 'busy', closed: 'closed',
+  'grant required': 'grant', 'renewal required': 'grant', cwd: 'cwd', profile: 'profile', unavailable: 'changed', invalid: 'invalid', 'No verified agent protocol support': 'disabled' };
 const CHANGED: Record<Field, string> = { exe: 'the executable path', 'exe-hash': "the executable's contents", entry: 'its interpreter', template: 'the argument template', env: 'the environment keys' };
 
 /** The native grant (or renewal) confirmation; the executable as fingerprinted before the dialog opens. */
@@ -108,6 +116,8 @@ interface Preview {
   /** G7R-1: liveness only, after the acknowledged registration (the launch's own reservation disables the resume template, so
    *  recheck cannot run there); null when it may open. */
   safe: () => Promise<null | 'concurrent' | 'changed' | 'controlled'>;
+  /** XAIBO-PROD-708: an Agent protocol start, Load or Resume (lock: the stored session); launch() calls acp.start, nothing else. */
+  acpOp?: AcpOperation;
 }
 const sameAgent = (a: LaunchAgentInfo | undefined, p: Pick<Preview, 'exe' | 'names' | 'profileId' | 'envKeys'>) => !!a && a.executable === p.exe && a.names.join('\0') === p.names.join('\0')
   && a.profiles.some((x) => x.id === p.profileId && launchable(x) && (x.envKey === null ? [] : [x.envKey]).join('\0') === p.envKeys.join('\0'));
@@ -136,6 +146,31 @@ export function launchFlow(d: LaunchFlowDeps) {
     return { a, exe: a.executable, envKeys: prof.default || prof.envKey === null ? [] : [prof.envKey] };
   };
   const reasonText = { invalid: 'This agent is not in the catalog', 'not-detected': NOT_DETECTED, profile: PROFILE_UNSUPPORTED } as const;
+  /** XAIBO-PROD-708 (D-A-15 Part B, review B-M1): an Agent protocol preview; the registry asks its own <agent>-acp grant at start.
+   *  Code review M1: launch() re-reads the launch info and refuses unless the executable, names, profile variable and arguments are
+   *  the ones this preview showed (target: the stored session's own re-read, Load and Resume). */
+  const protocolHold = async (info: LaunchAgentInfo[], agent: string, profileId: string, cwdAsked: string, op: AcpOperation, lock: number | null,
+    target?: () => Promise<'controlled' | 'concurrent' | 'changed' | null>): Promise<LaunchPreviewReply> => {
+    const args = d.acp?.args(agent);
+    if (!args || !d.protocol || d.protocol(agent, op) !== null) return refused('disabled');
+    const f = agentFor(info, agent, profileId);
+    if (typeof f === 'string') return refused(f);
+    const { exe, envKeys } = f, names = [...f.a.names];
+    const b = buildCommand({ agent, executable: exe, args, cwd: cwdAsked, names, envKeys });
+    if (!b.ok) return refused(b.reason);
+    let cwd: string;
+    try { cwd = realpathSync.native(cwdAsked); } catch { return refused('cwd'); }
+    if (await d.worktreeBlocked?.(cwd)) return refused('worktree'); // review B-L1: a stored folder too
+    const recheck = async () => {
+      const x = await target?.();
+      if (x === 'controlled' || x === 'concurrent') return x;
+      if (x === 'changed') return null;
+      const y = (await d.info())?.find((a) => a.agent === agent);
+      return y && sameAgent(y, { exe, names, profileId, envKeys }) && isDeepStrictEqual(d.acp?.args(agent), args) ? y : null;
+    };
+    return hold({ agent, profileId, cwd, nativeId: undefined, exe, args: [...args], names, envKeys, grantKey: `${agent}-acp`, rowNativeId: null, destination: 'protocol',
+      lock, acpOp: op, safe: async () => null, recheck }, b.argv);
+  };
   return {
     /** D-A-15 C-M2: true while an embedded resume of this stored session is between its last lock check and its registration. */
     reserved: (session: number) => reserving.has(session),
@@ -153,6 +188,9 @@ export function launchFlow(d: LaunchFlowDeps) {
     async preview(ask: { agent: string; profileId: string; cwd: string; destination?: LaunchDestination }): Promise<LaunchPreviewReply> {
       const info = await d.info();
       if (!info) return refused('unavailable');
+      if (ask.destination === 'protocol') { // XAIBO-PROD-708: the terminal template and its disabled reason do not apply
+        return protocolHold(info, ask.agent, ask.profileId, ask.cwd, 'start', null);
+      }
       const a0 = info.find((x) => x.agent === ask.agent);
       if (a0 && !('args' in a0.launch)) return refused('disabled');
       const f = agentFor(info, ask.agent, ask.profileId);
@@ -185,6 +223,7 @@ export function launchFlow(d: LaunchFlowDeps) {
     },
     /** Resume runs in the session's original folder with the catalog's resume template; Fork with the fork template (FR-21). */
     async resumePreview(session: number, mode: 'resume' | 'fork', confirmed = false, destination: LaunchDestination = 'external'): Promise<LaunchPreviewReply> {
+      if (destination === 'protocol') return refused('invalid'); // code review L1: Agent protocol has its own protocolPreview
       const [t, info] = await Promise.all([d.target(session), d.info()]);
       if (!t || !info) return refused('unavailable');
       if (mode === 'resume' && d.controlled?.(session, native(t))) return refused('controlled'); // XAIBO-PROD-699 (EC-20): the warning cannot override it
@@ -222,6 +261,25 @@ export function launchFlow(d: LaunchFlowDeps) {
           return x && t2 && tpl2 && 'args' in tpl2 && isDeepStrictEqual(tpl2.args, args) && t2.nativeId === nativeId && sameAgent(x, { exe, names, profileId, envKeys }) ? x : null;
         } }, b.argv);
     },
+    /** XAIBO-PROD-708 (D-A-15 Part B; review B-M1, B-M2, B-L1): Agent protocol Load or Resume of a stored session an Agent protocol
+     *  channel of this Xaibo recorded, only while it is not live anywhere (no warning override, as app-server resume), never under the
+     *  EC-20 lock, in its stored folder; a preview launch() takes once. */
+    async protocolPreview(session: number, mode: 'load' | 'resume'): Promise<LaunchPreviewReply> {
+      const [t, info] = await Promise.all([d.target(session), d.info()]);
+      if (!t || !info) return refused('unavailable');
+      if (!d.acp || !d.protocol || d.protocol(t.agent, mode) !== null) return refused('disabled');
+      if (!t.acp) return refused('unavailable');
+      if (d.controlled?.(session, native(t))) return refused('controlled');
+      if (t.liveness !== 'not-live') return refused('concurrent');
+      if (t.cwd === null) return refused('cwd');
+      const { agent, profileId, nativeId, cwd } = t;
+      return protocolHold(info, agent, profileId, cwd, mode, session, async () => {
+        if (d.controlled?.(session, native(t))) return 'controlled';
+        const t2 = await d.target(session);
+        if (t2 && t2.liveness !== 'not-live') return 'concurrent';
+        return !t2 || !t2.acp || t2.agent !== agent || t2.profileId !== profileId || t2.nativeId !== nativeId || t2.cwd !== cwd ? 'changed' : null;
+      });
+    },
     /** Open in VS Code (FR-22, SEC1): only for a session whose handoff is verified, only the allowlisted URL. */
     async openVsCode(session: number): Promise<VsCodeReply> {
       if (d.mono() - lastVsCode < GAP_MS) return refused('busy'); // 626 security review: spaced like launches
@@ -244,6 +302,14 @@ export function launchFlow(d: LaunchFlowDeps) {
         if (a === 'concurrent' || a === 'controlled') return refused(a);
         if (!a) return refused('changed');
         if (await d.worktreeBlocked?.(p.cwd)) return refused('worktree'); // M9: checked again at launch
+        if (p.acpOp) { // XAIBO-PROD-708: the registry checks the lock, liveness and its grant again and reserves before spawn
+          if (!d.acp) return refused('disabled');
+          const r = await d.acp.start({ agent: p.agent, profileId: p.profileId, cwd: p.cwd, op: p.acpOp, exe: p.exe, ...(p.lock !== null ? { session: p.lock } : {}) });
+          lastLaunch = d.mono(); // it may have spawned
+          if (r.ok) return { status: 'started', key: r.handle };
+          if (r.reason === 'cancelled') { cooldownUntil = d.mono() + COOLDOWN_MS; return { status: 'cancelled' }; }
+          return refused(ACP_REFUSAL[r.reason] ?? 'unavailable');
+        }
         const spec = { exe: p.exe, template: p.args, envKeys: p.envKeys };
         const check = await revalidate(d.dataDir, p.grantKey, spec);
         if (!check.ok) {

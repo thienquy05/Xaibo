@@ -11,10 +11,12 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createAcpRegistry } from '../../../src/main/acp.ts';
 import { fingerprint, grantLaunch, readGrants } from '../../../src/main/launch/grants.ts';
+import { createExactVersion } from '../../../src/main/launch/version.ts';
 import { isPtyEnv } from '../../../src/main/pty/env.ts';
 import { composeQuit, createQuitFlow } from '../../../src/main/pty/quit.ts';
 import type { Snapshot } from '../../../src/main/pty/teardown.ts';
 import { MAX_FRAME } from '../../../src/shared/hook-protocol.ts';
+import type { RunResult } from '../../../src/service/spawn.ts';
 import { parseAcpOp, parseServiceCommand } from '../../../src/shared/ipc.ts';
 import { tempDir } from '../../helpers/tmp.ts';
 
@@ -28,8 +30,9 @@ type Msg = { id?: number | string; method?: string; params?: Record<string, unkn
 type HoldOpts = { env: Record<string, string>; cwd?: string; maxLine?: number; maxStdin?: number; onLine(l: string): void; onOverflow?(): void; onExit(code: number | null, signal: string | null): void };
 interface Call { file: string; args: readonly string[]; opts: HoldOpts; written: Msg[]; kills: string[]; pid: number }
 
-/** A scripted child: answers initialize, session/new and session/load; registers its pid in the fake process table. */
-function fakeHold(procs: Snapshot, o: { fail?: (n: number) => boolean; bad?: boolean; order?: string[] } = {}) {
+/** A scripted child: answers initialize (with the given agentCapabilities), session/new, session/load and session/resume;
+ *  registers its pid in the fake process table. */
+function fakeHold(procs: Snapshot, o: { fail?: (n: number) => boolean; bad?: boolean; order?: string[]; caps?: Record<string, unknown> } = {}) {
   const calls: Call[] = [];
   const hold = (file: string, args: readonly string[], opts: HoldOpts) => {
     const pid = 4000 + calls.length + 1;
@@ -45,9 +48,9 @@ function fakeHold(procs: Snapshot, o: { fail?: (n: number) => boolean; bad?: boo
           const m = JSON.parse(l) as Msg;
           call.written.push(m);
           if (m.method === 'initialize' && o.bad) queueMicrotask(() => { o.order?.push('bad'); opts.onLine('{"jsonrpc":"2.0","id":'); }); // a protocol error
-          else if (m.method === 'initialize') reply({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+          else if (m.method === 'initialize') reply({ id: m.id, result: { protocolVersion: 1, agentCapabilities: o.caps ?? { loadSession: true } } });
           if (m.method === 'session/new') reply({ id: m.id, result: { sessionId: `sess-${pid}` } });
-          if (m.method === 'session/load') reply({ id: m.id, result: {} });
+          if (m.method === 'session/load' || m.method === 'session/resume') reply({ id: m.id, result: {} });
         }
         return true;
       },
@@ -58,32 +61,40 @@ function fakeHold(procs: Snapshot, o: { fail?: (n: number) => boolean; bad?: boo
   return { hold, calls };
 }
 
+type Liveness = 'live' | 'uncertain' | 'not-live';
 interface Options {
-  version?: string | null; confirm?: boolean; grant?: boolean; fail?: (n: number) => boolean; psDown?: boolean; stored?: { acp: boolean; agent?: string; cwd?: string } | null; locked?: boolean;
-  /** review fixes: a scripted version probe (it gets the executable realpath), a malformed initialize reply, deadlines */
-  versionFn?: (exeReal: string) => Promise<string | null>; bad?: boolean; limits?: { deadlines?: Record<string, number> };
+  version?: string | null; confirm?: boolean; grant?: boolean; fail?: (n: number) => boolean; psDown?: boolean; stored?: { acp: boolean; agent?: string; cwd?: string; liveness?: Liveness; nativeId?: string } | null; locked?: boolean;
+  /** review fixes: a scripted version probe (the executable realpath, the sha256 and the launch environment), a malformed initialize reply, deadlines */
+  versionFn?: (exeReal: string, sha256: string, env: Record<string, string>) => Promise<string | null>; bad?: boolean; limits?: { deadlines?: Record<string, number> };
+  /** D-A-15 Part B: the agent id (grant key <id>-acp), its declaration, the initialize capabilities, the login PATH, the grant click time */
+  id?: string; decl?: typeof ACP; caps?: Record<string, unknown>; loginPath?: string; clickMs?: number;
+  /** XAIBO-PROD-708 review L2: called on every stored() read (1-based count) with the executable path */
+  onStored?: (n: number, exe: string) => void;
 }
 async function registry(o: Options = {}) {
   const dir = realpathSync.native(tempDir('xacp-main-'));
   const home = join(dir, 'home'), work = join(dir, 'work'), other = join(dir, 'other'), bin = join(dir, 'bin'), dataDir = join(dir, 'data');
   for (const d of [home, work, other, bin]) mkdirSync(d);
-  const exe = join(bin, AGENT);
+  const id = o.id ?? AGENT;
+  const exe = join(bin, id);
   writeFileSync(exe, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  if (o.grant !== false) await grantLaunch(dataDir, `${AGENT}-acp`, { exe, template: ARGS, envKeys: [] }, 'bundled', await fingerprint(exe));
+  if (o.grant !== false) await grantLaunch(dataDir, `${id}-acp`, { exe, template: ARGS, envKeys: [] }, 'bundled', await fingerprint(exe));
   const procs: Snapshot = new Map();
   const order: string[] = [], sent: { generation?: string }[] = [];
-  const fh = fakeHold(procs, { ...(o.fail ? { fail: o.fail } : {}), ...(o.bad ? { bad: true } : {}), order });
+  const fh = fakeHold(procs, { ...(o.fail ? { fail: o.fail } : {}), ...(o.bad ? { bad: true } : {}), ...(o.caps ? { caps: o.caps } : {}), order });
   const asks: unknown[][] = [], versions: unknown[][] = [], killed: [number, string][] = [];
-  let n = 0;
+  let n = 0, mono = 0, reads = 0, liveness: Liveness = o.stored?.liveness ?? 'not-live';
   const reg = createAcpRegistry({
     dataDir,
     trusted: { PATH: '/usr/bin:/bin', HOME: home, LANG: 'en_US.UTF-8', ANTHROPIC_API_KEY: 'canary-key', XAIBO_DATA_DIR: dataDir },
-    agent: (id: string) => (id === AGENT || id === 'other' ? { displayName: 'Fake agent', exe, names: [AGENT], acp: ACP } : null),
-    version: async (...a: unknown[]) => { versions.push(a); return o.versionFn ? o.versionFn(a[0] as string) : o.version === undefined ? '1.0.0' : o.version; },
+    agent: (x: string) => (x === id || x === 'other' ? { displayName: 'Fake agent', exe, names: [id], acp: o.decl ?? ACP, ...(o.loginPath ? { loginPath: o.loginPath } : {}) } : null),
+    version: async (...a: unknown[]) => { versions.push(a); return o.versionFn ? o.versionFn(...(a as [string, string, Record<string, string>])) : o.version === undefined ? '1.0.0' : o.version; },
     profile: () => ({ default: true }),
-    confirmGrant: async (...a: unknown[]) => { asks.push(a); return o.confirm ?? false; },
+    confirmGrant: async (...a: unknown[]) => { asks.push(a); mono += o.clickMs ?? 1_000; return o.confirm ?? false; },
     confirmEnd: async () => true,
-    stored: () => (o.stored ? { agent: o.stored.agent ?? AGENT, profile: 'default', nativeId: 'sess-stored', cwd: o.stored.cwd ?? other, acp: o.stored.acp } : null),
+    mono: () => mono, // D-A-15 Part B: the grant dialog's click delay and cooldown (flow.ts CLICK_MS, COOLDOWN_MS)
+    // each stored session its own native id (code review L3: one native session is one lock, whatever its stored number)
+    stored: (session: number) => { o.onStored?.(++reads, exe); return o.stored ? { agent: o.stored.agent ?? id, profile: 'default', nativeId: o.stored.nativeId ?? (session === 1 ? 'sess-stored' : `sess-stored-${session}`), cwd: o.stored.cwd ?? other, acp: o.stored.acp, liveness } : null; },
     locked: () => o.locked ?? false,
     send: (c: unknown) => { sent.push(c as { generation?: string }); },
     log: () => {},
@@ -95,8 +106,10 @@ async function registry(o: Options = {}) {
     ...(o.limits ? { limits: o.limits as never } : {}),
   });
   reg.window(1);
-  const start = (q: Record<string, unknown> = {}) => reg.start({ agent: AGENT, profileId: 'default', cwd: work, op: 'start', ...q });
-  return { reg, fh, procs, asks, versions, killed, exe, dataDir, work, other, start, order, sent };
+  // XAIBO-PROD-708 review M1: the launch flow passes the executable its preview showed
+  const start = (q: Record<string, unknown> = {}) => reg.start({ agent: id, profileId: 'default', cwd: work, op: 'start', exe, ...q });
+  return { reg, fh, procs, asks, versions, killed, exe, dataDir, work, other, start, order, sent,
+    tick: (ms: number) => { mono += ms; }, setLiveness: (l: Liveness) => { liveness = l; } };
 }
 
 test('a 5th live channel is refused (capacity); at most 4 are reserved before spawn', async () => {
@@ -322,5 +335,168 @@ test('review L-4: two concurrent Loads of one stored session: the second is refu
 test('review L-4: start works when called without its object (no unbound this)', async () => {
   const r = await registry({ stored: { acp: true } });
   const { start } = r.reg;
-  assert.equal((await start({ agent: AGENT, profileId: 'default', cwd: r.work, op: 'load', session: 1 })).ok, true);
+  assert.equal((await start({ agent: AGENT, profileId: 'default', cwd: r.work, op: 'load', session: 1, exe: r.exe })).ok, true);
+});
+
+// ---- XAIBO-PROD-708 (V1A D-A-15 Part B; design .handoff/v1a-d15-design.md Part B with its review adoption: B-M2, B-L2; S-30,
+// EC-20, EC-88): Agent protocol for agy 1.5.6. The agy declaration is injected here (acp-enable.test.ts pins that main reads it from
+// the bundled catalog); the fake child answers initialize with agy's capability shape (ACP 2.4: camelCase plus snake_case duplicates
+// and a vendor _meta).
+
+const AGY = { args: ['acp'], protocolVersion: 1, verified: [{ version: '1.5.6', operations: ['start', 'load', 'resume', 'permission'], evidence: 'V1A-ACP-T1 2.4b; D-A-14, D-A-15' }] };
+const SESSION_CAPS = { resume: {}, close: {}, load: {}, list: {}, additionalDirectories: {} };
+const AGY_CAPS = { loadSession: true, load_session: true, sessionCapabilities: SESSION_CAPS, session_capabilities: SESSION_CAPS,
+  promptCapabilities: { image: true, embeddedContext: true }, _meta: { 'vendor.example/auth': { logout: {} } } };
+const NO_VERIFIED = 'No verified agent protocol support';
+const ENABLED = new Set(['initialize', 'session/new', 'session/prompt', 'session/cancel', 'session/load', 'session/resume']);
+const agy = (o: Options = {}) => registry({ id: 'agy', decl: AGY, caps: AGY_CAPS, version: '1.5.6', ...o });
+
+test('D-A-15 Part B: agy 1.5.6 is offered start, load and resume (reason null); start, Load and Resume all run', async () => {
+  const r = await agy({ stored: { acp: true } });
+  assert.deepEqual((['start', 'load', 'resume'] as const).map((op) => r.reg.reason('agy', op)), [null, null, null]);
+  assert.equal((await r.start()).ok, true, 'start');
+  assert.equal((await r.start({ op: 'load', session: 1 })).ok, true, 'load');
+  const s = await r.start({ op: 'resume', session: 2 });
+  assert.equal(s.ok, true, `resume: ${JSON.stringify(s)}`);
+});
+
+test('D-A-15 Part B: Resume sends exactly session/resume { sessionId, cwd, mcpServers: [] } in the stored folder, never session/new or load', async () => {
+  const r = await agy({ stored: { acp: true } });
+  assert.equal((await r.start({ op: 'resume', session: 1 })).ok, true);
+  const c = r.fh.calls[0]!;
+  assert.equal(c.opts.cwd, realpathSync.native(r.other), 'the stored session folder, not the requested one');
+  assert.deepEqual(c.written.map((m) => m.method), ['initialize', 'session/resume']);
+  assert.deepEqual(c.written[1]!.params, { sessionId: 'sess-stored', cwd: c.opts.cwd, mcpServers: [] });
+});
+
+test('D-A-15 Part B: Resume refused without the acp mark (unavailable), under the EC-20 lock (controlled), unverified (NO_VERIFIED) or not advertised (NO_RESUME, torn down)', async () => {
+  const unmarked = await agy({ stored: { acp: false } });
+  assert.deepEqual(await unmarked.start({ op: 'resume', session: 1 }), { ok: false, reason: 'unavailable' });
+  const locked = await agy({ stored: { acp: true }, locked: true });
+  assert.deepEqual(await locked.start({ op: 'resume', session: 1 }), { ok: false, reason: 'controlled' });
+  const unverified = await agy({ stored: { acp: true }, decl: { ...AGY, verified: [{ ...AGY.verified[0]!, operations: ['start', 'load', 'permission'] }] } });
+  assert.deepEqual(await unverified.start({ op: 'resume', session: 1 }), { ok: false, reason: NO_VERIFIED });
+  assert.equal(unverified.reg.reason('agy', 'resume'), NO_VERIFIED);
+  for (const x of [unmarked, locked, unverified]) assert.equal(x.fh.calls.length, 0, 'nothing spawned');
+  // only snake_case (or _meta) advertises resume: not advertised (camelCase only)
+  const silent = await agy({ stored: { acp: true }, caps: { loadSession: true, session_capabilities: SESSION_CAPS, _meta: { sessionCapabilities: SESSION_CAPS } } });
+  assert.deepEqual(await silent.start({ op: 'resume', session: 1 }), { ok: false, reason: 'Agent protocol resume unsupported' });
+  const c = silent.fh.calls[0]!;
+  assert.equal(c.written.some((m) => m.method === 'session/resume'), false, 'never sent');
+  assert.ok(silent.killed.some(([pid]) => pid === c.pid), 'the agent is torn down');
+});
+
+test('D-A-15 Part B: only exactly 1.5.6 of the granted bytes (exactVersion): 1.5.7, 1.5.6-rc.1, 1.5.6.1, a failed run or bytes changed during the run = NO_VERIFIED', async () => {
+  const out = (stdout: string, code = 0): RunResult => ({ code, signal: null, stdout: Buffer.from(stdout), timedOut: false, overflow: false, error: false });
+  const cases: [string, (file: string) => RunResult, boolean][] = [
+    ['1.5.6', () => out('1.5.6\n'), true],
+    ['1.5.7', () => out('1.5.7\n'), false],
+    ['prerelease', () => out('1.5.6-rc.1\n'), false],
+    ['four parts', () => out('1.5.6.1\n'), false],
+    ['non-zero exit', () => out('1.5.6\n', 1), false],
+    ['bytes changed during the run', (file) => { writeFileSync(file, '#!/bin/sh\necho swapped\n'); return out('1.5.6\n'); }, false],
+  ];
+  for (const [why, run, ok] of cases) {
+    const r = await agy({ versionFn: createExactVersion({ run: async (file: string) => run(file) }) });
+    const s = await r.start();
+    if (ok) assert.equal(s.ok, true, `${why}: ${JSON.stringify(s)}`);
+    else { assert.deepEqual(s, { ok: false, reason: NO_VERIFIED }, why); assert.equal(r.fh.calls.length, 0, why); }
+  }
+});
+
+test('D-A-15 Part B (review A-L2, B-L2): the version probe and the agent get the one ptyEnv environment, PATH from the login environment', async () => {
+  const r = await agy({ loginPath: '/login/bin:relative:/usr/bin:/bin' });
+  assert.equal((await r.start()).ok, true);
+  const probe = r.versions[0]![2] as Record<string, string> | undefined;
+  assert.equal(isPtyEnv(probe), true, "the probe never runs with main's own environment");
+  const env = r.fh.calls[0]!.opts.env;
+  assert.equal(env.PATH, '/login/bin:/usr/bin:/bin', 'absolute login PATH entries only (T07 review M4)');
+  assert.equal(probe!.PATH, env.PATH, 'the probe runs with the launch environment');
+});
+
+test('D-A-15 Part B (review B-M2): Load and Resume are refused while the session is live or uncertain, and read again right before spawn', async () => {
+  for (const liveness of ['live', 'uncertain'] as const) for (const op of ['load', 'resume']) {
+    const r = await agy({ stored: { acp: true, liveness } });
+    assert.deepEqual(await r.start({ op, session: 1 }), { ok: false, reason: 'concurrent' }, `${op} ${liveness}`);
+    assert.equal(r.fh.calls.length, 0);
+  }
+  for (const op of ['load', 'resume']) {
+    let r!: Awaited<ReturnType<typeof agy>>;
+    r = await agy({ stored: { acp: true }, versionFn: async () => { r.setLiveness('live'); return '1.5.6'; } });
+    assert.deepEqual(await r.start({ op, session: 1 }), { ok: false, reason: 'concurrent' }, `${op}: live by the time of the spawn`);
+    assert.equal(r.fh.calls.length, 0);
+    assert.equal(r.reg.pending(), 0);
+    assert.equal(r.reg.controlled(1), false, 'the reservation is released');
+  }
+});
+
+test('D-A-15 Part B: a grant confirmed within 750 ms of the dialog opening counts as Cancel; a cancelled or declined dialog does not reopen for 5 s', async () => {
+  const r = await agy({ grant: false, confirm: true, clickMs: 100 });
+  assert.deepEqual(await r.start(), { ok: false, reason: 'cancelled' });
+  assert.deepEqual(Object.keys(readGrants(r.dataDir)), [], 'nothing granted');
+  assert.equal(r.fh.calls.length, 0);
+  r.tick(1_000);
+  assert.deepEqual(await r.start(), { ok: false, reason: 'busy' }, 'cooldown');
+  assert.equal(r.asks.length, 1, 'no second dialog within the cooldown');
+  r.tick(5_000);
+  await r.start();
+  assert.equal(r.asks.length, 2, 'after the cooldown the dialog opens again');
+  const d = await agy({ grant: false, confirm: false });
+  assert.deepEqual(await d.start(), { ok: false, reason: 'grant required' });
+  assert.deepEqual(await d.start(), { ok: false, reason: 'busy' }, 'a declined dialog starts the cooldown too');
+  assert.equal(d.asks.length, 1);
+});
+
+test('D-A-15 Part B: across start, prompt, Interrupt, Load, Resume and End the agent only sees enabled methods (never session/list, session/close or authenticate)', async () => {
+  const r = await agy({ stored: { acp: true } });
+  const a = await r.start();
+  assert.equal(a.ok, true);
+  const h = a.ok ? a.handle : '';
+  r.reg.acknowledge(r.sent[0]!.generation!, true);
+  assert.deepEqual(await r.reg.handle({ op: 'prompt', handle: h, text: 'hi' }, 1), { ok: true, result: 'sent' });
+  assert.deepEqual(await r.reg.handle({ op: 'cancel', handle: h }, 1), { ok: true, result: 'sent' });
+  assert.equal((await r.start({ op: 'load', session: 1 })).ok, true, 'load');
+  assert.equal((await r.start({ op: 'resume', session: 2 })).ok, true, 'resume');
+  assert.deepEqual(await r.reg.handle({ op: 'end', handle: h }, 1), { ok: true, result: 'ended' });
+  const methods = new Set(r.fh.calls.flatMap((c) => c.written.flatMap((m) => (m.method ? [m.method] : []))));
+  assert.deepEqual([...methods].filter((m) => !ENABLED.has(m)), []);
+  for (const m of ['session/list', 'session/close', 'authenticate']) assert.equal(methods.has(m), false, m);
+  assert.ok(methods.has('session/resume') && methods.has('session/load'));
+});
+
+// ---- XAIBO-PROD-708 code review (.handoff/v1a-708-review.md): M1, L2, L3 at the registry.
+
+test('review M1: start refuses an executable other than the one the preview showed (changed); nothing spawned', async () => {
+  const r = await agy({ stored: { acp: true } });
+  for (const op of ['start', 'load', 'resume'] as const)
+    assert.deepEqual(await r.start({ op, session: 1, exe: '/synthetic/other/agy' }), { ok: false, reason: 'changed' }, op);
+  assert.equal(r.fh.calls.length, 0);
+  assert.equal(r.asks.length, 0, 'no grant dialog for it either');
+});
+
+test('review L2: the liveness re-read comes before the final grant revalidation: bytes swapped during it are refused, nothing spawned', async () => {
+  for (const op of ['load', 'resume'] as const) {
+    const r = await agy({ stored: { acp: true }, onStored: (n, exe) => { if (n === 2) writeFileSync(exe, '#!/bin/sh\necho swapped\n'); } });
+    assert.deepEqual(await r.start({ op, session: 1 }), { ok: false, reason: 'renewal required' }, op);
+    assert.equal(r.fh.calls.length, 0, op);
+    assert.equal(r.reg.controlled(1), false, 'the reservation is released');
+  }
+});
+
+test('review L3: a start channel still running, or whose End teardown failed, locks its (agent, profile, session id) for Load and Resume', async () => {
+  const NATIVE = 'sess-4001'; // the fake child's session/new answer for the first spawn (pid 4001)
+  for (const op of ['load', 'resume'] as const) {
+    const r = await agy({ stored: { acp: true, nativeId: NATIVE } });
+    assert.equal((await r.start()).ok, true);
+    assert.equal(r.reg.controlled(1, { agent: 'agy', profile: 'default', thread: NATIVE }), true, 'matched by native id');
+    assert.equal(r.reg.controlled(1, { agent: 'agy', profile: 'default', thread: 'sess-other' }), false);
+    assert.deepEqual(await r.start({ op, session: 1 }), { ok: false, reason: 'controlled' }, `${op}: the start channel runs`);
+    assert.equal(r.fh.calls.length, 1, op);
+  }
+  const f = await agy({ stored: { acp: true, nativeId: NATIVE }, psDown: true });
+  const s = await f.start();
+  assert.equal(s.ok, true);
+  assert.deepEqual(await f.reg.handle({ op: 'end', handle: s.ok ? s.handle : '' }, 1), { ok: true, result: 'failed' });
+  for (const op of ['load', 'resume'] as const) assert.deepEqual(await f.start({ op, session: 1 }), { ok: false, reason: 'controlled' }, `${op}: teardown failed`);
+  assert.equal(f.fh.calls.length, 1);
 });

@@ -59,7 +59,7 @@ async function service() {
 /** D-A-15 C: the stored session main re-reads before a resume or fork (session 7 = TID, a Codex cli session, not live). */
 const SESSION = 7;
 const stored = (cwd: string): ResumeTarget => ({ agent: 'codex', profileId: 'p1', nativeId: TID, cwd, resume: { args: ['resume', '{id}'] }, fork: { disabled: 'Fork not verified for this agent' },
-  vscode: 'Open in VS Code is available for Claude Code sessions only', liveness: 'not-live', appserver: true });
+  vscode: 'Open in VS Code is available for Claude Code sessions only', liveness: 'not-live', appserver: true, acp: false });
 
 /** exact: what the fake's own bytes print for --version (C-M1: read by the real exactVersion with the launch environment). */
 async function world(scenario: string, o: { subst?: Record<string, string>; version?: string; limits?: Record<string, number>; exact?: string } = {}) {

@@ -12,9 +12,11 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createAcpRegistry } from '../../../src/main/acp.ts';
 import { fingerprint, grantLaunch } from '../../../src/main/launch/grants.ts';
+import { exactVersion } from '../../../src/main/launch/version.ts';
 import { psSnapshot } from '../../../src/main/pty/host.ts';
 import { hold } from '../../../src/service/spawn.ts';
 import { createAcpIntake, type AcpCommand as IntakeCommand } from '../../../src/service/adapters/generic/acp.ts';
+import { loadCatalog } from '../../../src/service/catalog/validate.ts';
 import { createControl } from '../../../src/service/status/control.ts';
 import { parseReport, type ReportEvent } from '../../../src/shared/report/schema.ts';
 import { canaries } from '../../helpers/canary.ts';
@@ -41,10 +43,13 @@ type Option = { id: string; kind: string; label: string; name: string; enabled: 
 type Pending = { token: string; kind: string; options: Option[] };
 type Channel = { handle: string; authority: string; pending: Pending[]; coverage: string[] };
 type Reply = { ok: boolean; result?: string; code?: string; channels?: Channel[] };
-type Logged = { pid?: number; env?: Record<string, string>; in?: { id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { code: number } }; descendant?: number };
-interface WorldOptions { scenario: string; operations?: string[]; data?: Record<string, unknown>; stored?: { nativeId: string }; refuse?: boolean; limits?: Record<string, unknown>; trusted?: Record<string, string> }
+type Logged = { pid?: number; env?: Record<string, string>; argv?: string[]; in?: { id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { code: number } }; descendant?: number };
+/** XAIBO-PROD-708 (D-A-15 Part B): agy is the fake started as agy with the bundled catalog's declaration and main's exact-version read. */
+interface WorldOptions { scenario: string; operations?: string[]; data?: Record<string, unknown>; stored?: { nativeId: string }; refuse?: boolean; limits?: Record<string, unknown>; trusted?: Record<string, string>; agy?: boolean }
+const BUNDLED_AGY = loadCatalog().agents.find((a) => a.id === 'agy')?.acp ?? null;
+const ENABLED = new Set(['initialize', 'session/new', 'session/prompt', 'session/cancel', 'session/load', 'session/resume']);
 interface Registry {
-  start(q: { agent: string; profileId: string; cwd: string; op: string; session?: number }): Promise<{ ok: boolean; handle?: string; reason?: string }>;
+  start(q: { agent: string; profileId: string; cwd: string; op: string; session?: number; exe: string }): Promise<{ ok: boolean; handle?: string; reason?: string }>;
   handle(request: unknown, from: number): Promise<Reply>;
   acknowledge(generation: string, ok: boolean): void;
   window(id: number): void;
@@ -67,11 +72,13 @@ async function world(o: WorldOptions) {
   const dir = realpathSync.native(tempDir('xacp-i-'));
   const home = join(dir, 'home'), work = join(dir, 'work'), bin = join(dir, 'bin'), dataDir = join(dir, 'data');
   for (const d of [home, work, bin]) mkdirSync(d);
-  const exe = join(bin, AGENT);
+  const id = o.agy ? 'agy' : AGENT;
+  const exe = join(bin, id);
   writeFileSync(exe, `#!${NODE}\nawait import(${JSON.stringify(FAKE)});\n`, { mode: 0o755 });
-  if (o.data) writeFileSync(join(work, 'fake-acp.json'), JSON.stringify(o.data));
-  const acp = { args: [o.scenario], protocolVersion: 1, verified: [{ version: VERSION, operations: o.operations ?? ALL, evidence: 'synthetic fake agent' }] };
-  await grantLaunch(dataDir, `${AGENT}-acp`, { exe, template: acp.args, envKeys: [] }, 'bundled', await fingerprint(exe));
+  if (o.data || o.agy) writeFileSync(join(work, 'fake-acp.json'), JSON.stringify({ ...o.data, ...(o.agy ? { scenario: o.scenario } : {}) }));
+  if (o.agy && !BUNDLED_AGY) throw new Error('the bundled catalog declares no Agent protocol for agy');
+  const acp = o.agy ? BUNDLED_AGY! : { args: [o.scenario], protocolVersion: 1 as const, verified: [{ version: VERSION, operations: o.operations ?? ALL, evidence: 'synthetic fake agent' }] };
+  await grantLaunch(dataDir, `${id}-acp`, { exe, template: acp.args, envKeys: [] }, 'bundled', await fingerprint(exe));
   const cmds: AcpCommand[] = [], logs: string[] = [];
   // The service stand-in is the real intake and control registry (review: a stand-in that always acknowledges proves nothing):
   // bound or refused is acknowledged as src/service/index.ts does; restart() is a new service process (fresh control, nothing bound).
@@ -82,12 +89,12 @@ async function world(o: WorldOptions) {
   const reg: Registry = createAcpRegistry({
     dataDir,
     trusted: { PATH: '/usr/bin:/bin', HOME: home, LANG: 'en_US.UTF-8', ...o.trusted },
-    agent: (id: string) => (id === AGENT ? { displayName: 'Fake agent', exe, names: [AGENT], acp } : null),
-    version: async () => VERSION,
+    agent: (x: string) => (x === id ? { displayName: 'Fake agent', exe, names: [id], acp } : null),
+    version: o.agy ? exactVersion : async () => VERSION, // agy: the real --version read of the granted bytes
     profile: () => ({ default: true }),
     confirmGrant: async () => false,
     confirmEnd: async () => true,
-    stored: (session: number) => (o.stored && session === 1 ? { agent: AGENT, profile: 'default', nativeId: o.stored.nativeId, cwd: work, acp: true } : null),
+    stored: (session: number) => (o.stored && session === 1 ? { agent: id, profile: 'default', nativeId: o.stored.nativeId, cwd: work, acp: true, liveness: 'not-live' as const } : null),
     locked: () => false,
     send: (c: unknown) => {
       const cmd = c as AcpCommand;
@@ -113,7 +120,7 @@ async function world(o: WorldOptions) {
     reg, cmds, logs, work, exe, op, channels, lines,
     /** A new service process; the given sessions (agent:profile:id) are stored there as observed. */
     restart: (observedSessions: string[] = []) => { for (const s of observedSessions) observed.add(s); intake = service(); },
-    start: (op: string = 'start', extra: { session?: number; cwd?: string } = {}) => reg.start({ agent: AGENT, profileId: 'default', cwd: work, op, ...extra }),
+    start: (op: string = 'start', extra: { session?: number; cwd?: string } = {}) => reg.start({ agent: id, profileId: 'default', cwd: work, op, exe, ...extra }), // review M1: the preview's executable
     received: () => lines().flatMap((l) => (l.in ? [l.in] : [])),
     answers: (id: string | number) => lines().flatMap((l) => (l.in && l.in.method === undefined && l.in.id === id ? [l.in] : [])),
     pid: () => lines()[0]?.pid ?? 0,
@@ -155,12 +162,16 @@ test('EC-88: loadSession advertised but no verified row for load: "No verified a
   assert.deepEqual(w.lines(), [], 'the agent never started');
 });
 
-test('EC-88: resume enabled only when advertised and verified (OQ-4: no capability key is recognized yet, so it stays disabled)', T, async () => {
+test('EC-88 (D-A-15 Part B): resume runs only when verified and advertised (sessionCapabilities.resume); session/resume { sessionId, cwd, mcpServers: [] }', T, async () => {
   const unverified = await world({ scenario: 'basic', operations: ['start', 'load'], data: { resume: true }, stored: { nativeId: S1 } });
   await refused(unverified, 'resume', 'No verified agent protocol support', { session: 1 });
+  assert.deepEqual(unverified.lines(), [], 'the agent never started');
+  const silent = await world({ scenario: 'basic', stored: { nativeId: S1 } });
+  await refused(silent, 'resume', 'Agent protocol resume unsupported', { session: 1 });
+  assert.equal(silent.received().some((m) => /resume/.test(m.method ?? '')), false, 'not advertised: never sent');
   const verified = await world({ scenario: 'basic', data: { resume: true }, stored: { nativeId: S1 } });
-  await refused(verified, 'resume', 'Agent protocol resume unsupported', { session: 1 });
-  assert.equal(verified.received().some((m) => /resume/.test(m.method ?? '')), false);
+  await started(verified, 'resume', { session: 1 });
+  assert.deepEqual(verified.received().filter((m) => m.method === 'session/resume').map((m) => m.params), [{ sessionId: S1, cwd: verified.work, mcpServers: [] }]);
   const start = await world({ scenario: 'basic', operations: ['start'] });
   await started(start);
 });
@@ -492,4 +503,43 @@ test('CRED14: the agent environment is built fresh: no credential, loader or Xai
   const env = w.lines()[0]!.env!;
   assert.equal(JSON.stringify(env).includes(CANARY), false);
   assert.deepEqual(Object.keys(env).filter((k) => /^(ANTHROPIC_|OPENAI_|XAIBO_|NODE_OPTIONS|DYLD_|ELECTRON_)|_TOKEN$/.test(k)), []);
+});
+
+// ---- XAIBO-PROD-708 (D-A-15 Part B): agy 1.5.6 end to end --------------------------------------------------------------
+// The fake started as agy: the bundled catalog's declaration (argv ["acp"]), main's exact-version read of the granted bytes
+// (--version -> 1.5.6), agy's capability shape (snake_case duplicates, _meta, sessionCapabilities), the evidence of ACP 2.4b.
+const onlyEnabled = (w: World) => {
+  const methods = new Set(w.received().flatMap((m) => (m.method ? [m.method] : [])));
+  assert.deepEqual([...methods].filter((m) => !ENABLED.has(m)), [], 'never session/list, session/close, authenticate or anything else');
+};
+
+test('D-A-15 Part B: agy 1.5.6 through the bundled declaration: start, prompt and a permission answered Deny by the owner', T, async () => {
+  const w = await world({ scenario: 'permission', agy: true });
+  const h = await started(w);
+  assert.deepEqual(w.lines()[0]!.argv, ['acp'], 'the bundled declaration arguments');
+  const p = await pendingOne(w, h);
+  assert.deepEqual(p.options.map((o) => [o.kind, o.enabled]), [['allow_once', true], ['reject_once', true]]);
+  assert.deepEqual(await w.op({ op: 'respond', handle: h, token: p.token, optionId: 'opt-deny' }), { ok: true, result: 'sent' });
+  await until(() => w.answers('perm-1').length === 1, 'answer');
+  assert.deepEqual(w.answers('perm-1')[0]!.result, { outcome: { outcome: 'selected', optionId: 'opt-deny' } });
+  await until(() => w.events(false).some((e) => e.event === 'turn.end'), 'turn end');
+  onlyEnabled(w);
+});
+
+test('D-A-15 Part B: agy Load replays history (tool_call without its update) as content only; Resume replays nothing and takes prompts', T, async () => {
+  const w = await world({ scenario: 'basic', agy: true, stored: { nativeId: S1 } });
+  const l = await started(w, 'load', { session: 1 });
+  const history = w.events(true);
+  assert.ok(history.some((e) => e.item_id === 'T-1'), 'the replayed tool call keeps its native id');
+  assert.deepEqual([...new Set(kinds(history))], ['content.upsert'], 'content only');
+  assert.equal(w.events().some((e) => e.event === 'tool.start' || e.event === 'tool.end'), false, 'no tool lifecycle synthesized');
+  assert.ok((await channel(w, l)).coverage.includes(REPEAT));
+  assert.deepEqual(await w.op({ op: 'end', handle: l }), { ok: true, result: 'ended' });
+  const before = w.cmds.length;
+  const r = await started(w, 'resume', { session: 1 });
+  assert.deepEqual(w.cmds.slice(before).filter((c) => c.history), [], 'resume replays nothing');
+  assert.deepEqual(w.received().filter((m) => m.method === 'session/resume').map((m) => m.params), [{ sessionId: S1, cwd: w.work, mcpServers: [] }]);
+  assert.deepEqual(await w.op({ op: 'prompt', handle: r, text: 'go' }), { ok: true, result: 'sent' });
+  await until(() => w.cmds.slice(before).some((c) => c.events.some((e) => e.event === 'turn.end')), 'turn end on the resumed session');
+  onlyEnabled(w);
 });

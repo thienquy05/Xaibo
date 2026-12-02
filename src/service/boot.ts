@@ -18,7 +18,7 @@ import { coverageBanners } from './status/coverage.ts';
 import { createEngine, type StatusEngine } from './status/engine.ts';
 import { createControl } from './status/control.ts';
 import { applyOwned } from './status/owned.ts';
-import { createAcpIntake } from './adapters/generic/acp.ts';
+import { acpMarkKey as acpKey, createAcpIntake } from './adapters/generic/acp.ts';
 import { fileObservations } from './status/feed.ts';
 import { readLoginEnv, type LoginEnv } from './catalog/env.ts';
 import { loadCatalog, type Catalog, type SessionKind } from './catalog/validate.ts';
@@ -113,6 +113,8 @@ export interface Service {
   acp(m: Extract<ServiceCommand, { type: 'acp' }>): 'bound' | 'accepted' | 'refused';
   /** XAIBO-PROD-701: main's Agent protocol channel of that generation ended (lost: not by End). */
   acpEnd(generation: string, lost: boolean): void;
+  /** XAIBO-PROD-708 (D-A-15 Part B): an Agent protocol channel of this Xaibo bound this session (its kv mark); false when unknown. */
+  acpMarked(agent: string, profile: string, sid: string): boolean;
   /** XAIBO V1A-T05: main's Codex app-server evidence and control facts (parent channel only); for control live, whether it bound. */
   owned(m: Extract<ServiceCommand, { type: 'owned' | 'control' }>): boolean;
   /** Session keys (`agent\0profile\0native id`) whose status changed with time alone since the last call (settle,
@@ -263,8 +265,8 @@ export async function boot(o: BootOptions): Promise<Service> {
   const engine: StatusEngine | null = readOnly ? null : createEngine({ db, now: clock, settleMs: SETTLE_MS, log: (l) => o.log?.log(l.split(' ')[0]!), onWait, control });
   // review M-1: the sessions an Agent protocol channel of this Xaibo bound are recorded in kv (no new table), so a restarted service
   // recognises its own channel's session (rebind, Load); a session stored only by observation never has the mark (M4).
-  // ponytail: a purge leaves the mark (an identity, like the suppression marker); remove it with the session once Load ships.
-  const acpKey = (agent: string, profile: string, sid: string) => `acp-session:${JSON.stringify([agent, profile, sid])}`;
+  // XAIBO-PROD-708 code review L4: a purge removes the mark in the transaction that removes the session row (purge.ts sweep), so a
+  // purged session the agent's files bring back is known only by observation (no Load/Resume, never bound over).
   const acpIntake = createAcpIntake({
     control,
     ingest: (x) => { try { engine?.ingest(x); } catch (err) { o.log?.log('status_feed_failed', { error: errorCode(err) }); } },
@@ -649,6 +651,7 @@ export async function boot(o: BootOptions): Promise<Service> {
       return r;
     },
     acpEnd: (generation, lost) => acpIntake.end(generation, lost),
+    acpMarked: (agent, profile, sid) => { try { return db.isOpen && db.prepare('SELECT 1 FROM kv WHERE key = ?').get(acpKey(agent, profile, sid)) !== undefined; } catch { return false; } },
     owned: (m) => {
       const r = applyOwned(m, { control, engine, now: clock });
       if (r) o.onTick?.([`${m.agent}\0${m.profile}\0${m.session}`]);
