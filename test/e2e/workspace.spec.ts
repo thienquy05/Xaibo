@@ -60,10 +60,10 @@ test('Claude session: conversation, reasoning, tools, subagent, files, timeline,
   const run = await xaibo.launch();
   const page = await xaibo.window(run);
   await openSessions(page);
-  await expect(list(page).getByRole('button').filter({ hasText: CWD })).toHaveCount(1, { timeout: 20_000 });
+  await expect(list(page).getByRole('button').filter({ hasText: path.basename(CWD) })).toHaveCount(1, { timeout: 20_000 }); // XAIBO-PROD-693: the folder label
   // XAIBO-PROD-452 (G4d-1): with no session open the list cannot be hidden (nothing would bring it back)
   await expect(page.getByRole('button', { name: 'Hide session list' })).toHaveCount(0);
-  await open(page, CWD);
+  await open(page, path.basename(CWD));
 
   const convo = page.getByRole('list', { name: 'Conversation' });
   await expect(convo).toContainText('Owner prompt');

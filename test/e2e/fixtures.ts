@@ -218,6 +218,15 @@ export async function openSessions(page: Page): Promise<void> {
   await page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Session', exact: true }).click();
 }
 
+/** XAIBO-PROD-693 (design §6.4 DD5): a Session list mode: All sessions / Live / Archived in the segmented group, Trash and Suppressed
+ *  under the list's More actions. */
+export async function listMode(page: Page, name: 'All sessions' | 'Live' | 'Archived' | 'Trash' | 'Suppressed'): Promise<void> {
+  if (name === 'Trash' || name === 'Suppressed') {
+    await page.getByRole('button', { name: 'More list actions' }).click();
+    await page.getByRole('menu', { name: 'More list actions' }).getByRole('menuitemcheckbox', { name }).click();
+  } else await page.getByRole('group', { name: 'Session list mode' }).getByRole('button', { name }).click();
+}
+
 /** XAIBO_SHOT=<dir>: screenshots for the visual check (off by default). */
 export const shot = async (page: Page, name: string) => { if (process.env.XAIBO_SHOT) await page.screenshot({ path: path.join(process.env.XAIBO_SHOT, `${name}.png`) }); };
 

@@ -6,7 +6,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, openSessions, shot, test } from './fixtures.ts';
+import { expect, listMode, openSessions, shot, test } from './fixtures.ts';
 
 const sid = (i: number) => `00000000-0000-4000-8000-00000000ac${String(i).padStart(2, '0')}`;
 function claude(home: string, i: number, cwd: string, prompt: string) {
@@ -71,10 +71,10 @@ test('Session list row actions: menu keys, Pin, Keep, Archive, Move to Trash and
   await expect(trigger).toBeFocused();
   await trigger.click();
   await expect(pin).toHaveAttribute('aria-checked', 'true');
-  // Keep: the record's line says Keep
+  // Keep: said in words; the row does not repeat retention (XAIBO-PROD-693, DD5-04: it is in Details)
   await menu.getByRole('menuitemcheckbox', { name: 'Keep' }).click();
   await expect(note).toHaveText('Kept. Retention will not purge this session.');
-  await expect(records(page).first().locator('[data-field="history"]')).toContainText('Keep');
+  await expect(records(page).first()).not.toContainText('Keep');
 
   // Archive: All keeps archived records; in Archived, unarchiving the only record leaves the heading focused
   await more(page, 'meeting notes').click();
@@ -106,7 +106,7 @@ test('Session list row actions: menu keys, Pin, Keep, Archive, Move to Trash and
   await expect(records(page).filter({ hasText: 'meeting notes' })).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => document.activeElement?.textContent ?? '')).toContain(following.slice(0, 20));
   await shot(page, 'history-actions-undo');
-  await modes(page).getByRole('button', { name: 'Trash' }).click();
+  await listMode(page, 'Trash');
   await expect(records(page)).toHaveCount(1);
   await expect(records(page).first().locator('[data-field="history"]')).toContainText('Trashed');
   await expect(more(page, 'meeting notes')).toHaveCount(0); // Trash rows offer Restore and Purge instead (3b unit after this)
@@ -134,7 +134,7 @@ test('Session list row actions: menu keys, Pin, Keep, Archive, Move to Trash and
   await expect(head.locator('.x-action-note')).toHaveText('Keep removed.');
   await expect(keep).toHaveAttribute('aria-pressed', 'false');
   await expect(retention).toHaveText(/^Purge scheduled \d{4}-\d{2}-\d{2}$/);
-  await expect(records(page).filter({ hasText: 'rate limiter' }).locator('[data-field="history"]')).not.toContainText('Keep');
+  await expect(records(page).filter({ hasText: 'rate limiter' })).not.toContainText('Keep');
   await more(page, 'rate limiter').click();
   await expect(menu.getByRole('menuitemcheckbox', { name: 'Keep' })).toHaveAttribute('aria-checked', 'false');
   await menu.getByRole('menuitemcheckbox', { name: 'Keep' }).click();
@@ -148,7 +148,7 @@ test('Session list row actions: menu keys, Pin, Keep, Archive, Move to Trash and
     await menu.getByRole('menuitem', { name: 'Move to Trash' }).click();
     await expect(records(page).filter({ hasText: text })).toHaveCount(0);
   }
-  await modes(page).getByRole('button', { name: 'Trash' }).click();
+  await listMode(page, 'Trash');
   await expect(records(page)).toHaveCount(2);
   await page.getByRole('button', { name: /^Restore .*release checklist/ }).click();
   await expect(note).toHaveText('Restored from Trash.');
@@ -240,7 +240,7 @@ test('Move to project or folder from the Session list and the open-session heade
   await dialog.getByRole('button', { name: 'Cancel' }).click();
 
   // in the Atlas group view, moving to No project leaves the view: the heading and View moved session
-  await pane.getByText('Projects and folders').click();
+  await pane.getByRole('button', { name: 'Filters' }).click(); // XAIBO-PROD-693: Projects and folders sits in the Filters region
   await pane.locator('.x-tree-pick').filter({ hasText: 'Atlas' }).click();
   await expect(records(page)).toHaveCount(1);
   await more(page, 'rate limiter').click();
@@ -315,13 +315,13 @@ test('Suppressed: a purged session\'s metadata pane and Re-import', async ({ xai
   // purge one session: Move to Trash, then Purge from Trash
   await more(page, 'meeting notes').click();
   await menu.getByRole('menuitem', { name: 'Move to Trash' }).click();
-  await modes(page).getByRole('button', { name: 'Trash' }).click();
+  await listMode(page, 'Trash');
   await page.getByRole('button', { name: /^Purge .*meeting notes/ }).click();
   await page.getByRole('dialog', { name: 'Purge Xaibo copy?' }).getByRole('button', { name: 'Purge' }).click();
   await expect(pane.getByText('Trash is empty.')).toBeVisible();
 
   // Suppressed lists it by metadata only; search and filters are hidden
-  await modes(page).getByRole('button', { name: 'Suppressed' }).click();
+  await listMode(page, 'Suppressed');
   const supp = page.getByRole('list', { name: 'Suppressed sessions' }).getByRole('listitem');
   await expect(supp).toHaveCount(1);
   await expect(supp.first()).toContainText('claude · ');
@@ -358,14 +358,16 @@ test('Suppressed: a purged session\'s metadata pane and Re-import', async ({ xai
   // the session comes back to All, kept (D-P5-08)
   await modes(page).getByRole('button', { name: 'All sessions' }).click();
   await expect(records(page).filter({ hasText: 'meeting notes' })).toHaveCount(1, { timeout: 20_000 });
-  await expect(records(page).filter({ hasText: 'meeting notes' }).locator('[data-field="history"]')).toContainText('Keep');
+  await more(page, 'meeting notes').click();
+  await expect(menu.getByRole('menuitemcheckbox', { name: 'Keep' })).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
   // re-review M: purged again, it is listed in Suppressed again (an earlier Re-import result never hides it)
   await more(page, 'meeting notes').click();
   await menu.getByRole('menuitem', { name: 'Move to Trash' }).click();
-  await modes(page).getByRole('button', { name: 'Trash' }).click();
+  await listMode(page, 'Trash');
   await page.getByRole('button', { name: /^Purge .*meeting notes/ }).click();
   await page.getByRole('dialog', { name: 'Purge Xaibo copy?' }).getByRole('button', { name: 'Purge' }).click();
   await expect(pane.getByText('Trash is empty.')).toBeVisible();
-  await modes(page).getByRole('button', { name: 'Suppressed' }).click();
+  await listMode(page, 'Suppressed');
   await expect(supp).toHaveCount(1);
 });

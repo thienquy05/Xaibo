@@ -97,7 +97,7 @@ const compaction = (sid: string, uuid: string) => claudeLine(sid, uuid, { type: 
 const rowShows = (page: Page, cwd: string, text: string, timeout: number) => page.evaluate(async ({ cwd, text, timeout }) => {
   const t0 = performance.now();
   while (performance.now() - t0 < timeout) {
-    const row = [...document.querySelectorAll('.x-srow')].find((r) => r.querySelector('[data-field="folder"]')?.textContent === cwd);
+    const row = [...document.querySelectorAll('.x-srow')].find((r) => r.querySelector('[data-field="folder"]')?.textContent === cwd.slice(cwd.lastIndexOf('/') + 1)); // XAIBO-PROD-693: the folder label
     if (row?.querySelector('[data-field="status"]')?.textContent?.includes(text)) return performance.timeOrigin + performance.now();
     await new Promise((r) => requestAnimationFrame(r));
   }
@@ -424,7 +424,7 @@ export async function coldStartProbe(corpus: string, runs: number, o: { missions
         const after = await state();
         if (painted !== null && hidden === before.replace(':shown', ':hidden') && after === before) { show.push(painted - shownAt); sameWindow++; }
         // M13: the click and the wait run in the page, so no Playwright round trip is timed
-        const row = l.page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: HUGE_CWD }).first();
+        const row = l.page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: path.basename(HUGE_CWD) }).first();
         await row.waitFor({ timeout: 10_000 });
         const ms = await row.evaluate((el) => new Promise<number | null>((res) => {
           const t0 = performance.now();

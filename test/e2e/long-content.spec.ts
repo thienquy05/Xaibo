@@ -57,7 +57,7 @@ test('a 50 MB line and a control blob: keyboard slices, a 4-slice window, escape
   // available" is a P4-T05 carry-over), and the 50 MB line takes a while to ingest.
   await expect.poll(() => stored(dataDir, LAST), { timeout: 120_000, intervals: [500] }).toBe(true);
   await openSessions(page);
-  const open = page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: CWD });
+  const open = page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: path.basename(CWD) }); // XAIBO-PROD-693: the folder label
   await expect(open).toHaveCount(1, { timeout: 20_000 });
   await open.click();
   const convo = page.getByRole('list', { name: 'Conversation' });

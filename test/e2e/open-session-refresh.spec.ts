@@ -14,7 +14,7 @@ const rec = (sid: string, s: number, text: string) => JSON.stringify({ parentUui
   uuid: `00000000-0000-4000-8000-0000000f${String(++n).padStart(4, '0')}`, timestamp: new Date(Date.UTC(2026, 0, 6, 10, 0, s)).toISOString(),
   userType: 'external', entrypoint: 'cli', cwd: cwd(sid), sessionId: sid, version: '2.1.319', message: { role: 'user', content: text } });
 const open = async (page: Page, sid: string) => {
-  await page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: cwd(sid) }).click();
+  await page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: path.basename(cwd(sid)) }) /* XAIBO-PROD-693: rows show the folder label */.click();
   await expect(page.locator('#open-session-title')).toBeFocused();
 };
 
@@ -29,7 +29,7 @@ test('records stored after a conversation opened appear at its end; a scrolled-b
   const run = await xaibo.launch();
   const page = await xaibo.window(run);
   await openSessions(page);
-  await expect(page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: cwd(LONG) })).toHaveCount(1, { timeout: 20_000 });
+  await expect(page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: path.basename(cwd(LONG)) })).toHaveCount(1, { timeout: 20_000 });
   const convo = page.getByRole('list', { name: 'Conversation' });
 
   // A window at the end: an old-timestamped append shows without reopening, and no notice is offered.

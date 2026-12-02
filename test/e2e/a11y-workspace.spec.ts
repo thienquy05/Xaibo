@@ -247,7 +247,7 @@ for (const theme of ['light', 'dark'] as Theme[]) {
       await check('dashboard-usage-history');
       await page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Session', exact: true }).click();
       await check('session-list');
-      await page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: `${CWD}` }).first().click();
+      await page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: path.basename(CWD) }).first().click(); // XAIBO-PROD-693: the folder label
       const sections = page.getByRole('group', { name: 'Session section' });
       for (const name of ['Conversation', 'Context', 'Cost']) {
         await sections.getByRole('button', { name: new RegExp(`^${name}`) }).click();

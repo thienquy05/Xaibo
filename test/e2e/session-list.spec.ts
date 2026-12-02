@@ -29,7 +29,7 @@ test('backfill rows, health and the agent strip; a live append updates the row',
   await openSessions(page);
   const rows = rowsOf(page);
   await expect(rows).toHaveCount(1);
-  await expect(rows.first()).toContainText('/tmp/xaibo-fixture/alpha');
+  await expect(rows.first().locator('[data-field="folder"]')).toHaveText('alpha'); // XAIBO-PROD-693: the folder label
   await expect(rows.first()).toContainText('Untitled');
   // XAIBO-PROD-509 (EC-66): an untitled session shows its first-prompt excerpt, in the row and the open-session header
   await expect(rows.first().locator('[data-field="excerpt"]')).toHaveText(' · fixture prompt');

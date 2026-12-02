@@ -9,7 +9,7 @@ export const LUCIDE = {
   finding: 'triangle-alert', close: 'x', back: 'arrow-left', more: 'ellipsis', information: 'info', search: 'search', chevron: 'chevron-right',
   'chevron-down': 'chevron-down', first: 'chevrons-up', latest: 'chevrons-down', 'panel-close': 'panel-bottom-close', 'panel-open': 'panel-bottom-open',
   accessibility: 'accessibility', terminal: 'terminal', stop: 'square', folder: 'folder', file: 'file', pin: 'pin', trash: 'trash-2', restore: 'undo-2',
-  loading: 'loader-circle', resume: 'play', fork: 'git-fork',
+  loading: 'loader-circle', resume: 'play', fork: 'git-fork', filter: 'list-filter',
 } as const;
 
 export type IconId = keyof typeof LUCIDE;

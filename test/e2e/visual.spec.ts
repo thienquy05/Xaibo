@@ -205,7 +205,8 @@ async function dashboardShots(page: Page, name: (view: string) => string, ready:
  *  status first, since a session opened before its status is known opens at its first turn, not its latest (design §6.3). */
 async function openSession(page: Page, cwd: string, status?: RegExp) {
   await openSessions(page);
-  const row = page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: cwd }).filter({ hasNotText: `${cwd}-` }).first();
+  const label = path.basename(cwd); // XAIBO-PROD-693: rows show the folder label
+  const row = page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: label }).filter({ hasNotText: `${label}-` }).first();
   if (status) await expect(row).toContainText(status, { timeout: 20_000 });
   await row.click({ timeout: 20_000 });
   await expect(page.locator('#open-session-title')).toBeFocused();

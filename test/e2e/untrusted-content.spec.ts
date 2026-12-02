@@ -30,10 +30,12 @@ test('EC-55: injected markup, markdown, ANSI and bidi render as escaped text', a
   await openSessions(page); // the app opens on the Dashboard (P4-T04c)
   const row = page.getByRole('list', { name: 'Sessions' }).getByRole('listitem').filter({ hasText: 'xaibo-fixture/<img' });
   await expect(row).toHaveCount(1);
-  expect(await row.locator('[data-field="folder"]').textContent()).toBe(visible(CWD));
+  // XAIBO-PROD-693 (DD5-04): the row shows the last path segment as text; the full path is in Details
+  expect(await row.locator('[data-field="folder"]').textContent()).toBe(visible(path.basename(CWD)));
   // P4-T05d: origin moved from the compact list row to the open session's Details drawer
   await row.getByRole('button').first().click();
   await page.getByRole('button', { name: 'Details' }).click();
+  expect(await page.locator('#session-details [data-field="folder"]').textContent()).toBe(visible(CWD));
   expect(await page.locator('#session-details [data-field="origin"]').textContent()).toBe(`${visible(ENTRY)} (unverified)`); // unknown kind (P2-T04)
   expect(await page.locator('img').count()).toBe(0);
   expect(await page.locator('main b, main script').count()).toBe(0);

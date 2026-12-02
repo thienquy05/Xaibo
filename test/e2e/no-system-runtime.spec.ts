@@ -36,6 +36,6 @@ test('packaged app: no system Node or Docker on PATH, the hook helper runs, app 
   const h = await xaibo.hook(run, profile!, { hook_event_name: 'UserPromptSubmit', session_id: SID, cwd: '/tmp/xaibo-fixture/runtime', prompt: 'runtime fixture prompt' });
   expect(h.exit).toEqual({ code: 0, signal: null });
   await page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Session', exact: true }).click();
-  await expect(page.locator('.x-srow', { hasText: '/tmp/xaibo-fixture/runtime' })).toBeVisible({ timeout: 20_000 }); // the hooked session arrived
+  await expect(page.locator('.x-srow', { has: page.locator('[data-field="folder"]', { hasText: /^runtime$/ }) }) /* XAIBO-PROD-693: the folder label */).toBeVisible({ timeout: 20_000 }); // the hooked session arrived
   expect(loose(run.dataDir)).toEqual([]);
 });

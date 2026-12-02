@@ -42,7 +42,7 @@ test('Cost tab: two price revisions with Prices as of, owner fallback labeled, e
   const page = await xaibo.window(run);
   await openSessions(page);
   const list = page.getByRole('list', { name: 'Sessions' });
-  await list.getByRole('button').filter({ hasText: CWD }).first().click({ timeout: 20_000 });
+  await list.getByRole('button').filter({ hasText: path.basename(CWD) }).first().click({ timeout: 20_000 }); // XAIBO-PROD-693: the folder label
   await page.getByRole('group', { name: 'Session section' }).getByRole('button', { name: /^Cost/ }).click();
   const body = page.getByRole('region', { name: 'Cost' });
   await expect(body.getByRole('heading', { name: 'Estimated cost' })).toBeVisible();
