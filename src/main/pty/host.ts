@@ -47,7 +47,7 @@ const REFRESH_MS = 5_000;
 const dimsOk = (c: unknown, r: unknown) => Number.isInteger(c) && Number.isInteger(r) && (c as number) >= 1 && (c as number) <= 500 && (r as number) >= 1 && (r as number) <= 200;
 const defaultEvery = (fn: () => void, ms: number) => { const t = setInterval(fn, ms); t.unref?.(); return () => clearInterval(t); };
 
-interface Rec { p: PtyLike; anchor: Anchor; members: Map<number, string>; running: boolean; chunks: string[]; chars: number; seq: number; truncated: boolean; exit: { code: number; signal: number | null } | null }
+interface Rec { p: PtyLike; cwd: string; anchor: Anchor; members: Map<number, string>; running: boolean; chunks: string[]; chars: number; seq: number; truncated: boolean; exit: { code: number; signal: number | null } | null }
 interface Sub { fn: (m: Message) => void; used: Map<string, number>; behind: Set<string> }
 
 export function createPtyHost(d: HostDeps) {
@@ -122,6 +122,9 @@ export function createPtyHost(d: HostDeps) {
 
   return {
     admission(o: boolean) { open = o; },
+    /** XAIBO-PROD-702 (V1A-T09 review H1): the cwd of every PTY still running or with processes left. ponytail (security review
+     *  L-2): the start cwd only; a shell that later changes into a worktree is not seen (a residual beside L9, interactive.ts). */
+    cwds: () => [...recs.values()].filter((r) => r.running || r.members.size).map((r) => r.cwd),
     /** Running PTYs, spawn reservations and exited PTYs with recorded processes left (Quit covers all three). */
     pending: () => running() + reserved + [...recs.values()].filter((r) => !r.running && r.members.size).length,
     start(q: StartRequest): StartResult {
@@ -134,7 +137,7 @@ export function createPtyHost(d: HostDeps) {
       try { p = d.spawn(q.file, [...q.args], { cwd: q.cwd, env: q.env, cols: q.cols, rows: q.rows }); } catch { reserved--; return { ok: false, reason: 'spawn-failed' }; }
       reserved--;
       const handle = d.uuid();
-      const r: Rec = { p, anchor: { pid: p.pid, start: null, tty: (p.ptsName ?? '').replace(/^\/dev\//, '') }, members: new Map(), running: true, chunks: [], chars: 0, seq: 0, truncated: false, exit: null };
+      const r: Rec = { p, cwd: q.cwd, anchor: { pid: p.pid, start: null, tty: (p.ptsName ?? '').replace(/^\/dev\//, '') }, members: new Map(), running: true, chunks: [], chars: 0, seq: 0, truncated: false, exit: null };
       recs.set(handle, r);
       d.term?.open(handle);
       p.onData((data) => {

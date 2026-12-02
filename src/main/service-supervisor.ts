@@ -34,6 +34,8 @@ export interface SupervisorDeps<P> {
   onApply?(a: Extract<ServiceEvent, { type: 'apply' }>): void;
   /** XAIBO-PROD-623 (P7-T04): a validated reply to main's launchInfo. */
   onLaunchInfo?(l: Extract<ServiceEvent, { type: 'launchInfo' }>): void;
+  /** XAIBO-PROD-702: a validated reply to one worktree ask. */
+  onWorktree?(w: Extract<ServiceEvent, { type: 'worktree' }>): void;
   /** XAIBO-PROD-626: a validated reply to main's resumeTarget. */
   onResumeTarget?(r: Extract<ServiceEvent, { type: 'resumeTarget' }>): void;
   /** G7-3: the service registered main's provisional row. */
@@ -56,6 +58,7 @@ export class Supervisor<P> {
     else if (m.type === 'grant') this.#d.onGrant?.(m); // review M5: explicit, never a notification
     else if (m.type === 'apply') this.#d.onApply?.(m);
     else if (m.type === 'launchInfo') this.#d.onLaunchInfo?.(m);
+    else if (m.type === 'worktree') this.#d.onWorktree?.(m);
     else if (m.type === 'resumeTarget') this.#d.onResumeTarget?.(m);
     else if (m.type === 'provisionalAck') this.#d.onProvisionalAck?.(m);
     else if (m.type === 'provisionalBound') this.#d.onProvisionalBound?.(m);

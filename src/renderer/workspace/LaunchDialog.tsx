@@ -12,6 +12,7 @@ import type { LaunchDestination, LaunchOption, LaunchPreviewReply, SessionRow } 
 import { visible } from '../text.ts';
 import { Icon } from '../status/StatusBadge.tsx';
 import { CANCELLED_TEXT, cwdChoices, envHint, FAILED_TEXT, REFUSAL_TEXT, type LaunchApi } from './launch.ts';
+import { WorktreeSection } from './WorktreeSection.tsx';
 
 export interface Prefill { agent: string; profileId: string; cwd: string }
 /** key: the provisional row of an accepted launch; null when closed without one. */
@@ -31,6 +32,7 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
   const [note, setNote] = useState(''), [busy, setBusy] = useState(false), [touched, setTouched] = useState(false), [again, setAgain] = useState(0);
   // XAIBO-PROD-699 (design §6.15.3, OQ-V1A-4): External terminal on every open; no persisted preference
   const [dest, setDest] = useState<LaunchDestination>('external');
+  const [wtMode, setWtMode] = useState(false); // XAIBO-PROD-702 (§6.15.3): New worktree replaces the launch step until created
   const seq = useRef(0), live = useRef(false), edited = useRef(false), busyRef = useRef(false);
   const optSeq = useRef(0), sel = useRef({ agent: '', profile: '' }); // Gate 7 (c3): only the latest options reply; reconcile the current choice
   const choices = useMemo(() => (open ? cwdChoices(rows, agent || null) : []), [open, rows, agent]);
@@ -165,6 +167,7 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
             <label className="x-radio"><input type="radio" name="launch-dest" disabled aria-describedby="launch-dest-protocol" />Agent protocol</label>
             <span id="launch-dest-protocol" className="x-hint">No verified agent protocol support</span>
           </fieldset>
+          <WorktreeSection open={open.n} cwd={cwd} api={api} busy={busy} onMode={setWtMode} onCreated={(c) => { edited.current = true; setCwd(c); setProject(''); }} />
           <div className="x-field">
             <span className="x-label" id="launch-capability-label">Capability</span>
             <span aria-labelledby="launch-capability-label" role="note">{capability}</span>
@@ -180,8 +183,8 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
         <p id="launch-status" aria-live="polite">{note}</p>
         <div className="x-dialog-actions">
           <button type="button" className="x-btn x-btn-secondary" aria-disabled={busy || undefined} onClick={() => { if (busyRef.current) setNote(LAUNCHING); else close(null); }}>Cancel</button>
-          <button type="button" className="x-btn x-btn-primary" aria-disabled={busy || preview?.status !== 'ok' || undefined} aria-describedby="launch-status" aria-label={dest === 'embedded' ? 'Launch embedded' : 'Launch in terminal'}
-            onClick={() => { void launch(); }}><Icon id="launch" />Launch</button>{/* XAIBO-PROD-695 (design §6.7 DD5): icon + one word, exact accessible name */}
+          {wtMode ? null : <button type="button" className="x-btn x-btn-primary" aria-disabled={busy || preview?.status !== 'ok' || undefined} aria-describedby="launch-status" aria-label={dest === 'embedded' ? 'Launch embedded' : 'Launch in terminal'}
+            onClick={() => { void launch(); }}><Icon id="launch" />Launch</button>}{/* XAIBO-PROD-695 (design §6.7 DD5): icon + one word, exact accessible name */}
         </div>
       </> : null}
     </dialog>

@@ -13,9 +13,11 @@ export interface LaunchApi {
   resumeOptions(session: number): Promise<ResumeOptionsReply>;
   resumePreview(session: number, mode: 'resume' | 'fork', confirmed: boolean, destination: LaunchDestination): Promise<LaunchPreviewReply>;
   vscode(session: number): Promise<VsCodeReply>;
+  /** XAIBO-PROD-702/703: one New worktree ask (main parses it and mints every id); the reply is shown, never trusted for authority. */
+  worktree?(ask: Record<string, unknown>): Promise<Record<string, unknown> & { status?: string; code?: string }>;
 }
 const UNAVAILABLE = { status: 'refused', code: 'unavailable' } as const;
-export function launchApi(invoke: ((request: unknown) => Promise<unknown>) | undefined): LaunchApi {
+export function launchApi(invoke: ((request: unknown) => Promise<unknown>) | undefined, worktree?: (request: unknown) => Promise<unknown>): LaunchApi {
   const ask = <T>(request: unknown, parse: (x: unknown) => T | null): Promise<T> =>
     invoke ? invoke(request).then((r) => parse(r) ?? (UNAVAILABLE as T), () => UNAVAILABLE as T) : Promise.resolve(UNAVAILABLE as T);
   return {
@@ -25,6 +27,7 @@ export function launchApi(invoke: ((request: unknown) => Promise<unknown>) | und
     resumeOptions: (session) => ask({ op: 'resumeOptions', session }, parseResumeOptionsReply),
     resumePreview: (session, mode, confirmed, destination) => ask({ op: 'resumePreview', session, mode, confirmed, destination }, parseLaunchPreviewReply),
     vscode: (session) => ask({ op: 'vscode', session }, parseVsCodeReply),
+    ...(worktree ? { worktree: (a: Record<string, unknown>) => worktree(a).then((r) => (r && typeof r === 'object' ? r as Record<string, unknown> : UNAVAILABLE), () => UNAVAILABLE) } : {}),
   };
 }
 
@@ -51,6 +54,7 @@ export const REFUSAL_TEXT: Record<LaunchRefusal, string> = {
   controlled: 'Controlled here: this session already runs in an embedded terminal.',
   closed: 'Xaibo is quitting. Nothing was started.',
   embedded: 'Embedded needs a session ID Xaibo can match. Use External terminal.',
+  worktree: 'Worktree may be partial. Review or remove it before launching here.',
 };
 export const FAILED_TEXT = { write: 'Xaibo could not write the launch script.', open: 'Terminal did not open the launch script.', spawn: 'The embedded terminal could not start the agent.' } as const;
 export const CANCELLED_TEXT = 'Launch grant not given. Nothing was started.';

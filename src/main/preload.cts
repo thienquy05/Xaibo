@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('xaibo', {
   grant: (request: unknown) => ipcRenderer.invoke('grant', request) as Promise<unknown>, // XAIBO-PROD-597: ids only; main parses and confirms natively
   confirmApply: (request: unknown) => ipcRenderer.invoke('confirm-apply', request) as Promise<unknown>, // XAIBO-PROD-600: kind and preview id only
   launch: (request: unknown) => ipcRenderer.invoke('launch', request) as Promise<unknown>, // XAIBO-PROD-623: options, preview, launch; parsed in main
+  worktree: (request: unknown) => ipcRenderer.invoke('worktree', request) as Promise<unknown>, // XAIBO-PROD-702: New worktree asks; parsed in main, ids minted there
   mission: (request: unknown) => ipcRenderer.invoke('mission', request) as Promise<unknown>, // XAIBO-PROD-648: run ids only; parsed in main, approve/resume confirmed natively
   // XAIBO-PROD-689 (V1A-T03b): terminal ops on opaque handles, parsed in main; main's terminal messages, validated by the page
   pty: (request: unknown) => ipcRenderer.invoke('pty', request) as Promise<unknown>,

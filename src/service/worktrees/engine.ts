@@ -106,7 +106,7 @@ export function parseTemplate(x: unknown, o: { denied: string[] | null }): { ok:
 }
 
 /** The admin dir under <common>/worktrees whose gitdir file names <wt>/.git; null when none. */
-function findAdmin(common: string, wt: string): string | null {
+export function findAdmin(common: string, wt: string): string | null {
   const dir = path.join(common, 'worktrees');
   let names: string[];
   try { names = readdirSync(dir); } catch { return null; }
@@ -116,25 +116,34 @@ function findAdmin(common: string, wt: string): string | null {
   }
   return null;
 }
-const readTrim = (p: string) => { try { return readFileSync(p, 'utf8').trim(); } catch { return null; } };
+export const readTrim = (p: string) => { try { return readFileSync(p, 'utf8').trim(); } catch { return null; } };
 
-/** ponytail (code review N11): beforeGit/afterGit are test seams (a foreign write, a crash between git and the manifest); production
- *  callers never pass them. */
-export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; denied: string[] | null; git?: string | null; beforeGit?: () => void; afterGit?: () => void }) {
-  const git = o.git === undefined ? resolveGit() : o.git;
+/** XAIBO-PROD-702 (V1A-T09 review L1): one worktree creation at a time in this process, mission and interactive engines alike. */
+let creating: Promise<unknown> = Promise.resolve();
+export function serialCreation<T>(fn: () => Promise<T>): Promise<T> {
+  const next = creating.then(fn, fn);
+  creating = next.catch(() => {});
+  return next;
+}
+
+/** XAIBO-PROD-702 (V1A-T09 review M1): the hardened runner shared by the mission and interactive engines, without templates.
+ *  lock(id) is the owner's lock reason (xaibo-mission:<id> or xaibo-launch:<id>); verify checks it. */
+export function gitRunner(o: { dataDir: string; git: string; lock: (id: string) => string }) {
+  const { git } = o;
   const env = gitEnv(o.dataDir);
   const setup = () => {
     try { for (const d of [missionsDir(o.dataDir), path.join(missionsDir(o.dataDir), 'no-hooks'), path.join(missionsDir(o.dataDir), 'git-home')]) privateDir(d); return true; } catch { return false; }
   };
-  const g = (cwd: string, args: string[], gitDir: string[] = []) => run(git!, [...gitArgsPrefix(cwd, o.dataDir), ...gitDir, ...args], { timeoutMs: 30_000, maxBytes: 1 << 20, env });
+  const g = (cwd: string, args: string[], gitDir: string[] = [], lim: { timeoutMs?: number; maxBytes?: number } = {}) =>
+    run(git, [...gitArgsPrefix(cwd, o.dataDir), ...gitDir, ...args], { timeoutMs: lim.timeoutMs ?? 30_000, maxBytes: lim.maxBytes ?? 1 << 20, env });
   /** Before every git call (security review H2), in that call's own context. */
   const preflight = async (cwd: string, gitDir: string[] = []): Promise<string | null> => {
     const r = await g(cwd, ['config', '--list', '--show-scope', '-z'], gitDir);
     return succeeded(r) ? preflightProblem(r.stdout.toString('utf8')) : 'git-failed';
   };
-  const safe = async (cwd: string, args: string[], gitDir: string[] = []): Promise<{ refused: string } | { r: RunResult }> => {
+  const safe = async (cwd: string, args: string[], gitDir: string[] = [], lim: { timeoutMs?: number; maxBytes?: number } = {}): Promise<{ refused: string } | { r: RunResult }> => {
     const p = await preflight(cwd, gitDir);
-    return p ? { refused: p } : { r: await g(cwd, args, gitDir) };
+    return p ? { refused: p } : { r: await g(cwd, args, gitDir, lim) };
   };
 
   /** created when path, metadata, lock (ours), branch and HEAD all verify; failed when git verifiably wrote nothing (no branch, no
@@ -151,7 +160,7 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
     if (!isDir) return { state: 'partial', reason: 'path' };
     if (!admin) return { state: 'partial', reason: 'metadata' };
     if (readTrim(path.join(w.path, '.git')) !== `gitdir: ${admin}`) return { state: 'partial', reason: 'metadata' };
-    if (readTrim(path.join(admin, 'locked')) !== LOCK(w.id)) return { state: 'partial', reason: 'lock' };
+    if (readTrim(path.join(admin, 'locked')) !== o.lock(w.id)) return { state: 'partial', reason: 'lock' };
     if (!full) return branchHead ? { state: 'created' } : { state: 'partial', reason: 'branch' }; // code review M3: agent commits are normal work
     if (branchHead !== w.base) return { state: 'partial', reason: 'branch' };
     const h = await safe(common, ['rev-parse', 'HEAD'], ['--git-dir', admin]);
@@ -159,6 +168,14 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
     const head = succeeded(h.r) ? h.r.stdout.toString('utf8').trim() : null;
     return head === w.base ? { state: 'created', head } : { state: 'partial', reason: 'head' };
   }
+  return { env, setup, g, preflight, safe, verify };
+}
+
+/** ponytail (code review N11): beforeGit/afterGit are test seams (a foreign write, a crash between git and the manifest); production
+ *  callers never pass them. */
+export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; denied: string[] | null; git?: string | null; beforeGit?: () => void; afterGit?: () => void }) {
+  const git = o.git === undefined ? resolveGit() : o.git;
+  const { env, setup, g, preflight, safe, verify } = gitRunner({ dataDir: o.dataDir, git: git ?? '', lock: LOCK });
 
   return {
     async available(): Promise<{ ok: true } | Fail> { return git ? { ok: true } : fail('no-git'); },
@@ -230,9 +247,12 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
       if (!rec.ok) return fail(rec.code);
       if (rec.duplicate) return fail('duplicate'); // code review M1: a replayed command id never runs git again
       const id = rec.value;
-      o.beforeGit?.();
-      const add = await safe(tp.repoTop, ['worktree', 'add', '--lock', '--reason', LOCK(id), '--no-track', '-b', branch, wtPath, want]);
-      o.afterGit?.();
+      const add = await serialCreation(async () => { // V1A-T09 review L1: never beside an interactive creation
+        o.beforeGit?.();
+        const a = await safe(tp.repoTop, ['worktree', 'add', '--lock', '--reason', LOCK(id), '--no-track', '-b', branch, wtPath, want]);
+        o.afterGit?.();
+        return a;
+      });
       const v = await verify(tp.repoKey, { id, path: wtPath, branch, base: want });
       const okGit = !('refused' in add) && succeeded(add.r);
       const state = okGit ? v.state : v.state === 'created' ? 'partial' : v.state;

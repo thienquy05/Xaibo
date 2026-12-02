@@ -37,6 +37,7 @@ import { retentionScheduler, runRetention, type RetentionResult } from './retent
 import { loadInstallSecret } from '../shared/log.ts';
 import { openStore, type Store } from './store/db.ts';
 import { createMissionStore, type MissionStore } from './missions/journal.ts';
+import { createLaunchWorktreeStore, type LaunchWorktreeStore } from './worktrees/launch-store.ts';
 import { retainMissions } from './missions/report.ts';
 import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
@@ -88,6 +89,8 @@ export interface Service {
   loginEnv(): LoginEnv | null;
   /** XAIBO-PROD-648 (V1M-T15c review 2): the roots no mission path may touch (the data folder and every agent store); null until known. */
   missionDenied(): string[] | null;
+  /** XAIBO-PROD-702 (V1A-T09): the owner's interactive worktree manifest (migration 041), on the writer. */
+  launchWorktrees: LaunchWorktreeStore;
   /** XAIBO-PROD-648: Settings -> Autonomy through the writer; read-only refuses. */
   setAutonomy(x: unknown): { ok: true; policy: Policy } | { ok: false; problems: PolicyProblem[] };
   /** Catalog session kinds for list badges (P2-T04); empty if the catalog failed to load. */
@@ -363,6 +366,7 @@ export async function boot(o: BootOptions): Promise<Service> {
   });
   // XAIBO-PROD-632 (V1M-T01, review M8): a full store halts mission authority too; runs that were running pause at startup.
   const missions: MissionStore = createMissionStore({ db, writer, readOnly, now: clock, onHalt: (reason) => o.log?.log('mission_halt', { reason }) });
+  const launchWorktrees = createLaunchWorktreeStore({ db, writer, readOnly, now: clock });
   missionRef = missions;
   missions.reconcileOnStart();
   missions.reconcileIntegrations(); // XAIBO-PROD-680 (Gate M GM-1 b2): every run was just paused, so no integration survives a restart active
@@ -627,7 +631,7 @@ export async function boot(o: BootOptions): Promise<Service> {
   void done.then(() => { settled = true; }, () => { settled = true; }); // XAIBO-PROD-590: rescan waits for startup (review M3)
   done.catch(() => undefined); // callers observe it; this only keeps an early failure from being unhandled meanwhile
   return {
-    store, detections, adapters, done, agents, missions,
+    store, detections, adapters, done, agents, missions, launchWorktrees,
     profiles: () => (synced ? profiles : null),
     setupAccess: (agent) => (bundled ? setupAccess(o.dataDir, bundled, agent, { home: o.home, allowed: o.allowedRoots ?? [], denied: deniedRootsFrom(env) }) : null),
     loginEnv: () => (env.PATH ? env : null),

@@ -35,6 +35,9 @@ import { createApprovals } from './missions/approval.ts';
 import { createIntakes } from './missions/intakes.ts';
 import { createReporter, createReportScan, createReportTicker, REPORT_TICK_MS } from './missions/report.ts';
 import { createWorktreeEngine, resolveGit } from './worktrees/engine.ts';
+import { answerWorktree, createInteractiveWorktrees, type InteractiveWorktrees, type LaunchState } from './worktrees/interactive.ts';
+import { resumeLiveness } from './status/resume-liveness.ts';
+import { cwdKey } from './paths.ts';
 import type { MissionAdmission } from '../shared/ipc.ts';
 
 // P3-T10: 50 ms keeps one push per window while leaving most of M1's 250 ms hook-to-paint budget; the tick re-reads
@@ -136,6 +139,46 @@ const missionPortOf = (s: Service): MissionPort => missionPort ??= (() => {
     engine: () => createWorktreeEngine({ store: s.missions, dataDir: dataDir!, denied: s.missionDenied() }), deniedNow: () => s.missionDenied(),
     finish: { git: () => resolveGit(), dataDir: dataDir!, uid: process.getuid?.() ?? -1 } }); // XAIBO-PROD-655 (V1M-T15j)
 })();
+
+// XAIBO-PROD-702 (V1A-T09, review H1): the interactive worktree service. A worktree is in use while a stored session inside it is
+// live or uncertain, or while a launch recorded into it is not known ended: still Starting…, or bound to a session that is not
+// known ended. ponytail: a launch without a pre-allocated session id binds by folder only, so it stays uncertain (removal refused;
+// the owner can still unlock and remove it with git); record the bound session on the launch row if that is too strict.
+let serviceLog: Logger | null = null;
+let interactive: InteractiveWorktrees | null = null;
+const WORST = { 'not-live': 0, uncertain: 1, live: 2 } as const;
+const likeUnder = (p: string) => `${p.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}/%`;
+const livenessOf = (s: Service, rows: { agent: string; p: string; n: string }[]) => rows.reduce<keyof typeof WORST>((w, r) => {
+  const st = s.status(r.agent, r.n, r.p);
+  const l = resumeLiveness({ status: st ? { lifecycle: st.lifecycle, health: st.health } : null });
+  return WORST[l] > WORST[w] ? l : w;
+}, 'not-live');
+const interactiveOf = (s: Service): InteractiveWorktrees => interactive ??= createInteractiveWorktrees({
+  store: s.launchWorktrees, missions: s.missions, dataDir: dataDir!, denied: () => s.missionDenied(), log: { log: (e, f) => serviceLog?.log(e, f) },
+  sessions: {
+    cwdInUse: (p) => {
+      try {
+        const db = s.store.db, key = cwdKey(p);
+        if (!db.isOpen) return true;
+        const rows = db.prepare("SELECT agent, profile_id AS p, native_session_id AS n FROM sessions WHERE cwd_key = ? OR cwd_key LIKE ? ESCAPE '\\' LIMIT 257").all(key, likeUnder(key)) as { agent: string; p: string; n: string }[];
+        return rows.length > 256 || livenessOf(s, rows) !== 'not-live';
+      } catch { return true; }
+    },
+    launchState: (l): LaunchState => {
+      const row = provisional.list().find((r) => r.key === l.key);
+      if (row) return row.state === 'failed' ? 'ended' : 'unbound';
+      if (!l.nativeId) return 'uncertain';
+      try {
+        const db = s.store.db;
+        if (!db.isOpen) return 'uncertain';
+        const rows = db.prepare('SELECT agent, profile_id AS p, native_session_id AS n FROM sessions WHERE native_session_id = ? LIMIT 8').all(l.nativeId) as { agent: string; p: string; n: string }[];
+        if (!rows.length) return 'unbound';
+        const w = livenessOf(s, rows);
+        return w === 'not-live' ? 'ended' : w;
+      } catch { return 'uncertain'; }
+    },
+  },
+});
 
 const removed = () => { ledger?.invalidate(); if (hub.anyLive()) hub.sessions({ v: IPC_VERSION, type: 'resync' }); };
 
@@ -325,7 +368,16 @@ const command = accept(parseServiceCommand, (m, transferred: MessagePortMain[]) 
   // XAIBO-PROD-621 (P7-T04): main's launch flow reads the launch info; the reply goes to main only, never a port, always one
   else if (m.type === 'provisional') { // XAIBO-PROD-622, G7-3: main's row, registered before Terminal opens (acknowledged), or its failed open
     provisional.register(m.row);
-    parent.postMessage({ v: IPC_VERSION, type: 'provisionalAck', key: m.row.key } satisfies ServiceEvent);
+    const row = m.row, ack = () => parent.postMessage({ v: IPC_VERSION, type: 'provisionalAck', key: row.key } satisfies ServiceEvent);
+    // XAIBO-PROD-702 (review H1): a launch into an interactive worktree is recorded durably before the ack; unrecorded, no ack (main refuses)
+    if (row.state !== 'starting') ack();
+    else void booted.then((s) => interactiveOf(s).recordLaunch({ commandId: row.key, cwd: row.cwd, key: row.key, nativeId: row.nativeId }))
+      .then((r) => { if ('ok' in r) ack(); }, () => {});
+  }
+  else if (m.type === 'worktree') { // XAIBO-PROD-702/703: parent channel only, never a port; always one reply
+    const c = m;
+    void booted.then((s) => answerWorktree(interactiveOf(s), c.ask)).catch(() => ({ status: 'refused', code: 'unavailable' }))
+      .then((result) => parent.postMessage({ v: IPC_VERSION, type: 'worktree', id: c.id, result } satisfies ServiceEvent));
   }
   else if (m.type === 'removeProvisional') provisional.remove(m.key); // G7-3: a launch refused before Terminal opened
   else if (m.type === 'terminalStatus') { const c = m; void booted.then((s) => s.terminal(c)); } // XAIBO-PROD-704: parent channel only, never a port
@@ -392,6 +444,8 @@ async function main(dataDir: string, log: Logger) {
     onRemoved: removed, // XAIBO-PROD-542 G5b2-2: a retention run or manual purge removed sessions, Trash or usage history
   });
   resolveBooted(svc);
+  serviceLog = log;
+  void interactiveOf(svc).reconcile().catch((e: unknown) => log.log('worktree_reconcile_failed', { error: errorCode(e) })); // XAIBO-PROD-702: never removes
   // XAIBO-PROD-661 (V1M-T17a1): a report checkpoint for every quiescent run outcome within M22's 5 s; denied roots read per settle
   const reportScan = createReportScan({ store: svc.missions, reporter: () => createReporter({ store: svc!.missions, dataDir: dataDir!, denied: svc!.missionDenied(), now: Date.now }) });
   const reportTick = createReportTicker({ settleDue: () => reportScan.settleDue(), onError: (e) => log.log('mission_report_failed', { error: errorCode(e) }) });

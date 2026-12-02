@@ -50,6 +50,8 @@ export interface LaunchFlowDeps {
   controlled?(session: number): boolean;
   /** XAIBO-PROD-701 (V1A-T06): why an Agent protocol operation is not offered for an agent (null: offered); absent: none listed. */
   protocol?(agent: string, op: 'start' | 'load' | 'resume'): string | null;
+  /** XAIBO-PROD-702 (V1A-T09 review M9): true when the cwd is inside a pending (outcome unknown), partial or removing worktree. */
+  worktreeBlocked?(cwd: string): Promise<boolean>;
 }
 
 const NOT_DETECTED = 'Not detected';
@@ -59,13 +61,13 @@ const PROFILE_UNSUPPORTED = 'Launch from this profile is not supported yet';
 // 624 security review: only a known profile-directory variable, never one a compromised service names (NODE_OPTIONS, DYLD_*…)
 const PROFILE_ENV = new Set(['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME']);
 const launchable = (p: { default: boolean; envKey: string | null }) => p.default || (p.envKey !== null && PROFILE_ENV.has(p.envKey));
-const PREVIEW_MS = 10 * 60_000;
-const PREVIEWS_MAX = 8;
-const CLICK_MS = 750;
+export const PREVIEW_MS = 10 * 60_000;
+export const PREVIEWS_MAX = 8;
+export const CLICK_MS = 750;
 // 623 security review (MEDIUM/LOW): launches at least GAP_MS apart and none within COOLDOWN_MS of a cancelled grant, so a
 // compromised renderer can neither flood Terminal nor reopen the grant sheet at once. ponytail: per-launch confirmation stays the
 // in-app dialog (design §6.7); a native one per launch is recorded as a residual (D-P7-08).
-const GAP_MS = 2_000, COOLDOWN_MS = 5_000;
+export const GAP_MS = 2_000, COOLDOWN_MS = 5_000;
 const WORSE = { 'not-live': 0, uncertain: 1, live: 2 } as const; // G7-2, review M2: a warning confirmed at one liveness covers no worse one
 const CONTROLLED = 'Controlled here: this session already runs in an embedded terminal';
 const CHANGED: Record<Field, string> = { exe: 'the executable path', 'exe-hash': "the executable's contents", entry: 'its interpreter', template: 'the argument template', env: 'the environment keys' };
@@ -157,6 +159,7 @@ export function launchFlow(d: LaunchFlowDeps) {
       if (!b.ok) return refused(b.reason);
       let cwd: string;
       try { cwd = realpathSync.native(ask.cwd); } catch { return refused('cwd'); }
+      if (await d.worktreeBlocked?.(cwd)) return refused('worktree');
       const names = [...a.names], profileId = ask.profileId;
       return hold({ agent: a.agent, profileId, cwd, nativeId, exe, args, names, envKeys, grantKey: a.agent, rowNativeId: nativeId ?? null, safe: async () => null, destination: ask.destination ?? 'external', lock: null,
         recheck: async () => { const x = (await d.info())?.find((y) => y.agent === a.agent); return x && 'args' in x.launch && isDeepStrictEqual(x.launch.args, args) && sameAgent(x, { exe, names, profileId, envKeys }) ? x : null; } }, b.argv);
@@ -192,6 +195,7 @@ export function launchFlow(d: LaunchFlowDeps) {
       if (!b.ok) return refused(b.reason);
       let cwd: string;
       try { cwd = realpathSync.native(t.cwd); } catch { return refused('cwd'); }
+      if (await d.worktreeBlocked?.(cwd)) return refused('worktree');
       const names = [...a.names], profileId = t.profileId;
       // ponytail: confirmed comes from the renderer, so the warning is a UX guard, not a main-process control (like D-P7-08)
       const warnedAt = mode === 'resume' && confirmed ? t.liveness : 'not-live';
@@ -231,6 +235,7 @@ export function launchFlow(d: LaunchFlowDeps) {
         const a = await p.recheck();
         if (a === 'concurrent' || a === 'controlled') return refused(a);
         if (!a) return refused('changed');
+        if (await d.worktreeBlocked?.(p.cwd)) return refused('worktree'); // M9: checked again at launch
         const spec = { exe: p.exe, template: p.args, envKeys: p.envKeys };
         const check = await revalidate(d.dataDir, p.grantKey, spec);
         if (!check.ok) {

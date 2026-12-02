@@ -35,7 +35,7 @@ import { Missions, RunStrip } from './missions/Missions.tsx';
 import { isLive, parseList, STOPPING, stopText, stripRuns, type MissionItem } from './missions/model.ts';
 import './styles/tokens.css';
 
-declare global { interface Window { xaibo?: { setAgentPath(agent: string): void; importCatalog?(): void; paintAck(delta: number): void; revealPriceOverride?(): Promise<unknown>; startup?(request: StartupRequest): Promise<unknown>; grant?(request: unknown): Promise<unknown>; confirmApply?(request: unknown): Promise<unknown>; launch?(request: unknown): Promise<unknown>; mission?(request: unknown): Promise<unknown>; pty?(request: unknown): Promise<unknown>; onPty?(fn: (m: unknown) => void): () => void } } }
+declare global { interface Window { xaibo?: { setAgentPath(agent: string): void; importCatalog?(): void; paintAck(delta: number): void; revealPriceOverride?(): Promise<unknown>; startup?(request: StartupRequest): Promise<unknown>; grant?(request: unknown): Promise<unknown>; confirmApply?(request: unknown): Promise<unknown>; launch?(request: unknown): Promise<unknown>; worktree?(request: unknown): Promise<unknown>; mission?(request: unknown): Promise<unknown>; pty?(request: unknown): Promise<unknown>; onPty?(fn: (m: unknown) => void): () => void } } }
 
 // M3 marks (P1-T14): read through the Performance API by test/perf.
 // ponytail: distinct sessions changed within one frame before the batch is dropped for a cursor resync; raise if a
@@ -59,7 +59,7 @@ function App() {
   // XAIBO-PROD-624 (P7-T04): provisional launch rows from the service and the latest binding; launch asks go to main
   const [provisional, setProvisional] = useState<ProvisionalRow[]>([]);
   const [bound, setBound] = useState<{ items: { key: string; session: number }[]; n: number } | null>(null);
-  const launch = useMemo(() => launchApi(window.xaibo?.launch), []);
+  const launch = useMemo(() => launchApi(window.xaibo?.launch, window.xaibo?.worktree), []);
   const [liveSet, setLiveSet] = useState<LiveSetState>(emptyLiveSet);
   const [area, setArea] = useState<Area>('dashboard');
   // XAIBO-PROD-656 (V1M-T16a; design §6.14.3): live runs for the strip on every area (last known kept while a read fails, so Stop

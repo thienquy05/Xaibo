@@ -48,7 +48,9 @@ export type ServiceCommand = { v: 1; type: 'quit' | 'wake' | 'port' | 'reloadPri
    *  app-server channel for its bound thread under main's generation (ids and states only; parent channel only), and that channel's
    *  control fact (live: bound; false: lost). seq orders one generation's evidence. */
   | { v: 1; type: 'owned'; agent: 'codex'; profile: string; session: string; gen: string; seq: number; ts: number; evs: OwnedEv[] }
-  | { v: 1; type: 'control'; agent: 'codex'; profile: string; session: string; gen: string; live: boolean; /** live false only (review L-4): false = released (End), absent or true = lost */ lost?: boolean };
+  | { v: 1; type: 'control'; agent: 'codex'; profile: string; session: string; gen: string; live: boolean; /** live false only (review L-4): false = released (End), absent or true = lost */ lost?: boolean }
+  /** XAIBO-PROD-702 (V1A-T09): one interactive worktree ask from main's worktree flow (parent channel only); ask.id is main's command id. */
+  | { v: 1; type: 'worktree'; id: number; ask: { id: string; op: string } & Record<string, unknown> };
 /** service -> main; notify (P3-T11, EC-59) carries only the agent display name, the approved project label (null until
  *  one exists, FR-10) and the wait state. */
 export type NotifyState = 'waiting-for-permission' | 'needs-input';
@@ -75,7 +77,9 @@ export type ServiceEvent =
   /** XAIBO-PROD-701 (V1A-T06): the service bound (ok) or refused a new Agent protocol generation (never sent to a renderer port). */
   | { v: 1; type: 'acpAck'; generation: string; ok: boolean }
   /** XAIBO-PROD-647: the reply to one mission call (never sent to a renderer port). */
-  | { v: 1; type: 'mission'; id: number; ok: true; value: unknown } | { v: 1; type: 'mission'; id: number; ok: false; code: string };
+  | { v: 1; type: 'mission'; id: number; ok: true; value: unknown } | { v: 1; type: 'mission'; id: number; ok: false; code: string }
+  /** XAIBO-PROD-702: the reply to one worktree ask (never sent to a renderer port). */
+  | { v: 1; type: 'worktree'; id: number; result: unknown };
 
 /** XAIBO-PROD-647 (V1M-T15b; design v2 B, review L9): exactly the mission port operations main may call. The parent channel is the
  *  authentication: only main holds process.parentPort, and no renderer request type exists for these. */
@@ -257,7 +261,7 @@ export function parseVsCodeReply(x: unknown): VsCodeReply | null {
   return x.status === 'refused' ? launchRefusal(x) : null;
 }
 export const LAUNCH_REFUSALS = ['invalid', 'unavailable', 'busy', 'disabled', 'not-detected', 'profile', 'executable', 'interpreter', 'name', 'cwd', 'id',
-  'placeholder', 'text', 'env', 'expired', 'changed', 'grant', 'concurrent', 'capacity', 'controlled', 'closed', 'embedded'] as const;
+  'placeholder', 'text', 'env', 'expired', 'changed', 'grant', 'concurrent', 'capacity', 'controlled', 'closed', 'embedded', 'worktree'] as const;
 export type LaunchRefusal = (typeof LAUNCH_REFUSALS)[number];
 export interface LaunchOption {
   agent: string; name: string; version: string | null; disabled: string | null; preallocatedId: boolean;
@@ -279,6 +283,40 @@ export function parseLaunchAsk(x: unknown): LaunchAsk | null {
   if (x.op === 'resumePreview') return exactKeys(x, ['op', 'session', 'mode', 'confirmed', 'destination']) && session !== null && (x.mode === 'resume' || x.mode === 'fork') && typeof x.confirmed === 'boolean'
     && oneOf(DESTINATIONS, x.destination) ? { op: 'resumePreview', session, mode: x.mode, confirmed: x.confirmed, destination: x.destination } : null;
   return null;
+}
+// XAIBO-PROD-702/703 (V1A-T09/T10; design §6.15.3, §6.15.5): the renderer's worktree asks to main (ipcMain.handle('worktree'), our
+// window only). Main mints every command, preview and removal id and keeps the picked parent (review L7): an ask never carries one
+// of its own ids, a raw destination parent or a removal summary. Exact keys only.
+export const WORKTREE_OPS = ['options', 'pickParent', 'preview', 'page', 'measure', 'create', 'list', 'removalPreview', 'remove'] as const;
+export const WORKTREE_POLICIES = ['clone-or-copy', 'clone', 'copy', 'hardlink', 'symlink'] as const;
+const WORKTREE_JSON_MAX = 4 << 20;
+const HEX64 = /^[0-9a-f]{64}$/;
+export type WorktreeAsk = { op: 'options'; cwd: string } | { op: 'pickParent' } | { op: 'list' }
+  | { op: 'preview'; cwd: string; base: string; branch: string; folder: string; parentId: string | null }
+  | { op: 'page'; previewId: string; list: 'checkout' | 'candidates' | 'setup'; cursor: number }
+  | { op: 'measure'; previewId: string; selections: { rel: string; policy: (typeof WORKTREE_POLICIES)[number] }[] }
+  | { op: 'create'; previewId: string; digest: string } | { op: 'removalPreview'; worktreeId: string } | { op: 'remove'; removalId: string; digest: string };
+export function parseWorktreeAsk(x: unknown): WorktreeAsk | null {
+  if (!isObj(x)) return null;
+  const name = (v: unknown, max: number): v is string => text(v, max) && v !== '' && !/[\0-\x1f\x7f]/.test(v);
+  switch (x.op) {
+    case 'options': return exactKeys(x, ['op', 'cwd']) && absPath(x.cwd) ? { op: 'options', cwd: x.cwd } : null;
+    case 'pickParent': case 'list': return exactKeys(x, ['op']) ? { op: x.op } : null;
+    case 'preview': return exactKeys(x, ['op', 'cwd', 'base', 'branch', 'folder', 'parentId']) && absPath(x.cwd) && name(x.base, 255) && name(x.branch, 100) && name(x.folder, 64)
+      && (x.parentId === null || uuid(x.parentId)) ? { op: 'preview', cwd: x.cwd, base: x.base, branch: x.branch, folder: x.folder, parentId: x.parentId as string | null } : null;
+    case 'page': return exactKeys(x, ['op', 'previewId', 'list', 'cursor']) && uuid(x.previewId) && oneOf(['checkout', 'candidates', 'setup'] as const, x.list) && count(x.cursor)
+      ? { op: 'page', previewId: x.previewId, list: x.list, cursor: x.cursor } : null;
+    case 'measure': {
+      const s = x.selections;
+      const ok = Array.isArray(s) && s.length <= 200 && s.every((e) => isObj(e) && exactKeys(e, ['rel', 'policy']) && name(e.rel, 1024) && oneOf(WORKTREE_POLICIES, e.policy));
+      return exactKeys(x, ['op', 'previewId', 'selections']) && uuid(x.previewId) && ok
+        ? { op: 'measure', previewId: x.previewId, selections: (s as { rel: string; policy: (typeof WORKTREE_POLICIES)[number] }[]).map((e) => ({ rel: e.rel, policy: e.policy })) } : null;
+    }
+    case 'create': return exactKeys(x, ['op', 'previewId', 'digest']) && uuid(x.previewId) && typeof x.digest === 'string' && HEX64.test(x.digest) ? { op: 'create', previewId: x.previewId, digest: x.digest } : null;
+    case 'removalPreview': return exactKeys(x, ['op', 'worktreeId']) && uuid(x.worktreeId) ? { op: 'removalPreview', worktreeId: x.worktreeId } : null;
+    case 'remove': return exactKeys(x, ['op', 'removalId', 'digest']) && uuid(x.removalId) && typeof x.digest === 'string' && HEX64.test(x.digest) ? { op: 'remove', removalId: x.removalId, digest: x.digest } : null;
+    default: return null;
+  }
 }
 const launchRefusal = (x: Msg): { status: 'refused'; code: LaunchRefusal } | null => (exactKeys(x, ['status', 'code']) && oneOf(LAUNCH_REFUSALS, x.code) ? { status: 'refused', code: x.code } : null);
 export function parseLaunchReply(x: unknown): LaunchReply | null {
@@ -411,6 +449,11 @@ export function parseServiceCommand(x: unknown): ServiceCommand | null {
     return exactKeys(m, ['v', 'type', 'id', 'ask', 'binding']) && typeof m.binding === 'string' && BINDING.test(m.binding) ? { v: 1, type: 'applyConfirm', id: m.id, ask, binding: m.binding } : null;
   }
   if (m.type === 'launchInfo') return exactKeys(m, ['v', 'type', 'id']) && count(m.id) ? { v: 1, type: 'launchInfo', id: m.id } : null;
+  if (m.type === 'worktree') { // XAIBO-PROD-702: shape and size only; the service validates each field
+    const a = m.ask;
+    return exactKeys(m, ['v', 'type', 'id', 'ask']) && count(m.id) && isObj(a) && uuid(a.id) && oneOf(WORKTREE_OPS, a.op) && missionJson(a, WORKTREE_JSON_MAX)
+      ? { v: 1, type: 'worktree', id: m.id, ask: a as { id: string; op: string } & Record<string, unknown> } : null;
+  }
   if (m.type === 'mission') { // XAIBO-PROD-647: shape and size only; the store validates content
     return exactKeys(m, ['v', 'type', 'id', 'op', 'args']) && count(m.id) && oneOf(MISSION_OPS, m.op) && Array.isArray(m.args) && m.args.length <= 2 && missionJson(m.args, MISSION_ARGS_MAX)
       ? { v: 1, type: 'mission', id: m.id, op: m.op, args: [...m.args as unknown[]] } : null;
@@ -476,6 +519,7 @@ export function parseServiceEvent(x: unknown): ServiceEvent | null {
       && m.bound.every((b) => isObj(b) && exactKeys(b, ['key', 'session']) && uuid(b.key) && count(b.session) && (b.session as number) > 0);
     return ok ? { v: 1, type: 'provisionalBound', bound: (m.bound as { key: string; session: number }[]).map((b) => ({ key: b.key, session: b.session })) } : null;
   }
+  if (m?.type === 'worktree') return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && missionJson(m.result, WORKTREE_JSON_MAX) ? { v: 1, type: 'worktree', id: m.id, result: m.result } : null; // XAIBO-PROD-702
   if (m?.type === 'mission') { // XAIBO-PROD-647
     if (!count(m.id)) return null;
     if (m.ok === true) return exactKeys(m, ['v', 'type', 'id', 'ok', 'value']) && missionJson(m.value, MISSION_VALUE_MAX) ? { v: 1, type: 'mission', id: m.id, ok: true, value: m.value } : null;
