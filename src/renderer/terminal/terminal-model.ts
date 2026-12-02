@@ -13,7 +13,7 @@ export interface PtyApi {
   resize(handle: string, cols: number, rows: number): Promise<unknown>;
   ack(handle: string, n: number): void;
 }
-export interface TermLike { readonly cols: number; readonly rows: number; write(data: string, done: () => void): void; resize(cols: number, rows: number): void; fit?(): void }
+export interface TermLike { readonly cols: number; readonly rows: number; write(data: string, done: () => void, live?: boolean): void; resize(cols: number, rows: number): void; fit?(): void }
 
 const MAX_HANDLE = 64;
 const MAX_DATA = 1 << 20;
@@ -244,7 +244,7 @@ export function createTerminalController(o: { handle: string; api: PtyApi; term:
       pending--;
       o.api.ack(o.handle, n);
       drained();
-    });
+    }, true); // live output (T03c code review 4: only this is announced as new)
   };
   const drained = () => { if (pending === 0 && drainThen) { drainThen = false; void attach(); } };
   /** Review L12, code review 3: fit, and when the size did not change nudge it by a row so the kernel sends SIGWINCH and a TUI redraws. */

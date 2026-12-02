@@ -141,9 +141,10 @@ test('theme: ANSI 0-15 from the terminal tokens per §6.15.1, both banks identic
 // --- controller: replay, live sequencing, the input gate (M6), credit ---
 function fakeTerm() {
   const writes: string[] = []; const cbs: (() => void)[] = []; const sizes: [number, number][] = [];
-  const term = { cols: 120, rows: 40, write(d: string, cb: () => void) { writes.push(d); cbs.push(cb); }, resize(c: number, r: number) { sizes.push([c, r]); } };
+  const lives: boolean[] = [];
+  const term = { cols: 120, rows: 40, write(d: string, cb: () => void, live?: boolean) { writes.push(d); cbs.push(cb); lives.push(live === true); }, resize(c: number, r: number) { sizes.push([c, r]); } };
   // code review 1: the reset is in-band, the first bytes of each replay write (RIS), so it queues behind earlier writes
-  return { writes, cbs, sizes, term, get resets() { return writes.filter((w) => w.startsWith(RIS)).length; }, flush() { while (cbs.length) cbs.shift()!(); } };
+  return { writes, cbs, sizes, lives, term, get resets() { return writes.filter((w) => w.startsWith(RIS)).length; }, flush() { while (cbs.length) cbs.shift()!(); } };
 }
 function fakeClock() {
   let now = 0; const timers: { at: number; fn: () => void }[] = [];
@@ -336,4 +337,12 @@ test('owner keys are never queued for an unbound or exited terminal', async () =
   c.input('\x03', true);
   await p; t.flush();
   assert.deepEqual(writes(calls), []);
+});
+
+test('writes say whether they are live output or a replay, so a re-attach is not announced as new (T03c code review 4)', async () => {
+  const t = fakeTerm(); const { api } = fakeApi([R(1, 'A')]);
+  const c = createTerminalController({ handle: 'h-1', api, term: t.term });
+  c.setInfo(info()); await c.attach(); t.flush();
+  c.onMessage({ handle: 'h-1', seq: 2, data: 'B' });
+  assert.deepEqual(t.lives, [false, true]);
 });

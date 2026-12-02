@@ -4,12 +4,14 @@
 // Covers: type, resize, Unicode (CJK, emoji, Unicode 11 widths), Ctrl-C, paste sanitizing, colour normalization, replay after a
 // section switch, a page reload and a window close/reopen (no duplicates, input works after), exit, End (Cancel, confirm), Quit
 // (one warning; Cancel keeps everything; confirm leaves no orphans), a flood still interruptible, and no terminal content in logs,
-// diagnostics or the data dir.
+// diagnostics or the data dir. XAIBO-PROD-690 (V1A-T03c): Accessible output, the Resize terminal separator, the design sizes, 320 CSS px,
+// 200% text and text spacing in both themes, and terminal panel baselines.
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { alive, expect, shot, test } from './fixtures.ts';
+import { addRules, focusProblems, layoutProblems, setTheme, SPACING, type Mode, type Theme } from './a11y-checks.ts';
 
 const STUB = { XAIBO_PTY_STUB: '1' };
 const answer = (app: ElectronApplication, response: number) => app.evaluate(({ dialog: d }, r) => {
@@ -23,7 +25,7 @@ const answer = (app: ElectronApplication, response: number) => app.evaluate(({ d
 const asked = (app: ElectronApplication) => app.evaluate(() => (globalThis as { asked?: string[] }).asked ?? []);
 const files = (dir: string): string[] => { try { return readdirSync(dir, { recursive: true }).map(String).map((f) => path.join(dir, f)).filter((f) => statSync(f).isFile()); } catch { return []; } };
 
-const panel = (page: Page) => page.getByRole('region', { name: 'Terminal' });
+const panel = (page: Page) => page.getByRole('region', { name: 'Terminal', exact: true });
 const screen = (page: Page) => panel(page).locator('.xterm-rows').innerText();
 async function waitScreen(page: Page, re: RegExp, timeout = 15_000) { await expect.poll(() => screen(page), { timeout }).toMatch(re); }
 async function enter(page: Page) { await panel(page).getByRole('button', { name: 'Enter terminal' }).click(); await expect(panel(page).locator('textarea.xterm-helper-textarea')).toBeFocused(); }
@@ -47,7 +49,7 @@ test('EC-69: type, resize, Unicode, Ctrl-C, paste, colours, replay on reopen, ex
   await expect(p).toContainText('Controlled here');
   await expect(p).toContainText('Terminal running');
   await expect(p).toContainText('Command+Escape leaves terminal input');
-  await expect(p.getByRole('button', { name: 'Accessible output' })).toHaveCount(0); // T03c; no non-working control (review L14)
+  await expect(p.getByRole('button', { name: 'Accessible output' })).toHaveAttribute('aria-pressed', 'false'); // XAIBO-PROD-690
   await expect(p.locator('[data-unicode]')).toHaveAttribute('data-unicode', '11');
   // input focus is opt-in: output and attach never take it
   await expect(p.locator('textarea.xterm-helper-textarea')).not.toBeFocused();
@@ -212,3 +214,150 @@ test('EC-69: End confirmed goes through main; it says exited only on a proven te
   }
   await xaibo.quit(r);
 });
+
+const announce = (page: Page) => panel(page).locator('[data-field="terminal-announce"]');
+
+test('§6.15.2: Accessible output (plain text, one announcement, Read latest output, Terminal input, Command+Escape) and the Resize terminal separator', async ({ xaibo }) => {
+  const r = await xaibo.launch({ env: STUB });
+  const page = await xaibo.window(r);
+  await answer(r.app!, 1);
+  await openFixture(page);
+  const p = panel(page);
+  // input focus stays opt-in: the xterm input is not a Tab stop of its own
+  await expect(p.locator('textarea.xterm-helper-textarea')).toHaveAttribute('tabindex', '-1');
+  await enter(page);
+  await run(page, "clear; printf '\\033[31mred-%s\\033[0m\\n' plain");
+  await waitScreen(page, /^red-plain$/m);
+  await page.keyboard.press('Meta+Escape');
+
+  const acc = p.getByRole('button', { name: 'Accessible output' });
+  await acc.click();
+  await expect(acc).toHaveAttribute('aria-pressed', 'true');
+  const out = p.getByRole('region', { name: 'Terminal output' });
+  await expect(out).toContainText('red-plain');
+  expect(await out.innerText()).not.toMatch(/\x1b/); // the typed command line shows its literal text, the colour sequence is gone
+  await expect(out).toContainText(/^red-plain$/m);
+  await expect(announce(page)).toHaveText('');
+
+  const input = p.getByRole('textbox', { name: 'Terminal input' });
+  await input.fill('echo a11y-$((2+3))');
+  await p.getByRole('button', { name: 'Send to terminal' }).click();
+  await expect(announce(page)).toHaveText('New terminal output available');
+  await expect(out).not.toContainText('a11y-5'); // the reading position holds until Read latest output
+  await p.getByRole('button', { name: 'Read latest output' }).click();
+  await expect(out).toContainText(/^a11y-5$/m);
+  await expect(announce(page)).toHaveText('');
+
+  const pause = p.getByRole('button', { name: 'Pause announcements' });
+  await pause.click();
+  await expect(pause).toHaveAttribute('aria-pressed', 'true');
+  await input.fill('echo quiet-run');
+  await input.press('Enter'); // Enter in the field sends too
+  await page.waitForTimeout(800);
+  await expect(announce(page)).toHaveText('');
+  await p.getByRole('button', { name: 'Read latest output' }).click();
+  await expect(out).toContainText(/^quiet-run$/m);
+
+  await input.focus();
+  await page.keyboard.press('Meta+Escape');
+  await expect(p.getByRole('button', { name: 'Enter terminal' })).toBeFocused();
+  await p.getByRole('button', { name: 'Enter terminal' }).click();
+  await expect(input).toBeFocused(); // Enter terminal leads to the Terminal input field in this mode
+  await page.keyboard.press('Meta+Escape');
+
+  await acc.click();
+  await expect(acc).toHaveAttribute('aria-pressed', 'false');
+  await waitScreen(page, /^quiet-run$/m);
+
+  // the Resize terminal separator: keyboard steps, Home, End; focus stays on it (a wide window, so there is room to take)
+  await r.app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1280, 800));
+  await page.waitForTimeout(300);
+  const sep = p.getByRole('separator', { name: 'Resize terminal' });
+  const height = () => p.locator('.x-term-out').evaluate((e) => Math.round(e.getBoundingClientRect().height));
+  const h0 = await height();
+  await sep.focus();
+  await page.keyboard.press('ArrowUp');
+  await expect.poll(height).toBe(h0 + 16);
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(height).toBe(h0);
+  await page.keyboard.press('Home');
+  await expect.poll(height).toBe(h0 - 80);
+  await expect(sep).toHaveAttribute('aria-valuenow', '80');
+  await page.keyboard.press('End');
+  await expect.poll(height).toBeGreaterThan(h0);
+  await expect(sep).toBeFocused();
+  // pointer drag downwards shrinks it again
+  const box = (await sep.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 2000, { steps: 4 });
+  await page.mouse.up();
+  await expect(sep).toHaveAttribute('aria-valuenow', '80');
+  await xaibo.quit(r);
+});
+
+const SIZES = [[960, 640], [720, 640], [640, 560], [1280, 800]] as const;
+for (const theme of ['light', 'dark'] as Theme[]) {
+  test(`§2.4 ${theme}: terminal panel baselines at the design sizes; no overflow, clipping, overlap or clipped focus at each, 320 CSS px and 200% text`, async ({ xaibo }) => {
+    test.setTimeout(240_000);
+    const r = await xaibo.launch({ env: STUB });
+    const page = await xaibo.window(r);
+    await answer(r.app!, 1);
+    const errors: string[] = [];
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    await setTheme(r.app!, page, theme);
+    await openFixture(page);
+    await enter(page);
+    await run(page, "clear; printf 'Synthetic output: \\033[7m menu \\033[0m \\033[44m selected \\033[0m 中文 \\033[32mok\\033[0m\\n'");
+    await waitScreen(page, /Synthetic output/);
+    await page.keyboard.press('Meta+Escape');
+    const problems: string[] = [];
+    // The text-spacing override's letter spacing widens xterm's fixed cell rows (.xterm-rows > div) past the grid; the cell grid cannot
+    // take letter spacing, and Accessible output is the text-spacing-safe alternative (checked in the -accessible passes). Only that
+    // exact case is excused, and only when every horizontally overflowing element is such a row.
+    const rowsOnly = () => page.evaluate(() => [...document.querySelectorAll('body *')] // the same elements layoutProblems looks at
+      .filter((e) => !e.closest('[inert], [hidden], .x-sr-only, svg') && getComputedStyle(e).visibility !== 'hidden' && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0)
+      .filter((e) => getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1)
+      .every((e) => e.parentElement?.classList.contains('xterm-rows')));
+    // ponytail: under the text-spacing override the rows are clipped, not scrolled (a recorded deviation from §6.15.1's grid scrolling;
+    // Accessible output is the alternative). Excused only in the passes that apply the override.
+    const check = async (where: string, spacing = false) => {
+      await panel(page).scrollIntoViewIfNeeded();
+      if (process.env.XAIBO_SHOT) await page.screenshot({ path: path.join(process.env.XAIBO_SHOT, `t03c-${theme}-${where}.png`) });
+      const rows = spacing && await rowsOnly();
+      problems.push(...(await layoutProblems(page, where)).filter((p) => !(rows && /: horizontal overflow in div \(\d+ > \d+\)$/.test(p))));
+      // this unit's controls: the panel's own Tab stops, from its separator (the workspace sweep covers the rest of the session)
+      await panel(page).getByRole('separator', { name: 'Resize terminal' }).focus();
+      problems.push(...await focusProblems(page, where, await panel(page).locator('button:visible, input:visible, [tabindex="0"]:visible').count()));
+    };
+    for (const [w, h] of SIZES) {
+      await r.app!.evaluate(({ BrowserWindow }, [ww, hh]) => BrowserWindow.getAllWindows()[0]!.setSize(ww!, hh!), [w, h]);
+      await page.waitForTimeout(400); // refit settles
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await panel(page).scrollIntoViewIfNeeded();
+      await expect(panel(page)).toHaveScreenshot(`terminal-${theme}-${w}x${h}.png`, { animations: 'disabled', scale: 'css' });
+      await check(`${w}x${h}`);
+    }
+    await panel(page).getByRole('button', { name: 'Accessible output' }).click();
+    await check('accessible-960');
+    await panel(page).getByRole('button', { name: 'Accessible output' }).click();
+    for (const mode of ['reflow', 'text200'] as Mode[]) {
+      if (mode === 'reflow') {
+        await r.app!.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]!; w.setSize(640, 560); w.webContents.setZoomFactor(2); });
+        await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThanOrEqual(320);
+      } else {
+        await r.app!.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]!; w.webContents.setZoomFactor(1); w.setSize(960, 640); });
+        await addRules(page, ['html { font-size: 200% !important; }']);
+      }
+      await addRules(page, SPACING);
+      await page.waitForTimeout(400);
+      await check(mode, true);
+      await panel(page).getByRole('button', { name: 'Accessible output' }).click();
+      await check(`${mode}-accessible`, true);
+      await panel(page).getByRole('button', { name: 'Accessible output' }).click();
+    }
+    expect(errors, 'console errors').toEqual([]);
+    expect(problems, 'layout and focus problems').toEqual([]);
+    await xaibo.quit(r);
+  });
+}

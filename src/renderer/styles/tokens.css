@@ -931,5 +931,16 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
 .x-term-up .x-icon { transform: rotate(-90deg); }
 .x-term .x-action-note { color: var(--x-terminal-fg); font-size: var(--x-text-small); }
 .x-term-truncated { margin: var(--x-space-2) 0 0; color: var(--x-terminal-yellow); font-size: var(--x-text-small); }
-/* ponytail: fixed 160 px output; the Resize terminal separator (pointer + Up/Down/Home/End) is V1A-T03c */
-.x-term-out { height: 160px; margin-top: var(--x-space-2); padding: var(--x-space-1); background: var(--x-terminal-bg); border: 1px solid var(--x-terminal-line); border-radius: var(--x-radius-control); overflow: auto; }
+/* XAIBO-PROD-690: the output height is the Resize terminal separator's value (160 px initially, at least 80 px), set by the panel */
+.x-term-out { margin-top: var(--x-space-2); padding: var(--x-space-1); background: var(--x-terminal-bg); border: 1px solid var(--x-terminal-line); border-radius: var(--x-radius-control); overflow: auto; }
+.x-term-out[hidden] { display: none; }
+.x-open > .x-foot, .x-term { flex-shrink: 0; } /* XAIBO-PROD-690 (§6.15.1): when room runs out the pane scrolls as a whole; nothing overlaps */
+.x-term-sep { display: flex; align-items: center; min-height: 32px; margin: calc(-1 * var(--x-space-2)) 0 0; cursor: row-resize; touch-action: none; border-radius: var(--x-radius-control); }
+.x-term-sep::before { content: ''; flex: 1; height: 1px; background: var(--x-terminal-line); }
+.x-term-sep:focus-visible { outline: 2px solid var(--x-terminal-blue); outline-offset: 2px; }
+.x-term-a11y-tools, .x-term-send { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-1) var(--x-space-2); margin-top: var(--x-space-2); }
+.x-term-plain { box-sizing: border-box; min-height: 80px; margin: var(--x-space-2) 0 0; padding: var(--x-space-2); color: var(--x-terminal-fg); background: var(--x-terminal-bg); border: 1px solid var(--x-terminal-line); border-radius: var(--x-radius-control); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--x-font-mono); font-size: var(--x-text-body); line-height: var(--x-leading-body); }
+.x-term-plain:focus-visible, .x-term-send input:focus-visible { outline: 2px solid var(--x-terminal-blue); outline-offset: 2px; }
+.x-term-send label { color: var(--x-terminal-fg); font-size: var(--x-text-small); }
+.x-term-send input { flex: 1 1 12rem; min-width: 0; min-height: var(--x-target-min); padding: 0 var(--x-space-2); font: inherit; font-family: var(--x-font-mono); color: var(--x-terminal-fg); background: var(--x-terminal-bg); border: 1px solid var(--x-terminal-line); border-radius: var(--x-radius-control); }
+.x-term .x-term-btn[aria-pressed="true"] { color: var(--x-terminal-fg); background: var(--x-terminal-tint); }

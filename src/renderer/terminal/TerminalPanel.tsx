@@ -1,13 +1,14 @@
 // XAIBO-PROD-689 (V1A-T03b; design §6.15.1, §6.15.2; T03a review M6; T03b design review M1-M4, L14): the terminal panel of an open session.
 // xterm 6 DOM renderer with addon-fit and addon-unicode11 (D-A-02); output is terminal text only: no links, clipboard, window ops or palette
 // changes from the program. All logic (replay, input gate, SGR, words) is in terminal-model.ts; this file wires xterm and React to it.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import '@xterm/xterm/css/xterm.css';
 import { Icon } from '../status/StatusBadge.tsx';
 import { visible } from '../text.ts';
+import { bufferText, createAnnouncer, dragHeight, roomFor, TERM_INITIAL, TERM_MIN, terminalLine, termHeightKey } from './terminal-a11y.ts';
 import { createTerminalController, isLeaveChord, oscColourSet, ownershipText, parsePtyList, parsePtyMessage, parseReplay, processText, sanitizePaste, xtermTheme, type PtyApi, type PtyInfo, type PtyMessage, type TerminalController } from './terminal-model.ts';
 
 const HELP = 'Command+Escape leaves terminal input';
@@ -36,18 +37,30 @@ export function useSessionTerminal(row: number): PtyInfo | null {
   return info;
 }
 
-/** Design §6.15.1 heading and output; Hide collapses to the heading row and never stops the PTY. */
+/** Design §6.15.1 heading and output; Hide collapses to the heading row and never stops the PTY. XAIBO-PROD-690: the Resize terminal
+ *  separator and Accessible output (§6.15.2). */
 export function TerminalPanel({ info, focusHeading, onFocused, inert }: { info: PtyInfo; focusHeading?: boolean; onFocused?: () => void; inert?: boolean }) {
   const [hidden, setHidden] = useState(false);
   const [inputOpen, setInputOpen] = useState(false);
   const [truncated, setTruncated] = useState(false);
   const [note, setNote] = useState('');
   const [ending, setEnding] = useState(false);
+  const [height, setHeight] = useState(TERM_INITIAL);
+  const [accessible, setAccessible] = useState(false);
+  const [shown, setShown] = useState('');
+  const [message, setMessage] = useState('');
+  const [paused, setPaused] = useState(false);
+  const [draft, setDraft] = useState('');
   const enterRef = useRef<HTMLButtonElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const headRef = useRef<HTMLHeadingElement>(null);
-  const termRef = useRef<{ focus(): void } | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const plainRef = useRef<HTMLPreElement>(null);
+  const termRef = useRef<{ focus(): void; send(data: string): void; snapshot(): string } | null>(null);
   const restore = useRef<'toggle' | null>(null);
+  const announcer = useRef(createAnnouncer()).current;
+  const accessibleRef = useRef(accessible);
+  accessibleRef.current = accessible;
   const running = info.running && !info.exit;
   useEffect(() => { if (focusHeading) { headRef.current?.focus(); onFocused?.(); } }, [focusHeading]); // Show terminal from another section
   useEffect(() => { if (restore.current === 'toggle') { restore.current = null; toggleRef.current?.focus(); } }, [hidden]);
@@ -60,17 +73,64 @@ export function TerminalPanel({ info, focusHeading, onFocused, inert }: { info: 
     else if (!r?.ok) setNote('Terminal not ended — try again');
     else setNote('');
   };
+  const onWrite = () => {
+    if (!accessibleRef.current) return;
+    announcer.output();
+    setMessage(announcer.message());
+  };
+  const readLatest = () => {
+    setShown(termRef.current?.snapshot() ?? '');
+    announcer.read();
+    setMessage('');
+    requestAnimationFrame(() => { const el = plainRef.current; if (el) el.scrollTop = el.scrollHeight; }); // focus stays on the button
+  };
+  /** §6.15.1: the room End may take keeps 80 px of transcript body. */
+  const room = () => roomFor(height, document.getElementById('session-section-body')?.clientHeight ?? 0);
+  // code review 3: the separator's maximum follows the transcript body's size (End itself always measures fresh)
+  const [roomNow, setRoomNow] = useState(TERM_INITIAL);
+  useEffect(() => {
+    const body = document.getElementById('session-section-body');
+    const update = () => setRoomNow(roomFor(height, body?.clientHeight ?? 0));
+    update();
+    if (!body) return undefined;
+    const ro = new ResizeObserver(update);
+    ro.observe(body);
+    return () => ro.disconnect();
+  }, [height]);
+  const drag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return; // code review 6: the primary button only, and no text selection while dragging
+    e.preventDefault();
+    const el = e.currentTarget;
+    const y0 = e.clientY; const h0 = height; const max = room();
+    el.setPointerCapture(e.pointerId);
+    const move = (m: PointerEvent) => setHeight(dragHeight(h0, y0, m.clientY, max));
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  };
+  const send = () => { if (!inputOpen || !draft) return; termRef.current?.send(terminalLine(draft)); setDraft(''); }; // code review 1: sanitized like a paste
+  const leave = (e: ReactKeyboardEvent) => { if (isLeaveChord({ ...e, type: 'keydown' })) { e.preventDefault(); enterRef.current?.focus(); } };
   return (
     <section className="x-term" aria-labelledby="x-term-heading" inert={inert}>
+      {hidden ? null : (
+        <div className="x-term-sep" role="separator" aria-orientation="horizontal" aria-label="Resize terminal" tabIndex={0}
+          aria-valuenow={height} aria-valuemin={TERM_MIN} aria-valuemax={Math.max(height, roomNow)} aria-valuetext={`${height} pixels`} title="Resize terminal"
+          onKeyDown={(e) => { const next = termHeightKey(height, e.key, room()); if (next !== null) { e.preventDefault(); setHeight(next); } }} onPointerDown={drag} />
+      )}
       <div className="x-term-head">
         <h2 id="x-term-heading" ref={headRef} tabIndex={-1}>Terminal</h2>
-        <span className="x-term-title">{visible(info.title)}</span>
+        <span className="x-term-title" id="x-term-title">{visible(info.title)}</span>
         <span className="x-term-fact" data-field="terminal-ownership">{ownershipText(info.authority)}</span>
         <span className="x-term-fact" data-field="terminal-process">{processText(info.running, info.exit)}</span>
         <span className="x-term-tools">
           {hidden ? null : (
-            <button type="button" ref={enterRef} className="x-btn x-btn-quiet x-icon-btn x-term-btn" aria-label="Enter terminal" title="Enter terminal" aria-describedby="x-term-help"
-              aria-disabled={!inputOpen || undefined} onClick={() => { if (inputOpen) termRef.current?.focus(); }}><Icon id="external" /></button>
+            <>
+              <button type="button" ref={enterRef} className="x-btn x-btn-quiet x-icon-btn x-term-btn" aria-label="Enter terminal" title="Enter terminal" aria-describedby="x-term-help"
+                aria-disabled={!inputOpen || undefined} onClick={() => { if (inputOpen) { if (accessible) inputRef.current?.focus(); else termRef.current?.focus(); } }}><Icon id="external" /></button>
+              <button type="button" className="x-btn x-btn-quiet x-icon-btn x-term-btn" aria-label="Accessible output" title="Accessible output" aria-pressed={accessible}
+                onClick={() => { if (!accessible) setShown(termRef.current?.snapshot() ?? ''); announcer.read(); setMessage(''); setAccessible(!accessible); }} /* code review 5: nothing stale left in the status */><Icon id="file" /></button>
+            </>
           )}
           <button type="button" ref={toggleRef} className="x-btn x-btn-quiet x-icon-btn x-term-btn" aria-label={hidden ? 'Show terminal' : 'Hide terminal'} title={hidden ? 'Show terminal' : 'Hide terminal'}
             aria-expanded={!hidden} onClick={() => { restore.current = 'toggle'; setHidden((h) => !h); }}><span className={hidden ? 'x-term-up' : 'x-term-down'}><Icon id="chevron" /></span></button>
@@ -83,18 +143,40 @@ export function TerminalPanel({ info, focusHeading, onFocused, inert }: { info: 
       {hidden ? null : (
         <>
           {truncated ? <p className="x-term-truncated">Earlier output truncated</p> : null}
-          <TerminalView info={info} termRef={termRef} enterRef={enterRef} onState={(c) => { setInputOpen(c.state().inputOpen); setTruncated(c.state().truncated); }} />
+          {accessible ? (
+            <div className="x-term-a11y">
+              <div className="x-term-a11y-tools">
+                <button type="button" className="x-btn x-btn-quiet x-term-btn" onClick={readLatest}>Read latest output</button>
+                <button type="button" className="x-btn x-btn-quiet x-term-btn" aria-pressed={paused}
+                  onClick={() => { announcer.pause(!paused); setPaused(!paused); setMessage(announcer.message()); }}>Pause announcements</button>
+              </div>
+              <pre className="x-term-plain" ref={plainRef} role="region" aria-label="Terminal output" tabIndex={0} style={{ height }}>{shown}</pre>
+              <div className="x-term-send">
+                <label htmlFor="x-term-input">Terminal input</label>
+                <input id="x-term-input" ref={inputRef} type="text" value={draft} autoComplete="off" spellCheck={false} aria-describedby="x-term-help x-term-title"
+                  readOnly={!inputOpen} aria-disabled={!inputOpen || undefined} onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => { leave(e); if (e.key === 'Enter') { e.preventDefault(); send(); } }} />
+                <button type="button" className="x-btn x-btn-quiet x-term-btn" aria-disabled={!inputOpen || !draft || undefined} onClick={send}>Send to terminal</button>
+              </div>
+            </div>
+          ) : null}
+          <TerminalView info={info} termRef={termRef} enterRef={enterRef} height={height} hiddenView={accessible} onWrite={onWrite}
+            onState={(c) => { setInputOpen(c.state().inputOpen); setTruncated(c.state().truncated); }} />
         </>
       )}
+      <p className="x-sr-only" aria-live="polite" data-field="terminal-announce">{message}</p>
     </section>
   );
 }
 
-function TerminalView({ info, termRef, enterRef, onState }: { info: PtyInfo; termRef: { current: { focus(): void } | null }; enterRef: { current: HTMLButtonElement | null }; onState: (c: TerminalController) => void }) {
+function TerminalView({ info, termRef, enterRef, onState, onWrite, height, hiddenView }: { info: PtyInfo; termRef: { current: { focus(): void; send(data: string): void; snapshot(): string } | null };
+  enterRef: { current: HTMLButtonElement | null }; onState: (c: TerminalController) => void; onWrite: () => void; height: number; hiddenView: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const ctl = useRef<TerminalController | null>(null);
   const onStateRef = useRef(onState);
   onStateRef.current = onState;
+  const onWriteRef = useRef(onWrite);
+  onWriteRef.current = onWrite;
   const [unicode, setUnicode] = useState('');
   useEffect(() => {
     const el = host.current!;
@@ -112,12 +194,19 @@ function TerminalView({ info, termRef, enterRef, onState }: { info: PtyInfo; ter
     setUnicode(term.unicode.activeVersion);
     for (const id of OSC_COLOURS) term.parser.registerOscHandler(id, (data) => oscColourSet(id, data));
     term.open(el);
+    if (term.textarea) term.textarea.tabIndex = -1; // input focus is opt-in through Enter terminal, never a Tab stop of its own (§6.15.1)
     const c = createTerminalController({
       handle: info.handle, api, onChange: () => onStateRef.current(c),
-      term: { get cols() { return term.cols; }, get rows() { return term.rows; }, write: (d, done) => term.write(d, done), resize: (cols, rows) => term.resize(cols, rows), fit: () => { try { fit.fit(); } catch { /* hidden */ } } },
+      term: { get cols() { return term.cols; }, get rows() { return term.rows; }, write: (d, done, live) => term.write(d, () => { done(); if (live) onWriteRef.current(); }), resize: (cols, rows) => term.resize(cols, rows), fit: () => { try { fit.fit(); } catch { /* hidden */ } } },
     });
     ctl.current = c;
-    termRef.current = { focus: () => term.focus() };
+    const snapshot = () => { // XAIBO-PROD-690: Accessible output reads the interpreted buffer (accurate for full-screen TUIs too)
+      const b = term.buffer.active;
+      const rows: { text: string; wrapped: boolean }[] = [];
+      for (let i = 0; i < b.length; i++) { const l = b.getLine(i); if (l) rows.push({ text: l.translateToString(true), wrapped: l.isWrapped }); }
+      return bufferText(rows);
+    };
+    termRef.current = { focus: () => term.focus(), send: (d) => c.input(d, true), snapshot };
     c.setInfo(info);
     // code review 2: data xterm produces inside a key event or our paste is the owner's (held during a re-attach); the rest, query
     // replies included, is never held. ponytail: IME text committed after compositionend arrives outside that window and is dropped
@@ -146,7 +235,7 @@ function TerminalView({ info, termRef, enterRef, onState }: { info: PtyInfo; ter
     // a new handle is a new terminal; info changes go through setInfo below
   }, [info.handle]);
   useEffect(() => { ctl.current?.setInfo(info); }, [info.running, info.authority, info.cols, info.rows, info.exit]);
-  return <div className="x-term-out" ref={host} data-unicode={unicode} />;
+  return <div className="x-term-out" ref={host} data-unicode={unicode} hidden={hiddenView} style={{ height }} />;
 }
 
 
