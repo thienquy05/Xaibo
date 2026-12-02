@@ -160,7 +160,7 @@ export function AutonomySection({ call, readOnly }: { call: (r: unknown) => Prom
       setLoaded({ presets: a.presets, configured: a.policy !== null });
       const d = draftOf(a.policy, a.presets);
       setDraft(d);
-      setSaved(a.policy ? JSON.stringify(d) : ''); // nothing saved yet: Save stays filled
+      setSaved(JSON.stringify(d)); // D-A-09: filled only while edited, also before the first save (the Not saved yet line says so)
     }, () => { if (live.current) setLoaded('failed'); });
   }, [call]);
   useEffect(() => { live.current = true; load(); return () => { live.current = false; }; }, [load]);

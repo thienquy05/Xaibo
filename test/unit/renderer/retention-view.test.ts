@@ -271,3 +271,12 @@ test('Save is primary only for unsaved changes: retention, startup, the class', 
   assert.equal(saveClass(true), 'x-btn x-btn-primary');
   assert.equal(saveClass(false), 'x-btn x-btn-secondary');
 });
+
+// XAIBO-PROD-697 (D-A-09, owner: follow the recommendation): Autonomy's Save is filled only while edited, also before the first save
+// (the "Not saved yet" line says the unsaved state), so Settings never shows two filled Saves; the load snapshot is the loaded draft
+test('Autonomy: the loaded draft is the saved snapshot even with no saved policy', async () => {
+  const src = readFileSync(new URL('../../../src/renderer/settings/Autonomy.tsx', import.meta.url), 'utf8');
+  assert.ok(!src.includes("a.policy ? JSON.stringify(d) : ''"), 'no filled Save by default before the first save');
+  assert.match(src, /setDraft\(d\);\s*setSaved\(JSON\.stringify\(d\)\);/);
+  assert.match(src, /Not saved yet: missions cannot be approved until both thresholds are saved\./, 'the unsaved state stays in words');
+});
