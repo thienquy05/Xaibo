@@ -27,4 +27,7 @@ contextBridge.exposeInMainWorld('xaibo', {
   // XAIBO-PROD-709 (V1A-T05b): Owned controls ops on opaque handles, parsed in main (start refused there); main's channel list, validated by the page
   owned: (request: unknown) => ipcRenderer.invoke('owned', request) as Promise<unknown>,
   onOwned: (fn: (m: unknown) => void) => { const l = (_e: unknown, m: unknown) => fn(m); ipcRenderer.on('owned', l); return () => { ipcRenderer.removeListener('owned', l); }; },
+  // XAIBO-PROD-710 (V1A-T06b): Agent protocol ops on opaque handles and tokens, parsed in main; main's channel list, validated by the page
+  acp: (request: unknown) => ipcRenderer.invoke('acp', request) as Promise<unknown>,
+  onAcp: (fn: (m: unknown) => void) => { const l = (_e: unknown, m: unknown) => fn(m); ipcRenderer.on('acp', l); return () => { ipcRenderer.removeListener('acp', l); }; },
 });

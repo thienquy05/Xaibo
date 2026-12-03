@@ -7,6 +7,7 @@ import type { SessionRow } from '../../shared/ipc.ts';
 import type { IconId } from './icons.ts';
 import type { PtyInfo } from '../terminal/terminal-model.ts';
 import { ownedFor, type OwnedEntry } from '../owned/owned-model.ts';
+import { acpFor, type AcpChannel } from '../owned/acp-model.ts';
 
 /** XAIBO-PROD-705 review M1 (design §6.15.2): control-lost is a session whose held control was lost with the service: "Ownership
  *  unavailable", never the provisional row's "awaiting session evidence" (it is a session). */
@@ -19,12 +20,16 @@ export const spokenPrefix = (o: OwnershipView) => (o === 'observed-externally' |
  *  loss it is Ownership unavailable; anything else is observation. ponytail: no authoritative detach evidence yet (T05/T06 add it). */
 /** XAIBO-PROD-709 (V1A-T05b review M5): an owned Codex app-server channel matched by agent, profile and native id: controlled = Controlled
  *  here, running without control or exited (code review L2: lost) = Ownership unavailable, our own channel's notLoaded = Detached;
- *  starting changes nothing. */
-export function ownershipOf(row: Pick<SessionRow, 'id'> & Partial<Pick<SessionRow, 'agent' | 'profileId' | 'nativeId'>>, terms: readonly PtyInfo[] = [], owned: readonly OwnedEntry[] = []): OwnershipView {
+ *  starting changes nothing. XAIBO-PROD-710 (V1A-T06b): an Agent protocol channel (acpFor): controlled = Controlled here, stale or lost =
+ *  Ownership unavailable; pending or unavailable changes nothing. */
+export function ownershipOf(row: Pick<SessionRow, 'id'> & Partial<Pick<SessionRow, 'agent' | 'profileId' | 'nativeId'>>, terms: readonly PtyInfo[] = [], owned: readonly OwnedEntry[] = [],
+  acp: readonly AcpChannel[] = []): OwnershipView {
   const t = terms.find((x) => x.session === row.id && x.running && !x.exit && x.authority !== 'unbound');
   if (ownership({ control: t ? { holder: 'this-xaibo', live: true, fresh: t.authority === 'controlled' } : null }) === 'controlled-here') return 'controlled-here';
   const o = ownedFor(row, owned)?.state;
   if (o === 'controlled') return 'controlled-here';
   if (o === 'detached') return 'detached';
-  return t?.authority === 'lost' || o === 'unavailable' || o === 'exited' ? 'control-lost' : 'observed-externally';
+  const a = acpFor(row, acp)?.authority;
+  if (a === 'controlled') return 'controlled-here';
+  return t?.authority === 'lost' || o === 'unavailable' || o === 'exited' || a === 'stale' || a === 'lost' ? 'control-lost' : 'observed-externally';
 }

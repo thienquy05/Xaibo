@@ -30,6 +30,9 @@ import { IconButton } from '../components/IconButton.tsx';
 import { OwnedControls } from '../owned/OwnedControls.tsx'; // XAIBO-PROD-709
 import { callOwned, useOwnedList } from '../owned/owned-list.ts';
 import { ownedFor } from '../owned/owned-model.ts';
+import { AcpControls } from '../owned/AcpControls.tsx'; // XAIBO-PROD-710
+import { callAcp, useAcpList } from '../owned/acp-list.ts';
+import { acpFor } from '../owned/acp-model.ts';
 import { compactStatus, countText, incompleteReasons, initialAt, liveAction, liveAppend, loadAnchor, loadPages, MARKER_PAGES, reloadPlan, retryRequest, settled, trimWindow, WINDOW_MAX, type PageStart } from './view.ts';
 
 import type { WorkspaceApi } from './workspace-api.ts';
@@ -110,7 +113,7 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
   /** Gate 5 G5d-3: a header Move to Trash that succeeded; the Session list shows its Undo notice. */
   onTrashed?: (id: number) => void;
   /** XAIBO-PROD-627: Resume, Fork and Open in VS Code (main's launch asks) and the provisional row of a started one. */
-  actions?: { api: LaunchApi; onStarted: (key: string) => void };
+  actions?: { api: LaunchApi; onStarted: (key: string, channel?: boolean) => void };
 }) {
   const id = row.id;
   // XAIBO-PROD-424: the session's change generation (deltas naming it, resyncs); a lastActivity bucket missed records
@@ -121,6 +124,8 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
   const term = useSessionTerminal(row.id); // XAIBO-PROD-689: a terminal main bound to this session (design §6.15.1)
   const ownedList = useOwnedList(); // XAIBO-PROD-709 (§6.15.4): the Codex app-server channel of this row (agent, profile, native id)
   const owned = ownedFor(row, ownedList);
+  const acpList = useAcpList(); // XAIBO-PROD-710 (V1A-T06b): the Agent protocol channel of this row (stored session, or agent, profile, native id)
+  const acpChannel = acpFor(row, acpList);
   const [termFocus, setTermFocus] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [resumeOpts, setResumeOpts] = useState<Options | null>(null); // XAIBO-PROD-627: shown in Details
@@ -337,10 +342,10 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
           <span className="x-chip">{visible(row.model)}</span>
           <span className="x-chip">{visible(row.agent)}</span>
           {/* XAIBO-PROD-699 (V1A-T07): a running embedded terminal bound to this session is live local control here */}
-          <OwnershipBadge kind={ownershipOf(row, term ? [term] : [], ownedList)} />
+          <OwnershipBadge kind={ownershipOf(row, term ? [term] : [], ownedList, acpList)} />
           <AboutOwnership />
           {actions && !trashRow ? <SessionActions row={row} api={actions.api} onStarted={actions.onStarted} onOptions={setResumeOpts}
-            lock={term ? `${term.handle}:${term.authority}:${term.running && !term.exit}` : ''} /> : null}
+            lock={`${term ? `${term.handle}:${term.authority}:${term.running && !term.exit}` : ''}|${acpChannel?.authority ?? ''}|${owned?.state ?? ''}`} /> : null}
         </div>
         {trashRow && banner ? ( // design §5.1 Banner: glyph, heading, explanation, actions
           <section className="x-banner" aria-labelledby="trash-banner-heading">
@@ -410,6 +415,7 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
       {term && section === 'conversation' ? <TerminalPanel key={term.handle} info={term} focusHeading={termFocus} onFocused={() => setTermFocus(false)} inert={drawer} /> : null}
       {/* XAIBO-PROD-709 (§6.15.4): Owned controls below the utility row, below the terminal when both */}
       {owned ? <OwnedControls key={owned.handle} entry={owned} row={row} call={callOwned} inert={drawer} /> : null}
+      {acpChannel ? <AcpControls key={acpChannel.handle} channel={acpChannel} row={row} call={callAcp} inert={drawer} /> : null}
       <aside id="session-details" className={`x-drawer${drawer ? ' x-drawer-open' : ''}`} aria-labelledby="session-details-title" hidden={!drawer}>
         <div className="x-pane-head"><h2 id="session-details-title">Session details</h2>
           <IconButton ref={closeRef} icon="close" label="Close details" onClick={() => openDrawer(false)} /></div>

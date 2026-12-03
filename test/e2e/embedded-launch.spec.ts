@@ -89,7 +89,7 @@ test('EC-20 embedded: launch embedded, bound Controlled here with input, a secon
   const head = page.locator('.x-open-head');
   await expect(head.getByRole('button', { name: /^Resume/ })).toHaveCount(0, { timeout: 20_000 });
   await page.getByRole('button', { name: 'Details', exact: true }).click();
-  await expect(page.locator('[data-field="resume"]')).toContainText('Resume: Controlled here: this session already runs in an embedded terminal');
+  await expect(page.locator('[data-field="resume"]')).toContainText('Resume: Controlled here: this session is already controlled in Xaibo');
   await page.getByRole('button', { name: 'Close details' }).click();
 
   // the agent exits (EOF to the synthetic agent; End's teardown needs /bin/ps, which the E2E audit profile denies, T03c): the lock goes

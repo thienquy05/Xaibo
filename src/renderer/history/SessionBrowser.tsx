@@ -20,6 +20,7 @@ import { OwnershipBadge } from '../status/Ownership.tsx';
 import { ownershipOf } from '../status/ownership-view.ts';
 import { useTerminalList } from '../terminal/terminal-list.ts';
 import { useOwnedList } from '../owned/owned-list.ts'; // XAIBO-PROD-709
+import { useAcpList } from '../owned/acp-list.ts'; // XAIBO-PROD-710
 import { visible } from '../text.ts';
 import { compactStatus, type SessionChanges } from '../workspace/view.ts';
 import { canLoadMore, capped, COVERAGE, emptyShown, focusLost, incompleteAfter, incompleteNote, emphasis, failureNote, dayRange, filterOf, filterSummary, freshList, groupLabel, initialQuery, STATE_LABEL, isPlain, listTexts, mergeLive, mergeRows,
@@ -61,6 +62,7 @@ function Row({ row, open, lastKnown, search, snippet, onOpen, onMore, trash }: {
 }) {
   const terms = useTerminalList(); // XAIBO-PROD-705
   const owned = useOwnedList(); // XAIBO-PROD-709: Owned controls channels (ownership by agent, profile, native id)
+  const acp = useAcpList(); // XAIBO-PROD-710: Agent protocol channels (by stored session, or agent, profile, native id)
   const status = compactStatus(row.live);
   const lines = rowLines(row);
   return (
@@ -75,7 +77,7 @@ function Row({ row, open, lastKnown, search, snippet, onOpen, onMore, trash }: {
         <span data-field="status">{lastKnown ? 'Last known: ' : null}<StatusPill p={status} />{status.rest ? ` · ${status.rest}` : null}
           {findingBadges(row.live).map((t) => <span key={t} className="x-tone-warning"> · {t}</span>)}</span>
         <span data-field="activity">{formatTime(row.lastActivity)}</span>
-        <OwnershipBadge kind={ownershipOf(row, terms, owned)} />
+        <OwnershipBadge kind={ownershipOf(row, terms, owned, acp)} />
       </span>
       {snippet !== undefined ? (
         <span className="x-snippet" data-field="snippet">

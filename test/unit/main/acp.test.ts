@@ -70,6 +70,8 @@ interface Options {
   id?: string; decl?: typeof ACP; caps?: Record<string, unknown>; loginPath?: string; clickMs?: number;
   /** XAIBO-PROD-708 review L2: called on every stored() read (1-based count) with the executable path */
   onStored?: (n: number, exe: string) => void;
+  /** XAIBO-PROD-710: main's push of the channel list to the window */
+  push?: (list: unknown[]) => void;
 }
 async function registry(o: Options = {}) {
   const dir = realpathSync.native(tempDir('xacp-main-'));
@@ -103,6 +105,7 @@ async function registry(o: Options = {}) {
     sleep: async () => {},
     uuid: () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
     hold: fh.hold,
+    ...(o.push ? { push: o.push } : {}),
     ...(o.limits ? { limits: o.limits as never } : {}),
   });
   reg.window(1);
@@ -499,4 +502,79 @@ test('review L3: a start channel still running, or whose End teardown failed, lo
   assert.deepEqual(await f.reg.handle({ op: 'end', handle: s.ok ? s.handle : '' }, 1), { ok: true, result: 'failed' });
   for (const op of ['load', 'resume'] as const) assert.deepEqual(await f.start({ op, session: 1 }), { ok: false, reason: 'controlled' }, `${op}: teardown failed`);
   assert.equal(f.fh.calls.length, 1);
+});
+
+// ---- XAIBO-PROD-710 (V1A-T06b; design .handoff/v1a-t06b-design.md scope 1) ----
+
+test('T06b: the list names agent, profile, native id and whether a turn runs; every change is pushed to the window', async () => {
+  const pushes: unknown[][] = [];
+  const r = await registry({ push: (l: unknown[]) => { pushes.push(l); } });
+  assert.equal((await r.start()).ok, true);
+  const list = (await r.reg.handle({ op: 'list' }, 1)) as { ok: true; channels: Record<string, unknown>[] };
+  const c = list.channels[0]!;
+  assert.deepEqual(Object.keys(c).sort(), ['active', 'agent', 'authority', 'coverage', 'handle', 'nativeId', 'pending', 'permission', 'profile', 'session', 'title']);
+  assert.deepEqual([c.agent, c.profile, c.active], [AGENT, 'default', false]);
+  assert.match(String(c.nativeId), /^sess-\d+$/, 'the session id of its own session/new answer');
+  await tick(10);
+  assert.ok(pushes.length > 0, 'pushed');
+  assert.deepEqual(pushes.at(-1), list.channels, 'the push is the list');
+});
+
+test('T06b review M1, M4: active while a prompt runs and a second prompt is refused busy; the ack is pushed to the window', async () => {
+  const pushes: { authority: string; active: boolean }[][] = [];
+  const r = await registry({ push: (l: unknown[]) => { pushes.push(l as never); } });
+  const a = await r.start();
+  const h = a.ok ? a.handle : '';
+  r.reg.acknowledge(r.sent[0]!.generation!, true);
+  await tick(10);
+  assert.equal(pushes.at(-1)?.[0]?.authority, 'controlled', 'M4: the acknowledgement reaches the window');
+  assert.deepEqual(await r.reg.handle({ op: 'prompt', handle: h, text: 'hi' }, 1), { ok: true, result: 'sent' });
+  await tick(10);
+  assert.equal(pushes.at(-1)?.[0]?.active, true, 'M1: a turn runs until the prompt is answered');
+  assert.deepEqual(await r.reg.handle({ op: 'prompt', handle: h, text: 'again' }, 1), { ok: true, result: 'busy' });
+});
+
+// ---- XAIBO-PROD-710 code review M2 (T06b review M4): every state change reaches the window; changes in one tick are one push ----
+
+test('review M2: service loss, ack timeout, agent exit, End and a window change each push the new list; one tick = one push', async () => {
+  type Pushed = { handle: string; authority: string; pending: { card: string; token: string | null }[] }[];
+  const PERM = (sid: string) => JSON.stringify({ jsonrpc: '2.0', id: 'p-1', method: 'session/request_permission', params: { sessionId: sid,
+    toolCall: { toolCallId: 'T-1', title: 'Write file', kind: 'edit', locations: [{ path: 'notes.txt' }] }, options: [{ optionId: 'o-allow', name: 'Allow', kind: 'allow_once' }] } });
+  async function setup(o: Options = {}, ack = true) {
+    const pushes: Pushed[] = [];
+    const r = await registry({ ...o, push: (l: unknown[]) => { pushes.push(l as Pushed); } });
+    const s = await r.start();
+    assert.equal(s.ok, true);
+    if (ack) r.reg.acknowledge(r.sent[0]!.generation!, true);
+    await tick(10);
+    return { r, pushes, handle: s.ok ? s.handle : '' };
+  }
+  const rows: [string, Options, boolean, (x: Awaited<ReturnType<typeof setup>>) => unknown, (last: Pushed, x: Awaited<ReturnType<typeof setup>>) => void][] = [
+    ['service loss', {}, true, (x) => x.r.reg.serviceLost(), (l) => assert.equal(l[0]!.authority, 'stale')],
+    ['ack timeout', { limits: { deadlines: { ack: 50 } } }, false, () => tick(150), (l) => assert.equal(l[0]!.authority, 'stale')],
+    ['agent exit', {}, true, (x) => x.r.fh.calls[0]!.opts.onExit(0, null), (l) => assert.equal(l[0]!.authority, 'lost')],
+    ['End', {}, true, (x) => x.r.reg.handle({ op: 'end', handle: x.handle }, 1), (l, x) => assert.equal(l.some((c) => c.handle === x.handle), false)],
+  ];
+  for (const [why, o, ack, act, check] of rows) {
+    const x = await setup(o, ack);
+    const n = x.pushes.length;
+    await act(x);
+    await tick(10);
+    assert.ok(x.pushes.length > n, `${why}: pushed`);
+    check(x.pushes.at(-1)!, x);
+  }
+  const w = await setup();
+  w.r.fh.calls[0]!.opts.onLine(PERM('sess-4001'));
+  await tick(10);
+  const before = w.pushes.at(-1)![0]!.pending[0]!;
+  w.r.reg.window(2);
+  await tick(10);
+  const after = w.pushes.at(-1)![0]!.pending[0]!;
+  assert.equal(after.card, before.card, 'window change: the same card');
+  assert.notEqual(after.token, before.token, 'window change: a new token');
+  const n = w.pushes.length;
+  w.r.reg.serviceLost();
+  w.r.reg.window(1);
+  await tick(10);
+  assert.equal(w.pushes.length, n + 1, 'several changes in one tick: one push');
 });

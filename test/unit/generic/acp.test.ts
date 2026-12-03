@@ -28,11 +28,11 @@ type Pending = { token: string; kind: string; title: string; toolKind: string; l
 type Batch = { history: boolean; events: ReportEvent[] };
 
 const settle = () => new Promise((r) => setImmediate(r));
-function client(o: { generation?: string; limits?: Record<string, number> } = {}) {
+function client(o: { generation?: string; limits?: Record<string, number>; writable?: () => boolean } = {}) {
   const written: Msg[] = [], batches: Batch[] = [], closed: string[] = [];
   let n = 0, ended = 0;
   const c = createAcpClient({
-    transport: { write: (s: string) => { for (const l of s.split('\n').filter(Boolean)) written.push(JSON.parse(l) as Msg); return true; }, end: () => { ended++; } },
+    transport: { write: (s: string) => { if (o.writable && !o.writable()) return false; for (const l of s.split('\n').filter(Boolean)) written.push(JSON.parse(l) as Msg); return true; }, end: () => { ended++; } },
     generation: o.generation ?? GEN,
     now: () => T0,
     ids: () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
@@ -527,4 +527,78 @@ test('D-A-15 Part B (ACP 2.4b): a load replay of a tool_call without its tool_ca
   assert.deepEqual(history.filter((e) => e.item_id === 'T-1').map((e) => [e.event, e.payload['role'], e.payload['revision']]), [['content.upsert', 'tool', 1]]);
   assert.equal(h.events().some((e) => e.event === 'tool.start' || e.event === 'tool.end'), false);
   assert.deepEqual(h.events(false).map((e) => e.event), ['session.start']);
+});
+
+// ---- XAIBO-PROD-710 code review M1 (T06b review M2 client side): stable card ids and outcomes; L2: a failed write is not 'sent' ----
+
+type Card = { card: string; token: string | null; outcome: string | null };
+const cards = (h: Client) => h.c.pending() as unknown as Card[];
+async function asked(o: Parameters<typeof client>[0] = {}) {
+  const h = client(o);
+  await ready(h);
+  void h.c.prompt('go');
+  h.agent(permission('p-1'));
+  return h;
+}
+
+test('review M1: retoken keeps the card and changes the token; the old token is rejected', async () => {
+  const h = await asked();
+  const [before] = cards(h);
+  h.c.retoken();
+  const [after] = cards(h);
+  assert.equal(after!.card, before!.card, 'the same card');
+  assert.notEqual(after!.token, before!.token, 'a new token');
+  assert.equal(h.c.respond(before!.token!, 'opt-allow'), 'rejected');
+  assert.equal(h.c.respond(after!.token!, 'opt-allow'), 'sent');
+});
+
+test('review M1: rebind (service restart) keeps the card; the old token answers disconnected', async () => {
+  const h = await asked();
+  const [before] = cards(h);
+  h.c.rebind('gen-2');
+  const [after] = cards(h);
+  assert.equal(after!.card, before!.card);
+  assert.notEqual(after!.token, before!.token);
+  assert.equal(h.c.respond(before!.token!, 'opt-allow'), 'disconnected');
+  assert.deepEqual(cards(h).map((c) => c.outcome), [null], 'still pending');
+});
+
+test('review M1: respond -> outcome sent with no token; close -> disconnected; Interrupt -> expired', async () => {
+  const a = await asked();
+  const card = cards(a)[0]!.card;
+  assert.equal(a.c.respond(cards(a)[0]!.token!, 'opt-allow'), 'sent');
+  assert.deepEqual(cards(a), [{ ...cards(a)[0]!, card, token: null, outcome: 'sent' }]);
+  const b = await asked();
+  b.c.close('end');
+  assert.deepEqual(cards(b).map((c) => [c.token, c.outcome]), [[null, 'disconnected']]);
+  const c = await asked();
+  assert.equal(c.c.interrupt(), true);
+  assert.deepEqual(cards(c).map((x) => [x.token, x.outcome]), [[null, 'expired']]);
+  assert.deepEqual(c.answers('p-1').map((w) => w.result), [{ outcome: { outcome: 'cancelled' } }]);
+});
+
+test('review M1: answered requests are bounded: 17 answered leave the newest 16', async () => {
+  const h = client();
+  await ready(h);
+  void h.c.prompt('go');
+  const first: string[] = [];
+  for (let i = 1; i <= 17; i++) {
+    h.agent(permission(`p-${i}`));
+    const open = cards(h).find((c) => c.outcome === null)!;
+    first.push(open.card);
+    assert.equal(h.c.respond(open.token!, 'opt-allow'), 'sent');
+  }
+  const done = cards(h);
+  assert.equal(done.length, 16);
+  assert.ok(done.every((c) => c.outcome === 'sent' && c.token === null));
+  assert.equal(done.some((c) => c.card === first[0]), false, 'the oldest is dropped');
+});
+
+test('review L2: a failed write on the answer is disconnected, never sent', async () => {
+  let ok = true;
+  const h = await asked({ writable: () => ok });
+  ok = false;
+  assert.equal(h.c.respond(cards(h)[0]!.token!, 'opt-allow'), 'disconnected');
+  assert.deepEqual(cards(h).map((c) => c.outcome), ['disconnected']);
+  assert.equal(h.c.closed(), true, 'the channel closed (fail closed)');
 });

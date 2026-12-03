@@ -526,7 +526,7 @@ test('D-A-15 Part B (review B-M2): liveness, lock, mark or worktree changing aft
 test('D-A-15 Part B: launch asks: destination protocol and protocolPreview { session, mode: load | resume } parse with exact keys', () => {
   assert.deepEqual(parseLaunchAsk({ op: 'preview', agent: 'agy', profileId: 'g1', cwd: '/tmp', destination: 'protocol' }), { op: 'preview', agent: 'agy', profileId: 'g1', cwd: '/tmp', destination: 'protocol' });
   for (const mode of ['load', 'resume']) assert.deepEqual(parseLaunchAsk({ op: 'protocolPreview', session: 7, mode }), { op: 'protocolPreview', session: 7, mode });
-  for (const bad of [{ op: 'protocolPreview', session: 7, mode: 'fork' }, { op: 'protocolPreview', session: 7, mode: 'start' }, { op: 'protocolPreview', session: 0, mode: 'load' },
+  for (const bad of [{ op: 'protocolPreview', session: 7, mode: 'start' }, { op: 'protocolPreview', session: 0, mode: 'load' },
     { op: 'protocolPreview', session: 7 }, { op: 'protocolPreview', session: 7, mode: 'load', cwd: '/tmp' }, { op: 'protocolPreview', session: 7, mode: 'load', agent: 'agy' }])
     assert.equal(parseLaunchAsk(bad), null, JSON.stringify(bad));
 });

@@ -222,8 +222,9 @@ export type LaunchDestination = 'external' | 'embedded' | 'protocol';
 export type LaunchAsk = { op: 'options' } | { op: 'preview'; agent: string; profileId: string; cwd: string; destination: LaunchDestination } | { op: 'launch'; previewId: string }
   /** XAIBO-PROD-626 (P7-T05, P7-T09): Resume, Fork and Open in VS Code for one stored session (ids only). */
   | { op: 'resumeOptions'; session: number } | { op: 'resumePreview'; session: number; mode: 'resume' | 'fork'; confirmed: boolean; destination: TerminalDestination } | { op: 'vscode'; session: number }
-  /** XAIBO-PROD-708 (D-A-15 Part B, review B-M1): Agent protocol Load or Resume of a stored session, as a preview launch() takes. */
-  | { op: 'protocolPreview'; session: number; mode: 'load' | 'resume' };
+  /** XAIBO-PROD-708 (D-A-15 Part B, review B-M1): Agent protocol Load or Resume of a stored session, as a preview launch() takes.
+   *  XAIBO-PROD-710 (D-A-16): fork (Codex app-server only); main builds every thread value from the stored target. */
+  | { op: 'protocolPreview'; session: number; mode: 'load' | 'resume' | 'fork' };
 const DESTINATIONS = ['external', 'embedded', 'protocol'] as const;
 /** XAIBO-PROD-708 code review L1: Resume and Fork run in a terminal only (Agent protocol Load/Resume is protocolPreview). */
 const TERMINAL_DESTINATIONS = ['external', 'embedded'] as const;
@@ -240,8 +241,10 @@ export interface ResumeTarget {
   acp: boolean;
 }
 /** Each null = available; a string is the reason it is not. */
-/** protocol (XAIBO-PROD-701): Agent protocol Load and Resume, each null when available or the reason it is not (absent: not offered). */
-export type ResumeOptionsReply = { status: 'ok'; resume: string | null; fork: string | null; vscode: string | null; liveness: ResumeTarget['liveness']; protocol?: { load: string | null; resume: string | null } } | { status: 'refused'; code: LaunchRefusal };
+/** protocol (XAIBO-PROD-701): Agent protocol Load and Resume, each null when available or the reason it is not (absent: not offered);
+ *  fork (XAIBO-PROD-710): Codex app-server Fork. */
+export type ProtocolOptions = { load: string | null; resume: string | null; fork?: string | null };
+export type ResumeOptionsReply = { status: 'ok'; resume: string | null; fork: string | null; vscode: string | null; liveness: ResumeTarget['liveness']; protocol?: ProtocolOptions } | { status: 'refused'; code: LaunchRefusal };
 export type VsCodeReply = { status: 'opened' } | { status: 'failed' } | { status: 'refused'; code: LaunchRefusal };
 const LIVENESS = ['live', 'uncertain', 'not-live'] as const;
 function parseTemplate(x: unknown): LiveTemplate | null {
@@ -261,9 +264,11 @@ export function parseResumeOptionsReply(x: unknown): ResumeOptionsReply | null {
   if (x.status === 'refused') return launchRefusal(x);
   const reason = (v: unknown): v is string | null => v === null || (text(v, 256) && v !== '');
   const p = x.protocol, withP = Object.hasOwn(x, 'protocol');
-  if (withP && !(isObj(p) && exactKeys(p, ['load', 'resume']) && reason(p.load) && reason(p.resume))) return null;
+  const withF = isObj(p) && Object.hasOwn(p, 'fork'); // XAIBO-PROD-710: fork is optional, exact keys either way
+  if (withP && !(isObj(p) && exactKeys(p, ['load', 'resume', ...(withF ? ['fork'] : [])]) && reason(p.load) && reason(p.resume) && (!withF || reason(p.fork)))) return null;
   return x.status === 'ok' && exactKeys(x, ['status', 'resume', 'fork', 'vscode', 'liveness', ...(withP ? ['protocol'] : [])]) && reason(x.resume) && reason(x.fork) && reason(x.vscode) && oneOf(LIVENESS, x.liveness)
-    ? { status: 'ok', resume: x.resume, fork: x.fork, vscode: x.vscode, liveness: x.liveness, ...(withP && isObj(p) ? { protocol: { load: p.load as string | null, resume: p.resume as string | null } } : {}) } : null;
+    ? { status: 'ok', resume: x.resume, fork: x.fork, vscode: x.vscode, liveness: x.liveness,
+      ...(withP && isObj(p) ? { protocol: { load: p.load as string | null, resume: p.resume as string | null, ...(withF ? { fork: p.fork as string | null } : {}) } } : {}) } : null;
 }
 export function parseVsCodeReply(x: unknown): VsCodeReply | null {
   if (!isObj(x)) return null;
@@ -293,7 +298,7 @@ export function parseLaunchAsk(x: unknown): LaunchAsk | null {
   if (x.op === 'resumeOptions' || x.op === 'vscode') return exactKeys(x, ['op', 'session']) && session !== null ? { op: x.op, session } : null;
   if (x.op === 'resumePreview') return exactKeys(x, ['op', 'session', 'mode', 'confirmed', 'destination']) && session !== null && (x.mode === 'resume' || x.mode === 'fork') && typeof x.confirmed === 'boolean'
     && oneOf(TERMINAL_DESTINATIONS, x.destination) ? { op: 'resumePreview', session, mode: x.mode, confirmed: x.confirmed, destination: x.destination } : null;
-  if (x.op === 'protocolPreview') return exactKeys(x, ['op', 'session', 'mode']) && session !== null && (x.mode === 'load' || x.mode === 'resume') ? { op: 'protocolPreview', session, mode: x.mode } : null;
+  if (x.op === 'protocolPreview') return exactKeys(x, ['op', 'session', 'mode']) && session !== null && (x.mode === 'load' || x.mode === 'resume' || x.mode === 'fork') ? { op: 'protocolPreview', session, mode: x.mode } : null;
   return null;
 }
 // XAIBO-PROD-702/703 (V1A-T09/T10; design §6.15.3, §6.15.5): the renderer's worktree asks to main (ipcMain.handle('worktree'), our

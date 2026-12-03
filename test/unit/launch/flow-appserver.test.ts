@@ -111,7 +111,8 @@ test('a cancelled grant starts nothing and holds the cooldown; a protocol withdr
 
 test('review L2: owned refusals map to launch replies with words', async () => {
   const want: [string, string][] = [['capacity', 'protocol-capacity'], ['version', 'changed'], ['token', 'expired'], ['handshake', 'appserver'], ['spawn-failed', 'appserver'],
-    ['grant', 'grant'], ['closed', 'closed'], ['worktree', 'worktree'], ['controlled', 'controlled'], ['something-new', 'unavailable']];
+    ['grant', 'grant'], ['closed', 'closed'], ['target', 'changed'], ['concurrent', 'concurrent'], // XAIBO-PROD-710 review L1
+     ['worktree', 'worktree'], ['controlled', 'controlled'], ['something-new', 'unavailable']];
   for (const [reason, code] of want) {
     const w = world({ start: { ok: false, reason } });
     assert.deepEqual(await w.flow.launch(idOf(await preview(w))), { status: 'refused', code }, reason);

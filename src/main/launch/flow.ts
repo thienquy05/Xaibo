@@ -28,6 +28,8 @@ export type LaunchDialog = GrantDialog;
 /** D-A-15 C-M3: a stored session's native thread, as an app-server channel holds it. */
 export interface NativeThread { agent: string; profile: string; thread: string }
 const native = (t: ResumeTarget): NativeThread => ({ agent: t.agent, profile: t.profileId, thread: t.nativeId });
+/** XAIBO-PROD-710 (C-L4, D-A-16): the stored Codex thread an app-server Resume or Fork starts from, built here from the target only. */
+export type From = { op: 'resume' | 'fork'; session: number; thread: string };
 export interface LaunchFlowDeps {
   dataDir: string;
   /** The service's launch info; null when it did not answer. */
@@ -56,7 +58,7 @@ export interface LaunchFlowDeps {
    *  app-server channel match its thread by id. */
   controlled?(session: number, native?: NativeThread): boolean;
   /** XAIBO-PROD-701 (V1A-T06): why an Agent protocol operation is not offered for an agent (null: offered); absent: none listed. */
-  protocol?(agent: string, op: 'start' | 'load' | 'resume'): string | null;
+  protocol?(agent: string, op: 'start' | 'load' | 'resume' | 'fork'): string | null;
   /** XAIBO-PROD-702 (V1A-T09 review M9): true when the cwd is inside a pending (outcome unknown), partial or removing worktree. */
   worktreeBlocked?(cwd: string): Promise<boolean>;
   /** XAIBO-PROD-708 (D-A-15 Part B): main's Agent protocol registry: the bundled declaration's arguments (for the preview) and its
@@ -64,7 +66,7 @@ export interface LaunchFlowDeps {
   acp?: { args(agent: string): readonly string[] | null; start(q: { agent: string; profileId: string; cwd: string; op: AcpOperation; session?: number; exe: string }): Promise<AcpStart> };
   /** XAIBO-PROD-709 (V1A-T05b; review H1, M1, L5): main's Codex app-server start (owned control), called in process only from launch()
    *  after the grant; index.ts issues the single-use token for its own window. absent: no Codex Agent protocol destination. */
-  appserver?: { start(q: { profileId: string; profileLabel: string; cwd: string; envKeys: string[]; profileRoot: string | null; loginPath: string | null }): Promise<{ ok: true; handle: string } | { ok: false; reason: string }> };
+  appserver?: { start(q: { profileId: string; profileLabel: string; cwd: string; envKeys: string[]; profileRoot: string | null; loginPath: string | null; from?: From }): Promise<{ ok: true; handle: string } | { ok: false; reason: string }> };
 }
 
 const NOT_DETECTED = 'Not detected';
@@ -82,14 +84,18 @@ export const CLICK_MS = 750;
 // in-app dialog (design §6.7); a native one per launch is recorded as a residual (D-P7-08).
 export const GAP_MS = 2_000, COOLDOWN_MS = 5_000;
 const WORSE = { 'not-live': 0, uncertain: 1, live: 2 } as const; // G7-2, review M2: a warning confirmed at one liveness covers no worse one
-const CONTROLLED = 'Controlled here: this session already runs in an embedded terminal';
+const CONTROLLED = 'Controlled here: this session is already controlled in Xaibo'; // 710 code review L5: any holder (terminal, ACP, app-server)
+// XAIBO-PROD-710 (T06b review M3): why a stored session cannot take an Agent protocol Load, Resume or Fork
+const FOLDER = 'Original folder unknown; resume disabled';
+const NOT_ACP = 'Not started with agent protocol in Xaibo', NOT_APPSERVER = 'Agent protocol not available for this session';
+const RUNNING = 'Session may be running; agent protocol resume needs it stopped';
 // XAIBO-PROD-708: the registry's refusals as launch replies. ponytail: any other reason (an agent's sign-in hint, a protocol error
-// after spawn) is 'unavailable' here; T06b's channel region shows the registry's own text.
+// after spawn) is 'unavailable' here; give it its own words when an owner needs them.
 const ACP_REFUSAL: Record<string, LaunchRefusal> = { capacity: 'capacity', controlled: 'controlled', concurrent: 'concurrent', busy: 'busy', closed: 'closed',
   'grant required': 'grant', 'renewal required': 'grant', cwd: 'cwd', profile: 'profile', unavailable: 'changed', invalid: 'invalid', 'No verified agent protocol support': 'disabled' };
 // XAIBO-PROD-709 (T05b review L2): the owned control's start refusals as launch replies; anything else is unavailable
 const APPSERVER_REFUSAL: Record<string, LaunchRefusal> = { capacity: 'protocol-capacity', version: 'changed', token: 'expired', handshake: 'appserver', 'spawn-failed': 'appserver',
-  grant: 'grant', closed: 'closed', worktree: 'worktree', controlled: 'controlled' };
+  grant: 'grant', closed: 'closed', worktree: 'worktree', controlled: 'controlled', target: 'changed', concurrent: 'concurrent' }; // XAIBO-PROD-710 review L1
 const CHANGED: Record<Field, string> = { exe: 'the executable path', 'exe-hash': "the executable's contents", entry: 'its interpreter', template: 'the argument template', env: 'the environment keys' };
 
 /** The native grant (or renewal) confirmation; the executable as fingerprinted before the dialog opens. */
@@ -129,6 +135,8 @@ interface Preview {
   acpOp?: AcpOperation;
   /** XAIBO-PROD-709: a Codex app-server start; launch() asks the grant, then calls appserver.start, nothing else. */
   appserver?: true;
+  /** XAIBO-PROD-710: a Codex app-server Resume or Fork of this stored thread. */
+  from?: From;
 }
 const sameAgent = (a: LaunchAgentInfo | undefined, p: Pick<Preview, 'exe' | 'names' | 'profileId' | 'envKeys'>) => !!a && a.executable === p.exe && a.names.join('\0') === p.names.join('\0')
   && a.profiles.some((x) => x.id === p.profileId && launchable(x) && (x.envKey === null ? [] : [x.envKey]).join('\0') === p.envKeys.join('\0'));
@@ -184,8 +192,10 @@ export function launchFlow(d: LaunchFlowDeps) {
   };
   /** XAIBO-PROD-709 (V1A-T05b; review L4): Codex's Agent protocol preview: the exact <codex> app-server command under GRANT_KEY; the
    *  re-read compares the agent and profile and that the protocol is still offered (never ACP arguments). */
-  const appserverHold = async (info: LaunchAgentInfo[], profileId: string, cwdAsked: string): Promise<LaunchPreviewReply> => {
-    if (!d.appserver || !d.protocol || d.protocol('codex', 'start') !== null) return refused('disabled');
+  // XAIBO-PROD-710 (scope 6, C-L4): from (Resume, Fork) and target (the stored session's own re-read) come only from protocolPreview
+  const appserverHold = async (info: LaunchAgentInfo[], profileId: string, cwdAsked: string, mode: 'start' | 'resume' | 'fork' = 'start', from?: From,
+    target?: () => Promise<'controlled' | 'concurrent' | 'changed' | null>): Promise<LaunchPreviewReply> => {
+    if (!d.appserver || !d.protocol || d.protocol('codex', mode) !== null) return refused('disabled');
     const f = agentFor(info, 'codex', profileId);
     if (typeof f === 'string') return refused(f);
     const { exe, envKeys } = f, names = [...f.a.names], args = [...TEMPLATE];
@@ -195,11 +205,14 @@ export function launchFlow(d: LaunchFlowDeps) {
     try { cwd = realpathSync.native(cwdAsked); } catch { return refused('cwd'); }
     if (await d.worktreeBlocked?.(cwd)) return refused('worktree');
     const recheck = async () => {
+      const x = await target?.();
+      if (x === 'controlled' || x === 'concurrent') return x;
+      if (x === 'changed') return null;
       const y = (await d.info())?.find((a) => a.agent === 'codex');
-      return y && sameAgent(y, { exe, names, profileId, envKeys }) && d.protocol?.('codex', 'start') === null ? y : null;
+      return y && sameAgent(y, { exe, names, profileId, envKeys }) && d.protocol?.('codex', mode) === null ? y : null; // review L2: this mode
     };
     return hold({ agent: 'codex', profileId, cwd, nativeId: undefined, exe, args, names, envKeys, grantKey: GRANT_KEY, rowNativeId: null, destination: 'protocol',
-      lock: null, appserver: true, safe: async () => null, recheck }, b.argv);
+      lock: null, appserver: true, ...(from ? { from } : {}), safe: async () => null, recheck }, b.argv);
   };
   return {
     /** D-A-15 C-M2: true while an embedded resume of this stored session is between its last lock check and its registration. */
@@ -246,11 +259,16 @@ export function launchFlow(d: LaunchFlowDeps) {
       const [t, info] = await Promise.all([d.target(session), d.info()]);
       if (!t || !info) return refused('unavailable');
       const f = agentFor(info, t.agent, t.profileId);
-      const base = typeof f === 'string' ? reasonText[f] : 'disabled' in f.a.launch ? f.a.launch.disabled : t.cwd === null ? 'Original folder unknown; resume disabled' : null;
+      const base = typeof f === 'string' ? reasonText[f] : 'disabled' in f.a.launch ? f.a.launch.disabled : t.cwd === null ? FOLDER : null;
       const of = (x: ResumeTarget['resume']) => ('disabled' in x ? x.disabled : base);
       // XAIBO-PROD-699 (EC-20): a session Controlled here is locked against a second resume (Fork writes a new session)
-      return { status: 'ok', resume: d.controlled?.(session, native(t)) ? CONTROLLED : of(t.resume), fork: of(t.fork), vscode: t.vscode, liveness: t.liveness,
-        ...(d.protocol ? { protocol: { load: d.protocol(t.agent, 'load'), resume: d.protocol(t.agent, 'resume') } } : {}) };
+      const locked = !!d.controlled?.(session, native(t));
+      // XAIBO-PROD-710 (review M3): the agent's offer, then this session's own checks, as protocolPreview applies them (fork: no lock, any liveness)
+      const proto = (mode: 'load' | 'resume' | 'fork') => d.protocol?.(t.agent, mode) ?? (typeof f === 'string' ? reasonText[f]
+        : t.agent === 'codex' ? (t.appserver ? null : NOT_APPSERVER) : t.acp ? null : NOT_ACP)
+        ?? (mode !== 'fork' && locked ? CONTROLLED : mode !== 'fork' && t.liveness !== 'not-live' ? RUNNING : t.cwd === null ? FOLDER : null);
+      return { status: 'ok', resume: locked ? CONTROLLED : of(t.resume), fork: of(t.fork), vscode: t.vscode, liveness: t.liveness,
+        ...(d.protocol ? { protocol: { load: proto('load'), resume: proto('resume'), fork: proto('fork') } } : {}) };
     },
     /** Resume runs in the session's original folder with the catalog's resume template; Fork with the fork template (FR-21). */
     async resumePreview(session: number, mode: 'resume' | 'fork', confirmed = false, destination: LaunchDestination = 'external'): Promise<LaunchPreviewReply> {
@@ -294,11 +312,26 @@ export function launchFlow(d: LaunchFlowDeps) {
     },
     /** XAIBO-PROD-708 (D-A-15 Part B; review B-M1, B-M2, B-L1): Agent protocol Load or Resume of a stored session an Agent protocol
      *  channel of this Xaibo recorded, only while it is not live anywhere (no warning override, as app-server resume), never under the
-     *  EC-20 lock, in its stored folder; a preview launch() takes once. */
-    async protocolPreview(session: number, mode: 'load' | 'resume'): Promise<LaunchPreviewReply> {
+     *  EC-20 lock, in its stored folder; a preview launch() takes once. XAIBO-PROD-710 (D-A-16): for Codex, app-server Resume or Fork
+     *  of a session started over app-server (Resume under the same lock and liveness rules; Fork at any liveness, never locked). */
+    async protocolPreview(session: number, mode: 'load' | 'resume' | 'fork'): Promise<LaunchPreviewReply> {
       const [t, info] = await Promise.all([d.target(session), d.info()]);
       if (!t || !info) return refused('unavailable');
-      if (!d.acp || !d.protocol || d.protocol(t.agent, mode) !== null) return refused('disabled');
+      if (!d.protocol || d.protocol(t.agent, mode) !== null) return refused('disabled'); // review L2: Codex load, agy fork never reach a dialog
+      if (t.agent === 'codex' && mode !== 'load') { // XAIBO-PROD-710 (scope 6, D-A-16): app-server Resume or Fork; before the t.acp check
+        if (!t.appserver) return refused('unavailable');
+        if (mode === 'resume' && d.controlled?.(session, native(t))) return refused('controlled'); // the shared EC-20 lock, no override
+        if (mode === 'resume' && t.liveness !== 'not-live') return refused('concurrent'); // a fork writes a new thread: any liveness
+        if (t.cwd === null) return refused('cwd');
+        const { profileId, nativeId, cwd } = t;
+        return appserverHold(info, profileId, cwd, mode, { op: mode, session, thread: nativeId }, async () => {
+          if (mode === 'resume' && d.controlled?.(session, native(t))) return 'controlled';
+          const t2 = await d.target(session);
+          if (mode === 'resume' && t2 && t2.liveness !== 'not-live') return 'concurrent';
+          return !t2 || t2.agent !== 'codex' || !t2.appserver || t2.profileId !== profileId || t2.nativeId !== nativeId || t2.cwd !== cwd ? 'changed' : null;
+        });
+      }
+      if (!d.acp || mode === 'fork') return refused('disabled');
       if (!t.acp) return refused('unavailable');
       if (d.controlled?.(session, native(t))) return refused('controlled');
       if (t.liveness !== 'not-live') return refused('concurrent');
@@ -359,7 +392,7 @@ export function launchFlow(d: LaunchFlowDeps) {
           const prof = a.profiles.find((x) => x.id === p.profileId);
           const profileRoot = p.envKeys.length ? prof?.root ?? null : null;
           if (!prof || (p.envKeys.length && profileRoot === null)) return refused('profile'); // never the default home by omission
-          const r = await d.appserver.start({ profileId: p.profileId, profileLabel: prof.label, cwd: p.cwd, envKeys: [...p.envKeys], profileRoot, loginPath: a.loginPath ?? null });
+          const r = await d.appserver.start({ profileId: p.profileId, profileLabel: prof.label, cwd: p.cwd, envKeys: [...p.envKeys], profileRoot, loginPath: a.loginPath ?? null, ...(p.from ? { from: p.from } : {}) });
           lastLaunch = d.mono(); // it may have spawned
           return r.ok ? { status: 'started', key: r.handle } : refused(APPSERVER_REFUSAL[r.reason] ?? 'unavailable');
         }

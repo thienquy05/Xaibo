@@ -33,7 +33,7 @@ import { createRemotePort } from './missions/remote-port.ts';
 import { createPtyHost, nodePtySpawn, psSnapshot, queuedBytes } from './pty/host.ts';
 import { createTermBinder, createTermStatus } from './pty/osc7501.ts';
 import { composeQuit, createQuitFlow } from './pty/quit.ts';
-import { acpAgent, acpProfile, acpStored, bundledAcp, createAcpRegistry } from './acp.ts';
+import { acpAgent, acpProfile, acpStored, bundledAcp, createAcpRegistry, NO_LOAD } from './acp.ts';
 import { createOwnedControl, homeOf } from './appserver/control.ts';
 import { createPtyBridge, ptyStubRow } from './pty/bridge.ts';
 import { ptyEnv } from './pty/env.ts';
@@ -173,8 +173,9 @@ function start(dataDir: string) {
       return res;
     },
     controlled,
-    // XAIBO-PROD-701: shown beside Launch, Load and Resume; XAIBO-PROD-709: a Codex start is main's own app-server (Load/Resume keep ACP's reason)
-    protocol: (agent, op) => (agent === 'codex' && op === 'start' ? owned.available() : acp.reason(agent, op)),
+    // XAIBO-PROD-701: shown beside Launch, Load and Resume; XAIBO-PROD-709: a Codex start is main's own app-server; XAIBO-PROD-710 (D-A-16,
+    // review L2): so are its Resume and Fork; Codex has no Agent protocol Load
+    protocol: (agent, op) => (agent === 'codex' ? (op === 'load' ? NO_LOAD : owned.available()) : acp.reason(agent, op)),
     worktreeBlocked: (cwd) => worktrees.blocksLaunch(cwd), // XAIBO-PROD-702 (review M9)
     acp: { args: (agent) => acpDecls.get(agent)?.args ?? null, start: (q) => acp.start(q) }, // XAIBO-PROD-708 (review B-M1): only from launch()
     // XAIBO-PROD-709 (V1A-T05b; review H1, M1, L5): main issues the single-use token for its own window and starts at once (the renderer
@@ -184,7 +185,8 @@ function start(dataDir: string) {
         if (!win || win.isDestroyed()) return { ok: false, reason: 'closed' };
         const window = win.webContents.id;
         const home = homeOf(q.envKeys, q.profileRoot);
-        const r = await owned.op(window, { op: 'start', launchToken: owned.issue({ window, profile: q.profileId, profileLabel: q.profileLabel, cwd: q.cwd, envKeys: q.envKeys, home, loginPath: q.loginPath }) });
+        // XAIBO-PROD-710 (C-L4): from is the flow's, built in main from the stored target only
+        const r = await owned.op(window, { op: 'start', launchToken: owned.issue({ window, profile: q.profileId, profileLabel: q.profileLabel, cwd: q.cwd, envKeys: q.envKeys, home, loginPath: q.loginPath, ...(q.from ? { from: q.from } : {}) }) });
         return r.status === 'started' ? { ok: true, handle: r.handle } : { ok: false, reason: r.status === 'refused' ? r.reason : r.status };
       },
     },
@@ -413,8 +415,8 @@ function start(dataDir: string) {
   // ponytail: the warning names a count only; it lists each terminal by agent, profile and cwd once T07 records launch metadata.
   // XAIBO-PROD-701 (V1A-T06; design .handoff/v1a-t06-design.md): Agent protocol channels main owns (acp.ts): real hold, ps and
   // teardown; dialogs are sheets on our window. XAIBO-PROD-708 (D-A-15 Part B): the bundled catalog declares agy 1.5.6 only (main reads
-  // it itself); start, Load and Resume run only from the launch flow's previews (review B-M1). ponytail: no renderer surface yet
-  // (preload exposes no acp channel, the radio stays disabled); V1A-T06b adds it after the owner's look at the ACP mock.
+  // it itself); start, Load and Resume run only from the launch flow's previews (review B-M1). XAIBO-PROD-710 (V1A-T06b): the channel
+  // list is pushed to our window on every change.
   const acp = createAcpRegistry({
     dataDir: dataDir!, trusted,
     agent: (id) => acpAgent(id, acpDecls, lastInfo),
@@ -435,6 +437,7 @@ function start(dataDir: string) {
     kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     uuid: randomUUID,
+    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('acp', list); }, // XAIBO-PROD-710 (review M4)
   });
   // XAIBO V1A-T05 (design .handoff/v1a-t05-design.md): Codex app-server channels main owns (appserver/control.ts): real hold, ps and
   // teardown; Deny and End are sheets on our window; the service acknowledges each control generation (its acpAck reply).

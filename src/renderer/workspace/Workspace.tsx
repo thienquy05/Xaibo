@@ -22,6 +22,9 @@ import type { PtyInfo } from '../terminal/terminal-model.ts';
 import { OwnedControls } from '../owned/OwnedControls.tsx'; // XAIBO-PROD-709
 import { callOwned, useOwnedList } from '../owned/owned-list.ts';
 import type { OwnedEntry } from '../owned/owned-model.ts';
+import { AcpControls } from '../owned/AcpControls.tsx'; // XAIBO-PROD-710
+import { callAcp, useAcpList } from '../owned/acp-list.ts';
+import type { AcpChannel } from '../owned/acp-model.ts';
 
 // XAIBO-PROD-529 (P5-T18 part 3a): the list pane is the history browser (history/SessionBrowser.tsx); `list` (the live
 // session feed) still keeps the open session's row current.
@@ -125,16 +128,20 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
   const ownedList = useOwnedList();
   const [ownedOpen, setOwnedOpen] = useState<string | null>(null);
   const ownedEntry = ownedOpen ? ownedList.find((e) => e.handle === ownedOpen) ?? null : null;
+  // XAIBO-PROD-710 (V1A-T06b): the same for Agent protocol channels (a protocol launch, a Codex Fork by handle); live ones are listed
+  const acpList = useAcpList();
+  const acpEntry = ownedOpen ? acpList.find((c) => c.handle === ownedOpen) ?? null : null;
+  const acpLive = acpList.filter((c) => c.authority === 'pending' || c.authority === 'controlled' || c.authority === 'stale');
   const ownedSeen = useRef<string | null>(null);
-  if (ownedEntry) ownedSeen.current = ownedOpen;
+  if (ownedEntry || acpEntry) ownedSeen.current = ownedOpen;
   useEffect(() => {
-    if (!ownedOpen || ownedEntry || ownedSeen.current !== ownedOpen) return;
+    if (!ownedOpen || ownedEntry || acpEntry || ownedSeen.current !== ownedOpen) return;
     const here = document.activeElement === document.body || !!document.querySelector('.x-provisional-pane')?.contains(document.activeElement);
     setOwnedOpen(null);
     if (row || supp || prov) return;
     setShowList(true);
     if (here) requestAnimationFrame(() => (document.getElementById('starting-heading') ?? document.getElementById('sessions-heading'))?.focus());
-  }, [ownedOpen, ownedEntry]);
+  }, [ownedOpen, ownedEntry, acpEntry]);
   if (provRow) provSeen.current = prov;
   const openLaunch = (prefill: Prefill | null, retry: string | null = null) => {
     trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -190,10 +197,10 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
         {/* XAIBO-PROD-452 (G4d-1): Hide only while a session is open, whose header offers Show session list; the browser
             stays mounted while hidden so its mode, search and filters survive */}
         <div hidden={!showList} className="x-list-slot">
-          {provisional.length || orphans.length || ownedList.length ? (
+          {provisional.length || orphans.length || ownedList.length || acpLive.length ? (
             <section className="x-provisional" aria-labelledby="starting-heading">
               <h2 id="starting-heading" className="x-label" tabIndex={-1}>Launched from Xaibo</h2>
-              <ul>{ownedList.map((e) => ( // XAIBO-PROD-709: Codex · <folder>, so the owner can return to its controls
+              <ul>{[...ownedList, ...acpLive].map((e) => ( // XAIBO-PROD-709: Codex · <folder>, so the owner can return to its controls (XAIBO-PROD-710: ACP too)
                 <li key={e.handle}><button type="button" className="x-srow" aria-current={(ownedOpen === e.handle && !row && !prov && !supp) || undefined}
                   onClick={() => { setOrph(null); setSupp(null); setOpened(null); setBinding(null); setProv(null); setOwnedOpen(e.handle); onListOpen(); }}>
                   <strong>Owned controls</strong><small>{visible(e.title)}</small>
@@ -220,9 +227,9 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
           onRemove={() => removeProv(prov)} onRetry={() => { if (provRow) openLaunch({ agent: provRow.agent, profileId: provRow.profileId, cwd: provRow.cwd }, provRow.key); }} />
           : row ? <OpenSession key={row.id} row={row} changed={gen} api={api} lastKnown={lastKnown} listShown={showList} onShowList={() => setShowList(true)} onBack={back}
           onReturn={row.id === returnFor ? onReturn : undefined} returnTo={returnTo} history={history} onHistory={shareHistory} onTrashed={onTrashed}
-          actions={{ api: launch, onStarted: (key) => launched({ key, note: null }) }} />
+          actions={{ api: launch, onStarted: (key, channel) => launched({ key, note: null, ...(channel ? { owned: true as const } : {}) }) }} />
           : supp ? <SuppressedPane key={supp.key} row={supp} inflight={reimporting.current.has(supp.key)} send={sendReimport} outcome={outcome} onBack={back} onGone={goneSupp} />
-          : ownedOpen ? <OwnedPane key={ownedOpen} entry={ownedEntry} onBack={back} />
+          : ownedOpen ? <OwnedPane key={ownedOpen} entry={ownedEntry} acp={acpEntry} onBack={back} />
             : <section className="x-pane x-choose" aria-label="Open session"><p>Choose a session to read its conversation</p></section>}
       </div>
     </section>
@@ -265,15 +272,17 @@ function ProvisionalPane({ row, name, binding, onBack, onRemove, onRetry, term: 
 }
 
 /** XAIBO-PROD-709 (V1A-T05b, §6.15.4): the Owned controls of a channel launched here, before any session row matches its thread.
+ *  XAIBO-PROD-710: a Codex app-server entry or an Agent protocol channel, by handle.
  *  ponytail: it stays this pane once a row matches (that session's open view shows the same region); open the session from the list. */
-function OwnedPane({ entry, onBack }: { entry: OwnedEntry | null; onBack: () => void }) {
+function OwnedPane({ entry, acp, onBack }: { entry: OwnedEntry | null; acp: AcpChannel | null; onBack: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   return (
     <section className="x-pane x-provisional-pane" aria-labelledby="owned-pane-title">
       <div className="x-open-title"><button type="button" className="x-btn x-btn-secondary x-back" onClick={onBack}>Back to session list</button></div>
-      <h2 id="owned-pane-title" ref={heading} tabIndex={-1}>{entry ? visible(entry.title) : 'Starting…'}</h2>
-      {entry ? <OwnedControls entry={entry} row={null} call={callOwned} /> : <p aria-live="polite">Waiting for the agent protocol channel…</p>}
+      <h2 id="owned-pane-title" ref={heading} tabIndex={-1}>{entry ? visible(entry.title) : acp ? visible(acp.title) : 'Starting…'}</h2>
+      {entry ? <OwnedControls entry={entry} row={null} call={callOwned} /> : acp ? <AcpControls channel={acp} row={null} call={callAcp} />
+        : <p aria-live="polite">Waiting for the agent protocol channel…</p>}
     </section>
   );
 }

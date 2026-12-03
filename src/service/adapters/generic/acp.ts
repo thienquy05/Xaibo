@@ -55,12 +55,16 @@ const TOOL_KINDS = new Set(['read', 'edit', 'delete', 'move', 'search', 'execute
 const STOPS = new Set(['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']);
 const ERRORS: Record<number, string> = { [-32600]: 'Invalid request', [-32601]: 'Method not found', [-32602]: 'Invalid params', [-32000]: 'Request refused' };
 const MAX_CONTENT = 256 << 10; // characters per content event (one main -> service command stays within its bound)
+const DONE_KEPT = 16; // XAIBO-PROD-710 (review M2): answered requests kept with their outcome (as control.ts)
 const REPEAT = 'Conversation may repeat: agent history could not be matched';
 const INCOMPLETE = 'history incomplete';
 
 export interface AcpTransport { write(s: string): boolean; end(): void }
 export type AcpOption = { id: string; kind: string; label: string; name: string; enabled: boolean };
-export type AcpPending = { token: string; kind: 'permission'; title: string; toolKind: string; locations: string[]; input: string; incomplete: boolean; options: AcpOption[] };
+/** XAIBO-PROD-710 (T06b review M2): card is stable for the request's life (kept across retoken/rebind); an answered request is kept
+ *  (bounded) with its outcome and no token, so the renderer reads the outcome only from this list. */
+export type AcpOutcome = 'sent' | 'expired' | 'disconnected';
+export type AcpPending = { card: string; token: string | null; outcome: AcpOutcome | null; kind: 'permission'; title: string; toolKind: string; locations: string[]; input: string; incomplete: boolean; options: AcpOption[] };
 export type AcpBatch = { history: boolean; events: ReportEvent[] };
 export type AcpFail = { ok: false; reason: string; code?: number };
 export interface AcpClientDeps {
@@ -81,7 +85,7 @@ type Reply = { ok: true; result: unknown } | AcpFail;
 interface Req { rpcId: Id; ord: number; requestId: string; view: AcpPending }
 
 /** The permission card for a validated request, or null when the request itself is invalid (answered with an error). */
-function permissionView(params: Record<string, unknown>, token: string): AcpPending | null {
+function permissionView(params: Record<string, unknown>, token: string, card: string): AcpPending | null {
   const opts = params.options;
   if (!Array.isArray(opts) || opts.length < 1 || opts.length > 8) return null;
   const options: AcpOption[] = [];
@@ -97,7 +101,7 @@ function permissionView(params: Record<string, unknown>, token: string): AcpPend
   const input = tc.rawInput === undefined ? { text: '', cut: false } : clip(JSON.stringify(tc.rawInput), 16 * 1024);
   const incomplete = !title.text || title.cut || locs.length > 16 || paths.some((p) => p.cut) || input.cut;
   for (const o of options) if (incomplete && o.kind.startsWith('allow')) o.enabled = false; // review M2: Allow needs the whole detail
-  return { token, kind: 'permission', title: title.text, toolKind: typeof tc.kind === 'string' && TOOL_KINDS.has(tc.kind) ? tc.kind : 'other',
+  return { card, token, outcome: null, kind: 'permission', title: title.text, toolKind: typeof tc.kind === 'string' && TOOL_KINDS.has(tc.kind) ? tc.kind : 'other',
     locations: paths.map((p) => p.text), input: input.text, incomplete, options };
 }
 
@@ -115,6 +119,8 @@ export function createAcpClient(d: AcpClientDeps) {
   const pend = new Map<string, Req>(); // token -> request
   const byRpc = new Map<string, string>(); // rpc id -> token
   const gone = new Set<string>(); // tokens of an earlier generation: 'disconnected'
+  const done: AcpPending[] = []; // XAIBO-PROD-710 (review M2): answered requests with their outcome, the newest DONE_KEPT
+  const settle = (view: AcpPending, outcome: AcpOutcome) => { done.push({ ...view, token: null, outcome }); if (done.length > DONE_KEPT) done.shift(); };
   const revisions = new Map<string, number>();
   const cover = new Set<string>();
   const counters: Record<string, number> = {};
@@ -133,6 +139,7 @@ export function createAcpClient(d: AcpClientDeps) {
     d.transport.end();
     const ws = [...waits.values()];
     waits.clear();
+    for (const q of pend.values()) settle(q.view, 'disconnected'); // review M2: recorded before the requests are dropped
     pend.clear();
     byRpc.clear();
     for (const w of ws) w({ ok: false, reason });
@@ -156,12 +163,15 @@ export function createAcpClient(d: AcpClientDeps) {
     });
   }
   const errorReply = (id: Id, code: number) => send({ id, error: { code, message: ERRORS[code] } });
+  /** False when nothing was written (the channel closed): the request is then recorded disconnected (710 code review L2). */
   const answer = (token: string, q: Req, outcome: object, decision: string) => {
-    pend.delete(token);
+    if (!pend.delete(token)) return false; // already settled by close()
     byRpc.delete(rpcKey(q.rpcId));
-    send({ id: q.rpcId, result: { outcome } });
+    const ok = send({ id: q.rpcId, result: { outcome } });
+    settle(q.view, !ok ? 'disconnected' : decision === 'cancel' ? 'expired' : 'sent'); // review M2: an Interrupt sent no owner choice
     emit([event('permission.resolve', { request_id: q.requestId }, { decision })]);
     d.onChange();
+    return ok;
   };
 
   const content = (itemId: string, role: string, kind: string, text: string, revision = 1) => {
@@ -238,12 +248,12 @@ export function createAcpClient(d: AcpClientDeps) {
     if (replaying) { bump('replay_request'); errorReply(id, -32000); return; } // review L2: answered, never listed
     if (byRpc.has(rpcKey(id))) { bump('duplicate_request'); errorReply(id, -32600); return; }
     if (pend.size >= L.pendingRequests) { bump('request_cap'); errorReply(id, -32000); return; } // never an approval
-    const view = permissionView(params, d.ids());
+    const token = d.ids(), view = permissionView(params, token, d.ids());
     if (!view) { bump('invalid_request'); errorReply(id, -32602); return; }
     touch();
     const ord = ++reqN, requestId = `acp:${gen}:${ord}`; // review L-2: never the agent's id (unbounded text, possibly not well-formed)
-    pend.set(view.token, { rpcId: id, ord, requestId, view });
-    byRpc.set(rpcKey(id), view.token);
+    pend.set(token, { rpcId: id, ord, requestId, view });
+    byRpc.set(rpcKey(id), token);
     emit([event('permission.request', { request_id: requestId })]);
     d.onChange();
   }
@@ -252,9 +262,10 @@ export function createAcpClient(d: AcpClientDeps) {
     const old = [...pend.values()];
     pend.clear();
     for (const q of old) {
-      q.view = { ...q.view, token: d.ids() };
-      pend.set(q.view.token, q);
-      byRpc.set(rpcKey(q.rpcId), q.view.token);
+      const token = d.ids();
+      q.view = { ...q.view, token }; // the card stays (review M2)
+      pend.set(token, q);
+      byRpc.set(rpcKey(q.rpcId), token);
     }
   };
 
@@ -278,6 +289,8 @@ export function createAcpClient(d: AcpClientDeps) {
     close,
     closed: () => closed,
     busy: () => waits.size >= L.inFlight,
+    /** XAIBO-PROD-710 (T06b review M1): a prompt is in flight (a turn runs until its answer). */
+    active: () => prompts > 0,
     initialize: () => request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } },
       (r): { ok: true; load: boolean; resume: boolean } | AcpFail => {
         if (!r.ok) return r;
@@ -306,8 +319,10 @@ export function createAcpClient(d: AcpClientDeps) {
       if (session === null || replaying) return Promise.resolve({ ok: false, reason: 'unavailable' });
       if (closed || waits.size >= L.inFlight) return Promise.resolve({ ok: false, reason: closed ? 'closed' : 'busy' });
       prompts++;
+      d.onChange(); // XAIBO-PROD-710 (review M1): active
       return request('session/prompt', { sessionId: session, prompt: [{ type: 'text', text }] }, (r): { ok: true; stopReason: string } | AcpFail => {
         prompts--;
+        d.onChange();
         if (closed) return r.ok ? { ok: false, reason: 'closed' } : r;
         if (!turnOpen) emit([event('turn.start')]); // a response alone also starts the turn
         turnOpen = false;
@@ -323,8 +338,7 @@ export function createAcpClient(d: AcpClientDeps) {
       if (gone.has(token)) return 'disconnected';
       const q = pend.get(token), o = q?.view.options.find((x) => x.id === optionId);
       if (closed || !q || !o || !o.enabled) return 'rejected';
-      answer(token, q, { outcome: 'selected', optionId }, o.kind.startsWith('reject') ? 'deny' : 'allow');
-      return 'sent';
+      return answer(token, q, { outcome: 'selected', optionId }, o.kind.startsWith('reject') ? 'deny' : 'allow') ? 'sent' : 'disconnected';
     },
     /** Explicit Interrupt: every pending request is answered cancelled (never selected), then session/cancel. */
     interrupt(): boolean {
@@ -344,7 +358,7 @@ export function createAcpClient(d: AcpClientDeps) {
       if (session !== null && !replaying) emit([event('session.start'), ...[...pend.values()].map((q) => event('permission.request', { request_id: q.requestId }))]);
       d.onChange();
     },
-    pending: (): AcpPending[] => [...pend.values()].map((q) => ({ ...q.view, locations: [...q.view.locations], options: q.view.options.map((o) => ({ ...o })) })),
+    pending: (): AcpPending[] => [...done, ...[...pend.values()].map((q) => q.view)].map((v) => ({ ...v, locations: [...v.locations], options: v.options.map((o) => ({ ...o })) })),
     coverage: () => [...cover],
     counters: () => ({ ...counters }),
   };

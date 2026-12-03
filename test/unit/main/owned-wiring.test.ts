@@ -19,3 +19,11 @@ test('index: the owned handler checks our window and refuses start from the rend
   assert.match(line, /owned\.fromRenderer\(e\.sender\.id, request\)/, 'code review L4: the behaviourally tested renderer entry (never start)');
   assert.match(idx, /homeOf\(/, 'code review L5: the tested profile-to-home step');
 });
+
+// XAIBO-PROD-710 (V1A-T06b): the Agent protocol list reaches the page the same way: invoke and a removable push listener; main pushes it.
+test('preload: acp(request) invokes the acp channel; onAcp subscribes to it and returns its removal; index wires the push', () => {
+  const pre = read('src/main/preload.cts');
+  assert.match(pre, /acp: \(request: unknown\) => ipcRenderer\.invoke\('acp', request\)/);
+  assert.match(pre, /onAcp: \(fn: \(m: unknown\) => void\) => \{[^\n]*ipcRenderer\.on\('acp', l\)[^\n]*removeListener\('acp', l\)/);
+  assert.match(read('src/main/index.ts'), /webContents\.send\('acp', /);
+});

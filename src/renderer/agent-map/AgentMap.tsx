@@ -17,6 +17,7 @@ import { OwnershipBadge } from '../status/Ownership.tsx';
 import { ownershipOf } from '../status/ownership-view.ts';
 import { useTerminalList } from '../terminal/terminal-list.ts';
 import { useOwnedList } from '../owned/owned-list.ts'; // XAIBO-PROD-709
+import { useAcpList } from '../owned/acp-list.ts'; // XAIBO-PROD-710
 import { Title } from '../SessionList.tsx';
 import { show, visible } from '../text.ts';
 import { compactStatus } from '../workspace/view.ts';
@@ -429,6 +430,7 @@ function Links({ host: hostRef, parentOf }: { host: RefObject<HTMLDivElement | n
 function Node({ r, name, lastKnown, onToggle, onActivate }: { r: Row; name: (a: string) => string; lastKnown: boolean; onToggle: (e: MouseEvent) => void; onActivate: () => void }) {
   const terms = useTerminalList(); // XAIBO-PROD-705
   const owned = useOwnedList(); // XAIBO-PROD-709: Owned controls channels (ownership by agent, profile, native id)
+  const acp = useAcpList(); // XAIBO-PROD-710: Agent protocol channels (by stored session, or agent, profile, native id)
   if (r.type === 'group') {
     const t = nodeText(r.node, name), k = kindOf(r.node.group);
     return (
@@ -453,7 +455,7 @@ function Node({ r, name, lastKnown, onToggle, onActivate }: { r: Row; name: (a: 
         <span className="x-map-chev" aria-hidden="true" />
         <span className="x-map-box x-map-leaf">
           <span className="x-map-label"><Icon id="file" /><span><Title row={row} /></span></span>
-          <span className="x-map-sub">{visible(name(row.agent))} · {lastKnown ? 'Last known: ' : null}<StatusPill p={st} />{st.rest ? ` · ${st.rest}` : null} · {formatTime(row.lastActivity)} · <OwnershipBadge kind={ownershipOf(row, terms, owned)} /></span>
+          <span className="x-map-sub">{visible(name(row.agent))} · {lastKnown ? 'Last known: ' : null}<StatusPill p={st} />{st.rest ? ` · ${st.rest}` : null} · {formatTime(row.lastActivity)} · <OwnershipBadge kind={ownershipOf(row, terms, owned, acp)} /></span>
         </span>
         </span>
       </div>

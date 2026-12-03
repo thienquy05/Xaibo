@@ -12,14 +12,20 @@ import { Icon } from '../status/StatusBadge.tsx';
 import { IconButton } from '../components/IconButton.tsx';
 
 export type Options = Extract<ResumeOptionsReply, { status: 'ok' }>;
-/** The Details drawer's line: each action, available or why not; Transcript only when neither Resume nor Fork is offered (FR-13). */
+/** XAIBO-PROD-710 (V1A-T06b, §6.15.4): the Agent protocol actions beside Resume/Fork; names and tooltips say the destination. */
+const PROTOCOL = [['load', 'Load with agent protocol'], ['resume', 'Resume with agent protocol'], ['fork', 'Fork with agent protocol']] as const;
+/** The Details drawer's line: each action, available or why not; Transcript only when neither Resume nor Fork is offered (FR-13).
+ *  XAIBO-PROD-710: the Agent protocol actions too (one reason when all three share it). */
 export function resumeLine(o: Options): string {
-  const say = (name: string, r: string | null) => `${name}: ${r ?? 'available'}`;
-  return `${o.resume !== null && o.fork !== null ? 'Transcript only, not resumable. ' : ''}${[say('Resume', o.resume), say('Fork', o.fork), say('Open in VS Code', o.vscode)].join('; ')}`;
+  const say = (name: string, r: string | null | undefined) => `${name}: ${r ?? 'available'}`;
+  const p = o.protocol ? PROTOCOL.filter(([m]) => o.protocol![m] !== undefined) : [];
+  const same = p.length > 0 && p.every(([m]) => o.protocol![m] !== null && o.protocol![m] === o.protocol![p[0]![0]]);
+  const proto = same ? [say('Agent protocol', o.protocol![p[0]![0]])] : p.map(([m, name]) => say(name, o.protocol![m]));
+  return `${o.resume !== null && o.fork !== null ? 'Transcript only, not resumable. ' : ''}${[say('Resume', o.resume), say('Fork', o.fork), say('Open in VS Code', o.vscode), ...proto].join('; ')}`;
 }
 const SILENCE = 'Silence does not prove the session is safe to resume.';
 
-export function SessionActions({ row, api, onStarted, onOptions, lock = '' }: { row: SessionRow; api: LaunchApi; onStarted: (key: string) => void;
+export function SessionActions({ row, api, onStarted, onOptions, lock = '' }: { row: SessionRow; api: LaunchApi; onStarted: (key: string, channel?: boolean) => void;
   /** XAIBO-PROD-699 (EC-20): the session's embedded terminal control; its change re-reads the options (the resume lock follows it). */
   lock?: string;
   /** The options as main gave them (the Details drawer shows why an action is not offered). */
@@ -53,6 +59,21 @@ export function SessionActions({ row, api, onStarted, onOptions, lock = '' }: { 
     if (r.status === 'refused' && mode === 'resume' && r.code === 'concurrent') { setNote(''); setWarn(true); return; }
     setNote(r.status === 'cancelled' ? CANCELLED_TEXT : REFUSAL_TEXT[r.code]);
   };
+  // XAIBO-PROD-710 (V1A-T06b, D-A-16): main re-reads the session, asks its grant natively and starts the channel; Load and Resume keep this
+  // session (its region shows here), a Codex Fork has no row yet, so its pane opens by handle (review L5)
+  const protocol = async (mode: 'load' | 'resume' | 'fork') => {
+    if (busy || opts?.protocol?.[mode] !== null) return;
+    setBusy(true); setNote('Starting… Xaibo is checking the session and starting the agent over the agent protocol.');
+    const p = await api.protocolPreview(row.id, mode);
+    const r = p.status === 'ok' ? await api.launch(p.previewId) : p;
+    if (r.status === 'started' && mode === 'fork') onStarted(r.key, true);
+    if (!live.current) return;
+    setBusy(false);
+    // the started channel now holds this session (EC-20): read the options again so the actions follow it
+    if (r.status === 'started') void api.resumeOptions(row.id).then((o) => { if (live.current && o.status === 'ok') { setOpts(o); onOptions?.(o); } });
+    setNote(r.status === 'started' ? '' : r.status === 'cancelled' ? CANCELLED_TEXT : r.status === 'failed' ? FAILED_TEXT[r.reason] : REFUSAL_TEXT[r.code]);
+  };
+  const protoOn = PROTOCOL.filter(([m]) => opts?.protocol?.[m] === null);
   const resume = (dest: LaunchDestination) => { if (!opts || opts.resume !== null || busy) return; destRef.current = dest; if (opts.liveness === 'not-live') void go('resume', false, dest); else setWarn(true); };
   const vscode = async () => {
     if (!opts || opts.vscode !== null || vsBusy.current) return;
@@ -75,7 +96,7 @@ export function SessionActions({ row, api, onStarted, onOptions, lock = '' }: { 
   // 627 (layout at 960 px, 200% text): only the available actions show in the header; the Details drawer says why the others are
   // not offered (beside the session's other surface limits). An unverified VS Code route is no escape hatch here (design §6.8).
   // nothing to offer (or not known yet): render nothing, so the header is exactly as before (layout at 960 px, 200% text)
-  if (!opts ? !note : opts.resume !== null && opts.fork !== null && opts.vscode !== null && !note) return null;
+  if (!opts ? !note : opts.resume !== null && opts.fork !== null && opts.vscode !== null && !protoOn.length && !note) return null;
   return (
     <span className="x-session-actions" aria-busy={opts === null || undefined}>
       {opts?.resume === null ? action('Resume', null, `resume-reason-${row.id}`, () => resume('external'), resumeBtn) : null}
@@ -84,6 +105,7 @@ export function SessionActions({ row, api, onStarted, onOptions, lock = '' }: { 
       {/* T07 review M2: a fork binds by folder, never by id, so it is never embedded (no Controlled here without an id binding) */}
       {opts?.fork === null ? action('Fork', null, `fork-reason-${row.id}`, () => { void go('fork', false, 'external'); }) : null}
       {opts?.vscode === null ? action('Open in VS Code', null, `vscode-reason-${row.id}`, () => { void vscode(); }) : null}
+      {protoOn.map(([m, label]) => <IconButton key={m} icon="agent" label={label} aria-disabled={busy || undefined} onClick={() => { void protocol(m); }} />)}
       {/* 627: the live region always exists (hidden); the visible note takes a row only when there is something to say */}
       <span className="x-sr-only" aria-live="polite">{warn ? '' : note}</span>
       {note && !warn ? <span className="x-hint x-act-note" aria-hidden="true">{note}</span> : null}

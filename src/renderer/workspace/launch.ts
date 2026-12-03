@@ -12,6 +12,8 @@ export interface LaunchApi {
   /** XAIBO-PROD-627: Resume, Fork, Open in VS Code for one stored session. */
   resumeOptions(session: number): Promise<ResumeOptionsReply>;
   resumePreview(session: number, mode: 'resume' | 'fork', confirmed: boolean, destination: LaunchDestination): Promise<LaunchPreviewReply>;
+  /** XAIBO-PROD-710 (V1A-T06b): Agent protocol Load, Resume (agy ACP, Codex app-server) or Fork (Codex) of one stored session. */
+  protocolPreview(session: number, mode: 'load' | 'resume' | 'fork'): Promise<LaunchPreviewReply>;
   vscode(session: number): Promise<VsCodeReply>;
   /** XAIBO-PROD-702/703: one New worktree ask (main parses it and mints every id); the reply is shown, never trusted for authority. */
   worktree?(ask: Record<string, unknown>): Promise<Record<string, unknown> & { status?: string; code?: string }>;
@@ -27,6 +29,7 @@ export function launchApi(invoke: ((request: unknown) => Promise<unknown>) | und
     resumeOptions: (session) => ask({ op: 'resumeOptions', session }, parseResumeOptionsReply),
     resumePreview: (session, mode, confirmed, destination) => ask({ op: 'resumePreview', session, mode, confirmed, destination }, parseLaunchPreviewReply),
     vscode: (session) => ask({ op: 'vscode', session }, parseVsCodeReply),
+    protocolPreview: (session, mode) => ask({ op: 'protocolPreview', session, mode }, parseLaunchPreviewReply),
     ...(worktree ? { worktree: (a: Record<string, unknown>) => worktree(a).then((r) => (r && typeof r === 'object' ? r as Record<string, unknown> : UNAVAILABLE), () => UNAVAILABLE) } : {}),
   };
 }
@@ -51,7 +54,7 @@ export const REFUSAL_TEXT: Record<LaunchRefusal, string> = {
   grant: 'The launch grant no longer matches the agent. Launch again to renew it.',
   concurrent: 'This session may still be running elsewhere. Confirm the concurrency warning first.',
   capacity: 'Embedded terminal limit reached. End an embedded terminal first.',
-  controlled: 'Controlled here: this session already runs in an embedded terminal.',
+  controlled: 'Controlled here: this session is already controlled in Xaibo.',
   closed: 'Xaibo is quitting. Nothing was started.',
   embedded: 'Embedded needs a session ID Xaibo can match. Use External terminal.',
   worktree: 'Worktree may be partial. Review or remove it before launching here.',

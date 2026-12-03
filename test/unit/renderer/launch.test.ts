@@ -72,3 +72,12 @@ test('V1A-T07: the open session re-reads its resume options when its terminal lo
   assert.match(open, /<SessionActions[^>]*\block=\{/, 'OpenSession passes the terminal lock');
   assert.match(acts, /\[row\.id, row\.live\?\.lifecycle, row\.live\?\.health, lock\]/, 'and SessionActions reads its options again on it');
 });
+
+// 710 code review L4: an Agent protocol (ACP) or app-server channel also holds the session, so its end must re-read the options too
+test('V1A-T06b: the lock key also follows the matched ACP channel and the owned app-server channel', async () => {
+  const { readFileSync } = await import('node:fs');
+  const open = readFileSync(new URL('../../../src/renderer/workspace/OpenSession.tsx', import.meta.url), 'utf8');
+  const lock = open.match(/<SessionActions[\s\S]*?\block=\{([\s\S]*?)\}\s*\/>/)?.[1] ?? '';
+  assert.match(lock, /acpChannel\?\.authority/, 'the ACP channel');
+  assert.match(lock, /owned\?\.state/, 'the owned app-server channel');
+});

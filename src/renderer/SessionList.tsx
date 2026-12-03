@@ -12,6 +12,7 @@ import { OwnershipBadge } from './status/Ownership.tsx';
 import { ownershipOf } from './status/ownership-view.ts';
 import { useTerminalList } from './terminal/terminal-list.ts';
 import { useOwnedList } from './owned/owned-list.ts'; // XAIBO-PROD-709
+import { useAcpList } from './owned/acp-list.ts'; // XAIBO-PROD-710
 import { show, visible } from './text.ts';
 
 /** XAIBO-PROD-509 (EC-66): the native title, else "Untitled" followed by a muted first-prompt excerpt (in-app only). */
@@ -32,6 +33,7 @@ export function RecordHead({ row, titleId, children }: { row: Pick<SessionRow, '
 export function Record({ row, lastKnown = false, onOpen }: { row: SessionRow; lastKnown?: boolean; onOpen?: (row: SessionRow) => void }) {
   const terms = useTerminalList(); // XAIBO-PROD-705
   const owned = useOwnedList(); // XAIBO-PROD-709: Owned controls channels (ownership by agent, profile, native id)
+  const acp = useAcpList(); // XAIBO-PROD-710: Agent protocol channels (by stored session, or agent, profile, native id)
   const m = markers(row);
   const [details, setDetails] = useState(false);
   const id = `record-details-${row.id}`;
@@ -43,7 +45,7 @@ export function Record({ row, lastKnown = false, onOpen }: { row: SessionRow; la
         <IconButton icon="information" label="Session details" aria-expanded={details} aria-controls={id} aria-describedby={`record-title-${row.id}`} onClick={() => setDetails((d) => !d)} />
       </div>
       <p className="x-record-status" data-field="status">
-        <StatusLine status={row.live} lastKnown={lastKnown} /> <OwnershipBadge kind={ownershipOf(row, terms, owned)} />
+        <StatusLine status={row.live} lastKnown={lastKnown} /> <OwnershipBadge kind={ownershipOf(row, terms, owned, acp)} />
       </p>
       <p className="x-record-meta">
         <span data-field="model">{visible(row.model)}</span> · <span data-field="activity">{formatTime(row.lastActivity)}</span>

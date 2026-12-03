@@ -96,6 +96,8 @@ export interface AcpRegistryDeps {
   uuid(): string;
   hold?(file: string, args: readonly string[], o: HoldOptions): Held;
   limits?: { deadlines?: Partial<typeof DEADLINES> };
+  /** XAIBO-PROD-710 (T06b review M4): the channel list after any change, coalesced per tick; index.ts sends it to our window. */
+  push?(list: AcpView[]): void;
 }
 type Authority = 'pending' | 'controlled' | 'stale' | 'lost' | 'unavailable';
 interface Channel {
@@ -106,8 +108,11 @@ interface Channel {
   running: boolean; ready: boolean; authority: Authority; permission: boolean; failed: boolean; gap: boolean;
 }
 export type AcpStart = { ok: true; handle: string } | { ok: false; reason: string };
-export type AcpReply = { ok: false; code: 'invalid' | 'unknown' } | { ok: true; result: string }
-  | { ok: true; channels: { handle: string; title: string; session: number | null; authority: Authority; pending: AcpPending[]; coverage: string[] }[] };
+/** XAIBO-PROD-710 (T06b scope 1, review M1, L4): agent, profile and native id let a row match; active: a prompt is in flight;
+ *  permission: the agent's requests can be answered here. */
+export type AcpView = { handle: string; title: string; session: number | null; agent: string; profile: string; nativeId: string | null; authority: Authority;
+  active: boolean; permission: boolean; pending: AcpPending[]; coverage: string[] };
+export type AcpReply = { ok: false; code: 'invalid' | 'unknown' } | { ok: true; result: string } | { ok: true; channels: AcpView[] };
 
 /** The native grant confirmation (Cancel first and default): the executable as fingerprinted, its arguments, the fixed
  *  environment and the not-a-sandbox sentence. */
@@ -139,9 +144,17 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
   // teardown), matched by stored session or, for a start channel (no stored number), by (agent, profile, session id)
   const controlled = (session: number, native?: NativeThread) => loading.has(session) || [...channels.values()].some((c) => busyProcs(c)
     && (c.session === session || (!!native && c.nativeId !== null && c.agent === native.agent && c.profile === native.profile && c.nativeId === native.thread)));
+  // XAIBO-PROD-710 (T06b review M4): one batched push for every state change (pushes coalesced per tick, as control.ts); none before
+  // a window is current (tokens answer only that window)
+  let scheduled = false;
+  const changed = () => {
+    if (!d.push || scheduled) return;
+    scheduled = true;
+    setImmediate(() => { scheduled = false; if (current !== null) d.push?.([...channels.values()].map(view)); });
+  };
   const armAck = (c: Channel) => {
     const gen = c.gen;
-    const t = setTimeout(() => { if (c.gen === gen && c.authority === 'pending') { c.authority = 'stale'; d.log('acp_ack_timeout'); } }, deadlines.ack);
+    const t = setTimeout(() => { if (c.gen === gen && c.authority === 'pending') { c.authority = 'stale'; d.log('acp_ack_timeout'); changed(); } }, deadlines.ack);
     t.unref?.();
   };
   const no = (reason: string): AcpStart => ({ ok: false, reason });
@@ -207,6 +220,7 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     d.log('acp_closed', { reason, ...c.client.counters() });
     if (c.ready && reason !== 'exit' && reason !== 'end') void stop(c); // protocol error, deadline: fail closed
     prune();
+    changed();
   }
   const within = <T>(p: Promise<T>, ms: number) => {
     let t: ReturnType<typeof setTimeout> | undefined;
@@ -267,11 +281,12 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
       client: createAcpClient({
         // review L-1: stdin ends in stop(), after the processes are recorded, never on the client's close
         transport: { write: (s) => held.write(s), end: () => {} }, generation: gen, now: Date.now, ids: () => d.uuid(),
-        onEvents: (x) => forward(ch, x), onChange: () => {}, onClose: (reason) => closed(ch, reason),
+        onEvents: (x) => forward(ch, x), onChange: changed, onClose: (reason) => closed(ch, reason),
       }),
     };
     channels.set(handle, ch);
     armAck(ch);
+    changed();
     const s = await d.ps();
     if (s) record(ch, s);
     if (!ch.recorded) { const s2 = await d.ps(); if (s2) record(ch, s2); } // review H2: retried once; still none = End fails visibly
@@ -280,6 +295,7 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
       const failed = await stop(ch); // descendants recorded before stdin ends
       d.log('acp_start_failed', { reason }); // a fixed code or Xaibo copy, never agent text
       if (!failed) channels.delete(handle);
+      changed();
       return no(reason);
     };
     const init = await within(ch.client.initialize(), deadlines.initialize);
@@ -292,14 +308,16 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     if (!r.ok) return fail(r.reason === 'error' ? ('code' in r && r.code === -32000 ? SIGN_IN : 'Agent protocol error') : r.reason);
     ch.nativeId = r.sessionId;
     ch.ready = true;
+    changed();
     d.log('acp_started');
     return { ok: true, handle };
   }
 
-  const view = (c: Channel) => ({
-    handle: c.handle, title: c.title, session: c.session, authority: c.authority,
-    pending: c.client.closed() ? [] : c.client.pending(), coverage: [...c.client.coverage(), ...(c.gap ? [GAP] : [])],
-  });
+  // review M2: a closed channel's requests stay listed with their outcome (disconnected)
+  function view(c: Channel): AcpView {
+    return { handle: c.handle, title: c.title, session: c.session, agent: c.agent, profile: c.profile, nativeId: c.nativeId, authority: c.authority,
+      active: c.client.active(), permission: c.permission, pending: c.client.pending(), coverage: [...c.client.coverage(), ...(c.gap ? [GAP] : [])] };
+  }
   const result = (r: string): AcpReply => ({ ok: true, result: r });
 
   return {
@@ -336,15 +354,16 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     acknowledge(gen: string, ok: boolean) {
       const c = [...channels.values()].find((x) => x.gen === gen && x.authority === 'pending');
       if (!c) return;
+      changed();
       if (ok) { c.authority = 'controlled'; return; }
       c.authority = 'unavailable';
       d.log('acp_bind_refused');
       void stop(c);
     },
     /** The renderer's window (each page load): every token is reissued, so an old page's tokens answer nothing. */
-    window(id: number) { current = id; for (const c of channels.values()) if (!c.client.closed()) c.client.retoken(); },
+    window(id: number) { current = id; for (const c of channels.values()) if (!c.client.closed()) c.client.retoken(); changed(); },
     /** Review M3: control is stale; requests stay pending at the agent (nothing answers them for the owner). */
-    serviceLost() { for (const c of channels.values()) if (c.authority === 'pending' || c.authority === 'controlled') c.authority = 'stale'; },
+    serviceLost() { for (const c of channels.values()) if (c.authority === 'pending' || c.authority === 'controlled') c.authority = 'stale'; changed(); },
     /** A new service: each stale channel binds again under a new generation; actions return after its acknowledgement. */
     serviceBack() {
       for (const c of channels.values()) {
@@ -354,10 +373,11 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
         armAck(c);
         c.client.rebind(c.gen);
       }
+      changed();
     },
     controlled,
     /** Why an operation is not offered for this agent (null: offered, checked again at start). */
-    reason(agent: string, op: AcpOperation): string | null {
+    reason(agent: string, op: AcpOperation | 'fork'): string | null { // XAIBO-PROD-710 (review L2): fork is never verified for ACP
       return verified(d.agent(agent)?.acp, op) ? null : NO_VERIFIED;
     },
     async handle(request: unknown, from: number): Promise<AcpReply> {
@@ -370,7 +390,7 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
       switch (op.op) {
         case 'prompt':
           if (c.authority !== 'controlled' || c.client.closed()) return result('unavailable');
-          if (c.client.busy()) return result('busy');
+          if (c.client.active() || c.client.busy()) return result('busy'); // XAIBO-PROD-710 (review M1): one turn at a time
           void c.client.prompt(op.text);
           return result('sent');
         case 'cancel':
@@ -387,6 +407,7 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
             if (!(await d.confirmEnd(c.title, ac.signal)) || ac.signal.aborted) return result('cancelled');
             const failed = await stop(c);
             if (!failed) channels.delete(c.handle);
+            changed();
             return result(failed ? 'failed' : 'ended');
           } finally { ending = null; }
         }

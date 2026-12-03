@@ -40,7 +40,7 @@ const REPEAT = 'Conversation may repeat: agent history could not be matched';
 
 type AcpCommand = { v: 1; type: 'acp'; agent: string; profile: string; session: string; generation: string; history: boolean; events: ReportEvent[] };
 type Option = { id: string; kind: string; label: string; name: string; enabled: boolean };
-type Pending = { token: string; kind: string; options: Option[] };
+type Pending = { token: string | null; kind: string; options: Option[] }; // XAIBO-PROD-710 (review M2): an answered request has no token
 type Channel = { handle: string; authority: string; pending: Pending[]; coverage: string[] };
 type Reply = { ok: boolean; result?: string; code?: string; channels?: Channel[] };
 type Logged = { pid?: number; env?: Record<string, string>; argv?: string[]; in?: { id?: string | number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { code: number } }; descendant?: number };

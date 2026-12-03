@@ -608,9 +608,8 @@ export function createOwnedControl(d: OwnedDeps) {
 
   return {
     /** Review M4: the launch flow's validated request, as a single-use token for its window. */
-    /** from: set only by main's launch flow, from the service's resume target (C-L4); checked again at start. ponytail (707 review
-     *  L4): no caller passes from yet; V1A-T06b (D-A-16) builds it only from d.target(session) in main (agent codex, uuid nativeId, appserver true,
-     *  never a renderer value) and adds the C-L4 issuing test. Until then start/launch revalidate every field, so a bad from spawns nothing. */
+    /** from: set only by main's launch flow, from the service's resume target (C-L4; XAIBO-PROD-710: flow.ts protocolPreview builds it
+     *  from d.target(session), never a renderer value); start/launch revalidate every field, so a bad from spawns nothing. */
     issue(q: { window: number; profile: string; profileLabel: string; cwd: string; envKeys: readonly string[]; home?: Profile; loginPath?: string | null; from?: From }): string {
       const token = d.uuid();
       tokens.set(token, { window: q.window, profile: q.profile, profileLabel: q.profileLabel, cwd: q.cwd, envKeys: [...q.envKeys], home: q.home ?? { default: true }, loginPath: q.loginPath ?? null, at: d.now(),
