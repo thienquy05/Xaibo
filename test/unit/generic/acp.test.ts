@@ -640,6 +640,7 @@ test('GA-6 R-S6: a request whose detail is only in toolCall.content never leaves
   const cases = [
     { canary: 'content-canary-7f1', toolCall: { toolCallId: 'T-2', title: 'Run command', kind: 'execute', content: [{ type: 'content', content: { type: 'text', text: 'rm -r content-canary-7f1' } }] } },
     { canary: 'diff-canary-7f2', toolCall: { toolCallId: 'T-3', title: 'Edit file', kind: 'edit', content: [{ type: 'diff', path: '/tmp/xaibo-fixture/notes.txt', oldText: 'a', newText: 'diff-canary-7f2' }] } },
+    { canary: 'null-canary-7f3', toolCall: { toolCallId: 'T-4', title: 'Run command', kind: 'execute', rawInput: null, content: [{ type: 'content', content: { type: 'text', text: 'rm -r null-canary-7f3' } }] } }, // GA-7: rawInput null counts as absent (Codex round 3)
   ];
   for (const [i, c] of cases.entries()) h.agent(permission(`p-${i}`, { toolCall: c.toolCall }));
   const views = pending(h);

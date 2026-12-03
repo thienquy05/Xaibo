@@ -24,7 +24,7 @@ const REASON: Record<string, string> = {
   inside: 'The folder must be outside the repository, its worktrees, Xaibo data and agent stores', invalid: 'Check the branch, folder and base', denied: 'Protected folders are unknown; try again shortly',
   expired: 'The preview expired. Preview again.', changed: 'The repository changed since the preview. Preview again.', busy: 'Xaibo is busy with another worktree step. Try again.',
   cancelled: 'Creation not confirmed. Nothing was written.', measure: 'Measure the selected ignored files first', 'too-large': 'The checkout list is too large to preview',
-  'in-use': 'Worktree in use by an owned launch', 'uncertain-session': 'A session in this worktree may still be running: Xaibo cannot tell that it ended', dirty: 'The worktree has uncommitted or untracked changes', gitlink: 'The worktree has submodules',
+  'in-use': 'Worktree in use by an owned launch, a live session or an embedded terminal', // GA-7: all three return in-use 'uncertain-session': 'A session in this worktree may still be running: Xaibo cannot tell that it ended', dirty: 'The worktree has uncommitted or untracked changes', gitlink: 'The worktree has submodules',
   'not-ours': 'Xaibo does not own this worktree', uncertain: 'Some copied files are uncertain after a restart', foreign: 'Ignored files Xaibo did not copy would be deleted',
   'only-copy': 'A hard link is now the only copy of its file', unavailable: 'Worktrees are unavailable right now.',
 };

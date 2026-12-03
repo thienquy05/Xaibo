@@ -100,9 +100,9 @@ function permissionView(params: Record<string, unknown>, token: string, card: st
   const title = typeof tc.title === 'string' ? clip(tc.title, 256) : { text: '', cut: true };
   const locs = Array.isArray(tc.locations) ? tc.locations as unknown[] : [];
   const paths = locs.slice(0, 16).map((l) => (isObj(l) && typeof l.path === 'string' ? clip(l.path, 1024) : { text: '', cut: true }));
-  const input = tc.rawInput === undefined ? { text: '', cut: false } : clip(JSON.stringify(tc.rawInput), 16 * 1024);
-  // GA-6 R-S6: detail sent only in toolCall.content (text or a diff) is not shown, so the request is incomplete
-  const unshown = tc.rawInput === undefined && Array.isArray(tc.content) && tc.content.length > 0;
+  const input = tc.rawInput == null ? { text: '', cut: false } : clip(JSON.stringify(tc.rawInput), 16 * 1024);
+  // GA-6 R-S6, GA-7: rawInput null counts as absent; detail sent only in toolCall.content (text or a diff) is not shown, so the request is incomplete
+  const unshown = tc.rawInput == null && Array.isArray(tc.content) && tc.content.length > 0;
   const incomplete = !title.text || title.cut || locs.length > 16 || paths.some((p) => p.cut) || input.cut || unshown;
   for (const o of options) if (incomplete && o.kind.startsWith('allow')) o.enabled = false; // review M2: Allow needs the whole detail
   return { card, token, outcome: null, kind: 'permission', title: title.text, toolKind: typeof tc.kind === 'string' && TOOL_KINDS.has(tc.kind) ? tc.kind : 'other',
