@@ -27,11 +27,11 @@ function harness(o: { pending: number; answer?: boolean; endAll?: { failed: bool
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const steps = (l: string[]) => l.filter((x) => !x.startsWith('log:'));
 
-test('no live PTY: no dialog; shutdown then exit (the existing path)', async () => {
+test('no live PTY: no dialog; endAll (GA-6 R-m4), shutdown then exit', async () => {
   const h = harness({ pending: 0 });
   h.flow.request(true);
-  await settle();
-  assert.deepEqual(steps(h.log), ['admission:false', 'shutdown', 'exit']);
+  await settle(); await settle();
+  assert.deepEqual(steps(h.log), ['admission:false', 'endAll', 'shutdown', 'exit']);
 });
 
 test('Cancel stops nothing and reopens admission', async () => {
@@ -132,4 +132,19 @@ test('review round 1 #4: the Quit failure sheet escapes controls and bidi marks 
   const names = Array.from({ length: 12 }, (_, i) => `Shell · repo-${i}`);
   assert.equal(failedDetail(names), head + names.slice(0, 10).join('\n') + '\nand 2 more');
   assert.equal(failedDetail(names.slice(0, 10)), head + names.slice(0, 10).join('\n'), 'exactly 10: no tail');
+});
+
+// ---- v1-A gate round 2, GA-6 (.handoff/gateA-r2-triage.md, Main process) ----
+
+test('GA-6 R-m4: Quit with nothing pending (idle app-server channels only) still ends every part; a failed teardown is logged and shown before shutdown', async () => {
+  const h = harness({ pending: 0, endAll: { failed: true, unresolved: ['Codex · work'] } });
+  h.flow.request(true);
+  for (let i = 0; i < 4; i++) await settle();
+  assert.deepEqual(steps(h.log), ['admission:false', 'endAll', 'failed:Codex · work', 'shutdown', 'exit']);
+  assert.ok(h.log.includes('log:pty_teardown_failed'));
+  const n = harness({ pending: 0, endAll: { failed: true, unresolved: ['Codex · work'] } });
+  n.flow.request(false);
+  for (let i = 0; i < 4; i++) await settle();
+  assert.deepEqual(steps(n.log), ['admission:false', 'endAll', 'shutdown', 'exit'], 'non-interactive: no sheet');
+  assert.ok(n.log.includes('log:pty_teardown_failed'));
 });

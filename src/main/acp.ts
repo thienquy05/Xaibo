@@ -20,6 +20,7 @@ import { ACP_COMMAND_MAX, ACP_EVENTS_MAX, IPC_VERSION, parseAcpOp, type ServiceC
 import type { ReportEvent } from '../shared/report/schema.ts';
 import { loadCatalog } from '../service/catalog/validate.ts';
 import type { LaunchAgentInfo, ResumeTarget } from '../shared/ipc.ts';
+import { esc } from './appserver/control.ts';
 import { SANDBOX, q as quoted, type GrantDialog } from './grants.ts';
 import { buildCommand } from './launch/command.ts';
 import { CLICK_MS, COOLDOWN_MS, launchable, type NativeThread } from './launch/flow.ts';
@@ -83,8 +84,10 @@ export interface AcpRegistryDeps {
   profileLabel?(profileId: string, agent: string): string | null;
   /** Monotonic clock (ms) for the grant dialog's click delay and cooldown (flow.ts CLICK_MS, COOLDOWN_MS); default performance.now. */
   mono?(): number;
-  confirmGrant(d: GrantDialog): Promise<boolean>;
-  confirmEnd(title: string, signal: AbortSignal): Promise<boolean>;
+  /** GA-6 R-M2: the signal closes the sheet when Quit closes admission (aborted = Cancel). */
+  confirmGrant(d: GrantDialog, signal: AbortSignal): Promise<boolean>;
+  /** detail (GA-6 R-m6, §6.15.2): agent, profile and folder, then the cwd, escaped. */
+  confirmEnd(detail: string, signal: AbortSignal): Promise<boolean>;
   stored(session: number): AcpStored | null | Promise<AcpStored | null>;
   /** EC-20: another Xaibo control (an embedded terminal) holds this stored session (native: its thread, for controls keyed by it). */
   locked(session: number, native?: NativeThread): boolean;
@@ -103,7 +106,7 @@ export interface AcpRegistryDeps {
 }
 type Authority = 'pending' | 'controlled' | 'stale' | 'lost' | 'unavailable';
 interface Channel {
-  handle: string; title: string; session: number | null; agent: string; profile: string; profileLabel: string | null; gen: string;
+  handle: string; title: string; /** GA-6 R-m6: the End sheet's text */ detail: string; /** GA-6 R-M1: the generation whose ack timer runs */ armed: string | null; session: number | null; agent: string; profile: string; profileLabel: string | null; gen: string;
   /** XAIBO-PROD-708 review L3: the agent's session id once session/new, load or resume answered (the EC-20 lock matches it). */
   nativeId: string | null;
   held: Held; client: AcpClient; pid: number; members: Map<number, string>; recorded: boolean;
@@ -141,6 +144,7 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
   const channels = new Map<string, Channel>();
   let reserved = 0, admission = true, current: number | null = null;
   let ending: AbortController | null = null;
+  const granting = new Set<AbortController>(); // GA-6 R-M2: open grant sheets; Quit closes them
   let timer: ReturnType<typeof setInterval> | null = null;
   const launching = new Set<Promise<AcpStart>>(); // review M-2: Quit waits for launches in flight
   const loading = new Set<number>(); // review L-4: stored sessions a Load reserved (EC-20 from reservation, not from spawn)
@@ -156,8 +160,10 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     scheduled = true;
     setImmediate(() => { scheduled = false; if (current !== null) d.push?.([...channels.values()].map(view)); });
   };
+  // GA-6 R-M1: armed once per generation, at its first batch sent (a slow session/new is not stale before it was ever sent)
   const armAck = (c: Channel) => {
-    const gen = c.gen;
+    if (c.armed === c.gen) return;
+    const gen = c.armed = c.gen;
     const t = setTimeout(() => { if (c.gen === gen && c.authority === 'pending') { c.authority = 'stale'; d.log('acp_ack_timeout'); changed(); } }, deadlines.ack);
     t.unref?.();
   };
@@ -207,7 +213,7 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     if (c.authority === 'lost' || c.authority === 'unavailable' || !b.events.length) return;
     const session = b.events[0]!.session_id;
     let batch: ReportEvent[] = [], size = 1024;
-    const flush = () => { if (batch.length) d.send({ v: IPC_VERSION, type: 'acp', agent: c.agent, profile: c.profile, session, generation: c.gen, history: b.history, events: batch }); batch = []; size = 1024; };
+    const flush = () => { if (batch.length) { armAck(c); d.send({ v: IPC_VERSION, type: 'acp', agent: c.agent, profile: c.profile, session, generation: c.gen, history: b.history, events: batch }); } batch = []; size = 1024; };
     for (const e of b.events) {
       const n = JSON.stringify(e).length;
       if (n + 1024 > ACP_COMMAND_MAX) { c.gap = true; continue; }
@@ -239,8 +245,11 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
       const fp = await fingerprint(a.exe); // taken before the dialog opens: the grant binds what it showed
       if (!fp) return no('renewal required');
       // D-A-15 Part B: the launch flow's guards: a click within CLICK_MS of opening counts as Cancel; then COOLDOWN_MS
-      const opened = mono();
-      const yes = await d.confirmGrant(grantDialog(a.displayName, q.agent, fp, decl.args, check, cwd));
+      if (!admission) return no('closed'); // GA-6 R-M2: never a sheet once Quit started
+      const opened = mono(), ac = new AbortController();
+      granting.add(ac);
+      let yes: boolean;
+      try { yes = (await d.confirmGrant(grantDialog(a.displayName, q.agent, fp, decl.args, check, cwd), ac.signal)) && !ac.signal.aborted; } finally { granting.delete(ac); }
       if (!yes || mono() - opened < CLICK_MS) { cooldownUntil = mono() + COOLDOWN_MS; return no(yes ? 'cancelled' : check.blocked); }
       try { await grantLaunch(d.dataDir, key, spec, 'bundled', fp); } catch { return no('renewal required'); }
       check = await revalidate(d.dataDir, key, spec);
@@ -278,9 +287,10 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
       onExit: (code, signal) => { if (!c) return; c.running = false; c.members.delete(c.pid); c.client.onExit(code, signal); void refresh(); },
     });
     if (held.pid === undefined) return no('spawn-failed');
-    const handle = d.uuid(), gen = d.uuid();
+    const handle = d.uuid(), gen = d.uuid(), profileLabel = d.profileLabel?.(q.profileId, q.agent) ?? null;
     const ch: Channel = c = {
-      handle, cwd: dir, title: `${a.displayName} · ${basename(dir)}`, session, nativeId: null, agent: q.agent, profile: q.profileId, profileLabel: d.profileLabel?.(q.profileId, q.agent) ?? null, gen, held, pid: held.pid, members: new Map(), recorded: false,
+      handle, cwd: dir, title: `${a.displayName} · ${basename(dir)}`, armed: null, session, nativeId: null, agent: q.agent, profile: q.profileId, profileLabel, gen,
+      detail: `${esc(a.displayName)} · ${esc(profileLabel ?? q.profileId)} · ${esc(basename(dir))}\nIn: ${quoted(dir)}`, held, pid: held.pid, members: new Map(), recorded: false,
       running: true, ready: false, authority: 'pending', permission: row.operations.includes('permission'), failed: false, gap: false,
       client: createAcpClient({
         // review L-1: stdin ends in stop(), after the processes are recorded, never on the client's close
@@ -289,7 +299,6 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
       }),
     };
     channels.set(handle, ch);
-    armAck(ch);
     changed();
     const s = await d.ps();
     if (s) record(ch, s);
@@ -374,8 +383,7 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
         if (c.authority !== 'stale' || c.client.closed()) continue;
         c.gen = d.uuid();
         c.authority = 'pending';
-        armAck(c);
-        c.client.rebind(c.gen);
+        c.client.rebind(c.gen); // its session.start is the generation's first batch (GA-6 R-M1: the ack timer starts there)
       }
       changed();
     },
@@ -408,7 +416,7 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
           const ac = new AbortController();
           ending = ac;
           try {
-            if (!(await d.confirmEnd(c.title, ac.signal)) || ac.signal.aborted) return result('cancelled');
+            if (!(await d.confirmEnd(c.detail, ac.signal)) || ac.signal.aborted) return result('cancelled');
             const failed = await stop(c);
             if (!failed) channels.delete(c.handle);
             changed();
@@ -422,8 +430,9 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     pending: () => reserved + [...channels.values()].filter(busyProcs).length,
     /** GA-3 d1: the cwds of channels whose processes may live (a worktree in use) */
     cwds: () => [...channels.values()].filter(busyProcs).map((c) => c.cwd),
-    admission(open: boolean) { admission = open; if (!open) ending?.abort(); },
+    admission(open: boolean) { admission = open; if (!open) { ending?.abort(); for (const ac of granting) ac.abort(); } },
     async endAll(): Promise<{ failed: boolean; unresolved?: string[] }> {
+      for (const c of channels.values()) if (!c.ready && !c.client.closed()) c.client.close('end'); // GA-6 R-M2: a pending handshake ends now, not at its deadline
       await Promise.allSettled([...launching]); // review M-2: admission is closed, so they end refused or spawned (and torn down below)
       let unresolved: string[] = [];
       for (let round = 0; round < 3; round++) {

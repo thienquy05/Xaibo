@@ -48,7 +48,7 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
 }) {
   const [opened, setOpened] = useState<SessionRow | null>(request);
   const [showList, setShowList] = useState(true);
-  useEffect(() => { if (request) { setProv(null); setBinding(null); setOpened(request); onRequestDone(); } }, [request, onRequestDone]); // Gate 7: a late binding never replaces it
+  useEffect(() => { if (request) { setOrph(null); setProv(null); setBinding(null); setOpened(request); onRequestDone(); } }, [request, onRequestDone]); // Gate 7: a late binding never replaces it
   // XAIBO-PROD-424: a delta naming the open session (any record timestamp) or a resync bumps its change generation, and
   // its row follows the delta even outside the loaded list (Codex review).
   const [gen, setGen] = useState(0);
@@ -119,9 +119,16 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
   // T07 review H1: a running embedded terminal with no session and no launch row (removed, dropped or lost in a service restart) stays
   // listed, so it can be read and ended; its input stays off (no reliable session binding)
   const terms = useTerminalList();
-  const orphans = terms.filter((t) => t.running && !t.exit && t.session === null && !provisional.some((r) => r.key === t.launch));
   const [orph, setOrph] = useState<string | null>(null);
+  // GA-6 R-R6: the open orphan stays listed after it ends (its pane keeps output and focus) until another row is chosen
+  const orphans = terms.filter((t) => ((t.running && !t.exit) || t.handle === orph) && t.session === null && !provisional.some((r) => r.key === t.launch));
   const orphTerm = orph ? orphans.find((t) => t.handle === orph) ?? null : null;
+  useEffect(() => { // a terminal main no longer lists closes its pane; focus left there (or on the body) moves to a visible heading
+    if (!orph || orphTerm) return;
+    const here = document.activeElement === document.body || !!document.querySelector('.x-provisional-pane')?.contains(document.activeElement);
+    setOrph(null);
+    if (here && !row && !supp && !prov) requestAnimationFrame(() => (document.getElementById('starting-heading') ?? document.getElementById('sessions-heading'))?.focus());
+  }, [orph, orphTerm]);
   // XAIBO-PROD-709 (V1A-T05b): Owned controls channels (Agent protocol for Codex): listed here while main lists them; a protocol launch opens
   // its pane (before any session row matches its thread); a channel that was shown and left the list (End) closes it, and focus left in
   // the pane (or on the page body once End's button went) moves to a visible heading (code review L8, as removeProv)
@@ -154,7 +161,7 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
     if (retryOf.current) removeProvisional(retryOf.current);
     retryOf.current = null;
     if (d.owned) { setSupp(null); setOpened(null); setBinding(null); setProv(null); setOrph(null); setOwnedOpen(d.key); return; } // XAIBO-PROD-709
-    setSupp(null); setOpened(null); setBinding(boundSeen.current.get(d.key) ?? null); setProv(d.key);
+    setSupp(null); setOpened(null); setOrph(null); setBinding(boundSeen.current.get(d.key) ?? null); setProv(d.key);
   };
   useEffect(() => {
     for (const b of bound?.items ?? []) { boundSeen.current.set(b.key, b.session); if (b.key === prov && !request) setBinding(b.session); } // never over a request
@@ -165,7 +172,7 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
     const r = list.rows.find((x) => x.id === binding) ?? live.rows.find((x) => x.id === binding);
     if (!r) return;
     const here = document.activeElement === document.body || !!document.querySelector('.x-provisional-pane')?.contains(document.activeElement);
-    setBinding(null); setProv(null); setOpened(r);
+    setBinding(null); setProv(null); setOrph(null); setOpened(r);
     if (here) requestAnimationFrame(() => document.getElementById('open-session-title')?.focus()); // never steals focus from elsewhere
   }, [binding, list.rows, live.rows, request]);
   useEffect(() => { // removed elsewhere (another window): the detail closes
@@ -218,8 +225,8 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
             </section>
           ) : null}
           <SessionBrowser api={browse} agents={agents} live={live} changes={changes} lastKnown={lastKnown} openId={row?.id ?? null}
-            onOpen={(r) => { setSupp(null); setProv(null); setBinding(null); setOpened(r); onListOpen(); }} hide={row ? () => setShowList(false) : null} history={history} onHistory={shareHistory} headerTrash={headerTrash}
-            onOpenSuppressed={(r) => { if (r) { setOpened(null); setProv(null); setBinding(null); onListOpen(); } setSupp(r); }} suppressedOpen={supp?.key ?? null} suppressedGone={suppGone}
+            onOpen={(r) => { setOrph(null); setSupp(null); setProv(null); setBinding(null); setOpened(r); onListOpen(); }} hide={row ? () => setShowList(false) : null} history={history} onHistory={shareHistory} headerTrash={headerTrash}
+            onOpenSuppressed={(r) => { if (r) { setOrph(null); setOpened(null); setProv(null); setBinding(null); onListOpen(); } setSupp(r); }} suppressedOpen={supp?.key ?? null} suppressedGone={suppGone}
             preset={preset} onReturnList={onReturnList} />
         </div>
         {orphTerm && !prov && !row && !supp ? <ProvisionalPane key={orphTerm.handle} row={null} term={orphTerm} name="" binding={false} onBack={back} onRemove={back} onRetry={back} />
@@ -257,7 +264,7 @@ function ProvisionalPane({ row, name, binding, onBack, onRemove, onRetry, term: 
       {row && !failed ? <p>Elapsed <Clock since={row.startedAt} every={1000} show={elapsed} /></p> : null}
       <p aria-live="polite">{failed ? (row?.reason === 'write' || row?.reason === 'open' || row?.reason === 'spawn' ? FAILED_TEXT[row.reason] : 'The launch did not start.')
         : binding ? 'Session evidence arrived. Opening the session…' : 'No session evidence yet'}</p>
-      {failed ? null : !row && term ? <p className="x-hint">Its launch row is gone, so no session can be matched and input stays off. Read it or end it here.</p>
+      {failed ? null : !row && term ? <p className="x-hint">Its launch row is gone, so no session can be matched and input stays off. {term.running ? 'Read it or end it here.' : 'Read its last output here.'}</p>
         : term && !termRunning ? <p className="x-hint">The embedded terminal exited before a session was matched.</p>
         : term ? <p className="x-hint">Running in an embedded terminal. Input starts once this row becomes the session (matched by the session ID). End it here; the row stays while it runs.</p>
         : <p className="x-hint">Opened in Terminal. This row becomes the session once its first evidence arrives ({row?.nativeId ? 'matched by the session ID' : 'matched by its first start in this folder'}). Sessions launched in a terminal are observed externally.</p>}

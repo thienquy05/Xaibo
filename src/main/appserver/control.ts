@@ -55,11 +55,13 @@ const UNREADABLE = 'Request detail unreadable';
 const STALE = 'Control unavailable — authority stale'; // XAIBO-PROD-709 (T05b review M2, §6.15.2)
 const CAPACITY = 'Agent protocol limit reached. End an owned channel first.'; // T05b code review L9: the renderer's protocol-capacity words
 
-// review M2 (the renderer's visible() rule, plus zero-width): C0, C1 and DEL as \xHH; bidi and zero-width marks as \uHHHH
+// review M2 (the renderer's visible() rule, plus zero-width): C0, C1 and DEL as \xHH; GA-6 R-m7: every format character (bidi,
+// zero-width, soft hyphen, tags, interlinear annotation), line and paragraph separators and the Hangul fillers as \uHHHH (\u{H…} past the BMP);
+// GA-6 minor 3: also private-use, unassigned, the unusual spaces and the braille blank, as grants.ts UNSAFE
 const CONTROL = /[\u{0}-\u{1f}\u{7f}-\u{9f}]/gu;
-const INVISIBLE = /[\u{61c}\u{200b}-\u{200f}\u{202a}-\u{202e}\u{2060}-\u{2069}\u{feff}]/gu;
+const INVISIBLE = /[\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\u{a0}\u{1680}\u{2000}-\u{200a}\u{202f}\u{205f}\u{3000}\u{115f}\u{1160}\u{3164}\u{ffa0}\u{2800}]/gu;
 const hex = (c: string, w: number) => c.codePointAt(0)!.toString(16).toUpperCase().padStart(w, '0');
-export const esc = (s: string) => s.replace(CONTROL, (c) => `\\x${hex(c, 2)}`).replace(INVISIBLE, (c) => `\\u${hex(c, 4)}`);
+export const esc = (s: string) => s.replace(CONTROL, (c) => `\\x${hex(c, 2)}`).replace(INVISIBLE, (c) => (c.length > 1 ? `\\u{${hex(c, 4)}}` : `\\u${hex(c, 4)}`));
 
 export type OwnedCommand = Extract<ServiceCommand, { type: 'owned' | 'control' }>;
 export type State = 'starting' | 'controlled' | 'unavailable' | 'detached' | 'exited';
@@ -110,6 +112,7 @@ interface Files { list: { path: string; change: string }[]; cut: boolean; bad: b
 interface Channel {
   handle: string; /** GA-3 d1: the real spawn cwd (the worktree in-use check) */ cwd: string; title: string; /** XAIBO-PROD-709: escaped basename of the cwd */ folder: string; profile: string; profileLabel: string; /** the resumed stored session (EC-20 lock) */ session: number | null; held: Held; pid: number; members: Map<number, string>; recorded: boolean;
   running: boolean; stopping: boolean; /** End or Quit asked for it: its control ends released (review L-4) */ ending: boolean; done: boolean; rpc: Rpc; thread: string | null; gen: string; seq: number; bound: boolean; state: State;
+  /** GA-6 Codex d2: session.start not yet published (sent with the first successful binding) */ fresh: boolean;
   notice: string | null; warnings: string[]; turn: string | null; /** GA-1 b1: the last completed turn id */ completed: string | null; prompting: boolean; unknown: boolean; cards: Map<string, Pending>; hidden: number;
   files: Map<string, Files>; bytes: number; windowAt: number; flooded: boolean; wrote: boolean;
 }
@@ -133,7 +136,7 @@ export function createOwnedControl(d: OwnedDeps) {
   /** EC-20: a resume of this stored session starts or runs here, or (C-M3) a running channel holds that native thread. */
   const controlled = (session: number, n?: NativeThread) => resuming.has(session) || [...channels.values()].some((c) => c.running
     && (c.session === session || (n !== undefined && n.agent === 'codex' && c.profile === n.profile && c.thread === n.thread)));
-  let reserved = 0, svc = true, admission = true, scheduled = false;
+  let reserved = 0, svc = true, admission = true, scheduled = false, endSheet = false; // GA-6 R-m5: one End sheet registry-wide
   let timer: ReturnType<typeof setInterval> | null = null;
   const asking = new Set<AbortController>(); // XAIBO-PROD-709 (T05b review L3): open Deny/End sheets; Quit closes them
   /** XAIBO-PROD-709 (T05b review L3): main's sheet naming the destination; aborted (Quit) is Cancel. */
@@ -175,7 +178,7 @@ export function createOwnedControl(d: OwnedDeps) {
     withdraw(c, c.gen, lost);
   };
   /** A new control generation (a spent one never rebinds): Controlled here once the service bound it. */
-  const bind = async (c: Channel, first: boolean) => {
+  const bind = async (c: Channel) => {
     const gen = c.gen = d.uuid();
     c.seq = 0;
     const ok = await Promise.resolve(d.publish({ v: IPC_VERSION, type: 'control', agent: 'codex', profile: c.profile, session: c.thread!, gen, live: true })).catch(() => false);
@@ -189,7 +192,8 @@ export function createOwnedControl(d: OwnedDeps) {
     }
     c.bound = true;
     c.state = 'controlled';
-    sendOwned(c, [{ k: 'channel.open', gen: c.gen }, ...(first ? [{ k: 'session.start' } as const] : [])]);
+    sendOwned(c, [{ k: 'channel.open', gen: c.gen }, ...(c.fresh ? [{ k: 'session.start' } as const] : [])]);
+    c.fresh = false;
     changed();
   };
 
@@ -238,7 +242,8 @@ export function createOwnedControl(d: OwnedDeps) {
     c.turn = null;
     c.notice ??= LOST;
     d.log('appserver_closed', c.rpc.stats());
-    if (!c.stopping && c.members.size) void sweep(c); // descendants left behind by an exit nobody asked for
+    // descendants left behind by an exit nobody asked for; GA-6 R-m3: once proven gone, the cwd is no longer in use
+    if (!c.stopping && c.members.size) void sweep(c).then((r) => { if (!r.failed && !c.stopping) { c.members.clear(); changed(); } });
     const gone = [...channels.values()].filter((x) => x.state === 'exited' && !x.stopping);
     for (const x of gone.slice(0, Math.max(0, gone.length - CLOSED_KEPT))) channels.delete(x.handle);
     void refresh();
@@ -454,7 +459,7 @@ export function createOwnedControl(d: OwnedDeps) {
     if (held.pid === undefined) return refused('spawn-failed');
     const ch: Channel = c = {
       handle: d.uuid(), cwd, folder: esc(basename(cwd)), title: `Codex · ${esc(basename(cwd))}`, profile: t.profile, profileLabel: t.profileLabel, session: f?.op === 'resume' ? f.session : null, held, pid: held.pid, members: new Map(), recorded: false,
-      running: true, stopping: false, ending: false, done: false, thread: null, gen: '', seq: 0, bound: false, state: 'starting', notice: null, warnings: [], turn: null, completed: null,
+      running: true, stopping: false, ending: false, done: false, thread: null, gen: '', seq: 0, bound: false, fresh: true, state: 'starting', notice: null, warnings: [], turn: null, completed: null,
       prompting: false, unknown: false, cards: new Map(), hidden: 0, files: new Map(), bytes: 0, windowAt: d.now(), flooded: false, wrote: true,
       rpc: createRpc({
         write: (s) => (ch.wrote = held.write(s)), now: d.now,
@@ -503,7 +508,7 @@ export function createOwnedControl(d: OwnedDeps) {
     if (res.approvalPolicy === 'never') ch.warnings.push('approvals-never');
     if (res.approvalsReviewer !== 'user') ch.warnings.push('reviewer-not-user');
     if (isObj(res.sandbox) && res.sandbox.type === 'dangerFullAccess') ch.warnings.push('full-access');
-    if (svc) await bind(ch, true); // GA-1 d2: a resume starts the session again too (an earlier session.end left it ended)
+    if (svc) await bind(ch); // GA-1 d2: a resume starts the session again too (an earlier session.end left it ended)
     else ch.state = 'controlled'; // bound once the service is back
     if (ch.session !== null && ch.state === 'unavailable') return fail('controlled'); // another live generation holds it: never two writers
     d.log('appserver_started');
@@ -595,14 +600,17 @@ export function createOwnedControl(d: OwnedDeps) {
       }
       case 'respond': return respond(c, op.card, op.choice, op.choice === 'answer' ? op.answers : undefined);
       case 'end': {
-        if (c.stopping) return refused('busy');
-        if (!(await ask('end', c))) return { status: 'cancelled' };
-        disconnect(c);
-        c.ending = true;
-        const failed = await stop(c);
-        if (!failed) channels.delete(c.handle);
-        changed();
-        return { status: failed ? 'failed' : 'ended' };
+        if (c.stopping || endSheet) return refused('busy');
+        endSheet = true;
+        try {
+          if (!(await ask('end', c))) return { status: 'cancelled' };
+          disconnect(c);
+          c.ending = true;
+          const failed = await stop(c);
+          if (!failed) channels.delete(c.handle);
+          changed();
+          return { status: failed ? 'failed' : 'ended' };
+        } finally { endSheet = false; }
       }
     }
   }
@@ -642,7 +650,7 @@ export function createOwnedControl(d: OwnedDeps) {
         const r = await c.rpc.call('thread/loaded/list', {});
         if (!svc || !c.running) return;
         const data = r.ok && isObj(r.result) && Array.isArray(r.result.data) ? r.result.data : [];
-        if (data.includes(c.thread)) await bind(c, false);
+        if (data.includes(c.thread)) await bind(c);
         else { c.state = 'detached'; disconnect(c); changed(); } // GA-1 b2
         if (c.session !== null && c.state === 'unavailable' && c.running) await stop(c); // 707 review L3: a resumed thread never keeps two writers
       }));

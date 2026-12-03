@@ -32,7 +32,7 @@ interface Call { file: string; args: readonly string[]; opts: HoldOpts; written:
 
 /** A scripted child: answers initialize (with the given agentCapabilities), session/new, session/load and session/resume;
  *  registers its pid in the fake process table. */
-function fakeHold(procs: Snapshot, o: { fail?: (n: number) => boolean; bad?: boolean; order?: string[]; caps?: Record<string, unknown> } = {}) {
+function fakeHold(procs: Snapshot, o: { fail?: (n: number) => boolean; bad?: boolean; order?: string[]; caps?: Record<string, unknown>; /** GA-6: method -> reply delay in ms (null: never answered) */ answer?: Record<string, number | null> } = {}) {
   const calls: Call[] = [];
   const hold = (file: string, args: readonly string[], opts: HoldOpts) => {
     const pid = 4000 + calls.length + 1;
@@ -40,7 +40,11 @@ function fakeHold(procs: Snapshot, o: { fail?: (n: number) => boolean; bad?: boo
     calls.push(call);
     if (o.fail?.(calls.length)) { queueMicrotask(() => opts.onExit(null, null)); return { write: () => false, end() {}, kill: () => false }; }
     procs.set(pid, { ppid: process.pid, tty: '??', start: `S${pid}` });
-    const reply = (x: object) => queueMicrotask(() => opts.onLine(JSON.stringify({ jsonrpc: '2.0', ...x })));
+    const reply = (x: object, ms?: number | null) => {
+      if (ms === null) return;
+      const out = () => opts.onLine(JSON.stringify({ jsonrpc: '2.0', ...x }));
+      if (ms === undefined) queueMicrotask(out); else setTimeout(out, ms);
+    };
     return {
       pid,
       write(s: string) {
@@ -49,8 +53,8 @@ function fakeHold(procs: Snapshot, o: { fail?: (n: number) => boolean; bad?: boo
           call.written.push(m);
           if (m.method === 'initialize' && o.bad) queueMicrotask(() => { o.order?.push('bad'); opts.onLine('{"jsonrpc":"2.0","id":'); }); // a protocol error
           else if (m.method === 'initialize') reply({ id: m.id, result: { protocolVersion: 1, agentCapabilities: o.caps ?? { loadSession: true } } });
-          if (m.method === 'session/new') reply({ id: m.id, result: { sessionId: `sess-${pid}` } });
-          if (m.method === 'session/load' || m.method === 'session/resume') reply({ id: m.id, result: {} });
+          if (m.method === 'session/new') reply({ id: m.id, result: { sessionId: `sess-${pid}` } }, o.answer?.['session/new']);
+          if (m.method === 'session/load' || m.method === 'session/resume') reply({ id: m.id, result: {} }, o.answer?.[m.method]);
         }
         return true;
       },
@@ -72,6 +76,8 @@ interface Options {
   onStored?: (n: number, exe: string) => void;
   /** XAIBO-PROD-710: main's push of the channel list to the window */
   push?: (list: unknown[]) => void;
+  /** GA-6: delayed or missing agent replies; the grant and End sheets as scripted; the profile label */
+  answer?: Record<string, number | null>; confirmGrant?: (d: unknown, signal?: AbortSignal) => Promise<boolean>; confirmEnd?: (...a: unknown[]) => Promise<boolean>; profileLabel?: string;
 }
 async function registry(o: Options = {}) {
   const dir = realpathSync.native(tempDir('xacp-main-'));
@@ -83,7 +89,7 @@ async function registry(o: Options = {}) {
   if (o.grant !== false) await grantLaunch(dataDir, `${id}-acp`, { exe, template: ARGS, envKeys: [] }, 'bundled', await fingerprint(exe));
   const procs: Snapshot = new Map();
   const order: string[] = [], sent: { generation?: string }[] = [];
-  const fh = fakeHold(procs, { ...(o.fail ? { fail: o.fail } : {}), ...(o.bad ? { bad: true } : {}), ...(o.caps ? { caps: o.caps } : {}), order });
+  const fh = fakeHold(procs, { ...(o.fail ? { fail: o.fail } : {}), ...(o.bad ? { bad: true } : {}), ...(o.caps ? { caps: o.caps } : {}), ...(o.answer ? { answer: o.answer } : {}), order });
   const asks: unknown[][] = [], versions: unknown[][] = [], killed: [number, string][] = [];
   let n = 0, mono = 0, reads = 0, liveness: Liveness = o.stored?.liveness ?? 'not-live';
   const reg = createAcpRegistry({
@@ -92,8 +98,9 @@ async function registry(o: Options = {}) {
     agent: (x: string) => (x === id || x === 'other' ? { displayName: 'Fake agent', exe, names: [id], acp: o.decl ?? ACP, ...(o.loginPath ? { loginPath: o.loginPath } : {}) } : null),
     version: async (...a: unknown[]) => { versions.push(a); return o.versionFn ? o.versionFn(...(a as [string, string, Record<string, string>])) : o.version === undefined ? '1.0.0' : o.version; },
     profile: () => ({ default: true }),
-    confirmGrant: async (...a: unknown[]) => { asks.push(a); mono += o.clickMs ?? 1_000; return o.confirm ?? false; },
-    confirmEnd: async () => true,
+    confirmGrant: async (...a: unknown[]) => { asks.push(a); mono += o.clickMs ?? 1_000; return o.confirmGrant ? o.confirmGrant(a[0], a[1] as AbortSignal | undefined) : o.confirm ?? false; },
+    confirmEnd: async (...a: unknown[]) => (o.confirmEnd ? o.confirmEnd(...a) : true),
+    ...(o.profileLabel ? { profileLabel: () => o.profileLabel! } : {}),
     mono: () => mono, // D-A-15 Part B: the grant dialog's click delay and cooldown (flow.ts CLICK_MS, COOLDOWN_MS)
     // each stored session its own native id (code review L3: one native session is one lock, whatever its stored number)
     stored: (session: number) => { o.onStored?.(++reads, exe); return o.stored ? { agent: o.stored.agent ?? id, profile: 'default', nativeId: o.stored.nativeId ?? (session === 1 ? 'sess-stored' : `sess-stored-${session}`), cwd: o.stored.cwd ?? other, acp: o.stored.acp, liveness } : null; },
@@ -586,4 +593,57 @@ test('GA-3 d1: a running Agent protocol channel reports its cwd for the worktree
   const r = await registry();
   assert.equal((await r.start()).ok, true);
   assert.deepEqual((r.reg as unknown as { cwds(): string[] }).cwds(), [realpathSync.native(r.work)]);
+});
+
+// ---- v1-A gate round 2, GA-6 (.handoff/gateA-r2-triage.md, Main process) ----
+
+test('GA-6 R-M1: a session/new answered after the ack deadline still binds: the ack timer starts at the first batch sent, not at spawn', async () => {
+  const r = await registry({ limits: { deadlines: { ack: 50 } }, answer: { 'session/new': 100 } });
+  const s = await r.start();
+  assert.equal(s.ok, true, JSON.stringify(s));
+  assert.ok(r.sent.length > 0, 'session.start reached the service (not dropped as stale before anything was sent)');
+  r.reg.acknowledge(r.sent[0]!.generation!, true);
+  assert.equal(await authority(r), 'controlled');
+});
+
+test('GA-6 R-M2: Quit while a Load waits for an agent that never answers: endAll closes the not-ready channel and resolves within the teardown grace', async () => {
+  const r = await registry({ stored: { acp: true }, answer: { 'session/load': null }, limits: { deadlines: { load: 3_000 } } });
+  const s = r.start({ op: 'load', session: 1 });
+  while (!r.fh.calls[0]?.written.some((m) => m.method === 'session/load')) await tick(2);
+  r.reg.admission(false);
+  const res = await Promise.race([r.reg.endAll(), tick(1_000).then(() => 'timeout' as const)]);
+  assert.notEqual(res, 'timeout', 'endAll does not wait for the load deadline');
+  assert.deepEqual(res, { failed: false });
+  assert.equal((await s).ok, false);
+  assert.equal(r.reg.pending(), 0);
+});
+
+test('GA-6 R-M2: Quit while the grant sheet is open: admission(false) aborts it (abort = Cancel), endAll resolves and nothing spawns', async () => {
+  const r = await registry({ grant: false, confirmGrant: (_d, signal) => new Promise<boolean>((res) => signal?.addEventListener('abort', () => res(true))) });
+  const s = r.start();
+  while (!r.asks.length) await tick(2);
+  r.reg.admission(false);
+  const res = await Promise.race([r.reg.endAll(), tick(1_000).then(() => 'timeout' as const)]);
+  assert.notEqual(res, 'timeout', 'endAll does not wait on an open grant sheet');
+  assert.deepEqual(res, { failed: false });
+  assert.equal((await s).ok, false, 'an aborted sheet is Cancel');
+  assert.equal(r.fh.calls.length, 0, 'nothing spawned');
+  assert.deepEqual(readGrants(r.dataDir), {}, 'no grant recorded');
+});
+
+test('GA-6 R-m6: the Agent protocol End sheet names agent, profile and cwd, with a right-to-left override in the folder shown escaped', async () => {
+  const RLO = String.fromCodePoint(0x202e);
+  const ends: unknown[][] = [];
+  const r = await registry({ profileLabel: 'Work profile', confirmEnd: async (...a: unknown[]) => { ends.push(a); return true; } });
+  const dir = join(r.work, '..', `pro${RLO}js`);
+  mkdirSync(dir);
+  const s = await r.start({ cwd: dir });
+  assert.equal(s.ok, true, JSON.stringify(s));
+  assert.deepEqual(await r.reg.handle({ op: 'end', handle: s.ok ? s.handle : '' }, 1), { ok: true, result: 'ended' });
+  const detail = ends[0]!.filter((x): x is string => typeof x === 'string').join('\n');
+  assert.equal(detail.includes(RLO), false, `no raw bidi override: ${JSON.stringify(detail)}`);
+  assert.match(detail, /\\u\{?202E\}?/i, 'the override shown as an escape');
+  assert.match(detail, /Fake agent/);
+  assert.match(detail, /Work profile/, 'the profile');
+  assert.ok(detail.includes(join(r.work, '..')), `the cwd, not only its folder name: ${JSON.stringify(detail)}`);
 });

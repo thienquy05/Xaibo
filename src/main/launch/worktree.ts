@@ -40,7 +40,7 @@ const str = (x: unknown) => (typeof x === 'string' ? x : '');
 const BLOCKING = new Set(['pending', 'partial', 'removing']);
 /** The outcome codes main logs; anything else (a service reply main does not know) is logged as other. */
 const LOGGED = new Set(['created', 'partial', 'failed', 'changed', 'removed', 'cancelled', 'busy', 'expired', 'invalid', 'unavailable', 'duplicate', 'conflict', 'measure',
-  'in-use', 'dirty', 'gitlink', 'not-ours', 'uncertain', 'foreign', 'only-copy', 'git-failed', 'no-git', 'parent', 'inside', 'path-exists', 'branch-exists', 'denied',
+  'in-use', 'uncertain-session', 'dirty', 'gitlink', 'not-ours', 'uncertain', 'foreign', 'only-copy', 'git-failed', 'no-git', 'parent', 'inside', 'path-exists', 'branch-exists', 'denied',
   'filter', 'submodules', 'setup', 'too-large', 'worktree']);
 const SANDBOX_NOTE = 'Nothing runs in it: setup scripts are shown, never run.';
 

@@ -248,3 +248,17 @@ test('only bounded, well-formed bindings are accepted', () => {
     assert.equal(c.bind({ ...bad, channel: 'pty', gen: 'g' } as never), false);
   assert.equal(c.bind({ agent: 'codex', profile: 'p1', sessionId: SID, channel: 'telnet' as never, gen: 'g' }), false);
 });
+
+// ---- v1-A gate round 2, GA-6 (.handoff/gateA-r2-triage.md) ----
+
+test('GA-6 R-S3: a backward wall-clock step never sorts a channel loss before its open; hooks drive status again', async () => {
+  const h = await harness();
+  h.bind('g1');
+  h.feed(O('g1', [{ k: 'channel.open', gen: 'g1' }, { k: 'turn.start', typed: true }], 1000), 1000);
+  h.at(400); // the wall clock steps back 600 ms before the channel is lost
+  h.control().lost('g1');
+  assert.deepEqual(life(h.st()), ['busy', 'inferred'], 'the loss counts: nothing confirms liveness any more');
+  h.feed(H('Stop', {}, 1100), 1100);
+  h.at(6100);
+  assert.equal(h.st().lifecycle, 'idle', 'a later hook turn end is no longer outranked by the lost channel');
+});

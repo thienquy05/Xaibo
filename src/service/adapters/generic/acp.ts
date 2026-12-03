@@ -101,7 +101,9 @@ function permissionView(params: Record<string, unknown>, token: string, card: st
   const locs = Array.isArray(tc.locations) ? tc.locations as unknown[] : [];
   const paths = locs.slice(0, 16).map((l) => (isObj(l) && typeof l.path === 'string' ? clip(l.path, 1024) : { text: '', cut: true }));
   const input = tc.rawInput === undefined ? { text: '', cut: false } : clip(JSON.stringify(tc.rawInput), 16 * 1024);
-  const incomplete = !title.text || title.cut || locs.length > 16 || paths.some((p) => p.cut) || input.cut;
+  // GA-6 R-S6: detail sent only in toolCall.content (text or a diff) is not shown, so the request is incomplete
+  const unshown = tc.rawInput === undefined && Array.isArray(tc.content) && tc.content.length > 0;
+  const incomplete = !title.text || title.cut || locs.length > 16 || paths.some((p) => p.cut) || input.cut || unshown;
   for (const o of options) if (incomplete && o.kind.startsWith('allow')) o.enabled = false; // review M2: Allow needs the whole detail
   return { card, token, outcome: null, kind: 'permission', title: title.text, toolKind: typeof tc.kind === 'string' && TOOL_KINDS.has(tc.kind) ? tc.kind : 'other',
     locations: paths.map((p) => p.text), input: input.text, incomplete, options };
@@ -116,6 +118,9 @@ export function createAcpClient(d: AcpClientDeps) {
   let gen = d.generation, closed = false, session: string | null = null;
   let rpc = 0, seq = 0, liveN = 0, replayN = 0, prompts = 0, turnOpen = false, reqN = 0;
   let replaying = false, replayCount = 0, replayChars = 0;
+  // ponytail: replay content is buffered up to the replay caps (L.replayUpdates / L.replayBytes) and forwarded as a history
+  // batch although the service intake does not store ACP content (DL-A15); kept because the EC-88 replay tests rely on it
+  // (toolCallId joins, idempotent replay keys, no lifecycle from replay). Count instead of buffer once those move to the intake.
   const replayBuf: ReportEvent[] = [];
   const waits = new Map<number, (r: Reply) => void>();
   const pend = new Map<string, Req>(); // token -> request

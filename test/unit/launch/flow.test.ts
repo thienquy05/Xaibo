@@ -556,3 +556,24 @@ test('review L1: Resume and Fork never take the protocol destination (parse and 
   const w = world();
   for (const mode of ['resume', 'fork'] as const) assert.deepEqual(await w.flow.resumePreview(7, mode, true, 'protocol'), { status: 'refused', code: 'invalid' }, mode);
 });
+
+// ---- v1-A gate round 2, GA-6 (.handoff/gateA-r2-triage.md, Main process) ----
+
+test('GA-6 R-m6: the embedded terminal End sheet text names agent, profile and cwd, with a right-to-left override in the folder shown escaped', async () => {
+  const RLO = String.fromCodePoint(0x202e);
+  const w = world();
+  const dir = path.join(w.cwd, '..', `pro${RLO}js`);
+  mkdirSync(dir);
+  const p = await w.flow.preview({ agent: 'claude', profileId: 'p1', cwd: dir, destination: 'embedded' });
+  assert.equal(p.status, 'ok', JSON.stringify(p));
+  assert.equal((await w.flow.launch(p.status === 'ok' ? p.previewId : '')).status, 'started');
+  const e = w.embeds[0]! as unknown as Record<string, unknown>;
+  // the cwd field itself is the real path; every display string (title, the End sheet's text) is escaped
+  const shown = Object.entries(e).filter(([k, v]) => k !== 'cwd' && typeof v === 'string').map(([, v]) => v as string);
+  for (const s of shown) assert.equal(s.includes(RLO), false, `no raw bidi override: ${JSON.stringify(s)}`);
+  const sheet = shown.find((s) => s.includes('Default profile'));
+  assert.ok(sheet, `a display string names the profile: ${JSON.stringify(shown)}`);
+  assert.match(sheet, /Claude Code/);
+  assert.match(sheet, /\\u\{?202E\}?/i, 'the override shown as an escape');
+  assert.ok(sheet.includes(path.join(w.cwd, '..')), `the cwd, not only its folder name: ${JSON.stringify(sheet)}`);
+});

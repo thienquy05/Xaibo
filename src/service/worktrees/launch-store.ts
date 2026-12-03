@@ -74,8 +74,12 @@ export function createLaunchWorktreeStore(o: { db: DatabaseSync; writer: Writer;
     get: (id: string): LaunchWorktreeRow | null => read(() => (db.prepare(`${SELECT} WHERE id = ?`).get(id) as unknown as LaunchWorktreeRow | undefined) ?? null, null),
     /** Rows a restart reconciles and launch checks read (never failed or removed ones). */
     open: (): LaunchWorktreeRow[] => read(() => db.prepare(`${SELECT} WHERE state IN ${OPEN} ORDER BY created_at, rowid`).all() as unknown as LaunchWorktreeRow[], []),
-    /** Review L-6: the same rows, or null when the store cannot be read (a launch is then refused, never acknowledged unrecorded). */
-    openChecked: (): LaunchWorktreeRow[] | null => read<LaunchWorktreeRow[] | null>(() => db.prepare(`${SELECT} WHERE state IN ${OPEN} ORDER BY created_at, rowid`).all() as unknown as LaunchWorktreeRow[], null),
+    /** Review L-6: the same rows, or null when the store cannot be read (a launch is then refused, never acknowledged unrecorded).
+     *  GA-6 R-S4: a store below schema 041 (no launch_worktrees table, read-only) has no worktrees. */
+    openChecked: (): LaunchWorktreeRow[] | null => {
+      try { return db.prepare(`${SELECT} WHERE state IN ${OPEN} ORDER BY created_at, rowid`).all() as unknown as LaunchWorktreeRow[]; }
+      catch (e) { return /no such table: launch_worktrees\b/.test(String((e as Error).message)) ? [] : null; }
+    },
     /** The newest 200 rows that are not removed. */
     list: (): LaunchWorktreeRow[] => read(() => db.prepare(`${SELECT} WHERE state != 'removed' ORDER BY created_at DESC, rowid DESC LIMIT 200`).all() as unknown as LaunchWorktreeRow[], []),
 

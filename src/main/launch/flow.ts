@@ -22,7 +22,7 @@ import { buildCommand, quote } from './command.ts';
 import { fingerprint, grantLaunch, revalidate, type Check, type Field, type Fingerprint } from './grants.ts';
 import { launchInTerminal, type Spawner } from './terminal.ts';
 import { openInVsCode } from './vscode.ts';
-import { GRANT_KEY, TEMPLATE } from '../appserver/control.ts';
+import { esc, GRANT_KEY, TEMPLATE } from '../appserver/control.ts';
 
 export type LaunchDialog = GrantDialog;
 /** D-A-15 C-M3: a stored session's native thread, as an app-server channel holds it. */
@@ -53,7 +53,8 @@ export interface LaunchFlowDeps {
   openExternal(url: string): Promise<void>;
   /** XAIBO-PROD-699 (V1A-T07): starts the granted argv in a main-owned PTY (embed.ts) and registers its terminal unbound under the
    *  provisional row's key; absent: no embedded destination. */
-  embed?(r: EmbedRequest & { key: string; title: string; profileId: string }): Promise<EmbedResult>;
+  /** GA-6 R-m6 (§6.15.2): title and detail (the End sheet's text: agent, profile, folder, then the cwd) are escaped for display. */
+  embed?(r: EmbedRequest & { key: string; title: string; detail: string; profileId: string }): Promise<EmbedResult>;
   /** XAIBO-PROD-699 (EC-20): a running embedded terminal of this stored session holds live local control here (a real lock).
    *  D-A-15 C-M2/C-M3: index.ts passes the one lock shared with ACP and app-server (and this flow's reserved()); native lets an
    *  app-server channel match its thread by id. */
@@ -410,9 +411,9 @@ export function launchFlow(d: LaunchFlowDeps) {
           try {
             if (p.lock !== null && d.controlled?.(p.lock, p.native)) { d.remove(key, false); return refused('controlled'); } // review L1: right before the spawn
             if (p.lock !== null) reserving.add(p.lock); // C-M2: no await since the check; held through the version read until registered
-            const profileRoot = a.profiles.find((x) => x.id === p.profileId)?.root ?? null;
+            const prof = a.profiles.find((x) => x.id === p.profileId), profileRoot = prof?.root ?? null, folder = esc(basename(p.cwd));
             e = await d.embed({ agent: p.agent, profileId: p.profileId, grantKey: p.grantKey, executable: p.exe, args: p.args, ...(p.nativeId ? { nativeId: p.nativeId } : {}), cwd: p.cwd, names: p.names, envKeys: p.envKeys,
-              dataDir: d.dataDir, key, title: `${a.name} · ${basename(p.cwd)}`, loginPath: a.loginPath ?? null, profileRoot, lock: p.lock });
+              dataDir: d.dataDir, key, title: `${a.name} · ${folder}`, detail: `${esc(a.name)} · ${esc(prof?.label ?? p.profileId)} · ${folder}\nIn: ${q(p.cwd)}`, loginPath: a.loginPath ?? null, profileRoot, lock: p.lock });
           } catch (err) { d.remove(key); throw err; } finally { if (p.lock !== null) reserving.delete(p.lock); }
           if (e.status === 'blocked') { d.remove(key, false); return refused('grant'); }
           if (e.status === 'refused') { d.remove(key, false); return refused(e.reason); }

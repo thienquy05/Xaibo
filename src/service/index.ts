@@ -35,9 +35,8 @@ import { createApprovals } from './missions/approval.ts';
 import { createIntakes } from './missions/intakes.ts';
 import { createReporter, createReportScan, createReportTicker, REPORT_TICK_MS } from './missions/report.ts';
 import { createWorktreeEngine, resolveGit } from './worktrees/engine.ts';
-import { answerWorktree, createInteractiveWorktrees, type InteractiveWorktrees, type LaunchState } from './worktrees/interactive.ts';
-import { resumeLiveness } from './status/resume-liveness.ts';
-import { cwdKey } from './paths.ts';
+import { answerWorktree, createInteractiveWorktrees, type InteractiveWorktrees } from './worktrees/interactive.ts';
+import { worktreeSessions } from './worktrees/sessions.ts';
 import type { MissionAdmission } from '../shared/ipc.ts';
 
 // P3-T10: 50 ms keeps one push per window while leaving most of M1's 250 ms hook-to-paint budget; the tick re-reads
@@ -140,44 +139,12 @@ const missionPortOf = (s: Service): MissionPort => missionPort ??= (() => {
     finish: { git: () => resolveGit(), dataDir: dataDir!, uid: process.getuid?.() ?? -1 } }); // XAIBO-PROD-655 (V1M-T15j)
 })();
 
-// XAIBO-PROD-702 (V1A-T09, review H1): the interactive worktree service. A worktree is in use while a stored session inside it is
-// live or uncertain, or while a launch recorded into it is not known ended: still Starting…, or bound to a session that is not
-// known ended. ponytail: a launch without a pre-allocated session id binds by folder only, so it stays uncertain (removal refused;
-// the owner can still unlock and remove it with git); record the bound session on the launch row if that is too strict.
+// XAIBO-PROD-702 (V1A-T09, review H1; GA-6 R-S1): the interactive worktree service; its session view is worktrees/sessions.ts.
 let serviceLog: Logger | null = null;
 let interactive: InteractiveWorktrees | null = null;
-const WORST = { 'not-live': 0, uncertain: 1, live: 2 } as const;
-const likeUnder = (p: string) => `${p.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}/%`;
-const livenessOf = (s: Service, rows: { agent: string; p: string; n: string }[]) => rows.reduce<keyof typeof WORST>((w, r) => {
-  const st = s.status(r.agent, r.n, r.p);
-  const l = resumeLiveness({ status: st ? { lifecycle: st.lifecycle, health: st.health } : null });
-  return WORST[l] > WORST[w] ? l : w;
-}, 'not-live');
 const interactiveOf = (s: Service): InteractiveWorktrees => interactive ??= createInteractiveWorktrees({
   store: s.launchWorktrees, missions: s.missions, dataDir: dataDir!, denied: () => s.missionDenied(), log: { log: (e, f) => serviceLog?.log(e, f) },
-  sessions: {
-    cwdInUse: (p) => {
-      try {
-        const db = s.store.db, key = cwdKey(p);
-        if (!db.isOpen) return true;
-        const rows = db.prepare("SELECT agent, profile_id AS p, native_session_id AS n FROM sessions WHERE cwd_key = ? OR cwd_key LIKE ? ESCAPE '\\' LIMIT 257").all(key, likeUnder(key)) as { agent: string; p: string; n: string }[];
-        return rows.length > 256 || livenessOf(s, rows) !== 'not-live';
-      } catch { return true; }
-    },
-    launchState: (l): LaunchState => {
-      const row = provisional.list().find((r) => r.key === l.key);
-      if (row) return row.state === 'failed' ? 'ended' : 'unbound';
-      if (!l.nativeId) return 'uncertain';
-      try {
-        const db = s.store.db;
-        if (!db.isOpen) return 'uncertain';
-        const rows = db.prepare('SELECT agent, profile_id AS p, native_session_id AS n FROM sessions WHERE native_session_id = ? LIMIT 8').all(l.nativeId) as { agent: string; p: string; n: string }[];
-        if (!rows.length) return 'unbound';
-        const w = livenessOf(s, rows);
-        return w === 'not-live' ? 'ended' : w;
-      } catch { return 'uncertain'; }
-    },
-  },
+  sessions: worktreeSessions({ db: () => s.store.db, status: (agent, sid, profileId) => s.status(agent, sid, profileId), provisional }),
 });
 
 const removed = () => { ledger?.invalidate(); if (hub.anyLive()) hub.sessions({ v: IPC_VERSION, type: 'resync' }); };

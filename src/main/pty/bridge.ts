@@ -7,7 +7,7 @@ import type { PtyHost } from './host.ts';
 /** lost (T07 review M1): control was held, then the service was lost; input stays off until a new terminal binds (no automatic rebind). */
 export type Authority = 'unbound' | 'controlled' | 'lost';
 /** launch: the provisional row key of an embedded launch (XAIBO-PROD-699); its binding makes the terminal Controlled here. */
-export interface PtyMeta { title: string; session: number | null; authority: Authority; cols: number; rows: number; launch?: string | null;
+export interface PtyMeta { title: string; /** GA-6 R-m6: the End sheet's text (agent, profile, cwd); the title when absent */ detail?: string; session: number | null; authority: Authority; cols: number; rows: number; launch?: string | null;
   /** T07 review H1: a resumed session, locked by this running terminal from spawn whatever its binding. */
   lock?: number | null }
 type Exit = { code: number; signal: number | null };
@@ -137,7 +137,7 @@ export function createPtyBridge(d: { host: HostPart; send: (m: unknown) => void;
           const ac = new AbortController();
           ending = ac;
           try {
-            const yes = await Promise.race([d.confirmEnd(meta.title, ac.signal), new Promise<false>((r) => ac.signal.addEventListener('abort', () => r(false)))]);
+            const yes = await Promise.race([d.confirmEnd(meta.detail ?? meta.title, ac.signal), new Promise<false>((r) => ac.signal.addEventListener('abort', () => r(false)))]);
             if (!yes || ac.signal.aborted) return { ok: true, result: 'cancelled' };
             const res = await d.host.end(q.handle);
             // code review 7: the host forgets an exited terminal only once no recorded process is left

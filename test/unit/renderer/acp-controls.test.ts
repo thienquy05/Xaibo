@@ -10,6 +10,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { parseAcpList } from '../../../src/renderer/owned/acp-model.ts';
+import { hhmm } from '../../../src/renderer/owned/owned-model.ts';
 
 const loader = registerHooks({ load(url, context, nextLoad) {
   if (!url.endsWith('.tsx')) return nextLoad(url, context);
@@ -138,4 +139,16 @@ test('GA-2 f5: the region names the profile: main\'s channel carries its profile
   const c = chan({ profileLabel: 'Work profile' });
   assert.ok(c, 'a channel with its profile label parses');
   assert.match(render(c), /<span class="x-hint">[^<]*Antigravity CLI[^<]*Work profile[^<]*<\/span>/);
+});
+
+// GA-6 R-R5: as Owned controls, the provenance time survives a remount
+test('GA-6 R-R5: "requested hh:mm" keeps the first-seen time when the region mounts again', () => {
+  const real = Date.now, t0 = new Date(2026, 0, 5, 10, 0).getTime(), later = t0 + 7 * 60_000;
+  const card = req({ card: '00000000-0000-4000-8000-0000000acca5' });
+  try {
+    Date.now = () => t0;
+    assert.match(render(chan({ pending: [card] })), new RegExp(`requested ${hhmm(t0)} by`));
+    Date.now = () => later;
+    assert.match(render(chan({ pending: [card] })), new RegExp(`requested ${hhmm(t0)} by`), 'a new mount shows when the card was first seen, not now');
+  } finally { Date.now = real; }
 });

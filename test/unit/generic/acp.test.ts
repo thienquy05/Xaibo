@@ -630,3 +630,24 @@ test('review L2: a failed write on the answer is disconnected, never sent', asyn
   assert.deepEqual(cards(h).map((c) => c.outcome), ['disconnected']);
   assert.equal(h.c.closed(), true, 'the channel closed (fail closed)');
 });
+
+// ---- v1-A gate round 2, GA-6 (.handoff/gateA-r2-triage.md) ----
+
+test('GA-6 R-S6: a request whose detail is only in toolCall.content never leaves Allow enabled without showing that detail', async () => {
+  const h = client();
+  await ready(h);
+  void h.c.prompt('go');
+  const cases = [
+    { canary: 'content-canary-7f1', toolCall: { toolCallId: 'T-2', title: 'Run command', kind: 'execute', content: [{ type: 'content', content: { type: 'text', text: 'rm -r content-canary-7f1' } }] } },
+    { canary: 'diff-canary-7f2', toolCall: { toolCallId: 'T-3', title: 'Edit file', kind: 'edit', content: [{ type: 'diff', path: '/tmp/xaibo-fixture/notes.txt', oldText: 'a', newText: 'diff-canary-7f2' }] } },
+  ];
+  for (const [i, c] of cases.entries()) h.agent(permission(`p-${i}`, { toolCall: c.toolCall }));
+  const views = pending(h);
+  assert.equal(views.length, cases.length);
+  for (const [i, c] of cases.entries()) {
+    const v = views[i]!, allow = v.options.find((o) => o.kind === 'allow_once')!;
+    const shown = JSON.stringify({ ...v, options: [] }).includes(c.canary);
+    assert.ok(!allow.enabled || shown, `${c.toolCall.title}: Allow enabled while the request detail (toolCall.content) is not shown`);
+    if (!shown) assert.equal(v.incomplete, true, c.toolCall.title);
+  }
+});

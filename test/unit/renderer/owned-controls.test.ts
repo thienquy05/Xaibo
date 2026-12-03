@@ -11,7 +11,7 @@ import { registerHooks } from 'node:module';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import { parseOwnedList } from '../../../src/renderer/owned/owned-model.ts';
+import { hhmm, parseOwnedList } from '../../../src/renderer/owned/owned-model.ts';
 
 const loader = registerHooks({ load(url, context, nextLoad) {
   if (!url.endsWith('.tsx')) return nextLoad(url, context);
@@ -170,4 +170,16 @@ async function draftAfterSent(props: Record<string, unknown>, sent: unknown, typ
 test('GA-4 f4: a sent reply clears only the prompt it sent; a draft typed while it was in flight is kept', async () => {
   assert.equal(await draftAfterSent({ entry: entry({ requests: [] }) }, { status: 'sent' }, false), '', 'the sent prompt itself is cleared');
   assert.equal(await draftAfterSent({ entry: entry({ requests: [] }) }, { status: 'sent' }, true), 'second draft');
+});
+
+// GA-6 R-R5: the card's provenance time is when this window first saw it, so a remount (section switch, reopened session) keeps it
+test('GA-6 R-R5: "requested hh:mm" keeps the first-seen time when the region mounts again', () => {
+  const real = Date.now, t0 = new Date(2026, 0, 5, 10, 0).getTime(), later = t0 + 7 * 60_000;
+  const card = cmdCard({ card: '00000000-0000-4000-8000-0000000c0a65' });
+  try {
+    Date.now = () => t0;
+    assert.match(render(entry({ requests: [card] })), new RegExp(`requested ${hhmm(t0)} by`));
+    Date.now = () => later;
+    assert.match(render(entry({ requests: [card] })), new RegExp(`requested ${hhmm(t0)} by`), 'a new mount shows when the card was first seen, not now');
+  } finally { Date.now = real; }
 });

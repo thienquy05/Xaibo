@@ -24,13 +24,16 @@ const REASON: Record<string, string> = {
   inside: 'The folder must be outside the repository, its worktrees, Xaibo data and agent stores', invalid: 'Check the branch, folder and base', denied: 'Protected folders are unknown; try again shortly',
   expired: 'The preview expired. Preview again.', changed: 'The repository changed since the preview. Preview again.', busy: 'Xaibo is busy with another worktree step. Try again.',
   cancelled: 'Creation not confirmed. Nothing was written.', measure: 'Measure the selected ignored files first', 'too-large': 'The checkout list is too large to preview',
-  'in-use': 'Worktree in use by an owned launch', dirty: 'The worktree has uncommitted or untracked changes', gitlink: 'The worktree has submodules',
+  'in-use': 'Worktree in use by an owned launch', 'uncertain-session': 'A session in this worktree may still be running: Xaibo cannot tell that it ended', dirty: 'The worktree has uncommitted or untracked changes', gitlink: 'The worktree has submodules',
   'not-ours': 'Xaibo does not own this worktree', uncertain: 'Some copied files are uncertain after a restart', foreign: 'Ignored files Xaibo did not copy would be deleted',
   'only-copy': 'A hard link is now the only copy of its file', unavailable: 'Worktrees are unavailable right now.',
 };
 const reasonOf = (c: unknown) => (typeof c === 'string' ? REASON[c] ?? `Refused (${visible(c)})` : 'Refused');
 const bytes = (n: number) => (n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).toFixed(1)} KiB` : n < 1 << 30 ? `${(n / (1 << 20)).toFixed(1)} MiB` : `${(n / (1 << 30)).toFixed(2)} GiB`);
 const arr = <T,>(x: unknown) => (Array.isArray(x) ? (x as T[]) : []);
+/** GA-6 R-R3: an unmeasured selection has no size; an incomplete one is a lower bound. */
+const unsized = (m: Rep) => m.state === 'unavailable' || m.state === 'refused';
+const andMore = (n: number, shown: number) => (n > shown ? `, and ${n - shown} more` : '');
 const str = (x: unknown) => (typeof x === 'string' ? x : '');
 
 export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
@@ -47,7 +50,10 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
   const [result, setResult] = useState<Rep | null>(null), [removal, setRemoval] = useState<Rep | null>(null), [held, setHeld] = useState<Rep | null>(null);
   const [note, setNote] = useState(''), [working, setWorking] = useState(false);
   const [more, setMore] = useState<{ items: string[]; next: number | null } | null>(null); // GA-3 f3: candidate pages after the first
+  const [rmShown, setRmShown] = useState(50); // GA-6 f3: removal inventory lines shown; Show more reads the rest before confirming
   const folderEdited = useRef(false), seq = useRef(0), mseq = useRef(0), pseq = useRef(0);
+  // GA-6 R-R1: the newest preview id main still keeps (set by Preview and each measurement; main keeps 8), used to measure, page and create
+  const latest = useRef('');
   // GA-3 f1: pseq drops preview and page replies made for an earlier preview or folder
   const reset = () => { ++pseq.current; setPreview(null); setSels([]); setMeasured(null); setMore(null); setNote(''); };
   useEffect(() => { setOn(false); setResult(null); setRemoval(null); setHeld(null); reset(); folderEdited.current = false; setParent(null); }, [open]);
@@ -77,11 +83,13 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
   useEffect(() => { // every selection change is measured by the service before it can authorize (M2)
     const n = ++mseq.current;
     setMeasured(null);
-    if (preview?.status !== 'ok' || !sels.length) return;
+    // GA-6 R-R1: a selection cleared after a measurement is measured too, so Create has a kept preview with nothing selected
+    if (preview?.status !== 'ok' || (!sels.length && latest.current === preview.previewId)) return;
     let t = setTimeout(function go() {
-      void ask({ op: 'measure', previewId: preview.previewId, selections: sels }).then((r) => {
+      void ask({ op: 'measure', previewId: latest.current, selections: sels }).then((r) => {
         if (n !== mseq.current) return;
         if (r.status === 'refused' && r.code === 'busy') { t = setTimeout(go, 400); return; }
+        if (r.status === 'ok') latest.current = str(r.previewId);
         setMeasured(r);
         if (r.status !== 'ok') setNote(reasonOf(r.code));
       });
@@ -96,13 +104,14 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
     for (let i = 0; i < 10 && r.status === 'refused' && r.code === 'busy'; i++) { await new Promise((res) => setTimeout(res, 500)); r = await ask({ op: 'preview', cwd, base, branch, folder, parentId: parent }); } // main spaces worktree steps (review L-4)
     setWorking(false);
     if (n !== pseq.current) return;
+    latest.current = r.status === 'ok' ? str(r.previewId) : '';
     setPreview(r);
     if (r.status !== 'ok') setNote(reasonOf(r.code));
   };
   const loadMore = async (cursor: number) => {
     if (preview?.status !== 'ok') return;
     const n = pseq.current;
-    const r = await ask({ op: 'page', previewId: preview.previewId, list: 'candidates', cursor });
+    const r = await ask({ op: 'page', previewId: latest.current, list: 'candidates', cursor });
     if (n !== pseq.current) return;
     if (r.status !== 'ok') { setNote(reasonOf(r.code)); return; }
     // review round 1 #7: a repeated More (same cursor) is dropped once the first reply moved the cursor on
@@ -112,7 +121,7 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
     const r = await ask({ op: 'pickParent' });
     if (r.status === 'ok') { setParent(str(r.parentId)); reset(); } else if (r.status === 'refused') setNote(reasonOf(r.code));
   };
-  const target = sels.length ? measured : preview;
+  const target = sels.length || latest.current !== preview?.previewId ? measured : preview;
   const canCreate = preview?.status === 'ok' && target?.status === 'ok' && (!sels.length || measured?.authorizes === true) && !working && !busy;
   const create = async () => {
     if (!canCreate || !target) return;
@@ -122,13 +131,14 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
     if (r.status === 'created') { setResult({ ...r, branch }); setNote(''); onCreated(str(r.cwd)); return; }
     if (r.status === 'partial' || r.status === 'failed') { setResult({ ...r, branch }); setNote(''); return; }
     setNote(r.status === 'changed' ? REASON.changed! : reasonOf(r.code));
-    setPreview(null);
+    if (r.code !== 'busy') setPreview(null); // GA-6 R-R2: main keeps the preview on busy, so Create can be tried again
   };
   const previewRemoval = async (worktreeId: string) => {
     setWorking(true);
     const r = await ask({ op: 'removalPreview', worktreeId });
-    setWorking(false); setRemoval(r);
-    if (r.status !== 'ok') setNote(`${reasonOf(r.code)}${arr<string>(r.paths).length ? `: ${arr<string>(r.paths).slice(0, 10).map(visible).join(', ')}` : ''}`);
+    setWorking(false); setRemoval(r); setRmShown(50);
+    const paths = arr<string>(r.paths);
+    if (r.status !== 'ok') setNote(`${reasonOf(r.code)}${paths.length ? `: ${paths.slice(0, 10).map(visible).join(', ')}${andMore(paths.length, 10)}` : ''}`);
   };
   const remove = async () => {
     if (removal?.status !== 'ok') return;
@@ -154,8 +164,9 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
       <span>Folder: {visible(str(removal.directory))}</span>
       <span>Checkout files: {String(removal.checkoutFiles)}</span>
       <span>Ignored or copied files deleted: {arr<string>(removal.deletions).length}</span>
-      <ul className="x-no-list">{arr<string>(removal.deletions).slice(0, 50).map((d) => <li key={d}>{visible(d)}</li>)}
-        {arr<string>(removal.deletions).length > 50 ? <li>and {arr<string>(removal.deletions).length - 50} more</li> : null}</ul>
+      <ul className="x-no-list">{arr<string>(removal.deletions).slice(0, rmShown).map((d) => <li key={d}>{visible(d)}</li>)}
+        {arr<string>(removal.deletions).length > rmShown ? <li>and {arr<string>(removal.deletions).length - rmShown} more
+          {' '}<button type="button" className="x-btn x-btn-quiet" onClick={() => setRmShown((n) => n + 500)}>Show more</button></li> : null}</ul>
       {arr<Rep>(removal.links).map((l) => <span key={str(l.rel)}>Link removed, target kept: {visible(str(l.rel))} → {visible(str(l.target))}</span>)}
       <span>Shared worktree metadata is removed.</span>
       <strong>Branch retained: refs/heads/{visible(str(removal.branch))}</strong>
@@ -171,7 +182,8 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
         {ok ? <span className="x-hint">In: {visible(str(shown.cwd))}</span> : <span className="x-hint">Reason: {visible(str(shown.reason) || 'unknown')}. Launch stays blocked until it is reviewed or removed.</span>}
         {copies?.partial ? <>
           <span>Ignored files: may be partial</span>
-          <ul className="x-no-list">{arr<Rep>(copies.items).filter((x) => x.state !== 'done').slice(0, 50).map((x) => <li key={str(x.rel)}>{visible(str(x.rel))}: {str(x.state)} ({visible(str(x.reason))})</li>)}</ul>
+          <ul className="x-no-list">{arr<Rep>(copies.items).filter((x) => x.state !== 'done').slice(0, 50).map((x) => <li key={str(x.rel)}>{visible(str(x.rel))}: {str(x.state)} ({visible(str(x.reason))})</li>)}
+            {arr<Rep>(copies.items).filter((x) => x.state !== 'done').length > 50 ? <li>and {arr<Rep>(copies.items).filter((x) => x.state !== 'done').length - 50} more</li> : null}</ul>
         </> : null}
         <button type="button" className="x-btn x-btn-secondary" aria-disabled={working || undefined} onClick={() => { if (!working) void previewRemoval(str(shown.worktreeId)); }}>Preview removal</button>
         {removalView}
@@ -220,12 +232,12 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
                   <select className="x-input" aria-label={`Policy for ${rel}`} value={s.policy} onChange={(e) => setPolicy(rel, e.target.value as Policy)}>
                     {(Object.keys(POLICY_TEXT) as Policy[]).map((p) => <option key={p} value={p}>{POLICY_TEXT[p]}</option>)}
                   </select>
-                  <span className="x-hint">{m ? `${bytes(Number(m.bytes))} · ${String(m.entries)} entries · ${str(m.state)}${m.reason ? ` (${str(m.reason)})` : ''}${m.fallback ? ' · will copy' : ''}` : 'Measuring…'}{WARN[s.policy] ? ` · ${WARN[s.policy]}` : ''}</span>
+                  <span className="x-hint">{m ? `${unsized(m) ? 'size unavailable' : `${m.state === 'incomplete' ? 'at least ' : ''}${bytes(Number(m.bytes))} · ${String(m.entries)} entries`} · ${str(m.state)}${m.reason ? ` (${str(m.reason)})` : ''}${m.fallback ? ' · will copy' : ''}` : 'Measuring…'}{WARN[s.policy] ? ` · ${WARN[s.policy]}` : ''}</span>
                 </> : null}
               </div>;
             })}
             {nextAt !== null ? <button type="button" className="x-btn x-btn-quiet" onClick={() => { void loadMore(nextAt); }}>More</button> : null}
-            {sels.length ? <span>{measured?.status === 'ok' ? `Selected: ${bytes(Number((measured.totals as Rep).bytes))}, ${String((measured.totals as Rep).entries)} entries of the 2 GiB / 50,000 entries cap${measured.authorizes ? '' : ' · cannot be copied as measured'}` : 'Measuring…'}</span> : <span className="x-hint">Nothing selected.</span>}
+            {sels.length ? <span>{measured?.status === 'ok' ? `Selected: ${arr<Rep>(measured.selections).some(unsized) ? 'size unavailable' : `${arr<Rep>(measured.selections).some((x) => x.state === 'incomplete') ? 'at least ' : ''}${bytes(Number((measured.totals as Rep).bytes))}, ${String((measured.totals as Rep).entries)} entries of the 2 GiB / 50,000 entries cap`}${measured.authorizes ? '' : ' · cannot be copied as measured'}` : 'Measuring…'}</span> : <span className="x-hint">Nothing selected.</span>}
           </div>
           <div role="region" aria-label="Setup script — shown only, never run" className="x-field">
             {arr<Rep>(preview.setup).length ? arr<Rep>(preview.setup).map((s) => <div key={str(s.path)}>

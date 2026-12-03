@@ -351,6 +351,8 @@ const raise = (s: Sess, x: Entry) => {
   const t = s.top.get(x.pid!);
   s.top.set(x.pid!, { seq: Math.max(t?.seq ?? -Infinity, x.pseq!), ts: Math.max(t?.ts ?? -Infinity, x.ts) });
 };
+/** GA-6 R-S3: a loss never sorts before evidence of its own generation (a backward wall-clock step would leave the channel open). */
+const lostTs = (s: Sess, gen: string, t: number) => s.entries.reduce((m, e) => (e.gen === gen && e.ts > m ? e.ts : m), t);
 const after = (a: Entry, b: Entry) => a.ts - b.ts || a.rank - b.rank || a.seq - b.seq || (a.pseq ?? 0) - (b.pseq ?? 0);
 
 export function createEngine(o: EngineOptions): StatusEngine {
@@ -400,7 +402,7 @@ export function createEngine(o: EngineOptions): StatusEngine {
     const owner = s.fold.owner;
     if (owner !== null && !liveGens.has(owner)) {
       const now = o.now();
-      insert(s, agent, profile, sid, { ts: now, rank: -1, seq: Number.MAX_SAFE_INTEGER, conf: 'confirmed', evs: [{ k: 'channel.lost', gen: owner }], gen: owner }, ownedDedup(owner, Number.MAX_SAFE_INTEGER), now);
+      insert(s, agent, profile, sid, { ts: lostTs(s, owner, now), rank: -1, seq: Number.MAX_SAFE_INTEGER, conf: 'confirmed', evs: [{ k: 'channel.lost', gen: owner }], gen: owner }, ownedDedup(owner, Number.MAX_SAFE_INTEGER), now);
     }
     return s;
   };
@@ -487,7 +489,7 @@ export function createEngine(o: EngineOptions): StatusEngine {
       const ev = JSON.stringify(x.gen !== undefined ? [{ k: 'owned', gen: x.gen }, ...x.evs] : x.evs);
       if (put.run(agent, profile, sid, dedup, x.ts, x.rank, x.seq, x.conf, ev, x.pid ?? null, x.pseq ?? null).changes === 0) s.unstored = true;
     } catch { s.unstored = true; counters.statusStoreFailed++; o.log('status_store_failed'); }
-    const pending = new Set(s.fold.requests.keys());
+    const pending = new Map([...s.fold.requests].map(([id, r]) => [id, r.kind]));
     let i = s.entries.length;
     while (i > 0 && after(s.entries[i - 1]!, x) > 0) i--;
     s.entries.splice(i, 0, x);
@@ -499,8 +501,14 @@ export function createEngine(o: EngineOptions): StatusEngine {
     // NOTIFY_MAX_AGE_MS ago (a spool replayed after an outage) is stale: its resolution is likely already queued (M3).
     // Age is the receipt time: a live request placed before a newer event of its producer is still new (G3f-2).
     if (s.fold.ended || !x.evs.some((e) => e.k === 'request') || o.now() - received > NOTIFY_MAX_AGE_MS) return;
+    // GA-6 R-S2: an owned channel reports one approval twice (the app-server request and its waitingOnApproval flag), so an owned
+    // request notifies only when no request of its kind is pending already. This also silences a second, separate owned approval
+    // of the same kind while the first is still pending (the owner already has a notice of that kind waiting)
+    const kinds = new Set(pending.values());
     for (const [id, r] of s.fold.requests) {
-      if (!pending.has(id)) o.onWait?.(agent, profile, sid, r.kind === 'input' ? 'needs-input' : 'waiting-for-permission');
+      if (pending.has(id) || (x.gen !== undefined && kinds.has(r.kind))) continue;
+      kinds.add(r.kind);
+      o.onWait?.(agent, profile, sid, r.kind === 'input' ? 'needs-input' : 'waiting-for-permission');
     }
   };
 
@@ -532,7 +540,7 @@ export function createEngine(o: EngineOptions): StatusEngine {
     }
     const s: Sess = known ?? { agent, entries: [], dedup: new Set(), fold: fresh(), top: new Map() };
     if (!known) sessions.set(key(agent, profile, sid), s);
-    insert(s, agent, profile, sid, { ts: obs.receivedTs, rank: -1, seq: obs.seq, conf: 'confirmed', evs: [...obs.evs], gen }, dedup, obs.receivedTs);
+    insert(s, agent, profile, sid, { ts: lost ? lostTs(s, gen, obs.receivedTs) : obs.receivedTs, rank: -1, seq: obs.seq, conf: 'confirmed', evs: [...obs.evs], gen }, dedup, obs.receivedTs);
   };
 
   const status = (agent: string, profile: string, sid: string): SessionStatus | null => {

@@ -13,6 +13,10 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createWorktreeEngine } from '../../src/service/worktrees/engine.ts';
+import { createLaunchWorktreeStore } from '../../src/service/worktrees/launch-store.ts';
+import { worktreeSessions } from '../../src/service/worktrees/sessions.ts';
+import type { Health, Lifecycle } from '../../src/service/status/engine.ts';
+import { cwdKey } from '../../src/service/paths.ts';
 import { resolveRepository } from '../../src/service/history/repository.ts';
 import type { MissionStore } from '../../src/service/missions/journal.ts';
 import { approveWithGrant } from '../helpers/mission-grant.ts';
@@ -277,7 +281,10 @@ test('H1: removal refuses while an owned launch uses it: unbound, provisional ro
   assert.deepEqual(await rp(), refused('in-use'), 'unbound: Terminal may already run');
   // removing the provisional row in the renderer changes nothing here: the durable launch record stays
   assert.deepEqual(await rp(w.make()), refused('in-use'), 'service restart before binding');
-  for (const s of ['live', 'uncertain'] as const) { w.launches.set('k1', s); assert.deepEqual(await rp(), refused('in-use'), s); }
+  w.launches.set('k1', 'live');
+  assert.deepEqual(await rp(), refused('in-use'), 'live');
+  w.launches.set('k1', 'uncertain'); // GA-6 R-S1: only uncertain is its own refusal, never in-use
+  assert.deepEqual(await rp(), refused('uncertain-session'), 'uncertain');
   w.launches.set('k1', 'ended');
   assert.equal((await rp() as Reply).status, 'ok');
   w.inUse.add(join(wt, 'deep'));
@@ -432,4 +439,64 @@ test('GA-3 i2: the write audit reports a file replaced by a symlink or a directo
   const c = changes(before, dir, []);
   const seen = [...c.added, ...c.removed, ...c.rewritten];
   for (const n of ['f', 'g']) assert.ok(seen.includes(join(dir, n)), n + ': ' + JSON.stringify(c));
+});
+
+// ---- v1-A gate round 2, GA-6 (.handoff/gateA-r2-triage.md, Service) ----
+
+test('GA-6 R-S1: a launch whose session is only uncertain refuses removal as uncertain-session, never in-use; live and starting launches stay in-use', { skip }, async () => {
+  const w = await world();
+  const { r } = await w.createFrom();
+  assert.deepEqual(await w.svc.recordLaunch({ commandId: uid(), cwd: (r as Reply).cwd!, key: 'k1', nativeId: null }), { ok: true, worktreeId: id(r) });
+  const rp = () => w.svc.removalPreview({ removalId: uid(), worktreeId: id(r) });
+  w.launches.set('k1', 'uncertain');
+  assert.deepEqual(await rp(), refused('uncertain-session'), 'not proven owned or live: honest code, not "in use by an owned launch"');
+  for (const s of ['live', 'unbound'] as const) { w.launches.set('k1', s); assert.deepEqual(await rp(), refused('in-use'), s); }
+  w.launches.set('k1', 'ended');
+  assert.equal((await rp() as Reply).status, 'ok');
+});
+
+// index.ts runs as the service process (no import in a test), so its worktree sessions wiring (cwdInUse, launchState over the
+// store, the status engine and the provisional rows) lives in src/service/worktrees/sessions.ts as worktreeSessions.
+test('GA-6 R-S1: through the service wiring, an idle stored session and a pre-allocated launch never stored refuse removal as uncertain-session; live is in-use; ended allows it', { skip }, async () => {
+  const w = await world();
+  const { r } = await w.createFrom();
+  const wt = (r as Reply).cwd!;
+  w.db.prepare("INSERT INTO profiles (id, agent, root, origin) VALUES ('p1', 'claude', '/tmp/xaibo-fixture/root', 'default')").run();
+  const SID_A = '00000000-0000-4000-8000-0000000006a1', SID_B = '00000000-0000-4000-8000-0000000006b1';
+  w.db.prepare("INSERT INTO sessions (agent, profile_id, native_session_id, cwd, cwd_key) VALUES ('claude', 'p1', ?, ?, ?)").run(SID_A, wt, cwdKey(wt));
+  const statuses = new Map<string, { lifecycle: Lifecycle; health: Health }>([[SID_A, { lifecycle: 'idle', health: 'connected' }]]);
+  const rows: { key: string; state: string }[] = [];
+  const sessions = worktreeSessions({ db: () => w.db, status: (_agent: string, sid: string, _profile: string) => statuses.get(sid) ?? null, provisional: { list: () => rows } });
+  const svc = w.make({ sessions });
+  const rp = () => svc.removalPreview({ removalId: uid(), worktreeId: id(r) });
+  assert.deepEqual(await rp(), refused('uncertain-session'), 'an idle stored session inside the worktree is uncertain, not an owned launch');
+  statuses.set(SID_A, { lifecycle: 'busy', health: 'connected' });
+  assert.deepEqual(await rp(), refused('in-use'), 'a live stored session');
+  statuses.set(SID_A, { lifecycle: 'ended', health: 'connected' });
+  assert.equal((await rp() as Reply).status, 'ok');
+  rows.push({ key: 'k-pre', state: 'starting' });
+  assert.deepEqual(await svc.recordLaunch({ commandId: uid(), cwd: wt, key: 'k-pre', nativeId: SID_B }), { ok: true, worktreeId: id(r) });
+  assert.deepEqual(await rp(), refused('in-use'), 'still starting: its provisional row is listed');
+  rows.length = 0; // a restart: the provisional row is gone and the pre-allocated session was never stored
+  assert.deepEqual(await rp(), refused('uncertain-session'));
+});
+
+test('GA-6 R-S4: a read-only store below schema 041 (no launch worktree tables) has no worktrees: a launch is acknowledged, never refused', { skip }, async () => {
+  const w = await world();
+  w.db.exec('DROP TABLE launch_worktree_launches; DROP TABLE launch_worktree_copies; DROP TABLE launch_worktrees;');
+  const svc = w.make({ store: createLaunchWorktreeStore({ db: w.db, writer: w.writer, readOnly: true }) });
+  assert.deepEqual(await svc.recordLaunch({ commandId: uid(), cwd: w.repo, key: 'k-old-schema', nativeId: null }), { ok: true, worktreeId: null });
+  assert.deepEqual(await svc.list(), []);
+});
+
+test('GA-6 R-S5: startup reconcile is serialized with creation: a pending row is never judged while its git runs', { skip }, async () => {
+  let reconcileNow: () => Promise<number> = async () => 0;
+  let rec: Promise<number> | null = null;
+  const w = await world({ seams: { beforeGit: () => { rec = reconcileNow(); } } }); // reconcile starts after the pending row, before git
+  reconcileNow = () => w.svc.reconcile();
+  const { r } = await w.createFrom();
+  assert.equal((r as Reply).status, 'created', JSON.stringify(r));
+  assert.ok(rec, 'the seam ran');
+  assert.equal(await rec, 0, 'reconcile ran once the creation finished: nothing to change');
+  assert.equal(w.store.get(id(r))?.state, 'created');
 });

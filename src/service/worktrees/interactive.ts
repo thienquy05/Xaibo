@@ -83,8 +83,8 @@ export interface InteractiveOptions {
   store: LaunchWorktreeStore; missions: Pick<MissionStore, 'openWorktrees'>; dataDir: string;
   /** Data dir + agent stores (bounds.ts); null or empty refuses every preview (L8). */
   denied: string[] | null | (() => string[] | null);
-  /** H1: a stored live or uncertain session inside the path; a recorded launch's state (ended only when known ended). */
-  sessions: { cwdInUse(path: string): boolean; launchState(l: { key: string; nativeId: string | null; at: number }): LaunchState };
+  /** H1: a stored session inside the path, live (true) or only uncertain (GA-6 R-S1); a recorded launch's state (ended only when known ended). */
+  sessions: { cwdInUse(path: string): boolean | 'uncertain'; launchState(l: { key: string; nativeId: string | null; at: number }): LaunchState };
   log: Logger; git?: string | null;
   /** ponytail: test seams (a crash or a foreign write around git or a copy, a clone failure); production never passes them. */
   seams?: { beforeGit?: () => void; afterGit?: () => void; /** review L-5: the clone probe's answer */ cloneProbe?: () => boolean } & CopySeams;
@@ -296,14 +296,22 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
     const ours = new Set(o.store.copies(w.id).filter((r) => r.state === 'done').map((r) => r.rel));
     return records(out(st.r)).every((x) => x.startsWith('?? ') && ours.has(x.slice(3))) ? null : 'dirty';
   }
-  const inUse = (w: LaunchWorktreeRow) => o.sessions.cwdInUse(w.path) || o.store.launches(w.id).some((l) => o.sessions.launchState(l) !== 'ended');
+  /** H1, GA-6 R-S1: in-use while something live or starting holds w; uncertain-session while only an uncertain session or launch does. */
+  const inUse = (w: LaunchWorktreeRow): 'in-use' | 'uncertain-session' | null => {
+    const cwd = o.sessions.cwdInUse(w.path);
+    if (cwd === true) return 'in-use';
+    const states = o.store.launches(w.id).map((l) => o.sessions.launchState(l));
+    if (states.some((s) => s === 'live' || s === 'unbound')) return 'in-use';
+    return cwd === 'uncertain' || states.includes('uncertain') ? 'uncertain-session' : null;
+  };
   /** What removing w deletes, or why it is refused. untracked: unchanged copies git reports untracked (L4). */
   async function removal(w: LaunchWorktreeRow): Promise<{ refused: string; paths?: string[] } | { digest: string; untracked: number; view: { directory: string; checkoutFiles: number; deletions: string[]; links: { rel: string; target: string }[]; branch: string } }> {
     if (w.state !== 'created' && w.state !== 'partial') return { refused: 'invalid' };
     if (!runner || !runner.setup()) return { refused: 'no-git' };
     const admin = findAdmin(w.repo_key, w.path);
     if (!admin || readTrim(path.join(admin, 'locked')) !== LOCK(w.id) || readTrim(path.join(w.path, '.git')) !== `gitdir: ${admin}`) return { refused: 'not-ours' };
-    if (inUse(w)) return { refused: 'in-use' };
+    const busy = inUse(w);
+    if (busy) return { refused: busy };
     const rows = o.store.copies(w.id);
     const unsure = rows.filter((r) => r.state === 'uncertain');
     if (unsure.length) return { refused: 'uncertain', paths: unsure.map((r) => r.rel) };
@@ -413,8 +421,9 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
       if (h.sels.length && !h.m?.authorizes) { note('refused', 'measure'); return refused('measure'); }
       const a = await compute(h.a.ask);
       if ('refused' in a || digestOf(slim(a), { ...h, selections: h.m?.selections ?? [] }) !== h.digest || c.digest !== h.digest) { note('changed'); return { status: 'changed' as const }; }
-      type Added = { id: string; add: { refused: string } | { r: RunResult }; v: Awaited<ReturnType<NonNullable<typeof runner>['verify']>> };
-      const res = await serialCreation(async (): Promise<{ refused: string } | Added> => { // review L1: one creation at a time with the mission engine
+      type Added = { id: string; v: Awaited<ReturnType<NonNullable<typeof runner>['verify']>>; state: string; reason: string | undefined };
+      // review L1: one creation at a time with the mission engine; GA-6 R-S5: settled inside, so a reconcile never judges it pending
+      const res = await serialCreation(async (): Promise<{ refused: string } | Added> => {
         const rec = o.store.record({ commandId: c.commandId, repoKey: a.repo.key, repoTop: a.repo.top, root: a.parent, path: a.destination, pathKey: fold(a.destination),
           branch: a.ask.branch, branchKey: fold(a.ask.branch), base: a.oid, digest: h.digest });
         if (!rec.ok) return { refused: rec.code };
@@ -423,14 +432,15 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
         o.seams?.beforeGit?.();
         const add = await runner!.safe(a.repo.top, ['worktree', 'add', '--lock', '--reason', LOCK(id), '--no-track', '-b', a.ask.branch, a.destination, a.oid], [], { timeoutMs: ADD_MS });
         o.seams?.afterGit?.();
-        return { id, add, v: await runner!.verify(a.repo.key, { id, path: a.destination, branch: a.ask.branch, base: a.oid }) };
+        const v = await runner!.verify(a.repo.key, { id, path: a.destination, branch: a.ask.branch, base: a.oid });
+        const okGit = !('refused' in add) && succeeded(add.r);
+        const state = okGit ? v.state : v.state === 'created' ? 'partial' : v.state;
+        const reason = state === 'created' ? undefined : 'refused' in add ? add.refused : v.reason ?? 'git-failed';
+        o.store.transition({ worktreeId: id, to: state, ...(v.head ? { head: v.head } : {}), ...(reason ? { reason } : {}) });
+        return { id, v, state, reason };
       });
       if ('refused' in res) { note('refused', res.refused); return refused(res.refused); }
-      const { id, add, v } = res;
-      const okGit = !('refused' in add) && succeeded(add.r);
-      const state = okGit ? v.state : v.state === 'created' ? 'partial' : v.state;
-      const reason = state === 'created' ? undefined : 'refused' in add ? add.refused : v.reason ?? 'git-failed';
-      o.store.transition({ worktreeId: id, to: state, ...(v.head ? { head: v.head } : {}), ...(reason ? { reason } : {}) });
+      const { id, state, reason } = res;
       note(state);
       if (state !== 'created') return { status: state as 'partial' | 'failed', worktreeId: id, reason: reason! };
       const cwd = realOr(a.destination);
@@ -479,13 +489,14 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
       if (!h) return refused('expired');
       const w = o.store.get(h.worktreeId);
       if (!w) return refused('invalid');
-      if (inUse(w)) { note('removal_refused', 'in-use'); return refused('in-use'); }
+      const busy = inUse(w);
+      if (busy) { note('removal_refused', busy); return refused(busy); }
       const r = await removal(w);
       if ('refused' in r || r.digest !== h.digest || c.digest !== h.digest) { note('removal_changed'); return { status: 'changed' as const }; }
       const own = o.store.ownerRemove({ worktreeId: w.id, removalId: c.removalId });
       if (!own.ok) return refused(own.code);
       // review M-2, L-1: once removing (no launch can be recorded now), in use and untracked files are checked again just before git
-      const late = inUse(w) ? 'in-use' : await untrackedNotOurs(w);
+      const late = inUse(w) ?? await untrackedNotOurs(w);
       if (late) {
         o.store.transition({ worktreeId: w.id, to: w.state });
         note('removal_refused', late);
@@ -508,8 +519,11 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
       return { status: 'removed' as const };
     },
 
-    /** At start: rows against the disk (never removes or prunes); intended copies become uncertain, absent ones skipped (L5). */
-    async reconcile(): Promise<number> {
+    /** At start: rows against the disk (never removes or prunes); intended copies become uncertain, absent ones skipped (L5).
+     *  GA-6 R-S5: serialized with creation, so a pending row is never judged while its git runs.
+     *  ponytail: only the git step is serialized, not the copy phase that follows it: a reconcile during a launch's copy can
+     *  mark that copy's intended rows uncertain (or skipped); serialize the copy phase too if reconcile ever runs past start. */
+    reconcile: (): Promise<number> => serialCreation(async () => {
       if (!runner || !runner.setup()) return 0;
       let changed = 0;
       for (const w of o.store.open()) {
@@ -532,7 +546,7 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
         try { lstatSync(path.join(w.path, c.rel)); } catch (e) { const k = (e as NodeJS.ErrnoException).code; if (k === 'ENOENT' || k === 'ENOTDIR') o.store.absent(w.id, c.seq); }
       }
       return changed;
-    },
+    }),
   };
 }
 export type InteractiveWorktrees = ReturnType<typeof createInteractiveWorktrees>;

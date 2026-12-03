@@ -10,7 +10,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEPTH_MAX } from '../../src/service/worktrees/copy.ts';
+import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { copyInto as copyEntries, DEPTH_MAX, measure as measureSel } from '../../src/service/worktrees/copy.ts';
+import { tempDir } from '../helpers/tmp.ts';
 import { skip, snapshot, uid, world } from '../helpers/worktree-repo.ts';
 
 type World = Awaited<ReturnType<typeof world>>;
@@ -409,4 +412,70 @@ test('GA-3 e3: a short write is written out in full or the entry is not done; ne
   const x = item(r, 'secret.env')!;
   if (x.state === 'done') assert.equal(readFileSync(join(WT(w), 'secret.env'), 'utf8'), 'ignored canary\n');
   else assert.equal(existsSync(join(WT(w), 'secret.env')), false, JSON.stringify(x));
+});
+
+// ---- v1-A gate round 2, GA-6 e2 (.handoff/gateA-r2-triage.md): both walks stream with entry and deadline bounds ----
+
+test('GA-6 e2: the post-copy scan of a directory that grew after measurement is bounded (no whole listing); the result is partial', async () => {
+  const dir = realpathSync(tempDir('xwc-scan-')), src = join(dir, 'src'), wt = join(dir, 'wt');
+  mkdirSync(join(src, 'cache'), { recursive: true });
+  mkdirSync(wt);
+  writeFileSync(join(src, 'cache', 'f0'), 'x');
+  const sels: Sel[] = [{ rel: 'cache', policy: 'copy' }], cap = { bytes: 1 << 20, entries: 20 };
+  const m = await measureSel(src, sels, { sameDevice: true, deadline: Date.now() + 10_000, cap });
+  assert.equal(m.authorizes, true, JSON.stringify(m.selections));
+  for (let i = 1; i <= 300; i++) writeFileSync(join(src, 'cache', `g${i}`), 'y'); // grew after measurement
+  const r = await copyEntries({ top: src, wt, sels, entries: m.entries, ancestors: m.ancestors, clone: false, cap, seams: {}, intend: () => true, settle: () => true });
+  const unmeasured = r.items.filter((x) => x.reason === 'unmeasured');
+  assert.equal(r.partial, true);
+  assert.ok(unmeasured.length > 0 && unmeasured.length <= cap.entries + 1, `${unmeasured.length} unmeasured items listed for a cap of ${cap.entries} entries`);
+  assert.deepEqual(readdirSync(join(wt, 'cache')), ['f0'], 'only measured entries are made');
+});
+
+test('GA-6 minor 2: the post-copy scan hitting its deadline never re-lists the copied directory (no duplicate rel, no skipped item for it); still partial', async () => {
+  const dir = realpathSync(tempDir('xwc-scantime-')), src = join(dir, 'src'), wt = join(dir, 'wt');
+  mkdirSync(join(src, 'cache'), { recursive: true });
+  mkdirSync(wt);
+  writeFileSync(join(src, 'cache', 'f0'), 'x');
+  const sels: Sel[] = [{ rel: 'cache', policy: 'copy' }], cap = { bytes: 1 << 20, entries: 20 };
+  const m = await measureSel(src, sels, { sameDevice: true, deadline: Date.now() + 10_000, cap });
+  assert.equal(m.authorizes, true, JSON.stringify(m.selections));
+  writeFileSync(join(src, 'cache', 'g1'), 'y'); // grew after measurement
+  const realOpendir = fsp.opendir, realNow = Date.now, t0 = realNow();
+  let late = false;
+  // copyInto opens a directory only in its post-copy scan: the scan deadline passes as soon as it opens one
+  fsp.opendir = (async (...a: Parameters<typeof realOpendir>) => { const d = await realOpendir(...a); late = true; return d; }) as typeof realOpendir;
+  syncBuiltinESMExports();
+  Date.now = () => (late ? t0 + 60_000 : t0);
+  let r: Awaited<ReturnType<typeof copyEntries>>;
+  try { r = await copyEntries({ top: src, wt, sels, entries: m.entries, ancestors: m.ancestors, clone: false, cap, seams: {}, intend: () => true, settle: () => true }); }
+  finally { Date.now = realNow; fsp.opendir = realOpendir; syncBuiltinESMExports(); }
+  assert.ok(late, 'the scan opened the grown directory');
+  const rels = r.items.map((x) => x.rel);
+  assert.deepEqual(rels.filter((x, i) => rels.indexOf(x) !== i), [], `duplicate rels: ${JSON.stringify(r.items)}`);
+  assert.deepEqual(r.items.filter((x) => x.rel === 'cache' && x.state === 'skipped'), [], 'the copied directory is never listed as skipped');
+  assert.equal(r.items.find((x) => x.rel === 'cache')?.state, 'done');
+  assert.equal(r.partial, true, 'a scan cut short by its deadline still leaves the result partial');
+});
+
+test('GA-6 e2: the measurement walk checks its deadline while reading a directory, not only between entries', async () => {
+  const top = realpathSync(tempDir('xwc-deadline-'));
+  mkdirSync(join(top, 'big'));
+  for (let i = 0; i < 3000; i++) writeFileSync(join(top, 'big', `n${i}`), '');
+  const realOpendir = fsp.opendir, realNow = Date.now, t0 = realNow();
+  let late = false, read = 0;
+  // the deadline passes as soon as the directory is opened; count the names the walk then still reads
+  fsp.opendir = (async (...a: Parameters<typeof realOpendir>) => {
+    const d = await realOpendir(...a);
+    late = true;
+    return { async *[Symbol.asyncIterator]() { for await (const x of d) { read++; yield x; } } };
+  }) as unknown as typeof realOpendir;
+  syncBuiltinESMExports();
+  Date.now = () => (late ? t0 + 60_000 : t0);
+  let m: Awaited<ReturnType<typeof measureSel>>;
+  try { m = await measureSel(top, [{ rel: 'big', policy: 'copy' }], { sameDevice: true, deadline: t0 + 10_000, cap: { bytes: 1 << 30, entries: 50_000 } }); }
+  finally { Date.now = realNow; fsp.opendir = realOpendir; syncBuiltinESMExports(); }
+  assert.deepEqual([m.selections[0]!.state, m.selections[0]!.reason], ['incomplete', 'time']);
+  assert.equal(m.authorizes, false);
+  assert.ok(read < 1500, `${read} of 3000 names read after the deadline passed`);
 });

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { createOwnedControl, homeOf } from '../../../src/main/appserver/control.ts';
+import { createOwnedControl, esc, homeOf } from '../../../src/main/appserver/control.ts';
 import { fingerprint, grantLaunch } from '../../../src/main/launch/grants.ts';
 import { isPtyEnv } from '../../../src/main/pty/env.ts';
 import type { Snapshot } from '../../../src/main/pty/teardown.ts';
@@ -1257,4 +1257,61 @@ test('GA-3 d1: a running app-server channel reports its cwd for the worktree in-
   const w = await world();
   await started(w);
   assert.deepEqual((w.c as unknown as { cwds(): string[] }).cwds(), [realpathSync.native(w.cwd)]);
+});
+
+// ---- v1-A gate round 2, GA-6 (.handoff/gateA-r2-triage.md, Main process) ----
+
+test('GA-6 R-m3: a channel whose app-server exits by itself frees its cwd once its processes are proven gone (cwds() empty)', async () => {
+  const w = await world();
+  await started(w);
+  w.fake.crash(1);
+  await until(() => w.fake.exited());
+  await until(() => w.kills.some(([pid, sig]) => pid === 7000 && sig === 'SIGKILL')); // the exit sweep took the descendant
+  await settle();
+  assert.deepEqual((w.c as unknown as { cwds(): string[] }).cwds(), [], 'no member left: the worktree is no longer in use');
+});
+
+test('GA-6 R-m5: one End sheet at a time across the registry: a second End (same or another channel) is refused busy', async () => {
+  let release: () => void = () => {};
+  const w = await world({ confirmImpl: (kind) => (kind === 'end' ? new Promise<boolean>((res) => { release = () => res(true); }) : Promise.resolve(true)) });
+  const a = await started(w), b = await started(w);
+  const first = w.c.op(1, { op: 'end', handle: a }) as Promise<Any>;
+  await settle();
+  const again = w.c.op(1, { op: 'end', handle: a }) as Promise<Any>, other = w.c.op(1, { op: 'end', handle: b }) as Promise<Any>;
+  await settle();
+  assert.equal(w.confirms.filter((k) => k === 'end').length, 1, 'one sheet open');
+  assert.deepEqual(await again, { status: 'refused', reason: 'busy' });
+  assert.deepEqual(await other, { status: 'refused', reason: 'busy' });
+  release();
+  assert.equal((await first).status, 'ended');
+});
+
+test('GA-6 R-m7: esc shows line and paragraph separators, soft hyphen, tag characters, interlinear annotation and Hangul fillers as escapes', () => {
+  for (const cp of [0x2028, 0x2029, 0xad, 0xe0041, 0xe0001, 0xe007f, 0xfff9, 0xfffa, 0xfffb, 0x115f, 0x1160, 0x3164, 0xffa0]) {
+    const ch = String.fromCodePoint(cp), out = esc(`a${ch}b`);
+    assert.equal(out.includes(ch), false, `U+${cp.toString(16).toUpperCase()} left raw: ${JSON.stringify(out)}`);
+    assert.match(out, new RegExp(`\\\\u\\{?0*${cp.toString(16)}\\}?`, 'i'), `U+${cp.toString(16).toUpperCase()} shown as an escape`);
+  }
+});
+
+test('GA-6 minor 3: esc matches grants.ts UNSAFE: private-use, unassigned, unusual spaces and the braille blank are shown as escapes', () => {
+  // private use (BMP and plane 15), an unassigned tag-block code point, no-break, em, ideographic spaces and the braille blank
+  const chars = ['\u{E000}', '\u{F0000}', '\u{E0002}', '\u{A0}', '\u{2003}', '\u{3000}', '\u{2800}'];
+  const raw = chars.filter((ch) => { const cp = ch.codePointAt(0)!, out = esc(`a${ch}b`); return out.includes(ch) || !new RegExp(`\\\\u\\{?0*${cp.toString(16)}\\}?`, 'i').test(out); });
+  assert.deepEqual(raw.map((ch) => 'U+' + ch.codePointAt(0)!.toString(16).toUpperCase()), [], 'left raw instead of shown as an escape');
+});
+
+test('GA-6 Codex d2: service loss during the resume handshake: session.start is published on the first successful binding after the service is back', async () => {
+  let w!: World;
+  w = await world({ wrap: (spawn) => (file, args, op) => {
+    const h = spawn(file, args, op);
+    return { ...h, write: (s: string) => { if (s.includes('"thread/resume"')) void w.c.service(false); return h.write(s); } };
+  } });
+  const r = await startFrom(w, RESUME);
+  assert.equal(r.status, 'started', JSON.stringify(r));
+  await w.c.service(true);
+  await until(() => entry(w, r.handle)?.state === 'controlled' && w.published.some((x) => x.type === 'control' && x.live));
+  await settle();
+  const gen = w.published.filter((x) => x.type === 'control' && x.live).at(-1)!.gen;
+  assert.ok(w.published.some((x) => x.type === 'owned' && x.gen === gen && x.evs.some((e: Any) => e.k === 'session.start')), 'session.start for the rebound generation');
 });

@@ -11,7 +11,7 @@
 // and the call is not caught (SEC5); the post-create lstat/fstat checks catch the common cases. Native fclonefileat would close
 // the clone window (OQ5, a native dependency: owner approval).
 import { closeSync, constants, copyFileSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readlinkSync, symlinkSync, unlinkSync, chmodSync, type BigIntStats } from 'node:fs';
-import { lstat, open, opendir, readdir, type FileHandle } from 'node:fs/promises';
+import { lstat, open, opendir, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { fold } from '../missions/tasks.ts';
 import type { CopyKind, CopyOutcome, CopyRow, Policy } from './launch-store.ts';
@@ -117,8 +117,11 @@ export async function measure(top: string, sels: { rel: string; policy: Policy }
       if (e.kind !== 'dir' || s.policy === 'symlink') continue; // a symbolic-link selection is one link, whatever it names
       if (depth >= DEPTH_MAX) { m.state = 'incomplete'; m.reason = 'depth'; break; }
       // GA-3 e2: read names only up to the visits left (+1, so an overflow still trips the bound), never the whole listing first
+      // GA-6 e2: the deadline is checked per name too, so one large directory cannot outlast it
       const names: string[] = [], room = (o.visits ?? VISIT_MAX) - visits;
-      try { for await (const x of await opendir(path.join(top, rel))) { names.push(x.name); if (names.length > room) break; } } catch { m.state = 'incomplete'; m.reason = 'unreadable'; break; }
+      let late = false;
+      try { for await (const x of await opendir(path.join(top, rel))) { if (Date.now() > o.deadline) { late = true; break; } names.push(x.name); if (names.length > room) break; } } catch { m.state = 'incomplete'; m.reason = 'unreadable'; break; }
+      if (late) { m.state = 'incomplete'; m.reason = 'time'; break; }
       for (const n of names.sort().reverse()) stack.push([rel + '/' + n, depth + 1]);
     }
   }
@@ -298,19 +301,22 @@ export async function copyInto(o: { top: string; wt: string; sels: { rel: string
     }
     o.settle(out);
   }
-  // M2: entries that appeared after measurement are never copied, and say so
-  const inv = new Set(o.entries.map((e) => e.rel));
-  for (const e of o.entries) {
+  // M2: entries that appeared after measurement are never copied, and say so. GA-6 e2: streamed, and stopped past the entry cap
+  // or the measurement time bound (GA-6 minor 2: a scan cut short leaves the result partial; the copied directory is never re-listed)
+  const inv = new Set(o.entries.map((e) => e.rel)), until = Date.now() + MEASURE_MS;
+  let unmeasured = 0, cut = false;
+  scan: for (const e of o.entries) {
     if (e.kind !== 'dir' || o.sels[e.sel]!.policy === 'symlink') continue;
-    let names: string[] = [];
     try {
       const st = lstatSync(path.join(o.top, e.rel), { bigint: true });
       if (!st.isDirectory() || st.dev !== e.dev || st.ino !== e.ino) continue; // swapped: never list another directory
-      // ponytail: readdir lists each copied directory whole (no cap), so one that grew after measurement is read in full;
-      // stream it with opendir and stop past the entry cap if that cost shows up
-      names = (await readdir(path.join(o.top, e.rel))).sort();
+      for await (const x of await opendir(path.join(o.top, e.rel))) {
+        if (Date.now() > until) { cut = true; break scan; }
+        if (inv.has(e.rel + '/' + x.name)) continue;
+        items.push({ rel: e.rel + '/' + x.name, state: 'skipped', reason: 'unmeasured' });
+        if (++unmeasured > o.cap.entries) { cut = true; break scan; }
+      }
     } catch { continue; }
-    for (const n of names) if (!inv.has(e.rel + '/' + n)) items.push({ rel: e.rel + '/' + n, state: 'skipped', reason: 'unmeasured' });
   }
-  return { partial: items.some((x) => x.state !== 'done'), items };
+  return { partial: cut || items.some((x) => x.state !== 'done'), items };
 }

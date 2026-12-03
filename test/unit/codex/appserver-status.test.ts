@@ -134,3 +134,26 @@ test('evidence carries ids and states only: no canary from commands, reasons, qu
   ];
   for (const m of msgs) assert.equal(JSON.stringify(toEvs(m, TID)).includes(CANARY), false, m.method);
 });
+
+// ---- v1-A gate round 2, GA-6 (.handoff/gateA-r2-triage.md) ----
+
+test('GA-6 R-S2: one app-server approval (its server request and the waitingOnApproval flag) notifies once, in either order', async () => {
+  for (const order of ['request-first', 'flag-first'] as const) {
+    const dir = tempDir('xaibo-appserver-wait-');
+    const { db } = await openStore({ file: join(dir, 'xaibo.db'), backupDir: join(dir, 'b') });
+    let now = T0, seq = 0;
+    const waits: string[] = [];
+    const control = createControl({ onEnd: () => {} });
+    const e = createEngine({ db, now: () => now, settleMs: 4000, log: () => {}, control, onWait: (...a) => { waits.push(a.join('/')); } });
+    assert.equal(control.bind({ agent: 'codex', profile: 'p1', sessionId: TID, channel: 'app-server', gen: GEN }), true);
+    const ingest = (evs: Ev[], ms: number) => { now = T0 + ms; e.ingest({ source: 'owned', agent: 'codex', profile: 'p1', sessionId: TID, gen: GEN, seq: ++seq, evs, receivedTs: now }); };
+    ingest([{ k: 'channel.open', gen: GEN }], 0);
+    const feed = (m: { method: string; params: unknown; id?: string | number }, ms: number) => { const out = toEvs(m, TID); assert.ok(out, m.method); ingest(out.evs, ms); };
+    feed(turnMsg('turn/started', 'inProgress'), 10);
+    const request = { method: 'item/commandExecution/requestApproval', id: 7, params: { threadId: TID, turnId: TURN, itemId: 'item-1' } };
+    const flag = status('active', ['waitingOnApproval']);
+    for (const [i, m] of (order === 'request-first' ? [request, flag] : [flag, request]).entries()) feed(m, 20 + i * 10);
+    assert.equal(e.status('codex', 'p1', TID)!.lifecycle, 'waiting-for-permission', order);
+    assert.equal(waits.length, 1, `${order}: one approval, one notification (got ${waits.length})`);
+  }
+});

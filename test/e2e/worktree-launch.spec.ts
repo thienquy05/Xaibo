@@ -248,3 +248,28 @@ test('GA-3 f3: ignored candidates show their total and page with More; a long re
   await expect(removal).toContainText('Branch retained', { timeout: 20_000 });
   await expect(removal).toContainText(/and \d+ more/);
 });
+
+// ---- v1-A gate round 2, GA-6 (.handoff/gateA-r2-triage.md, Renderer); unit cover in test/unit/renderer/workspace-live.test.ts ----
+
+test('GA-6 R-R1: nine paced selection changes each measure and Create stays possible (main keeps 8 previews)', async ({ xaibo }) => {
+  test.setTimeout(150_000);
+  const { repo, g } = makeRepo(xaibo.home);
+  appendFileSync(path.join(repo, '.gitignore'), '*.log\n');
+  g('commit', '-qam', 'ignore logs');
+  for (let i = 0; i < 9; i++) writeFileSync(path.join(repo, `p${i}.log`), 'log\n');
+  const run = await xaibo.launch({ env: { XAIBO_LAUNCH_STUB: '1' } });
+  const page = await xaibo.window(run);
+  await stubDialogs(run.app!);
+  const dialog = await previewWorktree(page, repo, 'feature/r1');
+  const ignored = dialog.getByRole('region', { name: 'Ignored files' });
+  for (let i = 0; i < 9; i++) { // paced: each selection change is measured before the next one
+    await ignored.getByRole('checkbox', { name: `p${i}.log` }).check({ timeout: 20_000 });
+    await expect(ignored).toContainText(new RegExp(`Selected: ${4 * (i + 1)} B, \\d+ entries`), { timeout: 20_000 });
+  }
+  await expect(dialog).not.toContainText('expired');
+  const create = dialog.getByRole('button', { name: 'Create worktree' });
+  await expect(create).toBeEnabled();
+  await create.click();
+  await expect(dialog).toContainText('Worktree created: feature/r1', { timeout: 30_000 });
+  for (let i = 0; i < 9; i++) expect(existsSync(path.join(path.dirname(repo), 'wt-project-feature-r1', `p${i}.log`))).toBe(true);
+});

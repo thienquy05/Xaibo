@@ -166,7 +166,7 @@ function start(dataDir: string) {
     embed: async (r) => {
       const res = await launchEmbedded(r, { trusted, start: (q) => ptys.start(q), version: exactVersion }); // XAIBO-PROD-706: probe answer by exact version
       if (res.status === 'started') {
-        bridge.register(res.handle, { title: r.title, session: null, authority: 'unbound', cols: 80, rows: 24, launch: r.key, lock: r.lock ?? null });
+        bridge.register(res.handle, { title: r.title, detail: r.detail, session: null, authority: 'unbound', cols: 80, rows: 24, launch: r.key, lock: r.lock ?? null });
         // XAIBO-PROD-704 (V1A-T11): the terminal status binds with control (embedded needs the session id: D-A-11)
         if (r.nativeId) termBinder.add(r.key, res.handle, { agent: r.agent, profile: r.profileId, sid: r.nativeId });
       }
@@ -426,10 +426,10 @@ function start(dataDir: string) {
     profile: (profileId, agent) => acpProfile(lastInfo, agent, profileId),
     profileLabel: (profileId, agent) => lastInfo?.find((x) => x.agent === agent)?.profiles.find((x) => x.id === profileId)?.label ?? null, // GA-2 f5
     mono: () => performance.now(),
-    confirmGrant: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
-    confirmEnd: async (title, signal) => {
+    confirmGrant: async (d, signal) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { ...d, signal })).response === 1 : false), // GA-6 R-M2
+    confirmEnd: async (detail, signal) => {
       show();
-      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', message: 'End this agent and its child processes? Unsaved work may be lost.', detail: title, buttons: ['Cancel', 'End agent'], defaultId: 0, cancelId: 0, signal })).response === 1 : false;
+      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', message: 'End this agent and its child processes? Unsaved work may be lost.', detail, buttons: ['Cancel', 'End agent'], defaultId: 0, cancelId: 0, signal })).response === 1 : false;
     },
     stored: async (session) => acpStored(await resumeTarget(session)), // D-A-15 Part B: acp = the service's kv mark; liveness as classified there
     locked: controlled, // C-M2: the shared lock (its own channels included; code review L3: by session id too) // C-M2: the shared lock (its own channels included)

@@ -10,6 +10,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { LiveStatus } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
+import { seenAt } from './acp-list.ts'; // GA-6 R-R5: first-seen times outlive a remount
 import { Icon } from '../status/StatusBadge.tsx';
 import { IconButton } from '../components/IconButton.tsx';
 import { lastKnownLine } from '../workspace/launch.ts';
@@ -39,15 +40,18 @@ export function AcpControls({ channel: ch, row, call, inert }: { channel: AcpCha
   const [made, setMade] = useState<Record<string, string>>({});
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
   const [announce, setAnnounce] = useState('');
-  const seenAt = useRef(new Map<string, number>());
   const known = useRef<Set<string> | null>(null);
   const focusOutcome = useRef<string | null>(null);
   const outcomes = useRef(new Map<string, HTMLElement>());
   const now = Date.now();
-  for (const c of ch.pending) if (!seenAt.current.has(c.card)) seenAt.current.set(c.card, now); // first seen by this renderer
+  const armAt = useRef(new Map<string, number>()); // the 300 ms arm counts from this mount's first render of a card
+  for (const c of ch.pending) {
+    if (!seenAt.has(c.card)) seenAt.set(c.card, now); // first seen by this window
+    if (!armAt.current.has(c.card)) armAt.current.set(c.card, now);
+  }
   useEffect(() => { // a card's choices arm 300 ms after it first rendered (by card, so a new token never re-arms it)
     const timers = ch.pending.filter((c) => !armed.has(c.card))
-      .map((c) => setTimeout(() => setArmed((a) => new Set(a).add(c.card)), Math.max(0, ARM_MS - (Date.now() - (seenAt.current.get(c.card) ?? 0)))));
+      .map((c) => setTimeout(() => setArmed((a) => new Set(a).add(c.card)), Math.max(0, ARM_MS - (Date.now() - (armAt.current.get(c.card) ?? 0)))));
     return () => { for (const t of timers) clearTimeout(t); };
   }, [ch.pending, armed]);
   useEffect(() => { // one polite announcement per new request, never its content; cards present at mount are not new
@@ -133,7 +137,7 @@ export function AcpControls({ channel: ch, row, call, inert }: { channel: AcpCha
               <h3 id={head}>Permission requested</h3>
               {c.outcome ? <IconButton icon="close" label="Dismiss" onClick={() => setDismissed((d) => new Set(d).add(c.card))} /> : null}
             </div>
-            <span className="x-hint">{`${visible(who)} · requested ${hhmm(seenAt.current.get(c.card) ?? now)} by this connection`}</span>
+            <span className="x-hint">{`${visible(who)} · requested ${hhmm(seenAt.get(c.card) ?? now)} by this connection`}</span>
             <strong>{visible(c.title)}</strong>
             <pre className="x-owned-detail">{detailText(c)}</pre>
             {c.outcome ? (

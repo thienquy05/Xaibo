@@ -7,6 +7,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { LiveStatus } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
+import { seenAt } from './owned-list.ts'; // GA-6 R-R5: first-seen times outlive a remount
 import { Icon } from '../status/StatusBadge.tsx';
 import { IconButton } from '../components/IconButton.tsx';
 import { lastKnownLine } from '../workspace/launch.ts';
@@ -44,15 +45,18 @@ export function OwnedControls({ entry, row, call, inert }: { entry: OwnedEntry; 
   const wiped = useRef(new Set<string>());
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
   const [announce, setAnnounce] = useState('');
-  const seenAt = useRef(new Map<string, number>());
   const known = useRef<Set<string> | null>(null);
   const focusOutcome = useRef<string | null>(null);
   const outcomes = useRef(new Map<string, HTMLElement>());
   const now = Date.now();
-  for (const c of entry.requests) if (!seenAt.current.has(c.card)) seenAt.current.set(c.card, now); // first seen by this renderer
+  const armAt = useRef(new Map<string, number>()); // the 300 ms arm counts from this mount's first render of a card
+  for (const c of entry.requests) {
+    if (!seenAt.has(c.card)) seenAt.set(c.card, now); // first seen by this window
+    if (!armAt.current.has(c.card)) armAt.current.set(c.card, now);
+  }
   useEffect(() => { // review M3 (L9 mirror): a card's choices arm 300 ms after it first rendered
     const timers = entry.requests.filter((c) => !armed.has(c.card))
-      .map((c) => setTimeout(() => setArmed((a) => new Set(a).add(c.card)), Math.max(0, ARM_MS - (Date.now() - (seenAt.current.get(c.card) ?? 0)))));
+      .map((c) => setTimeout(() => setArmed((a) => new Set(a).add(c.card)), Math.max(0, ARM_MS - (Date.now() - (armAt.current.get(c.card) ?? 0)))));
     return () => { for (const t of timers) clearTimeout(t); };
   }, [entry.requests, armed]);
   useEffect(() => { // one polite announcement per new request, never its content; cards present at mount are not new
@@ -151,7 +155,7 @@ export function OwnedControls({ entry, row, call, inert }: { entry: OwnedEntry; 
               <h3 id={head}>{c.kind === 'input' ? 'Input requested' : 'Permission requested'}</h3>
               {c.outcome ? <IconButton icon="close" label="Dismiss" onClick={() => setDismissed((d) => new Set(d).add(c.card))} /> : null}
             </div>
-            <span className="x-hint">{`${visible(who)} · requested ${hhmm(seenAt.current.get(c.card) ?? now)} by this connection`}</span>
+            <span className="x-hint">{`${visible(who)} · requested ${hhmm(seenAt.get(c.card) ?? now)} by this connection`}</span>
             {c.kind === 'permission' ? <strong>{c.fields.kind ? visible(c.fields.kind) : ACTION_TEXT[c.action as keyof typeof ACTION_TEXT]}</strong> : null}
             {detail ? <pre className="x-owned-detail">{detail}</pre> : null}
             {c.kind === 'permission' ? <span>{SCOPE_TEXT[c.action as keyof typeof SCOPE_TEXT]}</span> : null}

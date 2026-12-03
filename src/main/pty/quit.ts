@@ -68,7 +68,7 @@ export function createQuitFlow(d: QuitDeps) {
       phase = 'asking';
       d.admission(false);
       const n = d.pending();
-      if (n === 0) { void stop(false); return; }
+      if (n === 0) { void stop(true, interactive); return; } // GA-6 R-m4: idle app-server channels still end, and a failure is shown
       if (!interactive) { void stop(true); return; }
       asking = new AbortController();
       void d.ask(n, asking.signal).catch(() => false).then((ok) => {
