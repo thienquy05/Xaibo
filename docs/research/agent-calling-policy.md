@@ -29,6 +29,8 @@ Verdicts: **allowed** (a vendor text permits it), **prohibited** (a vendor text 
 
 ## 2. Per-vendor findings
 
+Re-read 2026-12-03 (v1-A gate step 0, PRD v1.5 P-7): all sources below retrieved; dates as recorded here; no change in any clause on owner launch, automated driving or credentials.
+
 ### 2.1 Anthropic: Claude Code
 
 Sources: [CC-L] https://code.claude.com/docs/en/legal-and-compliance (no date shown) · [CC-H] https://code.claude.com/docs/en/headless (no date shown) · [CC-A] https://code.claude.com/docs/en/authentication (no date shown) · [A-CT] https://www.anthropic.com/legal/consumer-terms (effective 2025-10-08) · [A-COM] https://www.anthropic.com/legal/commercial-terms (effective 2025-06-17).
