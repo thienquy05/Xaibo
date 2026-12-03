@@ -16,7 +16,7 @@ interface Sel { rel: string; policy: Policy }
 type Policy = 'clone-or-copy' | 'clone' | 'copy' | 'hardlink' | 'symlink';
 const POLICY_TEXT: Record<Policy, string> = { 'clone-or-copy': 'Clone if supported; otherwise copy', clone: 'Clone only', copy: 'Copy', hardlink: 'Hard link', symlink: 'Symbolic link' };
 const WARN: Partial<Record<Policy, string>> = { hardlink: 'Shared contents: edits affect the source', symlink: 'Depends on the source path' };
-const REASON: Record<string, string> = {
+export const REASON: Record<string, string> = {
   'not-repository': 'cwd is not in a verified git repository', 'no-git': 'git unavailable', filter: 'Checkout filters (filter=) are configured; Xaibo cannot check out safely',
   submodules: 'The base has submodules, which Xaibo does not check out', hook: 'Repository configuration runs hooks', include: 'Repository configuration includes other files',
   fsmonitor: 'Repository configuration runs a file monitor', extension: 'The repository uses an unknown git extension', config: 'Repository configuration runs commands',
@@ -24,7 +24,7 @@ const REASON: Record<string, string> = {
   inside: 'The folder must be outside the repository, its worktrees, Xaibo data and agent stores', invalid: 'Check the branch, folder and base', denied: 'Protected folders are unknown; try again shortly',
   expired: 'The preview expired. Preview again.', changed: 'The repository changed since the preview. Preview again.', busy: 'Xaibo is busy with another worktree step. Try again.',
   cancelled: 'Creation not confirmed. Nothing was written.', measure: 'Measure the selected ignored files first', 'too-large': 'The checkout list is too large to preview',
-  'in-use': 'Worktree in use by an owned launch, a live session or an embedded terminal', // GA-7: all three return in-use 'uncertain-session': 'A session in this worktree may still be running: Xaibo cannot tell that it ended', dirty: 'The worktree has uncommitted or untracked changes', gitlink: 'The worktree has submodules',
+  'in-use': 'Worktree in use by an owned launch, a live session or an embedded terminal', /* GA-7: all three return in-use */ 'uncertain-session': 'A session in this worktree may still be running: Xaibo cannot tell that it ended', dirty: 'The worktree has uncommitted or untracked changes', gitlink: 'The worktree has submodules',
   'not-ours': 'Xaibo does not own this worktree', uncertain: 'Some copied files are uncertain after a restart', foreign: 'Ignored files Xaibo did not copy would be deleted',
   'only-copy': 'A hard link is now the only copy of its file', unavailable: 'Worktrees are unavailable right now.',
 };

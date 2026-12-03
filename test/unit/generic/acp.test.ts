@@ -641,6 +641,8 @@ test('GA-6 R-S6: a request whose detail is only in toolCall.content never leaves
     { canary: 'content-canary-7f1', toolCall: { toolCallId: 'T-2', title: 'Run command', kind: 'execute', content: [{ type: 'content', content: { type: 'text', text: 'rm -r content-canary-7f1' } }] } },
     { canary: 'diff-canary-7f2', toolCall: { toolCallId: 'T-3', title: 'Edit file', kind: 'edit', content: [{ type: 'diff', path: '/tmp/xaibo-fixture/notes.txt', oldText: 'a', newText: 'diff-canary-7f2' }] } },
     { canary: 'null-canary-7f3', toolCall: { toolCallId: 'T-4', title: 'Run command', kind: 'execute', rawInput: null, content: [{ type: 'content', content: { type: 'text', text: 'rm -r null-canary-7f3' } }] } }, // GA-7: rawInput null counts as absent (Codex round 3)
+    { canary: 'empty-canary-7f4', toolCall: { toolCallId: 'T-5', title: 'Run command', kind: 'execute', rawInput: {}, content: [{ type: 'content', content: { type: 'text', text: 'rm -r empty-canary-7f4' } }] } }, // GA-8: an empty rawInput hides it too (Codex round 4)
+    { canary: 'other-canary-7f5', toolCall: { toolCallId: 'T-6', title: 'Edit file', kind: 'edit', rawInput: { path: 'notes.txt' }, content: [{ type: 'diff', path: '/tmp/xaibo-fixture/notes.txt', oldText: 'a', newText: 'other-canary-7f5' }] } }, // GA-8: rawInput that is not the content
   ];
   for (const [i, c] of cases.entries()) h.agent(permission(`p-${i}`, { toolCall: c.toolCall }));
   const views = pending(h);

@@ -41,7 +41,7 @@ const loader = registerHooks({
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2024 },
   }).outputText } : nextLoad(url, context)),
 });
-const { WorktreeSection } = await import(new URL('../../../src/renderer/workspace/WorktreeSection.tsx?ga6', import.meta.url).href);
+const { WorktreeSection, REASON } = await import(new URL('../../../src/renderer/workspace/WorktreeSection.tsx?ga6', import.meta.url).href);
 const { Workspace } = await import(new URL('../../../src/renderer/workspace/Workspace.tsx?ga6', import.meta.url).href);
 loader.deregister();
 
@@ -235,4 +235,15 @@ test('GA-6 R-R6: ending the open orphan terminal keeps it listed and its pane (o
   const t = ui();
   assert.equal((pane(t)?.props.term as Rep | undefined)?.handle, 'pty-orphan-1', 'its pane stays with the exited terminal (output kept, focus not dropped)');
   assert.ok(row(t), 'the open orphan stays listed until another row is chosen');
+});
+
+// ---- v1-A gate round 4, GA-8 (Codex round 4: the GA-7 inline comment cut three refusal texts) ----
+
+test('GA-8: every removal refusal code has its own explanation (in-use names all three causes)', () => {
+  const r = REASON as Record<string, string> | undefined;
+  assert.ok(r, 'WorktreeSection exports its refusal texts');
+  assert.match(r['uncertain-session'] ?? '', /^A session in this worktree may still be running/);
+  assert.equal(r['dirty'], 'The worktree has uncommitted or untracked changes');
+  assert.equal(r['gitlink'], 'The worktree has submodules');
+  assert.equal(r['in-use'], 'Worktree in use by an owned launch, a live session or an embedded terminal');
 });
