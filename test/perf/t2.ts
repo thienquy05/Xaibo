@@ -331,7 +331,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
 
     // One session's workspace open in the Session area while the load runs (best effort: reported, not a check).
     await sleep(2000);
-    const workspaceOpen = await launched.page.getByText(`${CWD}-${sessions[0]!.sid}`).first().click({ timeout: 10_000 })
+    const workspaceOpen = await launched.page.getByText(`${path.basename(CWD)}-${sessions[0]!.sid}`).first().click({ timeout: 10_000 }) // XAIBO-PROD-693: the folder label
       .then(() => launched.page.getByRole('group', { name: 'Session section' }).waitFor({ timeout: 10_000 })).then(() => true, () => false);
 
     const stopOnFail = (e: unknown) => { stopped = true; throw e; };
