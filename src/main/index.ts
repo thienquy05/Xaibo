@@ -32,7 +32,7 @@ import { hideWindow, showWindow } from './window.ts';
 import { createRemotePort } from './missions/remote-port.ts';
 import { createPtyHost, nodePtySpawn, psSnapshot, queuedBytes } from './pty/host.ts';
 import { createTermBinder, createTermStatus } from './pty/osc7501.ts';
-import { composeQuit, createQuitFlow } from './pty/quit.ts';
+import { composeQuit, createQuitFlow, failedDetail } from './pty/quit.ts';
 import { acpAgent, acpProfile, acpStored, bundledAcp, createAcpRegistry, NO_LOAD } from './acp.ts';
 import { createOwnedControl, homeOf } from './appserver/control.ts';
 import { createPtyBridge, ptyStubRow } from './pty/bridge.ts';
@@ -158,7 +158,7 @@ function start(dataDir: string) {
       ackWaits.set(row.key, (ok) => { clearTimeout(timer); ackWaits.delete(row.key); resolve(ok); });
       supervisor.send({ v: IPC_VERSION, type: 'provisional', row });
     }),
-    remove: (key) => supervisor.send({ v: IPC_VERSION, type: 'removeProvisional', key }),
+    remove: (key, spawned) => supervisor.send({ v: IPC_VERSION, type: 'removeProvisional', key, ...(spawned === false ? { spawned } : {}) }), // GA-3 d4: settled before spawn
     target: resumeTarget,
     openExternal: async (url) => { if (externalStub) appendQuiet(externalStub, `${JSON.stringify({ url })}\n`); else await shell.openExternal(url); },
     // XAIBO-PROD-699 (V1A-T07): embedded launches start in a main-owned PTY, registered unbound under their provisional row; the
@@ -208,7 +208,9 @@ function start(dataDir: string) {
       const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
       return r.canceled ? null : r.filePaths[0] ?? null;
     },
-    ptyCwds: () => ptys.cwds(),
+    // ponytail: protocol channels block removal only while main runs (live cwds, no durable reservation for protocol launches);
+    // a durable record like the PTY launch store if a crash between launch and removal matters
+    ptyCwds: () => [...ptys.cwds(), ...acp.cwds(), ...owned.cwds()], // GA-3 d1: protocol channels hold a worktree too
     log: (event) => log.log(event),
   });
   const notifyStub = trusted.XAIBO_NOTIFY_STUB === '1' ? path.join(app.getPath('logs'), 'notify-stub.jsonl') : null;
@@ -422,6 +424,7 @@ function start(dataDir: string) {
     agent: (id) => acpAgent(id, acpDecls, lastInfo),
     version: exactVersion, // D-A-15: the exact release of the granted bytes, read with the launch environment
     profile: (profileId, agent) => acpProfile(lastInfo, agent, profileId),
+    profileLabel: (profileId, agent) => lastInfo?.find((x) => x.agent === agent)?.profiles.find((x) => x.id === profileId)?.label ?? null, // GA-2 f5
     mono: () => performance.now(),
     confirmGrant: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
     confirmEnd: async (title, signal) => {
@@ -469,7 +472,7 @@ function start(dataDir: string) {
     },
   });
   const quitFlow = createQuitFlow({
-    ...composeQuit([{ pending: () => ptys.pending(), admission: (open) => { ptys.admission(open); if (!open) bridge.abort(); else bridge.reopen(); }, endAll: () => ptys.endAll() }, acp,
+    ...composeQuit([{ pending: () => ptys.pending(), admission: (open) => { ptys.admission(open); if (!open) bridge.abort(); else bridge.reopen(); }, endAll: async () => { const r = await ptys.endAll(); return { failed: r.failed, unresolved: r.left.map((h) => bridge.title(h) ?? 'Terminal') }; } }, acp,
       { pending: () => owned.quitCount(), admission: (open) => owned.admission(open), endAll: () => owned.endAll() }]), // V1A-T05 review L8 // T03b review L11: End sheets close while Quit runs; XAIBO-PROD-701: one warning, PTYs and channels
     ask: async (n, signal) => {
       const o = { type: 'warning' as const, message: 'Quit with live terminals?', detail: `Quitting ends ${n} terminal${n === 1 ? '' : 's'} and their child processes. Unsaved work may be lost.`, buttons: ['Cancel', 'Quit Xaibo'], defaultId: 0, cancelId: 0 };
@@ -477,6 +480,11 @@ function start(dataDir: string) {
       // closed by a takeover); no window at all is answered as Cancel
       show();
       return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { ...o, signal })).response === 1 : false;
+    },
+    // GA-1 a3 (§6.15.6): a teardown failure is visible before the shutdown: a fixed reason and the unresolved names (a sheet, as ask)
+    failed: async (names, signal) => {
+      show();
+      if (win && !win.isDestroyed()) await dialog.showMessageBox(win, { type: 'warning', message: 'Some terminals could not be ended', detail: failedDetail(names), buttons: ['Quit Xaibo'], defaultId: 0, signal });
     },
     // V1M-T15b review H2: the mission stops always finish (bounded by the supervisor budget) before the service is stopped
     shutdown: async () => { quitting = true; await owned.endAll().catch(() => null); await missions.quit().catch(() => null); await supervisor.stop(); }, // V1A-T05: idle channels too

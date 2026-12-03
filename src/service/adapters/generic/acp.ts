@@ -48,7 +48,9 @@ export function parseAcpFrame(line: string): AcpFrame | null {
 
 // C0/C1 controls, line and paragraph separators, bidi marks, embeddings, overrides and isolates
 const UNSAFE = /[\p{Cc}\p{Zl}\p{Zp}\u{061c}\u{200e}\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}]/gu;
-const clip = (s: string, max: number) => { const t = s.toWellFormed().replace(UNSAFE, ''); return t.length > max ? { text: t.slice(0, max).toWellFormed(), cut: true } : { text: t, cut: false }; };
+// GA-2 c3 (§6.15.4): shown as visible escapes (as main's control.ts esc()), never deleted, so the owner sees what the agent sent
+const esc = (c: string) => { const n = c.codePointAt(0)!; return n < 0x100 ? `\\x${n.toString(16).toUpperCase().padStart(2, '0')}` : `\\u${n.toString(16).toUpperCase().padStart(4, '0')}`; };
+const clip = (s: string, max: number) => { const t = s.toWellFormed().replace(UNSAFE, esc); return t.length > max ? { text: t.slice(0, max).toWellFormed(), cut: true } : { text: t, cut: false }; };
 const plainId = (x: unknown, max: number): x is string => typeof x === 'string' && x.length > 0 && x.length <= max && x.isWellFormed() && !/\p{Cc}/u.test(x);
 const LABELS: Record<string, string> = { allow_once: 'Allow once', allow_always: 'Allow always', reject_once: 'Deny', reject_always: 'Deny always' };
 const TOOL_KINDS = new Set(['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other']);
@@ -329,7 +331,8 @@ export function createAcpClient(d: AcpClientDeps) {
         if (!r.ok) { emit([event('turn.error')]); return r; }
         const s = isObj(r.result) ? r.result.stopReason : undefined;
         const stopReason = typeof s === 'string' && STOPS.has(s) ? s : 'unknown';
-        emit([event('turn.end', {}, { outcome: stopReason === 'cancelled' ? 'interrupted' : 'completed' })]);
+        // GA-2 c2: a missing or unknown stop reason is not a completed turn
+        emit([stopReason === 'unknown' ? event('turn.error') : event('turn.end', {}, { outcome: stopReason === 'cancelled' ? 'interrupted' : 'completed' })]);
         return { ok: true, stopReason };
       });
     },

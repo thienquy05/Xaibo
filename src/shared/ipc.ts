@@ -30,7 +30,7 @@ export type ServiceCommand = { v: 1; type: 'quit' | 'wake' | 'port' | 'reloadPri
   /** XAIBO-PROD-622 (P7-T04, EC-85): main registers a provisional launch row (started, or failed with its reason). */
   | { v: 1; type: 'provisional'; row: ProvisionalRow }
   /** G7-3: main removes a row it registered for a launch that was then refused before Terminal opened. */
-  | { v: 1; type: 'removeProvisional'; key: string }
+  | { v: 1; type: 'removeProvisional'; key: string; /** GA-3 d4: main proved nothing spawned (settles the durable launch record) */ spawned?: false }
   /** XAIBO-PROD-626 (P7-T05): main asks for one stored session's resume target (main only; correlated by id). */
   | { v: 1; type: 'resumeTarget'; id: number; session: number }
   /** XAIBO-PROD-704 (V1A-T11): a terminal report for the session main bound a PTY to (state null: cleared); main only. */
@@ -487,7 +487,10 @@ export function parseServiceCommand(x: unknown): ServiceCommand | null {
     return ok ? { v: 1, type: 'terminalStatus', agent: m.agent as string, profile: m.profile as string, sid: m.sid as string, gen: m.gen as number, seq: m.seq as number,
       state: m.state as TermFacet['state'] | null, kind: m.kind as TermFacet['kind'], at: m.at as number } : null;
   }
-  if (m.type === 'removeProvisional') return exactKeys(m, ['v', 'type', 'key']) && uuid(m.key) ? { v: 1, type: 'removeProvisional', key: m.key } : null;
+  if (m.type === 'removeProvisional') {
+    if (m.spawned === false) return exactKeys(m, ['v', 'type', 'key', 'spawned']) && uuid(m.key) ? { v: 1, type: 'removeProvisional', key: m.key, spawned: false } : null;
+    return exactKeys(m, ['v', 'type', 'key']) && uuid(m.key) ? { v: 1, type: 'removeProvisional', key: m.key } : null;
+  }
   if (m.type === 'acp') { // XAIBO-PROD-701 (review M5): bounded before the service reads it; every event parses as report v1
     const ok = exactKeys(m, ['v', 'type', 'agent', 'profile', 'session', 'generation', 'history', 'events']) && agentOk(m.agent) && acpId(m.profile) && acpId(m.session)
       && acpId(m.generation) && typeof m.history === 'boolean' && Array.isArray(m.events) && m.events.length <= ACP_EVENTS_MAX && m.events.every((e) => parseReport(e).ok);

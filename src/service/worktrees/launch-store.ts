@@ -110,6 +110,10 @@ export function createLaunchWorktreeStore(o: { db: DatabaseSync; writer: Writer;
     recordLaunch(worktreeId: string, key: string, nativeId: string | null): StoreResult<string> {
       return tx((d) => { d.prepare('INSERT OR IGNORE INTO launch_worktree_launches (worktree_id, key, native_id, at) VALUES (?, ?, ?, ?)').run(worktreeId, key, nativeId, now()); return worktreeId; });
     },
+    /** GA-3 d4: a launch main proved never spawned no longer holds its worktree. */
+    forgetLaunch(key: string): StoreResult<number> {
+      return tx((d) => Number(d.prepare('DELETE FROM launch_worktree_launches WHERE key = ?').run(key).changes));
+    },
     launches: (worktreeId: string): { key: string; nativeId: string | null; at: number }[] =>
       read(() => db.prepare('SELECT key, native_id AS nativeId, at FROM launch_worktree_launches WHERE worktree_id = ? ORDER BY at').all(worktreeId) as { key: string; nativeId: string | null; at: number }[], [{ key: '', nativeId: null, at: 0 }]), // unreadable: one unknown launch (in use)
     /** Review L6: once removed, its copy rows and launches go. */

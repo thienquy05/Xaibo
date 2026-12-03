@@ -44,8 +44,9 @@ export interface LaunchFlowDeps {
   spawner: Spawner;
   /** Registers (or updates, same key) the provisional row; true once the service acknowledged it. */
   register(row: ProvisionalRow): Promise<boolean>;
-  /** Removes a row registered for a launch that was refused before Terminal opened. */
-  remove(key: string): void;
+  /** Removes a row registered for a launch that was refused before Terminal opened; spawned false (GA-3 d4): main proved nothing
+   *  spawned, so the service settles its durable launch record too. */
+  remove(key: string, spawned?: false): void;
   /** XAIBO-PROD-626: the service's resume target for a stored session; null when it did not answer or the session is gone. */
   target(session: number): Promise<ResumeTarget | null>;
   /** shell.openExternal (SEC1: called only with an allowlisted URL). */
@@ -398,23 +399,23 @@ export function launchFlow(d: LaunchFlowDeps) {
         }
         const key = d.uuid();
         const row: ProvisionalRow = { key, agent: p.agent, profileId: p.profileId, cwd: p.cwd, nativeId: p.rowNativeId, startedAt: d.now(), state: 'starting', reason: null };
-        if (!(await d.register(row))) { d.remove(key); return refused('unavailable'); } // G7-3: no acknowledged row, no Terminal (reviews M1: nor an orphan)
+        if (!(await d.register(row))) { d.remove(key, false); return refused('unavailable'); } // G7-3: no acknowledged row, no Terminal (reviews M1: nor an orphan)
         // G7R-1: the acknowledgement can take seconds; liveness may have changed meanwhile (a failing read refuses). ponytail: the
         // milliseconds between this read and the spawn stay unchecked (terminal.ts revalidates the grant there, not liveness)
         const late = await p.safe().catch(() => 'changed' as const);
-        if (late) { d.remove(key); return refused(late); }
+        if (late) { d.remove(key, false); return refused(late); }
         if (p.destination === 'embedded') { // XAIBO-PROD-699 (V1A-T07): the PTY sink instead of Terminal; same grant, argv and row
-          if (!d.embed) { d.remove(key); return refused('disabled'); }
+          if (!d.embed) { d.remove(key, false); return refused('disabled'); }
           let e: EmbedResult;
           try {
-            if (p.lock !== null && d.controlled?.(p.lock, p.native)) { d.remove(key); return refused('controlled'); } // review L1: right before the spawn
+            if (p.lock !== null && d.controlled?.(p.lock, p.native)) { d.remove(key, false); return refused('controlled'); } // review L1: right before the spawn
             if (p.lock !== null) reserving.add(p.lock); // C-M2: no await since the check; held through the version read until registered
             const profileRoot = a.profiles.find((x) => x.id === p.profileId)?.root ?? null;
             e = await d.embed({ agent: p.agent, profileId: p.profileId, grantKey: p.grantKey, executable: p.exe, args: p.args, ...(p.nativeId ? { nativeId: p.nativeId } : {}), cwd: p.cwd, names: p.names, envKeys: p.envKeys,
               dataDir: d.dataDir, key, title: `${a.name} · ${basename(p.cwd)}`, loginPath: a.loginPath ?? null, profileRoot, lock: p.lock });
           } catch (err) { d.remove(key); throw err; } finally { if (p.lock !== null) reserving.delete(p.lock); }
-          if (e.status === 'blocked') { d.remove(key); return refused('grant'); }
-          if (e.status === 'refused') { d.remove(key); return refused(e.reason); }
+          if (e.status === 'blocked') { d.remove(key, false); return refused('grant'); }
+          if (e.status === 'refused') { d.remove(key, false); return refused(e.reason); }
           lastLaunch = d.mono();
           if (e.status === 'started') return { status: 'started', key };
           if (!(await d.register({ ...row, state: 'failed', reason: 'spawn' }))) d.remove(key); // never a Starting… row that keeps a lock
@@ -423,8 +424,8 @@ export function launchFlow(d: LaunchFlowDeps) {
         let r: Awaited<ReturnType<typeof launchInTerminal>>;
         try { r = await launchInTerminal({ agent: p.agent, grantKey: p.grantKey, executable: p.exe, args: p.args, ...(p.nativeId ? { nativeId: p.nativeId } : {}), cwd: p.cwd, names: p.names, envKeys: p.envKeys, dataDir: d.dataDir }, d.spawner, d.now()); }
         catch (e) { d.remove(key); throw e; }
-        if (r.status === 'blocked') { d.remove(key); return refused('grant'); }
-        if (r.status === 'refused') { d.remove(key); return refused(r.reason); }
+        if (r.status === 'blocked') { d.remove(key, false); return refused('grant'); }
+        if (r.status === 'refused') { d.remove(key, false); return refused(r.reason); }
         lastLaunch = d.mono();
         if (r.status === 'started') return { status: 'started', key };
         if (!(await d.register({ ...row, state: 'failed', reason: r.reason }))) d.remove(key); // never a Starting… row that keeps a lock

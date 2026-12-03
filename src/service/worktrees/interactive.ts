@@ -456,6 +456,13 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
       return r.ok ? { ok: true, worktreeId: w.id } : refused(r.code);
     },
 
+    /** GA-3 d4: main proved the launch never spawned (removeProvisional spawned: false); its record stops blocking removal. */
+    async forgetLaunch(c: { key: string }): Promise<{ ok: true } | Refused> {
+      if (typeof c.key !== 'string' || !ID.test(c.key)) return refused('invalid');
+      const r = o.store.forgetLaunch(c.key);
+      return r.ok ? { ok: true } : refused(r.code);
+    },
+
     async removalPreview(c: { removalId: string; worktreeId: string }) {
       if (typeof c.removalId !== 'string' || !ID.test(c.removalId)) return refused('invalid');
       const w = typeof c.worktreeId === 'string' ? o.store.get(c.worktreeId) : null;

@@ -22,19 +22,20 @@ function make(o: { live?: number; ringChars?: number; credit?: number; exited?: 
   const ptys: FakePty[] = [];
   const ticks: (() => void)[] = [];
   const spawned: { file: string; args: string[]; env: unknown }[] = [];
+  const kills: [number, string][] = [];
   let n = 0;
   const host = createPtyHost({
     spawn: (file, args, opts) => { if (o.failSpawn) throw new Error('posix_spawnp failed.'); spawned.push({ file, args, env: opts.env }); const p = new FakePty(1000 + ptys.length); if (o.ttys?.[ptys.length]) p.ptsName = o.ttys[ptys.length]!; ptys.push(p); return p; },
     ps: o.ps ?? (() => new Map(ptys.filter((p) => !p.gone).map((p) => [p.pid, { ppid: 1, tty: 'ttys042', start: 'S' + p.pid }]))),
     every: (fn) => { ticks.push(fn); return () => { ticks.splice(ticks.indexOf(fn), 1); }; },
-    kill: () => true,
+    kill: (pid, sig) => { kills.push([pid, sig]); return true; },
     uuid: () => `h-${++n}`,
     sleep: async () => {},
     inputAllowed: o.allow ?? (() => true),
     pending: (p) => (p as FakePty).queued,
     limits: { live: o.live ?? 8, ringChars: o.ringChars ?? 1 << 20, credit: o.credit ?? 1 << 18, exited: o.exited ?? 8 },
   });
-  return { host, ptys, spawned, ticks };
+  return { host, ptys, spawned, ticks, kills };
 }
 const goodEnv = () => { const r = ptyEnv({ trusted: { PATH: '/usr/bin' }, envKeys: [], profile: { default: true } }); if (!r.ok) throw new Error('env'); return r.env; };
 const req = (extra: Partial<{ cols: number; rows: number; env: Record<string, string> | undefined }> = {}) => ({ file: '/bin/sh', args: ['-i'], cwd: '/tmp', env: goodEnv(), cols: 80, rows: 24, ...extra });
@@ -248,4 +249,19 @@ test('round-3 re-review: beyond the cap the oldest kept-for-processes record los
   assert.equal(h.host.attach(a.handle), null, 'nothing left: dropped');
   assert.equal(h.host.attach(b.handle)!.data, '', 'the oldest record kept for its processes drops its replay');
   assert.equal(h.host.attach(c.handle)!.data, 'out-1002', 'the newest keeps its replay');
+});
+
+// ---- v1-A gate round 1, fix unit GA-1 (XAIBO-PROD-711) ----
+
+test('GA-1 a1: a running terminal drops a member whose pid was reused before adding descendants; end() never signals the stranger\'s child', async () => {
+  let procs: [number, number, string, string][] = [[1000, 1, 'ttys042', 'S1000'], [200, 1000, '??', 'S200']];
+  const h = make({ ps: () => new Map(procs.map(([pid, ppid, tty, start]) => [pid, { ppid, tty, start }])) });
+  const r = h.host.start(req());
+  if (!r.ok) throw new Error('start');
+  await flush();
+  assert.equal(h.host.live()[0]!.remaining, 2, 'the shell and its child 200 are recorded');
+  procs = [[1000, 1, 'ttys042', 'S1000'], [200, 1, '??', 'S200-reused'], [300, 200, '??', 'S300']]; // 200 exited; a stranger got its pid and forked 300
+  h.ticks[0]!(); await flush();
+  await h.host.end(r.handle);
+  assert.deepEqual(h.kills.filter(([pid]) => pid === 200 || pid === 300), []);
 });

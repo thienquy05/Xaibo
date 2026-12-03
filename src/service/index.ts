@@ -379,7 +379,11 @@ const command = accept(parseServiceCommand, (m, transferred: MessagePortMain[]) 
     void booted.then((s) => answerWorktree(interactiveOf(s), c.ask)).catch(() => ({ status: 'refused', code: 'unavailable' }))
       .then((result) => parent.postMessage({ v: IPC_VERSION, type: 'worktree', id: c.id, result } satisfies ServiceEvent));
   }
-  else if (m.type === 'removeProvisional') provisional.remove(m.key); // G7-3: a launch refused before Terminal opened
+  else if (m.type === 'removeProvisional') { // G7-3: a launch refused before Terminal opened
+    provisional.remove(m.key);
+    const { key } = m; // GA-3 d4: main proved no spawn, so its durable launch record stops blocking removal (never a renderer dismiss)
+    if (m.spawned === false) void booted.then((s) => interactiveOf(s).forgetLaunch({ key })).catch(() => {});
+  }
   else if (m.type === 'terminalStatus') { const c = m; void booted.then((s) => s.terminal(c)); } // XAIBO-PROD-704: parent channel only, never a port
   else if (m.type === 'acp') { // XAIBO-PROD-701 (review H1): parent channel only, never a port; a new generation's binding is acknowledged
     const c = m;

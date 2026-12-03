@@ -405,3 +405,31 @@ test('review L-6: a store that cannot be read refuses to record a launch (no ack
   const l = await w.svc.recordLaunch({ commandId: uid(), cwd: (r as Reply).cwd!, key: 'k-unreadable', nativeId: null }) as { status?: string };
   assert.equal(l.status, 'refused', JSON.stringify(l));
 });
+
+// ---- v1-A gate round 1, GA-3 (.handoff/gateA-r1-triage.md) ----
+
+test('GA-3 d4: a launch main refused before any spawn is settled: its durable record stops blocking removal; another launch still blocks', { skip }, async () => {
+  const w = await world();
+  const { r } = await w.createFrom();
+  const wt = (r as Reply).cwd!;
+  const [k1, k2] = [uid(), uid()];
+  for (const key of [k1, k2]) assert.deepEqual(await w.svc.recordLaunch({ commandId: uid(), cwd: wt, key, nativeId: null }), { ok: true, worktreeId: id(r) });
+  const rp = () => w.svc.removalPreview({ removalId: uid(), worktreeId: id(r) });
+  assert.deepEqual(await rp(), refused('in-use'));
+  const svc = w.svc as unknown as { forgetLaunch(c: { key: string }): Promise<unknown> }; // main proved no spawn (removeProvisional spawned: false)
+  await svc.forgetLaunch({ key: k1 });
+  assert.deepEqual(await rp(), refused('in-use'), 'k2 has no such proof and still blocks');
+  await svc.forgetLaunch({ key: k2 });
+  assert.equal((await rp() as Reply).status, 'ok');
+});
+
+test('GA-3 i2: the write audit reports a file replaced by a symlink or a directory', () => {
+  const dir = realpathSync(tempDir('xwi-audit-'));
+  for (const n of ['f', 'g']) writeFileSync(join(dir, n), n + '\n');
+  const before = snapshot(dir);
+  rmSync(join(dir, 'f')); symlinkSync('g', join(dir, 'f'));
+  rmSync(join(dir, 'g')); mkdirSync(join(dir, 'g'));
+  const c = changes(before, dir, []);
+  const seen = [...c.added, ...c.removed, ...c.rewritten];
+  for (const n of ['f', 'g']) assert.ok(seen.includes(join(dir, n)), n + ': ' + JSON.stringify(c));
+});

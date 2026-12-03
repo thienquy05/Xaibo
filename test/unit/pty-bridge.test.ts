@@ -232,7 +232,12 @@ test('review H1/M1: lock from spawn, early binds applied, service loss revokes i
   live.set('h-3', { running: true });
   bridge.register('h-3', { title: 'Early', session: null, authority: 'unbound', cols: 80, rows: 24, launch: EARLY });
   assert.deepEqual([bridge.controlled(43), bridge.inputAllowed('h-3')], [true, true], 'the early binding applies at registration');
-  for (let i = 0; i < 40; i++) bridge.bind(`00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, 100 + i); // bounded, oldest dropped
+  const k = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+  for (let i = 0; i < 40; i++) bridge.bind(k(i), 100 + i); // bounded, oldest dropped
+  live.set('h-30', { running: true }); live.set('h-39', { running: true });
+  bridge.register('h-30', { title: 'Dropped', session: null, authority: 'unbound', cols: 80, rows: 24, launch: k(0) });
+  bridge.register('h-39', { title: 'Kept', session: null, authority: 'unbound', cols: 80, rows: 24, launch: k(39) });
+  assert.deepEqual([bridge.inputAllowed('h-30'), bridge.inputAllowed('h-39'), bridge.controlled(100), bridge.controlled(139)], [false, true, false, true], 'the 32-entry early cap drops key 0 and keeps key 39');
   bridge.lost();
   const r = await bridge.handle({ op: 'list' }) as { ok: true; terminals: Msg[] };
   assert.equal(r.terminals.find((t) => t.handle === 'h-3')!.authority, 'lost');

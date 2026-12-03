@@ -93,3 +93,49 @@ test('710 code review L6: Allow always is described by its "Agent\'s words" hint
   assert.ok(at > 0, 'the described element exists');
   assert.match(html.slice(at, at + 200), /^id="[^"]+"[^>]*>Agent&#x27;s words: o-always</);
 });
+
+// GA-4 f4: unit tests have no DOM, so a second copy of the region (?f4) runs under a stand-in 'react' whose state survives re-renders
+// (effects do not run) and its handlers are called straight from the element tree.
+const fake = { state: [] as unknown[], i: 0 };
+Object.assign(globalThis, { __xaiboFakeReact: {
+  useState: (v: unknown) => { const k = fake.i++; if (!(k in fake.state)) fake.state[k] = v; return [fake.state[k], (n: unknown) => { fake.state[k] = typeof n === 'function' ? (n as (x: unknown) => unknown)(fake.state[k]) : n; }]; },
+  useRef: (v: unknown) => { const k = fake.i++; if (!(k in fake.state)) fake.state[k] = { current: v }; return fake.state[k]; },
+  useEffect: () => {}, useId: () => 'f4',
+} });
+const FAKE_REACT = `data:text/javascript,${encodeURIComponent('export const { useState, useRef, useEffect, useId } = globalThis.__xaiboFakeReact;')}`;
+const f4Loader = registerHooks({
+  resolve: (spec, context, nextResolve) => (spec === 'react' && context.parentURL?.endsWith('.tsx?f4') ? { url: FAKE_REACT, shortCircuit: true } : nextResolve(spec, context)),
+  load: (url, context, nextLoad) => (url.endsWith('.tsx?f4') ? { format: 'module', shortCircuit: true, source: ts.transpileModule(readFileSync(new URL(url), 'utf8'), {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2024 },
+  }).outputText } : nextLoad(url, context)),
+});
+const { AcpControls: Live } = await import(new URL('../../../src/renderer/owned/AcpControls.tsx?f4', import.meta.url).href);
+f4Loader.deregister();
+type El = { type: unknown; props: Record<string, unknown> & { children?: unknown } };
+const els = (n: unknown): El[] => (Array.isArray(n) ? n.flatMap(els) : n && typeof n === 'object' && 'props' in n ? [n as El, ...els((n as El).props.children)] : []);
+const textOf = (n: unknown): string => (typeof n === 'string' ? n : Array.isArray(n) ? n.map(textOf).join('') : n && typeof n === 'object' && 'props' in n ? textOf((n as El).props.children) : '');
+/** Types 'first prompt', sends it, optionally types 'second draft' while the send is in flight, then main replies sent: the draft after. */
+async function draftAfterSent(props: Record<string, unknown>, sent: unknown, typeDuring: boolean) {
+  fake.state = [];
+  let reply!: (r: unknown) => void;
+  const all = { ...props, row: null, call: (q: { op: string }) => (q.op === 'prompt' ? new Promise((r) => { reply = r; }) : Promise.resolve(null)) };
+  const ui = () => { fake.i = 0; return els(Live(all)); };
+  const box = () => ui().find((e) => e.type === 'textarea')!;
+  (box().props.onChange as (e: object) => void)({ target: { value: 'first prompt' } });
+  (ui().find((e) => e.type === 'button' && textOf(e) === 'Send prompt')!.props.onClick as () => void)();
+  if (typeDuring) (box().props.onChange as (e: object) => void)({ target: { value: 'second draft' } });
+  reply(sent);
+  await new Promise((r) => setImmediate(r));
+  return box().props.value;
+}
+
+test('GA-4 f4: a sent reply clears only the prompt it sent; a draft typed while it was in flight is kept', async () => {
+  assert.equal(await draftAfterSent({ channel: chan({ pending: [] }) }, { ok: true, result: 'sent' }, false), '', 'the sent prompt itself is cleared');
+  assert.equal(await draftAfterSent({ channel: chan({ pending: [] }) }, { ok: true, result: 'sent' }, true), 'second draft');
+});
+
+test('GA-2 f5: the region names the profile: main\'s channel carries its profile label and the identity line shows it', () => {
+  const c = chan({ profileLabel: 'Work profile' });
+  assert.ok(c, 'a channel with its profile label parses');
+  assert.match(render(c), /<span class="x-hint">[^<]*Antigravity CLI[^<]*Work profile[^<]*<\/span>/);
+});

@@ -11,7 +11,7 @@
 // and the call is not caught (SEC5); the post-create lstat/fstat checks catch the common cases. Native fclonefileat would close
 // the clone window (OQ5, a native dependency: owner approval).
 import { closeSync, constants, copyFileSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readlinkSync, symlinkSync, unlinkSync, chmodSync, type BigIntStats } from 'node:fs';
-import { lstat, open, readdir, type FileHandle } from 'node:fs/promises';
+import { lstat, open, opendir, readdir, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { fold } from '../missions/tasks.ts';
 import type { CopyKind, CopyOutcome, CopyRow, Policy } from './launch-store.ts';
@@ -110,13 +110,15 @@ export async function measure(top: string, sels: { rel: string; policy: Policy }
       let st: BigIntStats;
       try { st = await lstat(path.join(top, rel), { bigint: true }); } catch { m.state = 'incomplete'; m.reason = 'unreadable'; break; }
       const e: Entry = { rel, kind: kindOf(st), dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, mode: Number(st.mode), sel: i };
+      if (s.policy === 'symlink' && e.kind === 'link') { m.state = 'refused'; m.reason = 'source-link'; break; } // GA-3 e1: never dst -> src link -> elsewhere
       entries.push(e);
       m.entries++;
       m.bytes += bytesOf(e);
       if (e.kind !== 'dir' || s.policy === 'symlink') continue; // a symbolic-link selection is one link, whatever it names
       if (depth >= DEPTH_MAX) { m.state = 'incomplete'; m.reason = 'depth'; break; }
-      let names: string[];
-      try { names = await readdir(path.join(top, rel)); } catch { m.state = 'incomplete'; m.reason = 'unreadable'; break; }
+      // GA-3 e2: read names only up to the visits left (+1, so an overflow still trips the bound), never the whole listing first
+      const names: string[] = [], room = (o.visits ?? VISIT_MAX) - visits;
+      try { for await (const x of await opendir(path.join(top, rel))) { names.push(x.name); if (names.length > room) break; } } catch { m.state = 'incomplete'; m.reason = 'unreadable'; break; }
       for (const n of names.sort().reverse()) stack.push([rel + '/' + n, depth + 1]);
     }
   }
@@ -126,7 +128,8 @@ export async function measure(top: string, sels: { rel: string; policy: Policy }
 }
 
 export interface CopyItem { rel: string; state: 'done' | 'skipped' | 'failed'; reason?: string; fallback?: 'copy' }
-export interface CopySeams { beforeEntry?: (rel: string) => void; afterOpen?: (rel: string) => void; cloneFile?: (src: string, dst: string) => void }
+export interface CopySeams { beforeEntry?: (rel: string) => void; afterOpen?: (rel: string) => void; cloneFile?: (src: string, dst: string) => void;
+  /** GA-3 e3: one write call (a short write in tests) */ write?: (out: FileHandle, buf: Buffer, off: number, len: number) => Promise<{ bytesWritten: number }> }
 const errno = (e: unknown) => (e as NodeJS.ErrnoException)?.code;
 const skip = (reason: string): CopyOutcome => ({ state: 'skipped', reason });
 const facts = (s: BigIntStats) => ({ ino: s.ino, size: s.size, mtimeNs: s.mtimeNs, ctimeNs: s.ctimeNs });
@@ -150,7 +153,7 @@ export async function copyInto(o: { top: string; wt: string; sels: { rel: string
   settle(out: { seq: number; outcome: CopyOutcome }[]): boolean }): Promise<{ partial: boolean; items: CopyItem[] }> {
   const known = new Map(o.ancestors);
   for (const e of o.entries) if (e.kind === 'dir') known.set(e.rel, { dev: e.dev, ino: e.ino });
-  const made = new Set<string>(); // directories Xaibo created in this copy: children go only into those
+  const made = new Map<string, { dev: bigint; ino: bigint }>(); // directories Xaibo created in this copy: children go only into those
   const used = { bytes: 0, entries: 0 };
   const items: CopyItem[] = [];
   const ancestorsOk = (rel: string) => {
@@ -161,11 +164,23 @@ export async function copyInto(o: { top: string; wt: string; sels: { rel: string
     }
     return true;
   };
+  /** GA-3 i1: every destination ancestor is still a real directory, and each one Xaibo made is still the one it made. */
+  const madeOk = (rel: string) => {
+    const segs = rel.split('/');
+    for (let k = 1; k < segs.length; k++) {
+      const a = segs.slice(0, k).join('/'), want = made.get(a);
+      let st: BigIntStats;
+      try { st = lstatSync(path.join(o.wt, a), { bigint: true }); } catch { return false; }
+      if (!st.isDirectory() || (want && (st.dev !== want.dev || st.ino !== want.ino))) return false;
+    }
+    return true;
+  };
   const one = async (e: Entry): Promise<CopyOutcome> => {
     const policy = o.sels[e.sel]!.policy, top = e.rel === o.sels[e.sel]!.rel;
     const src = path.join(o.top, e.rel), dst = path.join(o.wt, e.rel);
     const parent = posix.dirname(e.rel);
     if (!top && !made.has(parent)) return skip('parent');
+    if (!top && !madeOk(e.rel)) return skip('link-parent');
     if (top && !realDirs(o.wt, e.rel, false)) return skip('link-parent');
     if (e.kind === 'other') return skip('unsupported');
     if (overCap({ bytes: used.bytes + bytesOf(e), entries: used.entries + 1 }, o.cap)) return skip('cap');
@@ -173,6 +188,7 @@ export async function copyInto(o: { top: string; wt: string; sels: { rel: string
     try { st = lstatSync(src, { bigint: true }); } catch { return skip('changed'); }
     if (!same(st, e) || !ancestorsOk(e.rel)) return skip('changed');
     if (policy === 'symlink' && top) {
+      if (e.kind === 'link') return skip('source-link'); // GA-3 e1: measure refuses it; never a link to a link
       const target = path.join(o.top, e.rel); // the validated source path: every ancestor checked as a real directory
       try { symlinkSync(target, dst); } catch (x) { return skip(errno(x) === 'EEXIST' ? 'exists' : 'failed'); }
       used.entries++;
@@ -185,9 +201,10 @@ export async function copyInto(o: { top: string; wt: string; sels: { rel: string
       const d = lstatSync(dst, { bigint: true });
       if (!d.isDirectory()) return { state: 'failed', reason: 'verify' };
       chmodSync(dst, safeMode(e.mode) | 0o700);
-      made.add(e.rel);
+      const m = lstatSync(dst, { bigint: true });
+      made.set(e.rel, { dev: m.dev, ino: m.ino });
       used.entries++;
-      return { state: 'done', dst: facts(lstatSync(dst, { bigint: true })) };
+      return { state: 'done', dst: facts(m) };
     }
     if (e.kind === 'link') { // M5: recreated only when it stays inside, through real directories
       const target = readlinkSync(src);
@@ -248,7 +265,11 @@ export async function copyInto(o: { top: string; wt: string; sels: { rel: string
         while (total <= want) {
           const { bytesRead: n } = await fh.read(buf, 0, Math.min(buf.length, want + 1 - total), null);
           if (n === 0) break;
-          await out.write(buf, 0, n);
+          for (let at = 0; at < n;) { // GA-3 e3: a short write is written out in full
+            const { bytesWritten } = await (o.seams.write ?? ((h, b, s, l) => h.write(b, s, l)))(out, buf, at, n - at);
+            if (!(bytesWritten > 0)) { await out.close(); out = null; unlinkSync(dst); return { state: 'failed', reason: 'write' }; }
+            at += bytesWritten;
+          }
           total += n;
         }
         used.bytes += total; used.entries++;
@@ -285,6 +306,8 @@ export async function copyInto(o: { top: string; wt: string; sels: { rel: string
     try {
       const st = lstatSync(path.join(o.top, e.rel), { bigint: true });
       if (!st.isDirectory() || st.dev !== e.dev || st.ino !== e.ino) continue; // swapped: never list another directory
+      // ponytail: readdir lists each copied directory whole (no cap), so one that grew after measurement is read in full;
+      // stream it with opendir and stop past the entry cap if that cost shows up
       names = (await readdir(path.join(o.top, e.rel))).sort();
     } catch { continue; }
     for (const n of names) if (!inv.has(e.rel + '/' + n)) items.push({ rel: e.rel + '/' + n, state: 'skipped', reason: 'unmeasured' });

@@ -71,6 +71,29 @@ test('a lost channel: hooks drive status again and its late or replayed evidence
   assert.equal(h.st().lifecycle, 'idle', 'a delayed request of the old generation resolved by the loss stays history');
 });
 
+// GA-2 d3, h2 (gate round 1): owned evidence never marks the session hooked, so after a loss native files drive status again; a
+// delayed owned turn start refolds before a later turn end.
+test('GA-2 d3: after a mid-turn loss with no hooks, a native-file turn end drives the session idle', async () => {
+  const h = await harness();
+  h.bind('g1');
+  h.feed(O('g1', [{ k: 'channel.open', gen: 'g1' }, { k: 'turn.start', typed: true }], 0), 0);
+  h.at(100);
+  h.control().lost('g1');
+  h.feed(fileObs('claude', { type: 'assistant', message: { id: 'm', stop_reason: 'end_turn' } }, { at: 200 }), 200);
+  h.at(5000);
+  assert.equal(h.st().lifecycle, 'idle', 'file evidence is not outranked by a lost channel');
+});
+
+test('GA-2 h2: a delayed owned turn start (ts 50) arriving after its turn end (ts 200) refolds in causal order: idle', async () => {
+  const h = await harness();
+  h.bind('g1');
+  h.feed(O('g1', [{ k: 'channel.open', gen: 'g1' }], 0), 0);
+  h.feed(O('g1', [{ k: 'turn.end' }], 200), 200);
+  h.feed(O('g1', [{ k: 'turn.start', typed: true }], 50), 250);
+  h.at(5000);
+  assert.deepEqual(life(h.st()), ['idle', 'confirmed']);
+});
+
 test('reconnect needs a fresh generation: only the newly opened channel counts; a lost generation never reopens', async () => {
   const h = await harness();
   h.bind('g1');

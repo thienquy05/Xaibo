@@ -159,7 +159,8 @@ export async function worktreeCopy() {
     const atCap = copies.filter((c) => c.atCap).flatMap((c) => c.policies.map((p) => ({ shape: c.shape, ...p })));
     const checks = {
       worktreeAddWithinAddMs: { bound: ADD_MS, pass: worktreeAdd.every((w) => w.addMs <= ADD_MS) },
-      measureAtCapWithinMeasureMs: { bound: MEASURE_MS, pass: atCap.every((p) => p.state !== 'incomplete' && p.measureMs <= MEASURE_MS) },
+      // gate r1 j2: every policy measured at the cap (not over-cap, refused or incomplete); only clone may be unavailable, when the probe failed
+      measureAtCapWithinMeasureMs: { bound: MEASURE_MS, pass: atCap.every((p) => (p.state === 'measured' || (p.policy === 'clone' && !probe.ok && p.state === 'unavailable')) && p.measureMs <= MEASURE_MS) },
       copyAtCapWithinBound: { bound: BOUND_MS, pass: atCap.every((p) => !p.available || (p.copyMs !== null && p.copyMs <= BOUND_MS)) },
       everyAvailablePolicyAtCapCopiedAll: { pass: atCap.every((p) => !p.available || p.partial === false) },
     };

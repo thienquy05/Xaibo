@@ -196,8 +196,9 @@ test('process exit: pending cards disconnected, control lost, session.end eviden
   assert.equal(w.svc.status()!.lifecycle, 'ended');
 });
 
-test('End: a background child of the fake is gone afterwards', { timeout: 30_000 }, async () => {
+test('End: a background child of the fake is gone afterwards', { timeout: 30_000 }, async (t) => {
   const w = await world('child');
+  t.after(() => w.c.endAll()); // GA-5 i3
   const h = await started(w);
   await until(() => w.file('fake-appserver.child') !== '');
   const child = Number(w.file('fake-appserver.child'));

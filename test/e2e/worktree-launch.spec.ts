@@ -7,7 +7,7 @@
 // main's sheet, removes the directory and keeps the branch. A worktree whose metadata vanished reconciles to Worktree may be partial
 // after a restart and blocks launch. Labels follow design §6.15.3/§6.15.5.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { resolveGit } from '../../src/service/worktrees/engine.ts';
@@ -183,4 +183,68 @@ test('a worktree whose metadata vanished reconciles to Worktree may be partial a
   await expect(d2).toContainText('Worktree may be partial', { timeout: 20_000 });
   await expect(d2.getByRole('button', { name: 'Launch in terminal' })).toBeDisabled();
   await expect(d2.getByRole('button', { name: 'Preview removal' })).toBeVisible();
+});
+
+// ---- v1-A gate round 1, GA-3 (.handoff/gateA-r1-triage.md): WorktreeSection has no renderer unit seam (effects and replies), so E2E ----
+
+test('GA-3 f2: a creation that ends failed or partial keeps Launch unavailable in the dialog', async ({ xaibo }) => {
+  test.setTimeout(120_000);
+  const { repo } = makeRepo(xaibo.home);
+  const run = await xaibo.launch({ env: { XAIBO_LAUNCH_STUB: '1' } });
+  const page = await xaibo.window(run);
+  await stubDialogs(run.app!);
+  const dialog = await previewWorktree(page, repo, 'feature/fail');
+  await expect(dialog.getByRole('region', { name: 'Writes' })).toContainText('wt-project-feature-fail', { timeout: 20_000 });
+  const gitDir = path.join(repo, '.git');
+  chmodSync(gitDir, 0o555); // git cannot add the worktree's metadata after the preview: the creation does not end created
+  try {
+    await dialog.getByRole('button', { name: 'Create worktree' }).click();
+    await expect(dialog).toContainText('Worktree may be partial', { timeout: 30_000 });
+  } finally { chmodSync(gitDir, 0o755); }
+  await page.waitForTimeout(1_500); // the launch preview for the original cwd has had time to arrive
+  const launch = dialog.getByRole('button', { name: 'Launch in terminal' });
+  expect((await launch.count()) === 0 || (await launch.isDisabled()), 'Launch re-enabled in the original folder after a failed or partial creation').toBe(true);
+});
+
+test('GA-3 f1: changing the working directory clears the worktree preview made for the previous folder', async ({ xaibo }) => {
+  test.setTimeout(120_000);
+  const { repo } = makeRepo(xaibo.home);
+  const { repo: other } = makeRepo(xaibo.home, 'wt-other');
+  const run = await xaibo.launch({ env: { XAIBO_LAUNCH_STUB: '1' } });
+  const page = await xaibo.window(run);
+  const dialog = await previewWorktree(page, repo, 'feature/f1');
+  const writes = dialog.getByRole('region', { name: 'Writes' });
+  await expect(writes).toContainText('wt-project-feature-f1', { timeout: 20_000 });
+  await dialog.getByRole('textbox', { name: 'Working directory' }).fill(other);
+  await page.waitForTimeout(1_500); // past the options debounce: the new folder's options have arrived
+  await expect(dialog.getByRole('checkbox', { name: 'New worktree' })).toBeEnabled({ timeout: 20_000 });
+  await expect(writes).toHaveCount(0);
+  await expect(dialog).not.toContainText('wt-project-feature-f1');
+  await expect(dialog.getByRole('button', { name: 'Create worktree' })).not.toBeEnabled();
+});
+
+test('GA-3 f3: ignored candidates show their total and page with More; a long removal list says how many more', async ({ xaibo }) => {
+  test.setTimeout(150_000);
+  const { repo, g } = makeRepo(xaibo.home);
+  appendFileSync(path.join(repo, '.gitignore'), '*.log\n');
+  g('commit', '-qam', 'ignore logs');
+  for (let i = 0; i < 105; i++) writeFileSync(path.join(repo, `n${String(i).padStart(3, '0')}.log`), 'log\n');
+  for (let i = 0; i < 60; i++) writeFileSync(path.join(repo, 'cache', `g${String(i).padStart(2, '0')}`), 'g\n');
+  rmSync(path.join(repo, 'cache', 'escape')); // every selected entry copies, so the removal preview is not refused
+  const run = await xaibo.launch({ env: { XAIBO_LAUNCH_STUB: '1' } });
+  const page = await xaibo.window(run);
+  await stubDialogs(run.app!);
+  const dialog = await previewWorktree(page, repo, 'feature/f3');
+  const ignored = dialog.getByRole('region', { name: 'Ignored files' });
+  await expect(ignored.getByRole('checkbox')).toHaveCount(100, { timeout: 20_000 }); // one page of the 107 candidates
+  await expect(ignored).toContainText('107');
+  await ignored.getByRole('button', { name: /more/i }).click();
+  await expect(ignored.getByRole('checkbox')).toHaveCount(107, { timeout: 20_000 });
+  await ignored.getByRole('checkbox', { name: 'cache' }).check();
+  await expect(ignored).toContainText('Selected:', { timeout: 20_000 });
+  await dialog.getByRole('button', { name: 'Create worktree' }).click();
+  await dialog.getByRole('button', { name: 'Preview removal' }).click({ timeout: 30_000 });
+  const removal = dialog.getByRole('region', { name: 'Removal preview' });
+  await expect(removal).toContainText('Branch retained', { timeout: 20_000 });
+  await expect(removal).toContainText(/and \d+ more/);
 });

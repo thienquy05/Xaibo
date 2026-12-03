@@ -81,7 +81,7 @@ export function OwnedControls({ entry, row, call, inert }: { entry: OwnedEntry; 
     const r = await call({ op: 'prompt', handle: entry.handle, text: draft });
     setSending(false);
     setPromptNote(replyNote('prompt', r, Date.now()));
-    if (r?.status === 'sent') setDraft(''); // kept on every other reply
+    if (r?.status === 'sent') setDraft((d) => (d === draft ? '' : d)); // kept on every other reply; GA-4 f4: a draft typed meanwhile stays
   };
   const interrupt = async () => { if (actionable && entry.active) setPromptNote(replyNote('interrupt', await call({ op: 'interrupt', handle: entry.handle }), Date.now())); };
   const end = async () => {

@@ -90,7 +90,13 @@ test('code review M-b: a survivor that cannot be killed makes the teardown faile
 
 test('code review M-d: ps may be asynchronous', async () => {
   const sent: [number, string][] = [];
-  const r = await teardown({ anchor, known: new Map(), ps: async () => S([[100, 1, 'ttys007', 'T1']]), kill: (p, s) => { sent.push([p, s]); return true; }, sleep: async () => {}, graceMs: 50, tickMs: 50 });
+  // GA-1 a2: the KILL takes effect (the teardown re-checks after it)
+  const r = await teardown({ anchor, known: new Map(), ps: async () => S(sent.some(([, s]) => s === 'SIGKILL') ? [] : [[100, 1, 'ttys007', 'T1']]), kill: (p, s) => { sent.push([p, s]); return true; }, sleep: async () => {}, graceMs: 50, tickMs: 50 });
   assert.ok(sent.some(([p]) => p === -100));
   assert.equal(r.failed, false);
+});
+
+test('GA-1 a2: a target still there with the same pid and start after an accepted SIGKILL makes the teardown failed', async () => {
+  const r = await teardown({ anchor, known: new Map(), ps: () => S([[100, 1, 'ttys007', 'T1'], [102, 100, 'ttys007', 'T3']]), kill: () => true, sleep: async () => {}, graceMs: 50, tickMs: 50 });
+  assert.equal(r.failed, true, 'a signal accepted is not a process stopped');
 });

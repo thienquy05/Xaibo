@@ -15,7 +15,7 @@
 // attribution: at the start of idle the PTY runs nc against TEST-NET-1 in the foreground and records "0 <shell pid> <status>";
 // pass needs the shell to be the PTY root under main and the status 137 (killed by the profile). Under any sandbox-exec profile the
 // setuid /bin/ps cannot run, so main's PTY teardown fails closed (pty_teardown_failed, reported): leftover PTY processes are killed by
-// pid (pid and command still matching) after main exits. The Codex app-server and Agent protocol (ACP) launches need /bin/ps for their
+// pid (pid, start time and command still matching) after main exits. The Codex app-server and Agent protocol (ACP) launches need /bin/ps for their
 // identity and refuse under the profile, so they are not audited here (owner 2026-12-03, as owned-controls/acp E2E).
 // XAIBO-PROD-670 (V1M-T17c2, GM-M6): --missions seeds the T17c1 declared mission load (and a running run) into the data dir first, so
 // the service's mission store, boot reconciliation (both boots) and 2 s report scan run under the profile. Limit (review 3): without
@@ -100,8 +100,10 @@ const exited = new Promise<{ code: number | null; signal: string | null }>((res)
 // Electron/Chromium helpers under main (sandbox-exec execs the app, so app.pid is main), tracked once per second.
 // Short-lived children of the service (login-shell read, version probes) exit normally and are not tracked; an attempt
 // by main or the service itself shows as a killed main or an extra restart.
-const table = () => execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8', maxBuffer: 16 << 20 }).trim().split('\n')
-  .map((l) => { const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)!; return { pid: Number(m[1]), ppid: Number(m[2]), cmd: m[3]! }; });
+// lstart (C locale, five fields, 1 s resolution) with the command is a process's identity: a reused pid never matches (gate r1 j1)
+const table = () => execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,lstart=,command='], { encoding: 'utf8', maxBuffer: 16 << 20, env: { LC_ALL: 'C', PATH: '/usr/bin:/bin' } }).trim().split('\n')
+  .map((l) => { const m = /^\s*(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(.*)$/.exec(l)!; return { pid: Number(m[1]), ppid: Number(m[2]), start: m[3]!, cmd: m[4]! }; });
+const ident = (r: { start: string; cmd: string }) => `${r.start}\t${r.cmd}`;
 function descendants() {
   const rows = table();
   const out = new Map<number, string>();
@@ -111,18 +113,19 @@ function descendants() {
 }
 const seen = new Map<number, string>();
 const vanished: number[] = [];
-// V1A-T08: the PTY subtree (root: /bin/sh -i whose parent is main), tracked apart
+// V1A-T08: the PTY subtree (root: /bin/sh -i whose parent is main), tracked apart; values are start+command identities (ident)
 const ptySeen = new Map<number, string>();
 const ptyVanished: number[] = [];
 let ptyRoot: number | undefined;
+let ptyRootId: string | undefined;
 function ptyTree() {
   const rows = table();
   const root = rows.find((r) => r.ppid === app.pid && r.cmd.trim() === '/bin/sh -i');
   const out = new Map<number, string>();
   if (!root) return out;
-  ptyRoot ??= root.pid;
-  out.set(root.pid, root.cmd);
-  const walk = (p: number) => { for (const r of rows) if (r.ppid === p && !out.has(r.pid)) { out.set(r.pid, r.cmd); walk(r.pid); } };
+  if (ptyRoot === undefined) { ptyRoot = root.pid; ptyRootId = ident(root); }
+  out.set(root.pid, ident(root));
+  const walk = (p: number) => { for (const r of rows) if (r.ppid === p && !out.has(r.pid)) { out.set(r.pid, ident(r)); walk(r.pid); } };
   walk(root.pid);
   return out;
 }
@@ -178,6 +181,8 @@ if (pw) {
 }
 await sleep(Math.max(0, IDLE_MS - (Date.now() - idleStart)));
 reached.idle = app.exitCode === null && app.signalCode === null;
+// gate r1 j3: the PTY root (same pid and start) must still be live just before the service kill, so the restart is seen with a live PTY
+const ptyRootAlive = pw !== null && ptyRoot !== undefined && table().some((r) => r.pid === ptyRoot && ident(r) === ptyRootId);
 const killed = servicePid();
 if (killed) process.kill(killed, 'SIGKILL');
 reached['service kill and restart'] = killed !== undefined && await until(() => count('service_ready') >= 2, 30_000);
@@ -189,10 +194,10 @@ app.kill('SIGTERM');
 const exit = await Promise.race([exited, sleep(20_000).then(() => null)]);
 reached.shutdown = exit !== null;
 if (!exit) app.kill('SIGKILL');
-// V1A-T08: PTY processes main could not tear down (ps unavailable under the profile), killed by pid while pid and command still match
+// V1A-T08: PTY processes main could not tear down (ps unavailable under the profile), killed by pid while pid, start and command still match
 let ptyLeftoversKilled = 0;
 if (pw) {
-  for (const r of table()) if (ptySeen.get(r.pid) === r.cmd) { try { process.kill(r.pid, 'SIGKILL'); ptyLeftoversKilled++; } catch { /* gone */ } }
+  for (const r of table()) if (ptySeen.get(r.pid) === ident(r)) { try { process.kill(r.pid, 'SIGKILL'); ptyLeftoversKilled++; } catch { /* gone */ } }
   await Promise.race([pw.close().catch(() => undefined), sleep(5_000)]);
 }
 const controlAttributed = ptyControl !== null && ptyRoot !== undefined && ptyControl.shellPid === ptyRoot && ptyControl.status === 128 + 9;
@@ -208,17 +213,17 @@ const result = {
   childrenKilled: serviceEvents(dataDir).filter((e) => e === 'child_killed').length,
   unexpectedKinds: unexpected.map((p) => /--type=([\w-]+)/.exec(seen.get(p) ?? '')?.[1] ?? 'other'),
   mainExit: exit, serviceRestarts: count('service_restart'),
-  netlog: { parsed: nl.parsed, events: nl.events, nonLoopback: nl.nonLocal },
+  netlog: { parsed: nl.parsed, events: nl.events, nonLoopback: nl.nonLocal, types: nl.types }, // types: the non-loopback event types (diagnosis)
   repoUnchanged: gitStatus(REPO) === gitBefore, fixtureStoresUnchanged: stores() === storesBefore,
   ...(seeded ? { missions: { seeded, rowsAtLaunch, ...missionsAfter(rowsAtLaunch) } } : {}),
   // V1A-T08: agent children (P2), outside Xaibo's checks; the control's kill is the one expected death
-  ...(pw ? { agentChildren: { ptyRootSeen: ptyRoot !== undefined, processesSeen: ptySeen.size, vanishedWhileRunning: ptyVanished.length,
+  ...(pw ? { agentChildren: { ptyRootSeen: ptyRoot !== undefined, ptyRootAliveBeforeServiceKill: ptyRootAlive, processesSeen: ptySeen.size, vanishedWhileRunning: ptyVanished.length,
     killed: controlAttributed ? 1 : 0, control: { inputWritten: ptyControl?.written ?? null, inPtySubtree: ptyControl !== null && ptyControl.shellPid === ptyRoot,
       status: ptyControl?.status ?? null, attributed: controlAttributed },
     ptyTeardownFailedLogged: count('pty_teardown_failed'), leftoversKilled: ptyLeftoversKilled },
   unaudited: 'Codex app-server and Agent protocol (ACP) launches: setuid /bin/ps cannot run under sandbox-exec, so they refuse; not audited here (owner 2026-12-03)' } : {}),
 };
-const pass = (!pw || controlAttributed) && (!result.missions || result.missions.processedAtBoot) && Object.values(reached).every(Boolean) && result.killedServiceDetected && controlDetected && controlQuit && result.childrenKilled === 0 && unexpected.length === 0 && exit?.code === 0 && exit.signal === null
+const pass = (!pw || (controlAttributed && ptyRootAlive)) && (!result.missions || result.missions.processedAtBoot) && Object.values(reached).every(Boolean) && result.killedServiceDetected && controlDetected && controlQuit && result.childrenKilled === 0 && unexpected.length === 0 && exit?.code === 0 && exit.signal === null
   && result.serviceRestarts === 1 && nl.parsed && nl.nonLocal === 0 && result.repoUnchanged && result.fixtureStoresUnchanged;
 const out = path.join(REPO, '.cache', 'gate-audit');
 mkdirSync(out, { recursive: true });

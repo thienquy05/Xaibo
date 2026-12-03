@@ -32,8 +32,9 @@ function open(h: ReturnType<typeof host>, args = ['-i']) {
 }
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-test('echo, resize, Ctrl-C and exit through the real PTY', { skip, timeout: 30_000 }, async () => {
+test('echo, resize, Ctrl-C and exit through the real PTY', { skip, timeout: 30_000 }, async (ctx) => {
   const h = host();
+  ctx.after(() => h.endAll());
   const t = open(h);
   h.write(t.handle, 'echo pty-$((6*7))\r');
   await until(() => /pty-42/.test(t.out()), 'echo');
@@ -50,30 +51,30 @@ test('echo, resize, Ctrl-C and exit through the real PTY', { skip, timeout: 30_0
   h.write(t.handle, 'exit 3\r');
   await until(() => t.exit() !== null, 'exit');
   assert.equal(t.exit()!.code, 3);
-  await h.endAll();
 });
 
-test('the child sees only BASE_ENV keys, TERM and the PS1 the test set; the canary never', { skip, timeout: 20_000 }, async () => {
+test('the child sees only BASE_ENV keys, TERM and the PS1 the test set; the canary never', { skip, timeout: 20_000 }, async (ctx) => {
   const h = host();
+  ctx.after(() => h.endAll());
   const t = open(h, ['-c', '/usr/bin/env; echo END']);
   await until(() => /END/.test(t.out()), 'env');
   assert.equal(/SECRET_CANARY|canary-0/.test(t.out()), false);
   const keys = t.out().split(/\r?\n/).map((l) => l.split('=')[0]).filter((k) => /^[A-Z_]+$/.test(k ?? ''));
   for (const k of keys) assert.ok(['PATH', 'HOME', 'LANG', 'TERM', 'PS1', 'PWD', 'SHLVL', '_', 'OLDPWD', 'END'].includes(k!), k);
-  await h.endAll();
 });
 
-test('no file descriptor of main reaches the child beyond 0-2 (and the shell\'s own)', { skip, timeout: 20_000 }, async () => {
+test('no file descriptor of main reaches the child beyond 0-2 (and the shell\'s own)', { skip, timeout: 20_000 }, async (ctx) => {
   const h = host();
+  ctx.after(() => h.endAll());
   const t = open(h, ['-c', 'for f in /dev/fd/*; do echo FD:${f##*/}; done; echo END']);
   await until(() => /END/.test(t.out()), 'fds');
   const fds = [...t.out().matchAll(/FD:(\d+)/g)].map((m) => Number(m[1]));
   assert.ok(fds.filter((n) => n > 2).length <= 1, String(fds)); // 0-2 plus at most the descriptor the glob itself opens (code review L-e)
-  await h.endAll();
 });
 
-test('end tears down the shell, a background job and a nohup job; nothing is left on the tty', { skip, timeout: 30_000 }, async () => {
+test('end tears down the shell, a background job and a nohup job; nothing is left on the tty', { skip, timeout: 30_000 }, async (ctx) => {
   const h = host();
+  ctx.after(() => h.endAll()); // GA-5 i3: cleanup even when an assertion or wait fails first
   const t = open(h);
   h.write(t.handle, 'echo SH=$$\r');
   h.write(t.handle, 'sleep 1000 &\r');

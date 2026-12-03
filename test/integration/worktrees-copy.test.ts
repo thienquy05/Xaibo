@@ -373,3 +373,40 @@ test('review L-1: an untracked file the owner adds after the final removal check
   assert.equal(readFileSync(notes, 'utf8'), 'owner work\n');
   assert.notEqual(w.store.get(r.worktreeId)!.state, 'removed');
 });
+
+// ---- v1-A gate round 1, GA-3 (.handoff/gateA-r1-triage.md) ----
+
+test('GA-3 i1: a made destination sub-directory swapped to an outside symlink before its child: nothing is written outside; the child is not done', { skip }, async () => {
+  let wt = '', dir = '';
+  const w = await withTree('cache/\n', { 'cache/sub/f': 'inside\n' }, { seams: { beforeEntry: (rel: string) => {
+    if (rel !== 'cache/sub/f') return;
+    renameSync(join(wt, 'cache', 'sub'), join(dir, 'made-moved'));
+    symlinkSync(join(dir, 'outside'), join(wt, 'cache', 'sub'));
+  } } });
+  wt = WT(w); dir = w.dir;
+  mkdirSync(join(w.dir, 'outside'));
+  const { r } = await copyInto(w, [{ rel: 'cache', policy: 'copy' }]);
+  assert.deepEqual(readdirSync(join(w.dir, 'outside')), [], 'written through the swapped directory');
+  assert.notEqual(item(r, 'cache/sub/f')?.state, 'done', JSON.stringify(r.copies));
+  assert.equal(r.copies.partial, true);
+});
+
+test('GA-3 e1: a symbolic-link selection whose source is itself a symlink is refused at measure (source-link)', { skip }, async () => {
+  const w = await withTree('link\n', {});
+  mkdirSync(join(w.dir, 'outside'));
+  symlinkSync(join(w.dir, 'outside'), join(w.repo, 'link'));
+  const m = await measure(w, [{ rel: 'link', policy: 'symlink' }]);
+  assert.deepEqual([m.selections[0]!.state, m.selections[0]!.reason, m.authorizes], ['refused', 'source-link', false], JSON.stringify(m));
+});
+
+test('GA-3 e3: a short write is written out in full or the entry is not done; never a done copy with fewer bytes', { skip }, async () => {
+  let calls = 0;
+  // the short-write seam: each write call writes at most 3 bytes and reports how many it wrote
+  const write = async (out: { write(b: Buffer, o: number, l: number): Promise<{ bytesWritten: number }> }, buf: Buffer, off: number, len: number) => { calls++; return out.write(buf, off, Math.min(len, 3)); };
+  const w = await world({ seams: { write } as never });
+  const { r } = await copyInto(w, [{ rel: 'secret.env', policy: 'copy' }]);
+  assert.ok(calls > 0, 'the copy writes through the short-write seam');
+  const x = item(r, 'secret.env')!;
+  if (x.state === 'done') assert.equal(readFileSync(join(WT(w), 'secret.env'), 'utf8'), 'ignored canary\n');
+  else assert.equal(existsSync(join(WT(w), 'secret.env')), false, JSON.stringify(x));
+});

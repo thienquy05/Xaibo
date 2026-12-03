@@ -258,6 +258,7 @@ test('Quit composition: one warning covers PTYs and Agent protocol channels; con
   const flow = createQuitFlow({
     ...composeQuit([part('pty', 2), part('acp', 1)]),
     ask: async (n: number) => { log.push(`ask:${n}`); return true; },
+    failed: async () => {}, // GA-1 a3: QuitDeps requires the failure sheet
     shutdown: async () => { log.push('shutdown'); },
     exit: () => { log.push('exit'); },
     log: (e: string) => { log.push(`log:${e}`); },
@@ -512,7 +513,7 @@ test('T06b: the list names agent, profile, native id and whether a turn runs; ev
   assert.equal((await r.start()).ok, true);
   const list = (await r.reg.handle({ op: 'list' }, 1)) as { ok: true; channels: Record<string, unknown>[] };
   const c = list.channels[0]!;
-  assert.deepEqual(Object.keys(c).sort(), ['active', 'agent', 'authority', 'coverage', 'handle', 'nativeId', 'pending', 'permission', 'profile', 'session', 'title']);
+  assert.deepEqual(Object.keys(c).sort(), ['active', 'agent', 'authority', 'coverage', 'handle', 'nativeId', 'pending', 'permission', 'profile', 'profileLabel', 'session', 'title']); // GA-2 f5: the profile label is listed
   assert.deepEqual([c.agent, c.profile, c.active], [AGENT, 'default', false]);
   assert.match(String(c.nativeId), /^sess-\d+$/, 'the session id of its own session/new answer');
   await tick(10);
@@ -577,4 +578,12 @@ test('review M2: service loss, ack timeout, agent exit, End and a window change 
   w.r.reg.window(1);
   await tick(10);
   assert.equal(w.pushes.length, n + 1, 'several changes in one tick: one push');
+});
+
+// ---- v1-A gate round 1, GA-3 (.handoff/gateA-r1-triage.md) ----
+
+test('GA-3 d1: a running Agent protocol channel reports its cwd for the worktree in-use check', async () => {
+  const r = await registry();
+  assert.equal((await r.start()).ok, true);
+  assert.deepEqual((r.reg as unknown as { cwds(): string[] }).cwds(), [realpathSync.native(r.work)]);
 });

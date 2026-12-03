@@ -67,7 +67,7 @@ export function AcpControls({ channel: ch, row, call, inert }: { channel: AcpCha
 
   const actionable = ch.authority === 'controlled';
   const promptOff = acpCanPrompt(ch, sending);
-  const who = row?.title ? `${ch.title} · ${row.title}` : ch.title;
+  const who = [ch.title, ch.profileLabel, row?.title].filter(Boolean).join(' · '); // GA-2 f5: the profile is named
   const notice = AUTHORITY_TEXT[ch.authority];
   const send = async () => {
     if (promptOff) return;
@@ -76,7 +76,7 @@ export function AcpControls({ channel: ch, row, call, inert }: { channel: AcpCha
     const r = resultOf(await call({ op: 'prompt', handle: ch.handle, text: draft }));
     setSending(false);
     setPromptNote(acpPromptNote(r, Date.now()));
-    if (r === 'sent') setDraft(''); // kept on every other reply
+    if (r === 'sent') setDraft((d) => (d === draft ? '' : d)); // kept on every other reply; GA-4 f4: a draft typed meanwhile stays
   };
   const interrupt = async () => { if (actionable && ch.active) setPromptNote(resultOf(await call({ op: 'cancel', handle: ch.handle })) === 'sent' ? 'Interrupt requested' : 'Interrupt not sent'); };
   const end = async () => {

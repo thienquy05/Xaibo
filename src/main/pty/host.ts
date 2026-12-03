@@ -78,7 +78,9 @@ export function createPtyHost(d: HostDeps) {
     }
   }
   function record(r: Rec, s: Snapshot) {
-    if (!r.running) { for (const [pid, start] of r.members) if (s.get(pid)?.start !== start) r.members.delete(pid); return; }
+    // GA-1 a1: a member whose pid now has another start is gone (pid reused) on every refresh, before any descendant is added
+    for (const [pid, start] of r.members) if (s.get(pid)?.start !== start) r.members.delete(pid);
+    if (!r.running) return;
     if (r.anchor.start === null) { const me = s.get(r.anchor.pid); if (me && me.tty === r.anchor.tty) r.anchor.start = me.start; }
     if (r.anchor.start === null || s.get(r.anchor.pid)?.start !== r.anchor.start) return; // membership only while anchored (review H2)
     for (const [pid, p] of s) if (p.tty === r.anchor.tty) r.members.set(pid, p.start);
@@ -219,15 +221,17 @@ export function createPtyHost(d: HostDeps) {
     live: () => [...recs.entries()].map(([handle, r]) => ({ handle, running: r.running, remaining: r.members.size })),
     refresh,
     end,
-    /** Every PTY and every exited record with processes left, in parallel (code review M-d). */
-    async endAll(): Promise<{ failed: boolean }> {
-      let failed = false;
+    /** Every PTY and every exited record with processes left, in parallel (code review M-d). GA-1 a3: left names the handles whose
+     *  teardown failed (main maps them to terminal titles for the Quit failure sheet). */
+    async endAll(): Promise<{ failed: boolean; left: string[] }> {
+      let left: string[] = [];
       for (let round = 0; round < 3; round++) {
         const todo = [...recs.entries()].filter(([, r]) => r.running || r.members.size).map(([h]) => h);
         if (!todo.length) break;
-        failed = (await Promise.all(todo.map(end))).some((res) => res?.failed); // fix re-review L-1: the last round decides
+        const res = await Promise.all(todo.map(end));
+        left = todo.filter((_, i) => res[i]?.failed); // fix re-review L-1: the last round decides
       }
-      return { failed };
+      return { failed: left.length > 0, left };
     },
   };
 }

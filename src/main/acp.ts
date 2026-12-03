@@ -79,6 +79,8 @@ export interface AcpRegistryDeps {
    *  environment (version.ts exactVersion, review A-L2); null when unknown. */
   version(exeReal: string, sha256: string, env: Record<string, string>): Promise<string | null>;
   profile(profileId: string, agent: string): Profile | null;
+  /** GA-2 f5: the profile's display label as the launch info names it (the region's identity); null when unknown. */
+  profileLabel?(profileId: string, agent: string): string | null;
   /** Monotonic clock (ms) for the grant dialog's click delay and cooldown (flow.ts CLICK_MS, COOLDOWN_MS); default performance.now. */
   mono?(): number;
   confirmGrant(d: GrantDialog): Promise<boolean>;
@@ -101,16 +103,18 @@ export interface AcpRegistryDeps {
 }
 type Authority = 'pending' | 'controlled' | 'stale' | 'lost' | 'unavailable';
 interface Channel {
-  handle: string; title: string; session: number | null; agent: string; profile: string; gen: string;
+  handle: string; title: string; session: number | null; agent: string; profile: string; profileLabel: string | null; gen: string;
   /** XAIBO-PROD-708 review L3: the agent's session id once session/new, load or resume answered (the EC-20 lock matches it). */
   nativeId: string | null;
   held: Held; client: AcpClient; pid: number; members: Map<number, string>; recorded: boolean;
+  /** GA-3 d1: the real spawn cwd (the worktree in-use check) */
+  cwd: string;
   running: boolean; ready: boolean; authority: Authority; permission: boolean; failed: boolean; gap: boolean;
 }
 export type AcpStart = { ok: true; handle: string } | { ok: false; reason: string };
 /** XAIBO-PROD-710 (T06b scope 1, review M1, L4): agent, profile and native id let a row match; active: a prompt is in flight;
  *  permission: the agent's requests can be answered here. */
-export type AcpView = { handle: string; title: string; session: number | null; agent: string; profile: string; nativeId: string | null; authority: Authority;
+export type AcpView = { handle: string; title: string; session: number | null; agent: string; profile: string; profileLabel: string | null; nativeId: string | null; authority: Authority;
   active: boolean; permission: boolean; pending: AcpPending[]; coverage: string[] };
 export type AcpReply = { ok: false; code: 'invalid' | 'unknown' } | { ok: true; result: string } | { ok: true; channels: AcpView[] };
 
@@ -276,7 +280,7 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     if (held.pid === undefined) return no('spawn-failed');
     const handle = d.uuid(), gen = d.uuid();
     const ch: Channel = c = {
-      handle, title: `${a.displayName} · ${basename(dir)}`, session, nativeId: null, agent: q.agent, profile: q.profileId, gen, held, pid: held.pid, members: new Map(), recorded: false,
+      handle, cwd: dir, title: `${a.displayName} · ${basename(dir)}`, session, nativeId: null, agent: q.agent, profile: q.profileId, profileLabel: d.profileLabel?.(q.profileId, q.agent) ?? null, gen, held, pid: held.pid, members: new Map(), recorded: false,
       running: true, ready: false, authority: 'pending', permission: row.operations.includes('permission'), failed: false, gap: false,
       client: createAcpClient({
         // review L-1: stdin ends in stop(), after the processes are recorded, never on the client's close
@@ -315,7 +319,7 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
 
   // review M2: a closed channel's requests stay listed with their outcome (disconnected)
   function view(c: Channel): AcpView {
-    return { handle: c.handle, title: c.title, session: c.session, agent: c.agent, profile: c.profile, nativeId: c.nativeId, authority: c.authority,
+    return { handle: c.handle, title: c.title, session: c.session, agent: c.agent, profile: c.profile, profileLabel: c.profileLabel, nativeId: c.nativeId, authority: c.authority,
       active: c.client.active(), permission: c.permission, pending: c.client.pending(), coverage: [...c.client.coverage(), ...(c.gap ? [GAP] : [])] };
   }
   const result = (r: string): AcpReply => ({ ok: true, result: r });
@@ -416,16 +420,19 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     refresh,
     /** Live channels, reservations, exited channels with processes left and failed teardowns (Quit covers all of them). */
     pending: () => reserved + [...channels.values()].filter(busyProcs).length,
+    /** GA-3 d1: the cwds of channels whose processes may live (a worktree in use) */
+    cwds: () => [...channels.values()].filter(busyProcs).map((c) => c.cwd),
     admission(open: boolean) { admission = open; if (!open) ending?.abort(); },
-    async endAll(): Promise<{ failed: boolean }> {
+    async endAll(): Promise<{ failed: boolean; unresolved?: string[] }> {
       await Promise.allSettled([...launching]); // review M-2: admission is closed, so they end refused or spawned (and torn down below)
-      let failed = false;
+      let unresolved: string[] = [];
       for (let round = 0; round < 3; round++) {
         const todo = [...channels.values()].filter(busyProcs);
         if (!todo.length) break;
-        failed = (await Promise.all(todo.map(stop))).some(Boolean);
+        const failed = await Promise.all(todo.map(stop));
+        unresolved = todo.filter((_, i) => failed[i]).map((c) => c.title); // GA-1 a3: the last round decides; named on the Quit failure sheet
       }
-      return { failed };
+      return unresolved.length ? { failed: true, unresolved } : { failed: false };
     },
   };
 }

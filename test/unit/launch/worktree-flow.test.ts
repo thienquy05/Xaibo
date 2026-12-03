@@ -7,7 +7,7 @@
 // just before the removal is forwarded (H1). A cwd inside a pending, partial or unknown worktree blocks launch (M9).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tempDir } from '../../helpers/tmp.ts';
 import { q } from '../../../src/main/grants.ts';
@@ -286,4 +286,14 @@ test('M9 privacy canary (main): create and remove outcomes are logged by the flo
     assert.match((JSON.parse(l) as { event: string }).event, /^worktree_(create|remove)_[a-z_]+$/);
     for (const canary of ['zq', 'canary', w.root, r.root, 'proj-feat']) assert.ok(!l.includes(canary), canary + ' in ' + l);
   }
+});
+
+// ---- v1-A gate round 1, GA-3 (.handoff/gateA-r1-triage.md) ----
+
+test('GA-3 d1 wiring: the worktree in-use check covers Agent protocol and app-server channels, not only embedded terminals', () => {
+  const index = readFileSync(new URL('../../../src/main/index.ts', import.meta.url), 'utf8');
+  const line = index.split('\n').find((l) => /^\s*ptyCwds:/.test(l)) ?? '';
+  assert.match(line, /ptys\.cwds\(\)/);
+  assert.match(line, /acp\.cwds\(\)/, 'a protocol channel cwd inside the worktree is in use');
+  assert.match(line, /owned\.cwds\(\)/, 'an app-server channel cwd inside the worktree is in use');
 });

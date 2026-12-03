@@ -360,3 +360,12 @@ test('V1A-T07: the running terminal wins; an exited controlled terminal is not C
   assert.equal(m.ownershipText('controlled', false), 'Control unavailable — terminal exited');
   assert.equal(m.ownershipText('unbound', true), 'Ownership unavailable — awaiting session evidence');
 });
+
+// GA-4 a4 (gate round 1): the panel's own list read had no ordering guard (an older reply could land last); it reads the shared
+// terminal list, whose read keeps only the newest reply (705 review L1). TerminalPanel.tsx loads xterm and its CSS, so this reads source.
+test('GA-4 a4: the session and launch terminal come from the ordered shared list (pickTerminal over useTerminalList), never a list call of their own', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../../../src/renderer/terminal/TerminalPanel.tsx', import.meta.url), 'utf8');
+  assert.equal(/op: 'list'/.test(src), false, 'no unordered list read in the panel');
+  assert.equal(/pickTerminal\(useTerminalList\(\)/.test(src), true, 'the shared ordered list');
+});

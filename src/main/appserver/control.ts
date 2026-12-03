@@ -59,7 +59,7 @@ const CAPACITY = 'Agent protocol limit reached. End an owned channel first.'; //
 const CONTROL = /[\u{0}-\u{1f}\u{7f}-\u{9f}]/gu;
 const INVISIBLE = /[\u{61c}\u{200b}-\u{200f}\u{202a}-\u{202e}\u{2060}-\u{2069}\u{feff}]/gu;
 const hex = (c: string, w: number) => c.codePointAt(0)!.toString(16).toUpperCase().padStart(w, '0');
-const esc = (s: string) => s.replace(CONTROL, (c) => `\\x${hex(c, 2)}`).replace(INVISIBLE, (c) => `\\u${hex(c, 4)}`);
+export const esc = (s: string) => s.replace(CONTROL, (c) => `\\x${hex(c, 2)}`).replace(INVISIBLE, (c) => `\\u${hex(c, 4)}`);
 
 export type OwnedCommand = Extract<ServiceCommand, { type: 'owned' | 'control' }>;
 export type State = 'starting' | 'controlled' | 'unavailable' | 'detached' | 'exited';
@@ -108,9 +108,9 @@ interface Pending {
 }
 interface Files { list: { path: string; change: string }[]; cut: boolean; bad: boolean }
 interface Channel {
-  handle: string; title: string; /** XAIBO-PROD-709: escaped basename of the cwd */ folder: string; profile: string; profileLabel: string; /** the resumed stored session (EC-20 lock) */ session: number | null; held: Held; pid: number; members: Map<number, string>; recorded: boolean;
+  handle: string; /** GA-3 d1: the real spawn cwd (the worktree in-use check) */ cwd: string; title: string; /** XAIBO-PROD-709: escaped basename of the cwd */ folder: string; profile: string; profileLabel: string; /** the resumed stored session (EC-20 lock) */ session: number | null; held: Held; pid: number; members: Map<number, string>; recorded: boolean;
   running: boolean; stopping: boolean; /** End or Quit asked for it: its control ends released (review L-4) */ ending: boolean; done: boolean; rpc: Rpc; thread: string | null; gen: string; seq: number; bound: boolean; state: State;
-  notice: string | null; warnings: string[]; turn: string | null; prompting: boolean; unknown: boolean; cards: Map<string, Pending>; hidden: number;
+  notice: string | null; warnings: string[]; turn: string | null; /** GA-1 b1: the last completed turn id */ completed: string | null; prompting: boolean; unknown: boolean; cards: Map<string, Pending>; hidden: number;
   files: Map<string, Files>; bytes: number; windowAt: number; flooded: boolean; wrote: boolean;
 }
 type From = { op: 'resume' | 'fork'; session: number; thread: string };
@@ -217,8 +217,8 @@ export function createOwnedControl(d: OwnedDeps) {
     // never anchored (start null): a no-tty process would otherwise match every other no-tty (??) process
     const r = await sweep(c);
     let failed = r.failed;
-    // review M1: no recorded process found while hold() has not reported the exit: the direct child through its own handle
-    if (!failed && r.targets === 0 && c.running && !(await exited(c, GRACE_MS))) { c.held.kill?.('SIGKILL'); failed = !(await exited(c, GRACE_MS)); }
+    // review M1, GA-1 g1: hold() has not reported the exit (targets found or not): the direct child through its own handle
+    if (!failed && c.running && !(await exited(c, GRACE_MS))) { c.held.kill?.('SIGKILL'); failed = !(await exited(c, GRACE_MS)); }
     if (failed && c.running) c.held.kill?.('SIGKILL');
     if (failed) { c.notice = 'End failed — processes may still be running'; d.log('appserver_teardown_failed'); }
     else c.members.clear();
@@ -353,14 +353,14 @@ export function createOwnedControl(d: OwnedDeps) {
       });
       const reply = (choice: Choice['choice'], answers?: Record<string, string>): ToolRequestUserInputResponse | null => {
         if (choice !== 'answer' || !answers || Object.keys(answers).length !== questions.length) return null;
-        const out: ToolRequestUserInputResponse = { answers: {} };
+        const out: [string, { answers: string[] }][] = [];
         for (const q of questions) {
           if (!Object.hasOwn(answers, q.id)) return null;
           const a = answers[q.id]!;
           if (q.options.length && !q.other && !q.options.includes(a)) return null;
-          out.answers[q.id] = { answers: [a] };
+          out.push([q.id, { answers: [a] }]);
         }
-        return out;
+        return { answers: Object.fromEntries(out) }; // GA-1 b3: own keys only (a '__proto__' id is never an assignment to the prototype)
       };
       return { view: { card: d.uuid(), kind: 'input', action: 'input', outcome: null, fields, questions,
         choices: [{ choice: 'answer', label: 'Send answers', disabled: !ok ? UNREADABLE : cut ? TOO_LONG : false }] }, reply };
@@ -392,9 +392,9 @@ export function createOwnedControl(d: OwnedDeps) {
     if (method === 'item/started') { if (isObj(params.item)) keepFiles(c, params.item); return; }
     if (method === 'serverRequest/resolved') for (const p of c.cards.values()) if (!p.view.outcome && p.rpcId === params.requestId) p.view.outcome = 'expired';
     if (method === 'turn/started' && isObj(params.turn) && typeof params.turn.id === 'string' && params.turn.id.length <= 256) { c.turn = params.turn.id; c.unknown = false; }
-    if (method === 'turn/completed') { c.turn = null; c.unknown = false; }
+    if (method === 'turn/completed') { c.turn = null; c.unknown = false; c.completed = isObj(params.turn) && typeof params.turn.id === 'string' ? params.turn.id : null; }
     const out = toEvs({ method, params }, c.thread);
-    if (out?.detached) { c.state = 'detached'; c.turn = null; unbind(c, true); }
+    if (out?.detached) { c.state = 'detached'; c.turn = null; disconnect(c); unbind(c, true); } // GA-1 b2
     else if (out?.evs.length) sendOwned(c, out.evs as OwnedEv[]);
     changed();
   }
@@ -453,8 +453,8 @@ export function createOwnedControl(d: OwnedDeps) {
     });
     if (held.pid === undefined) return refused('spawn-failed');
     const ch: Channel = c = {
-      handle: d.uuid(), folder: esc(basename(cwd)), title: `Codex · ${esc(basename(cwd))}`, profile: t.profile, profileLabel: t.profileLabel, session: f?.op === 'resume' ? f.session : null, held, pid: held.pid, members: new Map(), recorded: false,
-      running: true, stopping: false, ending: false, done: false, thread: null, gen: '', seq: 0, bound: false, state: 'starting', notice: null, warnings: [], turn: null,
+      handle: d.uuid(), cwd, folder: esc(basename(cwd)), title: `Codex · ${esc(basename(cwd))}`, profile: t.profile, profileLabel: t.profileLabel, session: f?.op === 'resume' ? f.session : null, held, pid: held.pid, members: new Map(), recorded: false,
+      running: true, stopping: false, ending: false, done: false, thread: null, gen: '', seq: 0, bound: false, state: 'starting', notice: null, warnings: [], turn: null, completed: null,
       prompting: false, unknown: false, cards: new Map(), hidden: 0, files: new Map(), bytes: 0, windowAt: d.now(), flooded: false, wrote: true,
       rpc: createRpc({
         write: (s) => (ch.wrote = held.write(s)), now: d.now,
@@ -503,7 +503,7 @@ export function createOwnedControl(d: OwnedDeps) {
     if (res.approvalPolicy === 'never') ch.warnings.push('approvals-never');
     if (res.approvalsReviewer !== 'user') ch.warnings.push('reviewer-not-user');
     if (isObj(res.sandbox) && res.sandbox.type === 'dangerFullAccess') ch.warnings.push('full-access');
-    if (svc) await bind(ch, f?.op !== 'resume');
+    if (svc) await bind(ch, true); // GA-1 d2: a resume starts the session again too (an earlier session.end left it ended)
     else ch.state = 'controlled'; // bound once the service is back
     if (ch.session !== null && ch.state === 'unavailable') return fail('controlled'); // another live generation holds it: never two writers
     d.log('appserver_started');
@@ -568,7 +568,8 @@ export function createOwnedControl(d: OwnedDeps) {
     c.prompting = false;
     changed();
     if (x.ok) {
-      if (isObj(x.result) && isObj(x.result.turn) && typeof x.result.turn.id === 'string' && x.result.turn.id.length <= 256) c.turn ??= x.result.turn.id;
+      if (isObj(x.result) && isObj(x.result.turn) && typeof x.result.turn.id === 'string' && x.result.turn.id.length <= 256
+        && x.result.turn.id !== c.completed) c.turn ??= x.result.turn.id; // GA-1 b1: its turn/completed may have come in the same chunk
       return { status: 'sent' };
     }
     if ('code' in x) return refused('agent'); // the agent refused it (its message is never read)
@@ -628,6 +629,8 @@ export function createOwnedControl(d: OwnedDeps) {
     },
     list,
     controlled,
+    /** GA-3 d1: the cwds of channels whose processes may live (a worktree in use) */
+    cwds: () => [...channels.values()].filter((c) => c.running || c.members.size > 0).map((c) => c.cwd),
     op,
     /** T05b code review L4 (design L5): the renderer's entry: never a start (the launch flow starts in process with its token). */
     fromRenderer: (window: number, raw: unknown): Promise<Reply> => (isObj(raw) && raw.op === 'start' ? Promise.resolve(refused('invalid')) : op(window, raw)),
@@ -640,7 +643,7 @@ export function createOwnedControl(d: OwnedDeps) {
         if (!svc || !c.running) return;
         const data = r.ok && isObj(r.result) && Array.isArray(r.result.data) ? r.result.data : [];
         if (data.includes(c.thread)) await bind(c, false);
-        else { c.state = 'detached'; changed(); }
+        else { c.state = 'detached'; disconnect(c); changed(); } // GA-1 b2
         if (c.session !== null && c.state === 'unavailable' && c.running) await stop(c); // 707 review L3: a resumed thread never keeps two writers
       }));
     },
@@ -648,14 +651,15 @@ export function createOwnedControl(d: OwnedDeps) {
     quitCount: () => [...channels.values()].filter((c) => c.running && (c.turn !== null || c.prompting || [...c.cards.values()].some((p) => !p.view.outcome))).length,
     admission(open: boolean) { admission = open; if (!open) for (const ac of asking) ac.abort(); }, // XAIBO-PROD-709 (T05b review L3)
     /** Quit: pending cards are disconnected (and pushed) before any signal; every channel is torn down. */
-    async endAll(): Promise<{ failed: boolean }> {
+    async endAll(): Promise<{ failed: boolean; unresolved?: string[] }> {
       for (const c of channels.values()) if (c.state === 'starting') c.rpc.close(); // review L-3: a pending handshake ends now, not at its deadline
       await Promise.allSettled([...starting]);
       for (const c of channels.values()) { disconnect(c); c.ending = true; }
       flush();
       const todo = [...channels.values()].filter((c) => c.running || c.members.size);
       const failed = await Promise.all(todo.map(async (c) => { const f = await stop(c); if (!f) channels.delete(c.handle); return f; }));
-      return { failed: failed.some(Boolean) };
+      const unresolved = todo.filter((_, i) => failed[i]).map((c) => c.title); // GA-1 a3: named on the Quit failure sheet
+      return unresolved.length ? { failed: true, unresolved } : { failed: false };
     },
   };
 }

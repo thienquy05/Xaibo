@@ -46,13 +46,15 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
   const [preview, setPreview] = useState<Rep | null>(null), [sels, setSels] = useState<Sel[]>([]), [measured, setMeasured] = useState<Rep | null>(null);
   const [result, setResult] = useState<Rep | null>(null), [removal, setRemoval] = useState<Rep | null>(null), [held, setHeld] = useState<Rep | null>(null);
   const [note, setNote] = useState(''), [working, setWorking] = useState(false);
-  const folderEdited = useRef(false), seq = useRef(0), mseq = useRef(0);
-  const reset = () => { setPreview(null); setSels([]); setMeasured(null); setNote(''); };
+  const [more, setMore] = useState<{ items: string[]; next: number | null } | null>(null); // GA-3 f3: candidate pages after the first
+  const folderEdited = useRef(false), seq = useRef(0), mseq = useRef(0), pseq = useRef(0);
+  // GA-3 f1: pseq drops preview and page replies made for an earlier preview or folder
+  const reset = () => { ++pseq.current; setPreview(null); setSels([]); setMeasured(null); setMore(null); setNote(''); };
   useEffect(() => { setOn(false); setResult(null); setRemoval(null); setHeld(null); reset(); folderEdited.current = false; setParent(null); }, [open]);
-  useEffect(() => onMode(on && !result), [on, result]);
+  useEffect(() => onMode(on && result?.status !== 'created'), [on, result]); // GA-3 f2: failed or partial keeps Launch unavailable
   useEffect(() => { // options and any partial worktree for this cwd (debounced; busy retries)
     const n = ++seq.current;
-    setOpts(null); setHeld(null);
+    setOpts(null); setHeld(null); reset(); // GA-3 f1: a preview belongs to the folder it was made for
     if (!cwd.startsWith('/')) return;
     let t = setTimeout(function go() {
       void ask({ op: 'options', cwd }).then((r) => {
@@ -89,14 +91,26 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
 
   const doPreview = async () => {
     reset(); setWorking(true);
+    const n = pseq.current;
     let r = await ask({ op: 'preview', cwd, base, branch, folder, parentId: parent });
     for (let i = 0; i < 10 && r.status === 'refused' && r.code === 'busy'; i++) { await new Promise((res) => setTimeout(res, 500)); r = await ask({ op: 'preview', cwd, base, branch, folder, parentId: parent }); } // main spaces worktree steps (review L-4)
-    setWorking(false); setPreview(r);
+    setWorking(false);
+    if (n !== pseq.current) return;
+    setPreview(r);
     if (r.status !== 'ok') setNote(reasonOf(r.code));
+  };
+  const loadMore = async (cursor: number) => {
+    if (preview?.status !== 'ok') return;
+    const n = pseq.current;
+    const r = await ask({ op: 'page', previewId: preview.previewId, list: 'candidates', cursor });
+    if (n !== pseq.current) return;
+    if (r.status !== 'ok') { setNote(reasonOf(r.code)); return; }
+    // review round 1 #7: a repeated More (same cursor) is dropped once the first reply moved the cursor on
+    setMore((m) => (m && m.next !== cursor ? m : { items: [...(m?.items ?? []), ...arr<unknown>(r.items).map(str)], next: typeof r.next === 'number' ? r.next : null }));
   };
   const pickParent = async () => {
     const r = await ask({ op: 'pickParent' });
-    if (r.status === 'ok') { setParent(str(r.parentId)); setPreview(null); } else if (r.status === 'refused') setNote(reasonOf(r.code));
+    if (r.status === 'ok') { setParent(str(r.parentId)); reset(); } else if (r.status === 'refused') setNote(reasonOf(r.code));
   };
   const target = sels.length ? measured : preview;
   const canCreate = preview?.status === 'ok' && target?.status === 'ok' && (!sels.length || measured?.authorizes === true) && !working && !busy;
@@ -129,6 +143,10 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
   const setPolicy = (rel: string, policy: Policy) => setSels((s) => s.map((x) => (x.rel === rel ? { ...x, policy } : x)));
   const msel = (rel: string) => arr<Rep>(measured?.selections).find((x) => x.rel === rel);
   const off = opts === null ? 'Checking the folder…' : !opts.available ? reasonOf(opts.reason) : null;
+  const cands = preview?.candidates as Rep | undefined;
+  const rels = [...arr<Rep>(cands?.items).map((c) => str(c.rel)), ...(more?.items ?? [])];
+  const total = typeof cands?.total === 'number' ? cands.total : rels.length;
+  const nextAt = more ? more.next : rels.length < total ? rels.length : null;
   const shown = result ?? (held ? { status: 'partial', worktreeId: held.id, reason: held.reason, branch: held.branch } : null);
 
   const removalView = removal?.status === 'ok' ? (
@@ -136,7 +154,8 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
       <span>Folder: {visible(str(removal.directory))}</span>
       <span>Checkout files: {String(removal.checkoutFiles)}</span>
       <span>Ignored or copied files deleted: {arr<string>(removal.deletions).length}</span>
-      <ul className="x-no-list">{arr<string>(removal.deletions).slice(0, 50).map((d) => <li key={d}>{visible(d)}</li>)}</ul>
+      <ul className="x-no-list">{arr<string>(removal.deletions).slice(0, 50).map((d) => <li key={d}>{visible(d)}</li>)}
+        {arr<string>(removal.deletions).length > 50 ? <li>and {arr<string>(removal.deletions).length - 50} more</li> : null}</ul>
       {arr<Rep>(removal.links).map((l) => <span key={str(l.rel)}>Link removed, target kept: {visible(str(l.rel))} → {visible(str(l.target))}</span>)}
       <span>Shared worktree metadata is removed.</span>
       <strong>Branch retained: refs/heads/{visible(str(removal.branch))}</strong>
@@ -166,12 +185,12 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
       {off ? <span id="wt-off" className="x-hint">{off}</span> : null}
       {on && !off ? <>
         <div className="x-field"><label htmlFor="wt-branch">Branch</label>
-          <input id="wt-branch" className="x-input" value={branch} spellCheck={false} autoComplete="off" onChange={(e) => { setBranch(e.target.value); setPreview(null); }} /></div>
+          <input id="wt-branch" className="x-input" value={branch} spellCheck={false} autoComplete="off" onChange={(e) => { setBranch(e.target.value); reset(); }} /></div>
         <div className="x-field"><label htmlFor="wt-folder">Folder</label>
-          <input id="wt-folder" className="x-input" value={folder} spellCheck={false} autoComplete="off" onChange={(e) => { folderEdited.current = true; setFolder(e.target.value); setPreview(null); }} />
+          <input id="wt-folder" className="x-input" value={folder} spellCheck={false} autoComplete="off" onChange={(e) => { folderEdited.current = true; setFolder(e.target.value); reset(); }} />
           <span className="x-hint">{parent ? 'In the folder you chose.' : 'Next to the repository.'} <button type="button" className="x-btn x-btn-quiet" onClick={() => { void pickParent(); }}>Choose folder…</button></span></div>
         <div className="x-field"><label htmlFor="wt-base">Base</label>
-          <select id="wt-base" className="x-input" value={base} onChange={(e) => { setBase(e.target.value); setPreview(null); }}>
+          <select id="wt-base" className="x-input" value={base} onChange={(e) => { setBase(e.target.value); reset(); }}>
             <option value="HEAD">Current commit (HEAD)</option>
             {(opts?.branches ?? []).map((b) => <option key={b} value={b}>{visible(b)}</option>)}
           </select></div>
@@ -191,9 +210,10 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
             </ul>
           </div>
           <div role="region" aria-label="Ignored files" className="x-field">
-            {(preview.candidates as Rep)?.complete === false ? <span>Candidate list incomplete: may be partial</span> : null}
-            {arr<Rep>((preview.candidates as Rep)?.items).map((c) => {
-              const rel = str(c.rel), s = sels.find((x) => x.rel === rel), m = msel(rel);
+            {cands?.complete === false ? <span>Candidate list incomplete: may be partial</span> : null}
+            {total ? <span>Ignored files: {total}{rels.length < total ? ` (showing ${rels.length})` : ''}</span> : null}
+            {rels.map((rel) => {
+              const s = sels.find((x) => x.rel === rel), m = msel(rel);
               return <div key={rel}>
                 <label className="x-radio"><input type="checkbox" checked={!!s} onChange={(e) => toggle(rel, e.target.checked)} />{visible(rel)}</label>
                 {s ? <>
@@ -204,6 +224,7 @@ export function WorktreeSection({ open, cwd, api, busy, onMode, onCreated }: {
                 </> : null}
               </div>;
             })}
+            {nextAt !== null ? <button type="button" className="x-btn x-btn-quiet" onClick={() => { void loadMore(nextAt); }}>More</button> : null}
             {sels.length ? <span>{measured?.status === 'ok' ? `Selected: ${bytes(Number((measured.totals as Rep).bytes))}, ${String((measured.totals as Rep).entries)} entries of the 2 GiB / 50,000 entries cap${measured.authorizes ? '' : ' · cannot be copied as measured'}` : 'Measuring…'}</span> : <span className="x-hint">Nothing selected.</span>}
           </div>
           <div role="region" aria-label="Setup script — shown only, never run" className="x-field">

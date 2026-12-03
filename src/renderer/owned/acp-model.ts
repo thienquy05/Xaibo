@@ -18,8 +18,8 @@ export interface AcpRequest {
   locations: string[]; input: string; incomplete: boolean; options: AcpOption[];
 }
 export interface AcpChannel {
-  handle: string; title: string; session: number | null; agent: string; profile: string; nativeId: string | null; authority: AcpAuthority;
-  active: boolean; permission: boolean; pending: AcpRequest[]; coverage: string[]; hidden: number;
+  handle: string; title: string; session: number | null; agent: string; profile: string; /** GA-2 f5: null when main has none */ profileLabel: string | null;
+  nativeId: string | null; authority: AcpAuthority; active: boolean; permission: boolean; pending: AcpRequest[]; coverage: string[]; hidden: number;
 }
 export type AcpReply = { ok: true; result: AcpResult } | { ok: true; channels: AcpChannel[] } | { ok: false; code: 'invalid' | 'unknown' };
 
@@ -50,12 +50,14 @@ function parseRequest(r: unknown): AcpRequest | null {
     locations: [...r.locations], input: r.input, incomplete: r.incomplete, options: options as AcpOption[] };
 }
 function parseChannel(c: unknown): AcpChannel | null {
-  if (!isObj(c) || !only(c, ['handle', 'title', 'session', 'agent', 'profile', 'nativeId', 'authority', 'active', 'permission', 'pending', 'coverage'])) return null;
+  const keys = ['handle', 'title', 'session', 'agent', 'profile', 'nativeId', 'authority', 'active', 'permission', 'pending', 'coverage'];
+  // GA-2 f5: profileLabel is optional (absent = none), a string or null
+  if (!isObj(c) || !only(c, Object.hasOwn(c, 'profileLabel') ? [...keys, 'profileLabel'] : keys) || !(c.profileLabel === undefined || c.profileLabel === null || str(c.profileLabel))) return null;
   if (!uuid(c.handle) || !str(c.title, 2048) || !(c.session === null || (Number.isSafeInteger(c.session) && (c.session as number) > 0)) || !str(c.agent, 32) || c.agent === ''
     || !str(c.profile, 128) || c.profile === '' || !(c.nativeId === null || (str(c.nativeId, 256) && c.nativeId !== '')) || !oneOf(AUTHORITIES, c.authority)
     || typeof c.active !== 'boolean' || typeof c.permission !== 'boolean' || !Array.isArray(c.pending) || c.pending.length > CARDS_MAX || !strs(c.coverage, 16, 1024)) return null;
   const all = c.pending.map(parseRequest), pending = all.filter((r): r is AcpRequest => r !== null);
-  return { handle: c.handle, title: c.title, session: c.session as number | null, agent: c.agent, profile: c.profile, nativeId: c.nativeId as string | null,
+  return { handle: c.handle, title: c.title, session: c.session as number | null, agent: c.agent, profile: c.profile, profileLabel: (c.profileLabel ?? null) as string | null, nativeId: c.nativeId as string | null,
     authority: c.authority, active: c.active, permission: c.permission, pending, coverage: [...c.coverage], hidden: all.length - pending.length };
 }
 /** Main's channel list; anything but a list is no channels; at most LIST_MAX. */

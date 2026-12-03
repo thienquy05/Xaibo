@@ -70,6 +70,14 @@ export async function teardown(d: TeardownDeps): Promise<TeardownResult> {
   const survivors = collect(last, d.anchor, targets);
   let killed = 0;
   for (const [pid, start] of survivors) if (last.get(pid)?.start === start && d.kill(pid, 'SIGKILL')) killed++;
+  // GA-1 a2: an accepted KILL is not a stop: a survivor still there (same pid and start) one tick later is a failure. ponytail: one
+  // tick; a zombie its parent has not reaped by then reads as failed (fail closed); poll longer if live checks show false failures.
+  let stuck = false;
+  if (survivors.size) {
+    await d.sleep(tick);
+    const after = await d.ps();
+    stuck = !after || [...survivors].some(([pid, start]) => after.get(pid)?.start === start);
+  }
   // code review M-b: a survivor that could not be killed is a failure, never reported as stopped
-  return { targets: total.size, hupSurvivors: survivors.size, killed, failed: failed || killed < survivors.size };
+  return { targets: total.size, hupSurvivors: survivors.size, killed, failed: failed || stuck || killed < survivors.size };
 }

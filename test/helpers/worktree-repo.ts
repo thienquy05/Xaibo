@@ -92,7 +92,8 @@ export function changes(before: ReturnType<typeof snapshot>, dir: string, allowe
   return {
     added: after.paths.filter((p) => !before.paths.includes(p) && !ok(p)),
     removed: before.paths.filter((p) => !after.paths.includes(p) && !ok(p)),
-    rewritten: [...before.bytes].filter(([p, h]) => !ok(p) && after.bytes.has(p) && after.bytes.get(p) !== h).map(([p]) => p),
+    // GA-3 i2: a file still there but no longer a regular file (a symlink or a directory now) is rewritten too
+    rewritten: [...before.bytes].filter(([p, h]) => !ok(p) && after.paths.includes(p) && after.bytes.get(p) !== h).map(([p]) => p),
   };
 }
 export const under = (root: string) => (p: string) => p === root || p.startsWith(root + '/');

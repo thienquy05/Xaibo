@@ -65,6 +65,8 @@ export function createPtyBridge(d: { host: HostPart; send: (m: unknown) => void;
     return meta;
   };
   return {
+    /** GA-1 a3: a registered terminal's title (the Quit failure sheet names it). */
+    title: (h: string): string | undefined => metas.get(h)?.title,
     register(handle: string, meta: PtyMeta) {
       const m = { ...meta, launch: meta.launch ?? null, lock: meta.lock ?? null, exit: null, outstanding: 0 };
       const s = m.launch === null ? undefined : early.get(m.launch);

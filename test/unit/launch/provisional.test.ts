@@ -179,3 +179,10 @@ test('G7-3: main removes a row and the service acknowledges a registration (stri
   for (const bad of [{ v: 1, type: 'removeProvisional', key: 'x' }, { v: 1, type: 'removeProvisional', key: ID, extra: 1 }]) assert.equal(parseServiceCommand(bad), null);
   assert.equal(parseServiceEvent({ v: 1, type: 'provisionalAck', key: 'x' }), null);
 });
+
+// ---- v1-A gate round 1, GA-3 (.handoff/gateA-r1-triage.md) ----
+
+test('GA-3 d4: main may mark a removed row as never spawned (spawned: false); the renderer cannot', () => {
+  assert.deepEqual(parseServiceCommand({ v: 1, type: 'removeProvisional', key: ID, spawned: false }), { v: 1, type: 'removeProvisional', key: ID, spawned: false });
+  assert.equal(parsePortRequest({ v: 1, type: 'removeProvisional', key: ID, spawned: false }), null, 'a renderer dismiss never settles a launch record');
+});

@@ -32,14 +32,16 @@ const C = canaries();
 
 type Any = Record<string, any>; // untyped until the modules land: these tests are their spec
 interface WorldOpts { scenario?: Scenario | ((i: number) => Scenario); grant?: boolean; template?: string[]; /** T05b: env keys the grant binds */ grantKeys?: string[]; /** T05b code review L7: the sheet itself */ confirmImpl?: (kind: string, detail?: unknown, signal?: AbortSignal) => Promise<boolean>; version?: string | null; bindOk?: boolean;
-  write?: () => boolean; stuck?: boolean; confirm?: boolean; limits?: Record<string, number>; ps?: (n: number, snap: () => Snapshot) => Snapshot | null;
+  write?: () => boolean; stuck?: boolean; /** review round 1 #3: the fake never reports an exit, yet SIGKILL takes its processes out of ps */ hang?: boolean; confirm?: boolean; limits?: Record<string, number>; ps?: (n: number, snap: () => Snapshot) => Snapshot | null;
   /** The service's answer to a published command (the bind result for control live); recorded in published either way. */
   publish?: (cmd: Any) => boolean | Promise<boolean>;
   /** D-A-15 C: exactVersion of the granted bytes (default 0.160.0); the stored session main re-reads (default: session 7 = TID,
    *  not live); the shared EC-20 lock (default: this control's own); a blocked worktree; thread/resume and thread/fork replies. */
   exact?: string | null | ((exe: string, sha: string, env: Record<string, string>) => Promise<string | null>);
   target?: (session: number, cwd: string) => ResumeTarget | null; locked?: (session: number, native?: Any) => boolean; worktree?: boolean | ((dir: string) => boolean);
-  reply?: { resume?: (cwd: string) => Any; fork?: (cwd: string) => Any } }
+  reply?: { resume?: (cwd: string) => Any; fork?: (cwd: string) => Any };
+  /** GA-1: wraps the fake transport (lines delivered as one stdout chunk, a rewritten reply). */
+  wrap?: (spawn: ReturnType<typeof fakeSpawn>['spawn']) => ReturnType<typeof fakeSpawn>['spawn'] }
 
 async function world(o: WorldOpts = {}) {
   const base = realpathSync.native(tempDir('xaibo-owned-'));
@@ -50,11 +52,13 @@ async function world(o: WorldOpts = {}) {
   if (o.grant !== false) await grantLaunch(dataDir, 'codex-appserver', { exe, template: o.template ?? ['app-server'], envKeys: o.grantKeys ?? [] }, 'bundled', await fingerprint(exe), 1);
   const replies = (x: Scenario): Scenario => ({ ...x, ...(o.reply?.resume ? { resume: o.reply.resume(cwd) } : {}), ...(o.reply?.fork ? { fork: o.reply.fork(cwd) } : {}) });
   const sc = o.scenario ?? loadScenario('approval');
-  const fake = fakeSpawn(typeof sc === 'function' ? (i: number) => replies(sc(i)) : replies(sc), { ...(o.write ? { write: o.write } : {}), ...(o.stuck ? { stuck: true } : {}) });
+  const fake = fakeSpawn(typeof sc === 'function' ? (i: number) => replies(sc(i)) : replies(sc), { ...(o.write ? { write: o.write } : {}), ...(o.stuck || o.hang ? { stuck: true } : {}) });
   // every spawned child (pid 4242 + i, no tty) has one descendant; 900 and 901 are unrelated no-tty processes
   const snap = (): Snapshot => {
     const s: Snapshot = new Map([[900, { ppid: 1, tty: '??', start: 'S-900' }], [901, { ppid: 1, tty: '??', start: 'S-901' }]]);
     fake.calls.spawned.forEach((_, i) => { s.set(4242 + i, { ppid: 1, tty: '??', start: `S-${4242 + i}` }); s.set(7000 + i, { ppid: 4242 + i, tty: '??', start: `S-${7000 + i}` }); });
+    // GA-1 a2: an accepted SIGKILL stops the process (teardown re-checks), unless the world is stuck
+    if (!o.stuck) for (const [pid, sig] of rec.kills) if (sig === 'SIGKILL') s.delete(pid);
     return s;
   };
   let clock = 1_000_000, ids = 0x100, psCalls = 0;
@@ -65,10 +69,10 @@ async function world(o: WorldOpts = {}) {
     trusted: { PATH: '/usr/bin:/bin', HOME: base, OPENAI_API_KEY: C['secret-generic']!, ANTHROPIC_API_KEY: C['secret-anthropic']!, NODE_OPTIONS: '--require /tmp/xaibo-fixture/x.js',
       XAIBO_CANARY: C['secret-github']!, CODEX_HOME: '/tmp/xaibo-fixture/not-passed' },
     codex: () => ({ executable: exe, version: o.version === undefined ? '0.160.0' : o.version, names: ['codex'] }),
-    spawn: fake.spawn,
+    spawn: o.wrap ? o.wrap(fake.spawn) : fake.spawn,
     ps: () => { psCalls++; return o.ps ? o.ps(psCalls, snap) : snap(); },
     kill: (pid: number, signal: string) => { rec.kills.push([pid, signal]); rec.order.push({ t: 'kill', v: pid }); return true; },
-    sleep: async () => {},
+    sleep: () => new Promise((r) => setImmediate(r)), // GA-1 g1: End waits for the exit, which the fake reports on a later turn
     uuid: () => { const u = U(++ids); rec.uuids.push(u); return u; },
     now: () => clock,
     publish: (cmd: Any) => { rec.published.push(structuredClone(cmd)); return o.publish ? o.publish(cmd) : cmd.type === 'control' && cmd.live ? (o.bindOk ?? true) : true; },
@@ -664,7 +668,7 @@ async function serviceSide() {
   const control = createControl({ onEnd: (gen, k) => e.ingest({ source: 'owned', agent: k.agent, profile: k.profile, sessionId: k.sessionId, gen, seq: Number.MAX_SAFE_INTEGER, evs: [{ k: 'channel.lost', gen }], receivedTs: Date.now() }) });
   e = createEngine({ db, now: Date.now, settleMs: 4000, log: () => {}, control });
   const apply = (cmd: Any) => { const c = parseServiceCommand(JSON.parse(JSON.stringify(cmd))); return c ? applyOwned(c, { control, engine: e, now: Date.now }) : false; };
-  return { apply, evidence: () => control.evidence(KEY) };
+  return { apply, evidence: () => control.evidence(KEY), status: () => e.status('codex', 'p1', TID) };
 }
 /** A world whose control bindings wait for the test: held (not yet applied by the service) until it applies them and answers. */
 async function ackWorld(o: WorldOpts = {}) {
@@ -1160,4 +1164,97 @@ test('T05b code review L9: Agent protocol is offered only while a channel slot i
   assert.equal(w.c.available(), null);
   await started(w);
   assert.equal(w.c.available(), 'Agent protocol limit reached. End an owned channel first.');
+});
+
+// ---- v1-A gate round 1, fix unit GA-1 (XAIBO-PROD-711) ----
+
+test('GA-1 g1: End of a child that outlives accepted signals (targets found) is failed; the entry stays listed and the EC-20 lock held', { timeout: 10_000 }, async () => {
+  const w = await world({ stuck: true });
+  const r = await startFrom(w, RESUME);
+  assert.equal(r.status, 'started', JSON.stringify(r));
+  await until(() => entry(w, r.handle)?.state === 'controlled');
+  assert.deepEqual(await w.c.op(1, { op: 'end', handle: r.handle }), { status: 'failed' });
+  assert.ok(entry(w, r.handle), 'never deleted while the child may run');
+  assert.equal(w.c.controlled(SESSION, NATIVE), true);
+});
+
+test('review round 1 #3: SIGKILL takes the found targets out of ps but hold() never reports the exit: End is failed; the entry stays listed', { timeout: 10_000 }, async () => {
+  const w = await world({ hang: true });
+  const r = await startFrom(w, RESUME);
+  assert.equal(r.status, 'started', JSON.stringify(r));
+  await until(() => entry(w, r.handle)?.state === 'controlled');
+  assert.deepEqual(await w.c.op(1, { op: 'end', handle: r.handle }), { status: 'failed' });
+  assert.ok(entry(w, r.handle), 'never deleted while the direct child may run');
+  assert.ok(w.fake.calls.killed.includes('SIGKILL'), 'the direct child was killed through its own handle');
+});
+
+test('GA-1 b1: a turn/start reply and its turn/completed in one stdout chunk leave no active turn; the next prompt is sent', async () => {
+  const done = JSON.stringify({ method: 'turn/completed', params: { threadId: TID, turn: { id: TURN, items: [], itemsView: 'notLoaded', status: 'completed', error: null, startedAt: 1, completedAt: 2, durationMs: 1000 } } });
+  // as hold() hands over every line of one chunk before an awaiting prompt() resumes
+  const w = await world({ scenario: { ...loadScenario('approval'), steps: {} }, wrap: (spawn) => (file, args, op) => spawn(file, args, { ...op, onLine: (line) => {
+    op.onLine(line);
+    if ((JSON.parse(line) as Any).result?.turn?.id === TURN) op.onLine(done);
+  } }) });
+  const h = await started(w);
+  await prompted(w, h);
+  await settle();
+  assert.equal(entry(w, h)!.active, false);
+  assert.deepEqual(await w.c.op(1, { op: 'prompt', handle: h, text: 'again' }), { status: 'sent' });
+});
+
+test('GA-1 b2: a detached channel (thread not loaded after a service restart, or notLoaded) disconnects its pending cards', async () => {
+  const notListed = (spawn: ReturnType<typeof fakeSpawn>['spawn']): ReturnType<typeof fakeSpawn>['spawn'] => (file, args, op) =>
+    spawn(file, args, { ...op, onLine: (line) => op.onLine(line.replace(`"data":["${TID}"]`, '"data":[]')) });
+  const w = await world({ wrap: notListed });
+  const h = await started(w);
+  await prompted(w, h);
+  const card = await pending(w, h);
+  await w.c.service(false);
+  await w.c.service(true);
+  await until(() => entry(w, h)?.state === 'detached');
+  assert.equal(entry(w, h)!.requests.find((x: Any) => x.card === card.card)?.outcome, 'disconnected', 'service restart');
+  const n = await world();
+  const hn = await started(n);
+  await prompted(n, hn);
+  const cn = await pending(n, hn);
+  send(n, { method: 'thread/status/changed', params: { threadId: TID, status: { type: 'notLoaded' } } });
+  await until(() => entry(n, hn)?.state === 'detached');
+  assert.equal(entry(n, hn)!.requests.find((x: Any) => x.card === cn.card)?.outcome, 'disconnected', 'notLoaded');
+});
+
+test('GA-1 b3: a user-input question whose id is __proto__ is answered as an own key, never lost to the prototype', async () => {
+  const w = await world();
+  const h = await started(w);
+  send(w, { id: 9, method: 'item/tool/requestUserInput', params: { threadId: TID, turnId: TURN, itemId: 'item-input-9',
+    questions: [{ id: '__proto__', header: 'Name', question: 'Pick a name', isOther: false, isSecret: false, options: null }], isBlocking: true, autoResolutionMs: null } });
+  const card = await pending(w, h);
+  assert.deepEqual(await respond(w, h, card, 'answer', JSON.parse('{"__proto__":"x"}')), { status: 'sent' });
+  await until(() => replies(w, 9).length === 1);
+  assert.equal(JSON.stringify(replies(w, 9)[0]), '{"id":9,"result":{"answers":{"__proto__":{"answers":["x"]}}}}');
+});
+
+test('GA-1 d2: a resume sends session.start, so a session ended earlier works again once its resumed turn starts', async () => {
+  const s = await serviceSide();
+  const a = loadScenario('approval'); // the turn starts; no approval request follows (that would read waiting-for-permission)
+  const w = await world({ scenario: { ...a, steps: { 'turn/start': a.steps['turn/start']!.slice(0, 2) } }, publish: (cmd) => { const r = s.apply(cmd); return cmd.type === 'control' && cmd.live ? r : true; } });
+  await started(w);
+  w.fake.crash(1);
+  await until(() => s.status()?.lifecycle === 'ended');
+  const r = await startFrom(w, RESUME);
+  assert.equal(r.status, 'started', JSON.stringify(r));
+  await until(() => entry(w, r.handle)?.state === 'controlled');
+  const gen = w.published.filter((x) => x.type === 'control' && x.live).at(-1)!.gen;
+  assert.ok(w.published.some((x) => x.type === 'owned' && x.gen === gen && x.evs.some((e: Any) => e.k === 'session.start')), 'session.start for the resumed generation');
+  await prompted(w, r.handle);
+  await until(() => entry(w, r.handle)!.active === true);
+  await settle();
+  assert.equal(s.status()!.lifecycle, 'busy');
+});
+
+// ---- v1-A gate round 1, GA-3 (.handoff/gateA-r1-triage.md) ----
+
+test('GA-3 d1: a running app-server channel reports its cwd for the worktree in-use check', async () => {
+  const w = await world();
+  await started(w);
+  assert.deepEqual((w.c as unknown as { cwds(): string[] }).cwds(), [realpathSync.native(w.cwd)]);
 });

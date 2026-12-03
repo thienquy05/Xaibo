@@ -360,6 +360,34 @@ test('review M2: request detail is bounded and stripped of controls and bidi ove
   assert.deepEqual(ok!.locations, ['/tmp/xaibo-fixture/notes.txt']);
 });
 
+// GA-2 c3, c2, h3 (gate round 1): request detail shows controls and bidi marks as visible escapes (as main's control.ts esc()), never
+// deletes them; a missing or unknown stop reason is a turn error; the replay byte bound is exercised.
+test('GA-2 c3: request detail escapes controls and bidi marks visibly (a, newline, b shows as a\\x0Ab), never deletes them', async () => {
+  const h = client();
+  await ready(h);
+  void h.c.prompt('go');
+  h.agent(permission('p-1', { toolCall: { toolCallId: 'T-2', title: 'a\nb\u{202e}', kind: 'edit', locations: [{ path: '/tmp/xaibo-fixture/a\tb' }], rawInput: { path: 'notes.txt' } } }));
+  const p = pending(h)[0]!;
+  assert.deepEqual([p.title, p.locations], ['a\\x0Ab\\u202E', ['/tmp/xaibo-fixture/a\\x09b']]);
+});
+
+test('GA-2 c2: a prompt response with a missing or unknown stopReason is turn.error, never a completed turn.end', async () => {
+  for (const result of [{}, { stopReason: 'bogus' }, null]) {
+    const h = client();
+    await ready(h);
+    const p = h.c.prompt('go');
+    await h.reply('session/prompt', result);
+    await p;
+    assert.deepEqual(h.events().slice(1).map((e) => e.event), ['turn.start', 'turn.error'], JSON.stringify(result));
+  }
+});
+
+test('GA-2 h3: past the replay byte bound the rest is dropped and the coverage says history incomplete', async () => {
+  const h = await loaded('gen-a', [update(chunk('abcd')), update(chunk('efgh')), update(chunk('ijkl'))], { replayBytes: 6 });
+  assert.deepEqual(h.events(true).map((e) => e.payload['content']), ['abcd']);
+  assert.ok(h.c.coverage().includes('history incomplete'));
+});
+
 // ---- Service intake (review H1, M4) -----------------------------------------------------------------------------------
 
 const ev = (event: string, seq: number, over: Partial<ReportEvent> = {}): ReportEvent => ({

@@ -6,7 +6,14 @@
 // Removal accepts a copy only when it is unchanged, ctime included, and a hard link only while its source still holds the data (H2).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CAP, DEPTH_MAX, copyVerdict, linkTargetInside, overCap, policies, safeMode, selectionProblem } from '../../../src/service/worktrees/copy.ts';
+import { CAP, DEPTH_MAX, copyInto, copyVerdict, linkTargetInside, measure, overCap, policies, safeMode, selectionProblem } from '../../../src/service/worktrees/copy.ts';
+import { lstatSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
+import { opendir as opendirNamed } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { mock } from 'node:test';
+import { join } from 'node:path';
+import { tempDir } from '../../helpers/tmp.ts';
 
 const TRACKED = ['a.txt', '.gitignore', 'src/index.ts', 'Docs/Readme.md', 'caf\u{e9}/x.txt'];
 
@@ -103,4 +110,40 @@ test('review L-5: clone is unavailable until a probe on the destination volume s
   assert.ok(p.clone.note);
   assert.deepEqual([p['clone-or-copy'].available, p['clone-or-copy'].note], [true, 'will copy']);
   assert.equal(p.hardlink.available, true, 'hard links need only the same volume');
+});
+
+// ---- v1-A gate round 1, GA-3 (.handoff/gateA-r1-triage.md) ----
+
+test('GA-3 e1: copyInto never makes a symbolic-link selection whose source is itself a symlink (dst -> src link -> outside)', async () => {
+  const root = realpathSync(tempDir('xcopy-e1-'));
+  const top = join(root, 'repo'), wt = join(root, 'wt'), outside = join(root, 'outside');
+  for (const d of [top, wt, outside]) mkdirSync(d);
+  symlinkSync(outside, join(top, 'link'));
+  const st = lstatSync(join(top, 'link'), { bigint: true });
+  const entries = [{ rel: 'link', kind: 'link' as const, dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, mode: Number(st.mode), sel: 0 }];
+  const r = await copyInto({ top, wt, sels: [{ rel: 'link', policy: 'symlink' }], entries, ancestors: new Map(), clone: false, cap: CAP, seams: {}, intend: () => true, settle: () => true });
+  assert.notEqual(r.items[0]?.state, 'done', JSON.stringify(r.items));
+  assert.throws(() => lstatSync(join(wt, 'link')), 'no link to a source link was made');
+});
+
+test('GA-3 e2: measurement reads a directory only up to the visit bound, never the whole listing first (incomplete, entries)', async () => {
+  const top = realpathSync(tempDir('xcopy-e2-'));
+  mkdirSync(join(top, 'cache'));
+  for (let i = 0; i < 300; i++) writeFileSync(join(top, 'cache', `f${i}`), '');
+  // review round 1 #6: names each opened directory yields to measure (it iterates opendir; readdir would list everything)
+  const read: number[] = [];
+  const real = fsp.opendir;
+  mock.method(fsp, 'opendir', async (...a: Parameters<typeof real>) => {
+    const dir = await real(...a), i = read.push(0) - 1;
+    return { async *[Symbol.asyncIterator]() { for await (const x of dir) { read[i]!++; yield x; } } };
+  });
+  syncBuiltinESMExports();
+  let m: Awaited<ReturnType<typeof measure>>;
+  try {
+    assert.notEqual(opendirNamed, real, 'the spy reaches named imports of node:fs/promises');
+    m = await measure(top, [{ rel: 'cache', policy: 'copy' }], { sameDevice: true, visits: 10, deadline: Date.now() + 10_000, cap: CAP });
+  } finally { mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.deepEqual([m.selections[0]!.state, m.selections[0]!.reason], ['incomplete', 'entries']);
+  // one visit (cache itself) leaves room for 9 names; room + 1 = 10 are read so the overflow trips the bound
+  assert.deepEqual(read, [10], `names read per opened directory: ${read.join(', ')}`);
 });

@@ -10,11 +10,11 @@ import { Icon } from '../status/StatusBadge.tsx';
 import { IconButton } from '../components/IconButton.tsx';
 import { visible } from '../text.ts';
 import { bufferText, createAnnouncer, dragHeight, roomFor, TERM_INITIAL, TERM_MIN, terminalLine, termHeightKey } from './terminal-a11y.ts';
-import { createTerminalController, isLeaveChord, oscColourSet, ownershipText, parsePtyList, pickTerminal, parsePtyMessage, parseReplay, processText, sanitizePaste, xtermTheme, type PtyApi, type PtyInfo, type PtyMessage, type TerminalController } from './terminal-model.ts';
+import { createTerminalController, isLeaveChord, oscColourSet, ownershipText, pickTerminal, parsePtyMessage, parseReplay, processText, sanitizePaste, xtermTheme, type PtyApi, type PtyInfo, type PtyMessage, type TerminalController } from './terminal-model.ts';
 
 const HELP = 'Command+Escape leaves terminal input';
 const OSC_COLOURS = [4, 10, 11, 12, 104, 110, 111, 112];
-import { call, listen } from './terminal-list.ts';
+import { call, listen, useTerminalList } from './terminal-list.ts';
 const api: PtyApi = {
   attach: async (handle) => { const r = await call({ op: 'attach', handle }); return r?.ok ? parseReplay(r.replay) : null; },
   write: (handle, data) => call({ op: 'write', handle, data }),
@@ -23,22 +23,12 @@ const api: PtyApi = {
 };
 /** Main's terminal messages, validated; returns the unsubscribe. */
 
-/** The first terminal main lists that matches, kept current on every change. */
-function useTerminal(match: (t: PtyInfo) => boolean, dep: unknown): PtyInfo | null {
-  const [info, setInfo] = useState<PtyInfo | null>(null);
-  useEffect(() => {
-    let live = true;
-    const read = async () => { const r = await call({ op: 'list' }); if (live) setInfo(pickTerminal(parsePtyList(r?.ok ? r.terminals : null), match)); };
-    void read();
-    const off = listen((m) => { if ('changed' in m) void read(); });
-    return () => { live = false; off(); };
-  }, [dep]);
-  return info;
-}
+/** The first terminal main lists that matches, kept current on every change (GA-4 a4: the shared list, whose read keeps only the newest reply). */
+const useTerminal = (match: (t: PtyInfo) => boolean): PtyInfo | null => pickTerminal(useTerminalList(), match);
 /** The terminal main bound to this session row, if any (T07's embedded launch binding; E2E also uses the test route). */
-export const useSessionTerminal = (row: number): PtyInfo | null => useTerminal((t) => t.session === row, row);
+export const useSessionTerminal = (row: number): PtyInfo | null => useTerminal((t) => t.session === row);
 /** XAIBO-PROD-699: the embedded terminal of a provisional launch row (unbound until session evidence arrives). */
-export const useLaunchTerminal = (key: string | null): PtyInfo | null => useTerminal((t) => key !== null && t.launch === key, key);
+export const useLaunchTerminal = (key: string | null): PtyInfo | null => useTerminal((t) => key !== null && t.launch === key);
 
 /** Design §6.15.1 heading and output; Hide collapses to the heading row and never stops the PTY. XAIBO-PROD-690: the Resize terminal
  *  separator and Accessible output (§6.15.2). */

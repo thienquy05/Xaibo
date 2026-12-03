@@ -202,7 +202,7 @@ function step(f: Fold, x: Entry, r: RuleSettings, conflict?: (kind: string) => v
   }
   const outranked = !own && f.owner !== null;
   const inferred = x.conf === 'inferred';
-  if (!inferred) f.hooked = true;
+  if (!inferred && !own) f.hooked = true; // GA-2 d3: owned evidence is not a hook; after a loss files drive status again
   const ignored = inferred && f.hooked; // hooks outrank file inference (§5.5)
   for (const e of x.evs) {
     if (outranked && !PASSIVE.has(e.k)) {
