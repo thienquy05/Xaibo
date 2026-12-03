@@ -32,7 +32,7 @@ export interface Launched { app: ElectronApplication; page: Page; dataDir: strin
 /** P2-T14: optional Codex home and agy profile root; agy has no env override, so its root is linked under the temp HOME.
  *  P4-T12b: `dataDir` places the data dir (a disk-image volume for the disk-full fault); the fake `claude` appends its
  *  arguments to `<root>/agent-calls.log`, so a run can check no prohibited command was invoked (FR-44). */
-export async function launch(claudeDir: string, more: { codex?: string; agy?: string; env?: Record<string, string>; dataDir?: string } = {}): Promise<Launched> {
+export async function launch(claudeDir: string, more: { codex?: string; agy?: string; env?: Record<string, string>; dataDir?: string; setup?: (home: string) => void } = {}): Promise<Launched> {
   const root = mkdtempSync(path.join(tmpdir(), 'xaibo-perf-'));
   const home = path.join(root, 'home');
   const bin = path.join(home, 'bin');
@@ -42,6 +42,7 @@ export async function launch(claudeDir: string, more: { codex?: string; agy?: st
   const script = (name: string, body: string) => { const f = path.join(bin, name); writeFileSync(f, `#!/bin/sh\n${body}\n`); chmodSync(f, 0o755); return f; };
   script('claude', `echo "$*" >> '${path.join(root, 'agent-calls.log')}'\necho "2.1.319 (Claude Code)"`);
   const shell = script('fake-shell', 'while [ $# -gt 0 ]; do [ "$1" = -c ] && exec /bin/sh -c "$2"; shift; done');
+  more.setup?.(home); // V1A-T08: fake agents in home/bin before the app detects them
   const dataDir = more.dataDir ?? path.join(root, 'data');
   const env = {
     HOME: home, PATH: `${bin}:/usr/bin:/bin`, SHELL: shell, TMPDIR: path.join(root, 'tmp'), LANG: 'en_US.UTF-8',

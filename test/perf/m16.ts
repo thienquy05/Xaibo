@@ -186,12 +186,12 @@ export async function m16Probe(runs: number, o: { missions?: boolean } = {}) {
 export const M4_MB = 250;
 export const M4_CPU = 1;
 
-/** The pids under `roots` (inclusive) with their RSS (KiB) and %CPU from one `ps` call. */
-export function psTree(roots: number[]) {
+/** The pids under `roots` (inclusive) with their RSS (KiB) and %CPU from one `ps` call; `exclude` pids and their subtrees are left out. */
+export function psTree(roots: number[], exclude: number[] = []) {
   const rows = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,rss=,pcpu='], { encoding: 'utf8' }).split('\n').filter(Boolean)
     .map((l) => { const [pid, ppid, rss, cpu] = l.trim().split(/\s+/).map(Number); return { pid: pid!, ppid: ppid!, rss: rss!, cpu: cpu! }; });
-  const mine = new Set(roots);
-  for (let grew = true; grew;) { grew = false; for (const r of rows) if (!mine.has(r.pid) && mine.has(r.ppid)) { mine.add(r.pid); grew = true; } }
+  const mine = new Set(roots), out = new Set(exclude);
+  for (let grew = true; grew;) { grew = false; for (const r of rows) if (!mine.has(r.pid) && !out.has(r.pid) && mine.has(r.ppid)) { mine.add(r.pid); grew = true; } }
   return rows.filter((r) => mine.has(r.pid));
 }
 
@@ -216,24 +216,40 @@ export const TREE_NOTES = 'Memory checked as the max of the summed macOS phys_fo
   + 'is reported only (it counts shared framework pages once per process). CPU = mean of the summed getAppMetrics percentCPUUsage (percent of '
   + 'one core); it includes the probe\'s own 1 s app.evaluate polling in main, so it slightly overstates idle CPU.';
 
-/** P4-T17: samples the app tree every 1 s for `seconds` (RSS, CPU) and its phys_footprint every 10 s (as M4, P3-T16b). */
-export async function sampleTree(app: ElectronApplication, seconds: number) {
-  type Sample = { metricsMiB: number; metricsCpu: number; psRssMiB: number; psCpu: number; processes: number };
+/** V1A-T08: the embedded PTY shells (XAIBO_PTY_STUB's `/bin/sh -i`, a direct child of main). Their subtrees are agent children, outside
+ *  M4/M5 attribution. */
+export function ptyRoots(main: number): number[] {
+  return execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8' }).split('\n')
+    .flatMap((l) => { const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l); return m && Number(m[2]) === main && m[3]!.trim() === '/bin/sh -i' ? [Number(m[1])] : []; });
+}
+
+/** P4-T17: samples the app tree every 1 s for `seconds` (RSS, CPU) and its phys_footprint every 10 s (as M4, P3-T16b).
+ *  V1A-T08: with `main`, the PTY subtrees under it are excluded from the app figures and reported separately as `pty`. */
+export async function sampleTree(app: ElectronApplication, seconds: number, o: { ptyOf?: number } = {}) {
+  type Sample = { metricsMiB: number; metricsCpu: number; psRssMiB: number; psCpu: number; processes: number; ptyRssMiB: number; ptyCpu: number; ptyProcesses: number };
   const samples: Sample[] = [];
   const footprints: (number | null)[] = []; // every 10 s (owner 2026-11-13: M4 memory = summed phys_footprint)
+  const ptyFootprints: (number | null)[] = [];
   await app.evaluate(({ app: a }) => void a.getAppMetrics()); // starts the percentCPUUsage interval
   for (let i = 0; i < seconds; i++) {
     await sleep(1000);
     const m = await app.evaluate(({ app: a }) => a.getAppMetrics().map((p) => ({ pid: p.pid, kb: p.memory.workingSetSize, cpu: p.cpu.percentCPUUsage })));
-    const tree = psTree(m.map((p) => p.pid));
+    const roots = o.ptyOf === undefined ? [] : ptyRoots(o.ptyOf);
+    const tree = psTree(m.map((p) => p.pid), roots);
+    const pty = roots.length ? psTree(roots) : [];
     samples.push({ metricsMiB: m.reduce((s, p) => s + p.kb, 0) / 1024, metricsCpu: m.reduce((s, p) => s + p.cpu, 0),
-      psRssMiB: tree.reduce((s, p) => s + p.rss, 0) / 1024, psCpu: tree.reduce((s, p) => s + p.cpu, 0), processes: tree.length });
-    if (i % 10 === 9) footprints.push(footprintMiB(tree.map((p) => p.pid)));
+      psRssMiB: tree.reduce((s, p) => s + p.rss, 0) / 1024, psCpu: tree.reduce((s, p) => s + p.cpu, 0), processes: tree.length,
+      ptyRssMiB: pty.reduce((s, p) => s + p.rss, 0) / 1024, ptyCpu: pty.reduce((s, p) => s + p.cpu, 0), ptyProcesses: pty.length });
+    if (i % 10 === 9) { footprints.push(footprintMiB(tree.map((p) => p.pid))); if (o.ptyOf !== undefined) ptyFootprints.push(footprintMiB(roots)); }
   }
   const s = (k: keyof Sample) => stats(samples.map((x) => x[k]));
-  return { footprintMiB: footprints.length > 0 && footprints.every((x) => x !== null) ? stats(footprints as number[]) : null,
+  const fp = (xs: (number | null)[]) => (xs.length > 0 && xs.every((x) => x !== null) ? stats(xs as number[]) : null);
+  return { footprintMiB: fp(footprints),
     psRssMiB: s('psRssMiB'), psRssMiBPerMinute: Array.from({ length: Math.ceil(samples.length / 60) }, (_, i) => stats(samples.slice(i * 60, i * 60 + 60).map((x) => x.psRssMiB)).mean),
-    metricsWorkingSetMiB: s('metricsMiB'), cpuPercent: s('metricsCpu'), psCpuPercent: s('psCpu'), processes: s('processes') };
+    metricsWorkingSetMiB: s('metricsMiB'), cpuPercent: s('metricsCpu'), psCpuPercent: s('psCpu'), processes: s('processes'),
+    // V1A-T08: the PTY shell's footprint only (its short-lived children are in RSS/CPU, not footprint); liveSamples = samples with a PTY root
+    ...(o.ptyOf === undefined ? {} : { pty: { liveSamples: samples.filter((x) => x.ptyProcesses > 0).length, samples: samples.length, footprintMiB: fp(ptyFootprints),
+      psRssMiB: s('ptyRssMiB'), psCpuPercent: s('ptyCpu'), processes: s('ptyProcesses') } }) };
 }
 
 export async function m4Probe(corpus: string, seconds: number) {

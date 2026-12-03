@@ -27,6 +27,8 @@ export interface Scenario {
   steps: Record<string, Json[]>;
   /** D-A-15 C: replaces the derived thread/resume or thread/fork result whole. */
   resume?: Json; fork?: Json;
+  /** V1A-T08 (perf --only owned): the process fake appends `<Date.now()> <method>` to fake-appserver.sent before writing each message. */
+  timestamps?: boolean;
 }
 /** D-A-15 C: the id the fake gives a forked thread. */
 export const FORK = '00000000-0000-4000-8000-0000000f0e01';
@@ -183,7 +185,10 @@ if (import.meta.main) {
   writeFileSync(rec('fake-appserver.pid'), String(process.pid));
   const s = JSON.parse(readFileSync(rec('scenario.json'), 'utf8')) as Scenario;
   const server = fakeServer(s, {
-    out: (line) => { process.stdout.write(`${line}\n`); },
+    out: (line) => {
+      if (s.timestamps) appendFileSync(rec('fake-appserver.sent'), `${Date.now()} ${/"method":"([^"]+)"/.exec(line)?.[1] ?? '-'}\n`); // V1A-T08: taken before the write (an upper bound on M1)
+      process.stdout.write(`${line}\n`);
+    },
     raw: (s) => { process.stdout.write(s); },
     exit: (code) => { process.stdout.write('', () => process.exit(code)); },
     child: () => { const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); writeFileSync(rec('fake-appserver.child'), String(c.pid)); },

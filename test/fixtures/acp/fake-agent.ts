@@ -22,7 +22,8 @@ const scenario = AGY ? String(data.scenario ?? 'basic') : process.argv[2] ?? 'ba
 const SESSION = typeof data.sessionId === 'string' ? data.sessionId : 'sess-0001';
 const log = (x: unknown) => appendFileSync('acp-log.jsonl', `${JSON.stringify(x)}\n`);
 const line = (s: string | Buffer) => { writeSync(1, typeof s === 'string' ? Buffer.from(s) : s); };
-const send = (x: object) => line(`${JSON.stringify({ jsonrpc: '2.0', ...x })}\n`);
+// V1A-T08 (perf --only owned): with timestamps in fake-acp.json, `<Date.now()> <method>` goes to acp-sent.log before each message is written
+const send = (x: object) => { if (data.timestamps) appendFileSync('acp-sent.log', `${Date.now()} ${(x as Msg).method ?? '-'}\n`); line(`${JSON.stringify({ jsonrpc: '2.0', ...x })}\n`); };
 const waiting = new Map<Id, (m: Msg) => void>();
 const ask = (id: Id, method: string, params: object) => new Promise<Msg>((r) => { waiting.set(id, r); send({ id, method, params }); });
 const update = (u: object, sessionId = SESSION) => send({ method: 'session/update', params: { sessionId, update: u } });
