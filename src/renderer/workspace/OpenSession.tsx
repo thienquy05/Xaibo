@@ -27,6 +27,9 @@ import { Conversation, Files, MarkerNotice, Subagents, Timeline, Tools, type Anc
 import { mergeTimeline } from './timeline.ts';
 import { TerminalPanel, useSessionTerminal } from '../terminal/TerminalPanel.tsx';
 import { IconButton } from '../components/IconButton.tsx';
+import { OwnedControls } from '../owned/OwnedControls.tsx'; // XAIBO-PROD-709
+import { callOwned, useOwnedList } from '../owned/owned-list.ts';
+import { ownedFor } from '../owned/owned-model.ts';
 import { compactStatus, countText, incompleteReasons, initialAt, liveAction, liveAppend, loadAnchor, loadPages, MARKER_PAGES, reloadPlan, retryRequest, settled, trimWindow, WINDOW_MAX, type PageStart } from './view.ts';
 
 import type { WorkspaceApi } from './workspace-api.ts';
@@ -116,6 +119,8 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [section, setSection] = useState<Section>('conversation');
   const term = useSessionTerminal(row.id); // XAIBO-PROD-689: a terminal main bound to this session (design §6.15.1)
+  const ownedList = useOwnedList(); // XAIBO-PROD-709 (§6.15.4): the Codex app-server channel of this row (agent, profile, native id)
+  const owned = ownedFor(row, ownedList);
   const [termFocus, setTermFocus] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [resumeOpts, setResumeOpts] = useState<Options | null>(null); // XAIBO-PROD-627: shown in Details
@@ -332,7 +337,7 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
           <span className="x-chip">{visible(row.model)}</span>
           <span className="x-chip">{visible(row.agent)}</span>
           {/* XAIBO-PROD-699 (V1A-T07): a running embedded terminal bound to this session is live local control here */}
-          <OwnershipBadge kind={ownershipOf(row, term ? [term] : [])} />
+          <OwnershipBadge kind={ownershipOf(row, term ? [term] : [], ownedList)} />
           <AboutOwnership />
           {actions && !trashRow ? <SessionActions row={row} api={actions.api} onStarted={actions.onStarted} onOptions={setResumeOpts}
             lock={term ? `${term.handle}:${term.authority}:${term.running && !term.exit}` : ''} /> : null}
@@ -403,6 +408,8 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
         </span>
       </div>
       {term && section === 'conversation' ? <TerminalPanel key={term.handle} info={term} focusHeading={termFocus} onFocused={() => setTermFocus(false)} inert={drawer} /> : null}
+      {/* XAIBO-PROD-709 (§6.15.4): Owned controls below the utility row, below the terminal when both */}
+      {owned ? <OwnedControls key={owned.handle} entry={owned} row={row} call={callOwned} inert={drawer} /> : null}
       <aside id="session-details" className={`x-drawer${drawer ? ' x-drawer-open' : ''}`} aria-labelledby="session-details-title" hidden={!drawer}>
         <div className="x-pane-head"><h2 id="session-details-title">Session details</h2>
           <IconButton ref={closeRef} icon="close" label="Close details" onClick={() => openDrawer(false)} /></div>

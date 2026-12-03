@@ -55,6 +55,8 @@ export const REFUSAL_TEXT: Record<LaunchRefusal, string> = {
   closed: 'Xaibo is quitting. Nothing was started.',
   embedded: 'Embedded needs a session ID Xaibo can match. Use External terminal.',
   worktree: 'Worktree may be partial. Review or remove it before launching here.',
+  appserver: 'Codex app-server did not start. Nothing is running.', // XAIBO-PROD-709 (T05b review L2)
+  'protocol-capacity': 'Agent protocol limit reached. End an owned channel first.',
 };
 export const FAILED_TEXT = { write: 'Xaibo could not write the launch script.', open: 'Terminal did not open the launch script.', spawn: 'The embedded terminal could not start the agent.' } as const;
 export const CANCELLED_TEXT = 'Launch grant not given. Nothing was started.';

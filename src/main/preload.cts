@@ -24,4 +24,7 @@ contextBridge.exposeInMainWorld('xaibo', {
   // XAIBO-PROD-689 (V1A-T03b): terminal ops on opaque handles, parsed in main; main's terminal messages, validated by the page
   pty: (request: unknown) => ipcRenderer.invoke('pty', request) as Promise<unknown>,
   onPty: (fn: (m: unknown) => void) => { const l = (_e: unknown, m: unknown) => fn(m); ipcRenderer.on('pty', l); return () => { ipcRenderer.removeListener('pty', l); }; },
+  // XAIBO-PROD-709 (V1A-T05b): Owned controls ops on opaque handles, parsed in main (start refused there); main's channel list, validated by the page
+  owned: (request: unknown) => ipcRenderer.invoke('owned', request) as Promise<unknown>,
+  onOwned: (fn: (m: unknown) => void) => { const l = (_e: unknown, m: unknown) => fn(m); ipcRenderer.on('owned', l); return () => { ipcRenderer.removeListener('owned', l); }; },
 });

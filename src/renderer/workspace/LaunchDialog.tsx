@@ -16,9 +16,11 @@ import { WorktreeSection } from './WorktreeSection.tsx';
 
 export interface Prefill { agent: string; profileId: string; cwd: string }
 /** key: the provisional row of an accepted launch; null when closed without one. */
-export type LaunchDone = { key: string; note: string | null } | null;
+/** XAIBO-PROD-709: owned: key is an Owned controls channel handle (Agent protocol for Codex), not a provisional row. */
+export type LaunchDone = { key: string; note: string | null; owned?: true } | null;
 const LAUNCHING = 'Launching… Xaibo is checking the agent and opening Terminal.';
 const LAUNCHING_EMBEDDED = 'Launching… Xaibo is checking the agent and starting the embedded terminal.';
+const LAUNCHING_PROTOCOL = 'Launching… Xaibo is checking the agent and starting Codex app-server.'; // XAIBO-PROD-709
 
 export function LaunchDialog({ open, api, rows, refresh, onDone }: {
   open: { n: number; prefill: Prefill | null } | null; api: LaunchApi; rows: readonly SessionRow[];
@@ -40,6 +42,11 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
   // T07 review M2: control needs a session-id binding, so Embedded only for an agent launched with a pre-allocated id
   const embedOff = opt && !opt.preallocatedId ? 'Embedded needs a session ID Xaibo can match' : null;
   useEffect(() => { if (embedOff && dest === 'embedded') setDest('external'); }, [embedOff]);
+  // XAIBO-PROD-709 (V1A-T05b): Agent protocol is offered for Codex (main's app-server, Owned controls) when main says so (protocol null).
+  // ponytail: another agent main offers it for (agy's ACP) stays off until its channel region ships (V1A-T06b)
+  const protoOff = opt?.agent === 'codex' && opt.protocol !== undefined ? opt.protocol
+    : opt?.protocol === null ? 'Agent protocol controls for this agent arrive later' : opt?.protocol ?? 'No verified agent protocol support';
+  useEffect(() => { if (protoOff && dest === 'protocol') setDest('external'); }, [protoOff]);
   sel.current = { agent, profile };
 
   const pick = (a: LaunchOption | undefined, pre: Prefill | null) => {
@@ -98,19 +105,19 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
   const launch = async () => {
     if (busyRef.current) return;
     if (preview?.status !== 'ok') { setNote(notReady()); return; }
-    busyRef.current = true; setBusy(true); setNote(dest === 'embedded' ? LAUNCHING_EMBEDDED : LAUNCHING);
+    busyRef.current = true; setBusy(true); setNote(dest === 'embedded' ? LAUNCHING_EMBEDDED : dest === 'protocol' ? LAUNCHING_PROTOCOL : LAUNCHING);
     const r = await api.launch(preview.previewId);
     busyRef.current = false;
     if (!live.current) return;
     setBusy(false);
-    if (r.status === 'started') { close({ key: r.key, note: null }); return; }
+    if (r.status === 'started') { close({ key: r.key, note: null, ...(dest === 'protocol' ? { owned: true as const } : {}) }); return; } // XAIBO-PROD-709: key = the channel handle
     if (r.status === 'failed') { close({ key: r.key, note: FAILED_TEXT[r.reason] }); return; }
     setNote(r.status === 'cancelled' ? CANCELLED_TEXT : REFUSAL_TEXT[r.code]);
     setAgain((x) => x + 1); // a preview is used once: ask again for the current choices
   };
   const cwdBad = touched && (!cwd.startsWith('/') || (preview?.status === 'refused' && preview.code === 'cwd'));
   const refusal = preview?.status === 'refused' ? REFUSAL_TEXT[preview.code] : null;
-  const capability = !opt ? 'Choose an agent.' : opt.preallocatedId
+  const capability = !opt ? 'Choose an agent.' : dest === 'protocol' ? 'Codex app-server thread: prompts, approvals and input go through Owned controls in Xaibo. Never headless.' : opt.preallocatedId
     ? 'Interactive session with a new session ID, so Xaibo can match it when it starts. Never headless.'
     : 'Interactive session. Xaibo matches it by its first start in this folder. Never headless.';
   const anyAgent = agents?.some((a) => a.disabled === null) ?? false;
@@ -121,7 +128,7 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
       onClose={() => { if (!live.current) return; if (busyRef.current) { dialog.current?.showModal(); return; } live.current = false; onDone(null); }}>
       {open ? <>
         <h2 id="launch-title">Launch an agent</h2>
-        <p id="launch-desc" className="x-hint">{dest === 'embedded' ? "Starts the agent's own interactive CLI in an embedded terminal in Xaibo. Input starts once its session is matched."
+        <p id="launch-desc" className="x-hint">{dest === 'protocol' ? 'Starts Codex app-server for Owned controls in Xaibo. Xaibo holds the connection; it is not a sandbox.' : dest === 'embedded' ? "Starts the agent's own interactive CLI in an embedded terminal in Xaibo. Input starts once its session is matched."
           : "Starts the agent's own interactive CLI in Terminal. Xaibo observes it; Terminal keeps control."}</p>
         <div className="x-form">
           <div className="x-field">
@@ -164,8 +171,9 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
             <label className="x-radio"><input type="radio" name="launch-dest" checked={dest === 'embedded'} disabled={!!embedOff} aria-describedby={embedOff ? 'launch-dest-embedded' : undefined}
               onChange={() => setDest('embedded')} />Embedded terminal</label>
             {embedOff ? <span id="launch-dest-embedded" className="x-hint">{embedOff}</span> : null}
-            <label className="x-radio"><input type="radio" name="launch-dest" disabled aria-describedby="launch-dest-protocol" />Agent protocol</label>
-            <span id="launch-dest-protocol" className="x-hint">No verified agent protocol support</span>
+            <label className="x-radio"><input type="radio" name="launch-dest" checked={dest === 'protocol'} disabled={!!protoOff} aria-describedby={protoOff ? 'launch-dest-protocol' : undefined}
+              onChange={() => setDest('protocol')} />Agent protocol</label>
+            {protoOff ? <span id="launch-dest-protocol" className="x-hint">{visible(protoOff)}</span> : null}
           </fieldset>
           <WorktreeSection open={open.n} cwd={cwd} api={api} busy={busy} onMode={setWtMode} onCreated={(c) => { edited.current = true; setCwd(c); setProject(''); }} />
           <div className="x-field">
@@ -183,7 +191,7 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
         <p id="launch-status" aria-live="polite">{note}</p>
         <div className="x-dialog-actions">
           <button type="button" className="x-btn x-btn-secondary" aria-disabled={busy || undefined} onClick={() => { if (busyRef.current) setNote(LAUNCHING); else close(null); }}>Cancel</button>
-          {wtMode ? null : <button type="button" className="x-btn x-btn-primary" aria-disabled={busy || preview?.status !== 'ok' || undefined} aria-describedby="launch-status" aria-label={dest === 'embedded' ? 'Launch embedded' : 'Launch in terminal'}
+          {wtMode ? null : <button type="button" className="x-btn x-btn-primary" aria-disabled={busy || preview?.status !== 'ok' || undefined} aria-describedby="launch-status" aria-label={dest === 'embedded' ? 'Launch embedded' : dest === 'protocol' ? 'Launch with agent protocol' : 'Launch in terminal'}
             onClick={() => { void launch(); }}><Icon id="launch" />Launch</button>}{/* XAIBO-PROD-695 (design §6.7 DD5): icon + one word, exact accessible name */}
         </div>
       </> : null}

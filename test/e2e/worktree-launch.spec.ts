@@ -111,7 +111,7 @@ test('preview lists every write and the setup script, never run; Create worktree
   await dialog.getByRole('button', { name: 'Create worktree' }).click();
   await expect(dialog).toContainText('feature/e2e', { timeout: 30_000 });
   const wt = path.join(path.dirname(repo), 'wt-project-feature-e2e');
-  expect(existsSync(path.join(wt, 'a.txt'))).toBe(true);
+  await expect.poll(() => existsSync(path.join(wt, 'a.txt')), { timeout: 30_000 }).toBe(true); // the branch name shows before creation ends
   expect(existsSync(path.join(xaibo.home, 'setup-ran'))).toBe(false);
   await dialog.getByRole('button', { name: 'Launch in terminal' }).click();
   await expect(page.getByRole('heading', { name: 'Starting…', level: 2 })).toBeFocused({ timeout: 20_000 });

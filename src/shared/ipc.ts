@@ -271,7 +271,8 @@ export function parseVsCodeReply(x: unknown): VsCodeReply | null {
   return x.status === 'refused' ? launchRefusal(x) : null;
 }
 export const LAUNCH_REFUSALS = ['invalid', 'unavailable', 'busy', 'disabled', 'not-detected', 'profile', 'executable', 'interpreter', 'name', 'cwd', 'id',
-  'placeholder', 'text', 'env', 'expired', 'changed', 'grant', 'concurrent', 'capacity', 'controlled', 'closed', 'embedded', 'worktree'] as const;
+  'placeholder', 'text', 'env', 'expired', 'changed', 'grant', 'concurrent', 'capacity', 'controlled', 'closed', 'embedded', 'worktree',
+  'appserver', 'protocol-capacity'] as const; // XAIBO-PROD-709 (T05b review L2): Codex app-server start refusals
 export type LaunchRefusal = (typeof LAUNCH_REFUSALS)[number];
 export interface LaunchOption {
   agent: string; name: string; version: string | null; disabled: string | null; preallocatedId: boolean;
@@ -587,6 +588,8 @@ export interface SessionRow {
   /** P4-T04a: normalized input plus output over message-scope usage; null without usage (never 0); tokensComplete is
    *  false when a counted component is missing (a known subtotal). */
   tokens: number | null; tokensComplete: boolean;
+  /** XAIBO-PROD-709 (T05b review M5): the native session id and profile id an owned channel matches by; absent when unknown. */
+  nativeId?: string; profileId?: string;
 }
 export const LIFECYCLES = ['idle', 'busy', 'waiting-for-permission', 'needs-input', 'error', 'ended', 'unknown'] as const;
 export const REASONS = ['Finishing…', 'Background work', 'Probably waiting'] as const;
@@ -967,9 +970,12 @@ function parseCursor(x: unknown): Cursor | null | undefined { // undefined = inv
   return isObj(x) && count(x.id) && timeOrNull(x.lastActivity) ? { lastActivity: x.lastActivity, id: x.id } : undefined;
 }
 
-function parseRow(x: unknown): SessionRow | null {
+/** XAIBO-PROD-709: a bounded local identifier (1-128 chars, no NUL); absent stays absent. */
+const rowId = (v: unknown) => v === undefined || (typeof v === 'string' && v.length > 0 && v.length <= 128 && !v.includes('\0'));
+export function parseSessionRow(x: unknown): SessionRow | null {
   if (!isObj(x)) return null;
   const r = x;
+  if (!rowId(r.nativeId) || !rowId(r.profileId)) return null; // XAIBO-PROD-709 (T05b review M5)
   if (!count(r.id) || !text(r.agent, 64) || !textOrNull(r.entrypoint) || !textOrNull(r.cwd) || !textOrNull(r.title)) return null;
   if (!(r.origin === null || text(r.origin, 64)) || !boolOrNull(r.interactive) || !text(r.model)) return null;
   if (!timeOrNull(r.lastActivity) || typeof r.drift !== 'boolean' || typeof r.compressed !== 'boolean' || !count(r.quarantined)) return null;
@@ -982,7 +988,8 @@ function parseRow(x: unknown): SessionRow | null {
   if (n !== undefined && !(isObj(n) && typeof n.available === 'boolean' && typeof n.archived === 'boolean')) return null;
   return { id: r.id, agent: r.agent, entrypoint: r.entrypoint, origin: r.origin, interactive: r.interactive, model: r.model, cwd: r.cwd, title: r.title,
     ...(r.excerpt !== undefined ? { excerpt: r.excerpt } : {}), ...(isObj(n) ? { native: { available: n.available as boolean, archived: n.archived as boolean } } : {}), lastActivity: r.lastActivity, drift: r.drift, compressed: r.compressed, quarantined: r.quarantined,
-    live, contextPct: r.contextPct as number | null, costUsd: r.costUsd as number | null, costCoverage: r.costCoverage, tokens: r.tokens as number | null, tokensComplete: r.tokensComplete };
+    live, contextPct: r.contextPct as number | null, costUsd: r.costUsd as number | null, costCoverage: r.costCoverage, tokens: r.tokens as number | null, tokensComplete: r.tokensComplete,
+    ...(r.nativeId !== undefined ? { nativeId: r.nativeId as string } : {}), ...(r.profileId !== undefined ? { profileId: r.profileId as string } : {}) };
 }
 
 function parseLive(x: unknown): LiveStatus | undefined { // undefined = invalid
@@ -1016,7 +1023,7 @@ function parseBanner(x: unknown): Banner | null {
 
 function parseRows(x: unknown): SessionRow[] | null {
   if (!Array.isArray(x)) return null;
-  const rows = x.map(parseRow);
+  const rows = x.map(parseSessionRow);
   return rows.every((r) => r !== null) ? (rows as SessionRow[]) : null;
 }
 
@@ -1113,7 +1120,7 @@ function parseItem(x: unknown): TranscriptItem | null {
 function parseDetail(x: unknown): SessionDetail | null | undefined { // undefined = invalid
   if (x === null) return null;
   if (!isObj(x)) return undefined;
-  const row = parseRow(x.row);
+  const row = parseSessionRow(x.row);
   const coverage = all(x.coverage, COVERAGE_CODES.length, (c) => (oneOf(COVERAGE_CODES, c) ? c : null));
   const context = x.context === null ? null : parseContext(x.context);
   const expires = x.nativeExpiresAt;
@@ -1255,7 +1262,7 @@ function parseOp(x: unknown): OverlayOp | null {
 }
 const parseNamed = (x: unknown): Named | null => (isObj(x) && positive(x.id) && nameOk(x.name) && x.name !== '' ? { id: x.id, name: x.name } : null);
 function parseHistoryRow(x: unknown): HistoryRow | null {
-  const row = parseRow(x);
+  const row = parseSessionRow(x);
   if (!row || !isObj(x) || typeof x.pinned !== 'boolean' || !timeOrNull(x.archivedAt) || !timeOrNull(x.trashedAt) || !timeOrNull(x.trashPurgeAt)) return null;
   if (typeof x.keep !== 'boolean' || !timeOrNull(x.purgeAt)) return null;
   const project = x.project === null ? null : parseNamed(x.project), folder = x.folder === null ? null : parseNamed(x.folder);

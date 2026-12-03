@@ -22,6 +22,7 @@ import { buildCommand, quote } from './command.ts';
 import { fingerprint, grantLaunch, revalidate, type Check, type Field, type Fingerprint } from './grants.ts';
 import { launchInTerminal, type Spawner } from './terminal.ts';
 import { openInVsCode } from './vscode.ts';
+import { GRANT_KEY, TEMPLATE } from '../appserver/control.ts';
 
 export type LaunchDialog = GrantDialog;
 /** D-A-15 C-M3: a stored session's native thread, as an app-server channel holds it. */
@@ -61,6 +62,9 @@ export interface LaunchFlowDeps {
   /** XAIBO-PROD-708 (D-A-15 Part B): main's Agent protocol registry: the bundled declaration's arguments (for the preview) and its
    *  start, which runs only from launch(); absent: no protocol destination. */
   acp?: { args(agent: string): readonly string[] | null; start(q: { agent: string; profileId: string; cwd: string; op: AcpOperation; session?: number; exe: string }): Promise<AcpStart> };
+  /** XAIBO-PROD-709 (V1A-T05b; review H1, M1, L5): main's Codex app-server start (owned control), called in process only from launch()
+   *  after the grant; index.ts issues the single-use token for its own window. absent: no Codex Agent protocol destination. */
+  appserver?: { start(q: { profileId: string; profileLabel: string; cwd: string; envKeys: string[]; profileRoot: string | null; loginPath: string | null }): Promise<{ ok: true; handle: string } | { ok: false; reason: string }> };
 }
 
 const NOT_DETECTED = 'Not detected';
@@ -83,11 +87,15 @@ const CONTROLLED = 'Controlled here: this session already runs in an embedded te
 // after spawn) is 'unavailable' here; T06b's channel region shows the registry's own text.
 const ACP_REFUSAL: Record<string, LaunchRefusal> = { capacity: 'capacity', controlled: 'controlled', concurrent: 'concurrent', busy: 'busy', closed: 'closed',
   'grant required': 'grant', 'renewal required': 'grant', cwd: 'cwd', profile: 'profile', unavailable: 'changed', invalid: 'invalid', 'No verified agent protocol support': 'disabled' };
+// XAIBO-PROD-709 (T05b review L2): the owned control's start refusals as launch replies; anything else is unavailable
+const APPSERVER_REFUSAL: Record<string, LaunchRefusal> = { capacity: 'protocol-capacity', version: 'changed', token: 'expired', handshake: 'appserver', 'spawn-failed': 'appserver',
+  grant: 'grant', closed: 'closed', worktree: 'worktree', controlled: 'controlled' };
 const CHANGED: Record<Field, string> = { exe: 'the executable path', 'exe-hash': "the executable's contents", entry: 'its interpreter', template: 'the argument template', env: 'the environment keys' };
 
 /** The native grant (or renewal) confirmation; the executable as fingerprinted before the dialog opens. */
-export function launchDialog(name: string, agent: string, fp: Fingerprint, args: readonly string[], check: Check, cwd: string, envKeys: readonly string[] = [], embedded = false): LaunchDialog {
-  const where = embedded ? 'in an embedded terminal' : 'in Terminal';
+export function launchDialog(name: string, agent: string, fp: Fingerprint, args: readonly string[], check: Check, cwd: string, envKeys: readonly string[] = [], embedded: boolean | 'protocol' = false): LaunchDialog {
+  // XAIBO-PROD-709 (T05b review L4): the Agent protocol (Codex app-server) wording
+  const where = embedded === 'protocol' ? 'for Owned controls' : embedded ? 'in an embedded terminal' : 'in Terminal';
   const renew = !check.ok && check.blocked === 'renewal required' ? check.field : null;
   const detail = [
     `Agent: ${q(name)} (${agent})`,
@@ -98,7 +106,8 @@ export function launchDialog(name: string, agent: string, fp: Fingerprint, args:
     `Environment: ${[...BASE_ENV, ...envKeys].join(', ')} only`,
     `In: ${q(cwd)}`, // 623 security review: the working directory of this launch
     ...(renew ? [`Changed: ${CHANGED[renew]}`] : []),
-    '', embedded ? 'Starts the interactive CLI in an embedded terminal in Xaibo. Xaibo holds the terminal; it is not a sandbox.' : 'Starts the interactive CLI in Terminal. Xaibo observes the session; Terminal keeps control.', '', SANDBOX,
+    '', embedded === 'protocol' ? 'Starts Codex app-server for Owned controls in Xaibo. Xaibo holds the connection; it is not a sandbox.'
+      : embedded ? 'Starts the interactive CLI in an embedded terminal in Xaibo. Xaibo holds the terminal; it is not a sandbox.' : 'Starts the interactive CLI in Terminal. Xaibo observes the session; Terminal keeps control.', '', SANDBOX,
   ].join('\n');
   return renew
     ? { type: 'warning', title: 'Renew launch grant', message: `This agent's launch changed since you granted it. Allow launching it as shown?\n\n${SANDBOX}`, detail, buttons: ['Cancel', 'Renew grant'], defaultId: 0, cancelId: 0, noLink: true }
@@ -118,6 +127,8 @@ interface Preview {
   safe: () => Promise<null | 'concurrent' | 'changed' | 'controlled'>;
   /** XAIBO-PROD-708: an Agent protocol start, Load or Resume (lock: the stored session); launch() calls acp.start, nothing else. */
   acpOp?: AcpOperation;
+  /** XAIBO-PROD-709: a Codex app-server start; launch() asks the grant, then calls appserver.start, nothing else. */
+  appserver?: true;
 }
 const sameAgent = (a: LaunchAgentInfo | undefined, p: Pick<Preview, 'exe' | 'names' | 'profileId' | 'envKeys'>) => !!a && a.executable === p.exe && a.names.join('\0') === p.names.join('\0')
   && a.profiles.some((x) => x.id === p.profileId && launchable(x) && (x.envKey === null ? [] : [x.envKey]).join('\0') === p.envKeys.join('\0'));
@@ -171,6 +182,25 @@ export function launchFlow(d: LaunchFlowDeps) {
     return hold({ agent, profileId, cwd, nativeId: undefined, exe, args: [...args], names, envKeys, grantKey: `${agent}-acp`, rowNativeId: null, destination: 'protocol',
       lock, acpOp: op, safe: async () => null, recheck }, b.argv);
   };
+  /** XAIBO-PROD-709 (V1A-T05b; review L4): Codex's Agent protocol preview: the exact <codex> app-server command under GRANT_KEY; the
+   *  re-read compares the agent and profile and that the protocol is still offered (never ACP arguments). */
+  const appserverHold = async (info: LaunchAgentInfo[], profileId: string, cwdAsked: string): Promise<LaunchPreviewReply> => {
+    if (!d.appserver || !d.protocol || d.protocol('codex', 'start') !== null) return refused('disabled');
+    const f = agentFor(info, 'codex', profileId);
+    if (typeof f === 'string') return refused(f);
+    const { exe, envKeys } = f, names = [...f.a.names], args = [...TEMPLATE];
+    const b = buildCommand({ agent: 'codex', executable: exe, args, cwd: cwdAsked, names, envKeys });
+    if (!b.ok) return refused(b.reason);
+    let cwd: string;
+    try { cwd = realpathSync.native(cwdAsked); } catch { return refused('cwd'); }
+    if (await d.worktreeBlocked?.(cwd)) return refused('worktree');
+    const recheck = async () => {
+      const y = (await d.info())?.find((a) => a.agent === 'codex');
+      return y && sameAgent(y, { exe, names, profileId, envKeys }) && d.protocol?.('codex', 'start') === null ? y : null;
+    };
+    return hold({ agent: 'codex', profileId, cwd, nativeId: undefined, exe, args, names, envKeys, grantKey: GRANT_KEY, rowNativeId: null, destination: 'protocol',
+      lock: null, appserver: true, safe: async () => null, recheck }, b.argv);
+  };
   return {
     /** D-A-15 C-M2: true while an embedded resume of this stored session is between its last lock check and its registration. */
     reserved: (session: number) => reserving.has(session),
@@ -189,6 +219,7 @@ export function launchFlow(d: LaunchFlowDeps) {
       const info = await d.info();
       if (!info) return refused('unavailable');
       if (ask.destination === 'protocol') { // XAIBO-PROD-708: the terminal template and its disabled reason do not apply
+        if (ask.agent === 'codex' && d.appserver) return appserverHold(info, ask.profileId, ask.cwd); // XAIBO-PROD-709: main's own app-server route
         return protocolHold(info, ask.agent, ask.profileId, ask.cwd, 'start', null);
       }
       const a0 = info.find((x) => x.agent === ask.agent);
@@ -316,12 +347,21 @@ export function launchFlow(d: LaunchFlowDeps) {
           const fp = await fingerprint(p.exe); // taken before the dialog opens: the grant binds what it showed
           if (!fp) return refused('executable');
           const opened = d.mono();
-          const yes = await d.confirm(launchDialog(a.name, p.agent, fp, p.args, check, p.cwd, p.envKeys, p.destination === 'embedded'));
+          const yes = await d.confirm(launchDialog(a.name, p.agent, fp, p.args, check, p.cwd, p.envKeys, p.appserver ? 'protocol' : p.destination === 'embedded'));
           if (!yes || d.mono() - opened < CLICK_MS) { cooldownUntil = d.mono() + COOLDOWN_MS; return { status: 'cancelled' }; }
           try { await grantLaunch(d.dataDir, p.grantKey, spec, 'bundled', fp, d.now()); } catch { return refused('changed'); }
           const b = await p.recheck(); // G7-2: the dialog took time; liveness or the target may have changed
           if (b === 'concurrent' || b === 'controlled') return refused(b);
           if (!b) return refused('changed');
+        }
+        if (p.appserver) { // XAIBO-PROD-709 (review H1, M1): granted; one in-process start, no provisional row, Terminal, PTY or ACP
+          if (!d.appserver) return refused('disabled');
+          const prof = a.profiles.find((x) => x.id === p.profileId);
+          const profileRoot = p.envKeys.length ? prof?.root ?? null : null;
+          if (!prof || (p.envKeys.length && profileRoot === null)) return refused('profile'); // never the default home by omission
+          const r = await d.appserver.start({ profileId: p.profileId, profileLabel: prof.label, cwd: p.cwd, envKeys: [...p.envKeys], profileRoot, loginPath: a.loginPath ?? null });
+          lastLaunch = d.mono(); // it may have spawned
+          return r.ok ? { status: 'started', key: r.handle } : refused(APPSERVER_REFUSAL[r.reason] ?? 'unavailable');
         }
         const key = d.uuid();
         const row: ProvisionalRow = { key, agent: p.agent, profileId: p.profileId, cwd: p.cwd, nativeId: p.rowNativeId, startedAt: d.now(), state: 'starting', reason: null };

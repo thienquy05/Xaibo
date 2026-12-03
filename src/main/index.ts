@@ -34,7 +34,7 @@ import { createPtyHost, nodePtySpawn, psSnapshot, queuedBytes } from './pty/host
 import { createTermBinder, createTermStatus } from './pty/osc7501.ts';
 import { composeQuit, createQuitFlow } from './pty/quit.ts';
 import { acpAgent, acpProfile, acpStored, bundledAcp, createAcpRegistry } from './acp.ts';
-import { appServerStub, createOwnedControl } from './appserver/control.ts';
+import { createOwnedControl, homeOf } from './appserver/control.ts';
 import { createPtyBridge, ptyStubRow } from './pty/bridge.ts';
 import { ptyEnv } from './pty/env.ts';
 import { createMissionRuntime } from './missions/runtime.ts';
@@ -173,9 +173,21 @@ function start(dataDir: string) {
       return res;
     },
     controlled,
-    protocol: (agent, op) => acp.reason(agent, op), // XAIBO-PROD-701: shown beside Launch, Load and Resume
+    // XAIBO-PROD-701: shown beside Launch, Load and Resume; XAIBO-PROD-709: a Codex start is main's own app-server (Load/Resume keep ACP's reason)
+    protocol: (agent, op) => (agent === 'codex' && op === 'start' ? owned.available() : acp.reason(agent, op)),
     worktreeBlocked: (cwd) => worktrees.blocksLaunch(cwd), // XAIBO-PROD-702 (review M9)
     acp: { args: (agent) => acpDecls.get(agent)?.args ?? null, start: (q) => acp.start(q) }, // XAIBO-PROD-708 (review B-M1): only from launch()
+    // XAIBO-PROD-709 (V1A-T05b; review H1, M1, L5): main issues the single-use token for its own window and starts at once (the renderer
+    // never holds one); home is the chosen profile (default, or its variable and root), never the default by omission
+    appserver: {
+      start: async (q) => {
+        if (!win || win.isDestroyed()) return { ok: false, reason: 'closed' };
+        const window = win.webContents.id;
+        const home = homeOf(q.envKeys, q.profileRoot);
+        const r = await owned.op(window, { op: 'start', launchToken: owned.issue({ window, profile: q.profileId, profileLabel: q.profileLabel, cwd: q.cwd, envKeys: q.envKeys, home, loginPath: q.loginPath }) });
+        return r.status === 'started' ? { ok: true, handle: r.handle } : { ok: false, reason: r.status === 'refused' ? r.reason : r.status };
+      },
+    },
   });
   // XAIBO-PROD-702/703 (V1A-T09/T10): New worktree. Main mints the ids, keeps digests and the picked parent, and confirms creation
   // (M7) and removal (M6) in native sheets; the service runs git. One reply per request id; none after a service restart.
@@ -426,12 +438,12 @@ function start(dataDir: string) {
   });
   // XAIBO V1A-T05 (design .handoff/v1a-t05-design.md): Codex app-server channels main owns (appserver/control.ts): real hold, ps and
   // teardown; Deny and End are sheets on our window; the service acknowledges each control generation (its acpAck reply).
-  // ponytail: no Codex detection reaches main and no launch fieldset issues tokens yet, so Agent protocol for Codex stays disabled
-  // ("Codex not detected"); the Owned controls region, the launch destination and the E2E stub transport for appServerStub's
-  // scenarios come with the renderer slice (the owner's mock review first).
+  // XAIBO-PROD-709 (V1A-T05b): Codex detection is the latest launch info main cached (the flow reads it right before every preview and
+  // launch); only the launch flow issues tokens (review L5). E2E runs this real path with a fake codex on PATH (no stub route).
   const ownedAcks = new Map<string, (ok: boolean) => void>();
   const owned = createOwnedControl({
-    dataDir: dataDir!, trusted, codex: () => null, spawn: hold, ps: psSnapshot, uuid: randomUUID, now: () => performance.now(), version: app.getVersion(),
+    dataDir: dataDir!, trusted, spawn: hold, ps: psSnapshot, uuid: randomUUID, now: () => performance.now(), version: app.getVersion(),
+    codex: () => { const a = lastInfo?.find((x) => x.agent === 'codex'); return a?.executable ? { executable: a.executable, version: a.version, names: a.names } : null; }, // XAIBO-PROD-709
     exactVersion, target: resumeTarget, locked: controlled, worktreeBlocked: (cwd) => worktrees.blocksLaunch(cwd), // D-A-15 C-M1, C-M2, C-L4
     kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -445,14 +457,14 @@ function start(dataDir: string) {
     },
     push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('owned', list); },
     log: (event, fields) => log.log(event, fields),
-    confirm: async (kind) => {
+    // XAIBO-PROD-709 (T05b review L3): the sheet names its destination and closes with Quit's signal (as ACP's End)
+    confirm: async (kind, detail, signal) => {
       show();
-      const o = kind === 'deny' ? { message: 'Deny this request?', detail: 'The agent is told the request was denied.', buttons: ['Cancel', 'Deny'] }
-        : { message: 'End this agent and its child processes? Unsaved work may be lost.', detail: 'Codex app-server', buttons: ['Cancel', 'End agent'] };
-      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', ...o, defaultId: 0, cancelId: 0 })).response === 1 : false;
+      const o = kind === 'deny' ? { message: 'Deny this request?', detail: `${detail}\nThe agent is told the request was denied.`, buttons: ['Cancel', 'Deny'] }
+        : { message: 'End this agent and its child processes? Unsaved work may be lost.', detail, buttons: ['Cancel', 'End agent'] };
+      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', ...o, defaultId: 0, cancelId: 0, signal })).response === 1 : false;
     },
   });
-  if (appServerStub(trusted)) log.log('appserver_stub_unavailable'); // review L1: gated here; no in-process transport yet (above)
   const quitFlow = createQuitFlow({
     ...composeQuit([{ pending: () => ptys.pending(), admission: (open) => { ptys.admission(open); if (!open) bridge.abort(); else bridge.reopen(); }, endAll: () => ptys.endAll() }, acp,
       { pending: () => owned.quitCount(), admission: (open) => owned.admission(open), endAll: () => owned.endAll() }]), // V1A-T05 review L8 // T03b review L11: End sheets close while Quit runs; XAIBO-PROD-701: one warning, PTYs and channels
@@ -681,7 +693,7 @@ function start(dataDir: string) {
   const loginItems: LoginItems = trusted.XAIBO_LOGIN_ITEM_STUB === '1' ? stubLoginItems(path.join(app.getPath('logs'), 'login-item-stub.json'))
     : { get: () => app.getLoginItemSettings().openAtLogin, set: (on) => app.setLoginItemSettings({ openAtLogin: on }) };
   ipcMain.handle('pty', (e, request: unknown) => (win && fromOurWindow(e, win) ? bridge.handle(request) : { ok: false, code: 'invalid' })); // XAIBO-PROD-689
-  ipcMain.handle('owned', (e, request: unknown) => (win && fromOurWindow(e, win) ? owned.op(e.sender.id, request) : { status: 'refused', reason: 'invalid' })); // V1A-T05: our window only
+  ipcMain.handle('owned', (e, request: unknown) => (win && fromOurWindow(e, win) ? owned.fromRenderer(e.sender.id, request) : { status: 'refused', reason: 'invalid' })); // V1A-T05: our window only; XAIBO-PROD-709 (review L5, code review L4): never 'start' from the renderer
   ipcMain.handle('acp', (e, request: unknown) => (win && fromOurWindow(e, win) ? acp.handle(request, e.sender.id) : { ok: false, code: 'invalid' })); // XAIBO-PROD-701: current window only
   ipcMain.handle('startup', (e, request: unknown): StartupReply => (fromOurWindow(e, win) ? answerStartup(request, loginItems) : { status: 'failed', code: 'invalid', enabled: null }));
 

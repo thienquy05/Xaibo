@@ -973,3 +973,26 @@ button.x-agent-main:hover .x-agent-name { text-decoration: underline; }
 .x-term .x-term-btn[aria-pressed="true"] { color: var(--x-terminal-fg); background: var(--x-terminal-tint); }
 /* XAIBO-PROD-691 (DD5-02): the dark-theme tooltip is an explicit light bubble (kept after the theme block, which the contrast test reads) */
 @media (prefers-color-scheme: dark) { .x-tooltip { background: #F4F7FF; color: #102443; } .x-tooltip::after { border-bottom-color: #F4F7FF; } }
+/* XAIBO-PROD-709 (V1A-T05b; §6.15.4, mock D-A-14): the Owned controls region and its request cards. Flat: a 1 px line border, 12 px panel and
+   10 px card corners, a 4 px state edge on cards (warning pending, success resolved, danger unreadable), no shadows, no dim opacity.
+   Allow once is success filled, Deny the danger outline (x-btn-danger). */
+.x-owned { flex-shrink: 0; display: flex; flex-direction: column; gap: var(--x-space-3); margin: 0 var(--x-space-4) var(--x-space-4); padding: var(--x-space-3); background: var(--x-surface); border: 1px solid var(--x-line); border-radius: var(--x-radius-panel); }
+.x-owned h2 { margin: 0; font-size: var(--x-text-body); font-weight: var(--x-weight-strong); }
+.x-owned-head, .x-owned-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2); min-width: 0; }
+.x-owned-row { justify-content: space-between; }
+.x-owned-head .x-owned-end { margin-left: auto; }
+.x-owned-acts { display: inline-flex; flex-wrap: wrap; gap: var(--x-space-2); margin-left: auto; }
+.x-owned p { margin: 0; overflow-wrap: anywhere; }
+.x-owned-line, .x-owned-warn { display: flex; align-items: center; gap: var(--x-space-1); }
+.x-owned-warn { color: var(--x-warning); }
+.x-owned-notice { display: flex; flex-direction: column; gap: var(--x-space-1); padding: var(--x-space-2) var(--x-space-3); color: var(--x-danger); border: 1px solid var(--x-danger); border-radius: var(--x-radius-control); }
+.x-owned-prompt { width: 100%; min-height: 64px; resize: vertical; font: inherit; }
+.x-owned-req { display: flex; flex-direction: column; gap: var(--x-space-2); padding: var(--x-space-3); background: var(--x-canvas); border: 1px solid var(--x-line); border-left: 4px solid var(--x-warning); border-radius: 10px; }
+.x-owned-req.x-owned-done { border-left-color: var(--x-success); }
+.x-owned-req.x-owned-bad { border-left-color: var(--x-danger); }
+.x-owned-req h3 { margin: 0; font-size: var(--x-text-body); font-weight: var(--x-weight-strong); }
+.x-owned-detail { margin: 0; max-height: 120px; overflow: auto; padding: var(--x-space-2); font-family: var(--x-font-mono); font-size: var(--x-text-small); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--x-tint); border-radius: var(--x-radius-badge); }
+.x-owned-q fieldset { display: flex; flex-direction: column; gap: var(--x-space-1); margin: 0; padding: 0; border: 0; }
+.x-owned-q, .x-owned-outcome { display: flex; flex-direction: column; gap: var(--x-space-1); }
+.x-owned .x-owned-allow { color: var(--x-surface); background: var(--x-success); border-color: var(--x-success); }
+.x-owned .x-owned-allow[aria-disabled="true"] { color: var(--x-muted); border-color: var(--x-line); background: var(--x-tint); }

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { appServerStub, createOwnedControl } from '../../../src/main/appserver/control.ts';
+import { createOwnedControl, homeOf } from '../../../src/main/appserver/control.ts';
 import { fingerprint, grantLaunch } from '../../../src/main/launch/grants.ts';
 import { isPtyEnv } from '../../../src/main/pty/env.ts';
 import type { Snapshot } from '../../../src/main/pty/teardown.ts';
@@ -31,7 +31,7 @@ const VISIBILITY = 'Codex Desktop / VS Code visibility not verified for this thr
 const C = canaries();
 
 type Any = Record<string, any>; // untyped until the modules land: these tests are their spec
-interface WorldOpts { scenario?: Scenario | ((i: number) => Scenario); grant?: boolean; template?: string[]; version?: string | null; bindOk?: boolean;
+interface WorldOpts { scenario?: Scenario | ((i: number) => Scenario); grant?: boolean; template?: string[]; /** T05b: env keys the grant binds */ grantKeys?: string[]; /** T05b code review L7: the sheet itself */ confirmImpl?: (kind: string, detail?: unknown, signal?: AbortSignal) => Promise<boolean>; version?: string | null; bindOk?: boolean;
   write?: () => boolean; stuck?: boolean; confirm?: boolean; limits?: Record<string, number>; ps?: (n: number, snap: () => Snapshot) => Snapshot | null;
   /** The service's answer to a published command (the bind result for control live); recorded in published either way. */
   publish?: (cmd: Any) => boolean | Promise<boolean>;
@@ -47,7 +47,7 @@ async function world(o: WorldOpts = {}) {
   mkdirSync(join(base, 'work'));
   const exe = join(base, 'bin', 'codex'), cwd = join(base, 'work'), dataDir = join(base, 'data');
   writeFileSync(exe, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  if (o.grant !== false) await grantLaunch(dataDir, 'codex-appserver', { exe, template: o.template ?? ['app-server'], envKeys: [] }, 'bundled', await fingerprint(exe), 1);
+  if (o.grant !== false) await grantLaunch(dataDir, 'codex-appserver', { exe, template: o.template ?? ['app-server'], envKeys: o.grantKeys ?? [] }, 'bundled', await fingerprint(exe), 1);
   const replies = (x: Scenario): Scenario => ({ ...x, ...(o.reply?.resume ? { resume: o.reply.resume(cwd) } : {}), ...(o.reply?.fork ? { fork: o.reply.fork(cwd) } : {}) });
   const sc = o.scenario ?? loadScenario('approval');
   const fake = fakeSpawn(typeof sc === 'function' ? (i: number) => replies(sc(i)) : replies(sc), { ...(o.write ? { write: o.write } : {}), ...(o.stuck ? { stuck: true } : {}) });
@@ -58,7 +58,7 @@ async function world(o: WorldOpts = {}) {
     return s;
   };
   let clock = 1_000_000, ids = 0x100, psCalls = 0;
-  const rec = { pushes: [] as Any[][], logs: [] as unknown[], published: [] as Any[], kills: [] as [number, string][], order: [] as { t: string; v: unknown }[], confirms: [] as string[], uuids: [] as string[],
+  const rec = { pushes: [] as Any[][], logs: [] as unknown[], published: [] as Any[], kills: [] as [number, string][], order: [] as { t: string; v: unknown }[], confirms: [] as string[], details: [] as unknown[], uuids: [] as string[],
     versions: [] as { exe: string; sha: string; env: Record<string, string> }[], targets: [] as number[], locks: [] as [number, unknown][], worktrees: [] as string[] };
   const c = createOwnedControl({
     dataDir,
@@ -74,7 +74,7 @@ async function world(o: WorldOpts = {}) {
     publish: (cmd: Any) => { rec.published.push(structuredClone(cmd)); return o.publish ? o.publish(cmd) : cmd.type === 'control' && cmd.live ? (o.bindOk ?? true) : true; },
     push: (list: Any[]) => { rec.pushes.push(structuredClone(list)); rec.order.push({ t: 'push', v: structuredClone(list) }); },
     log: (event: string, fields?: unknown) => { rec.logs.push([event, fields]); },
-    confirm: async (kind: string) => { rec.confirms.push(kind); return o.confirm ?? true; },
+    confirm: async (kind: string, detail?: unknown, signal?: AbortSignal) => { rec.confirms.push(kind); rec.details.push(detail); return o.confirmImpl ? o.confirmImpl(kind, detail, signal) : o.confirm ?? true; },
     ...(o.limits ? { limits: o.limits } : {}),
     exactVersion: async (exe: string, sha: string, env: Record<string, string>) => {
       rec.versions.push({ exe, sha, env });
@@ -590,17 +590,51 @@ test('review M4 (service): control and owned facts keyed by session and gen; a n
 
 // ---- statics: E2E stub gating (L1), grant key namespace (L4), catalog kind (L7) ----
 
-test('review L1: the E2E app-server stub is a fixed scenario name, read from the trusted env only under the XAIBO_E2E marker with an explicit data dir', () => {
-  assert.equal(appServerStub({ XAIBO_E2E: '1', XAIBO_DATA_DIR: '/tmp/xaibo-fixture/d', XAIBO_APPSERVER_STUB: 'approval' }), 'approval');
-  for (const env of [{ XAIBO_DATA_DIR: '/tmp/xaibo-fixture/d', XAIBO_APPSERVER_STUB: 'approval' }, { XAIBO_E2E: '1', XAIBO_APPSERVER_STUB: 'approval' },
-    { XAIBO_E2E: '1', XAIBO_DATA_DIR: '', XAIBO_APPSERVER_STUB: 'approval' }, { XAIBO_E2E: '0', XAIBO_DATA_DIR: '/tmp/xaibo-fixture/d', XAIBO_APPSERVER_STUB: 'approval' },
-    ...['/tmp/xaibo-fixture/fake', '../approval', 'approval --listen', 'node', '', 'APPROVAL', 'unknown-scenario'].map((v) => ({ XAIBO_E2E: '1', XAIBO_DATA_DIR: '/tmp/xaibo-fixture/d', XAIBO_APPSERVER_STUB: v }))])
-    assert.equal(appServerStub(env), null, JSON.stringify(env));
-  const index = readFileSync(new URL('../../../src/main/index.ts', import.meta.url), 'utf8');
-  assert.match(index, /appServerStub\(trusted\)/);
-  assert.doesNotMatch(index, /XAIBO_APPSERVER_STUB/, 'read only by appServerStub, from the trusted env');
+// XAIBO-PROD-709 (V1A-T05b review L9): the E2E stub hook is gone; E2E runs the real path with a fake codex on PATH. Only the test fake is
+// barred from src.
+test('T05b review L9: no in-process stub in src/main/appserver; never the test fake', () => {
   const dir = new URL('../../../src/main/appserver/', import.meta.url);
-  for (const f of readdirSync(dir)) assert.doesNotMatch(readFileSync(new URL(f, dir), 'utf8'), /test\/fixtures|fake-codex/, `${f}: an in-process stub, never the test fake`);
+  for (const f of readdirSync(dir)) assert.doesNotMatch(readFileSync(new URL(f, dir), 'utf8'), /test\/fixtures|fake-codex|XAIBO_APPSERVER_STUB/, `${f}: never the test fake or an E2E start route`);
+});
+
+// ---- XAIBO-PROD-709 (V1A-T05b; design .handoff/v1a-t05b-design.md review H1, M1, M2, M5, L3) ----
+
+test('T05b review H1, M1: the ticket\'s profile and login PATH reach the version read and the spawn', async () => {
+  const w = await world();
+  const root = join(w.cwd, '..', 'alt-codex-home');
+  mkdirSync(root);
+  const t = w.c.issue({ window: 1, profile: 'p2', profileLabel: '~/alt-codex-home', cwd: w.cwd, envKeys: ['CODEX_HOME'], home: { key: 'CODEX_HOME', root }, loginPath: '/opt/xaibo-fixture/bin:relative:/usr/bin' });
+  assert.equal((await w.c.op(1, { op: 'start', launchToken: t }) as Any).status, 'refused', 'no grant for these env keys yet: refused before any spawn');
+  const g = await world({ grantKeys: ['CODEX_HOME'] });
+  const t2 = g.c.issue({ window: 1, profile: 'p2', profileLabel: '~/alt-codex-home', cwd: g.cwd, envKeys: ['CODEX_HOME'], home: { key: 'CODEX_HOME', root: g.cwd }, loginPath: '/opt/xaibo-fixture/bin:relative:/usr/bin' });
+  const r: Any = await g.c.op(1, { op: 'start', launchToken: t2 });
+  assert.equal(r.status, 'started', JSON.stringify(r));
+  for (const env of [g.versions[0]!.env, g.fake.calls.spawned[0]!.env]) {
+    assert.equal(env.CODEX_HOME, g.cwd, 'the chosen profile, never the default by omission');
+    assert.equal(env.PATH, '/opt/xaibo-fixture/bin:/usr/bin', 'the login PATH (absolute entries only), as embedded and ACP');
+  }
+  assert.equal(entry(g, r.handle)?.profileLabel, '~/alt-codex-home');
+  assert.equal(entry(g, r.handle)?.profile, 'p2', 'review M5: the profile id rows are matched by');
+});
+
+test('T05b review M2: while the service is down a controlled channel is shown unavailable, authority stale; bound again, controlled', async () => {
+  const w = await world();
+  const h = await started(w);
+  await w.c.service(false);
+  assert.deepEqual([entry(w, h)?.state, entry(w, h)?.notice], ['unavailable', 'Control unavailable — authority stale']);
+  await w.c.service(true);
+  await until(() => entry(w, h)?.state === 'controlled');
+  assert.equal(entry(w, h)?.notice, null);
+});
+
+test('T05b review L3: the End and Deny sheets name the destination', async () => {
+  const w = await world();
+  const h = await started(w);
+  await prompted(w, h);
+  const card = await pending(w, h);
+  await respond(w, h, card, 'decline');
+  assert.equal((await w.c.op(1, { op: 'end', handle: h }) as Any).status, 'ended');
+  assert.deepEqual(w.details, ['Codex · Default · work', 'Codex · Default · work']);
 });
 
 test('review L4: an imported catalog agent may not take the codex-appserver grant key', () => {
@@ -1072,4 +1106,58 @@ test('review L3 (707): a resumed channel whose control is refused after a servic
   await until(() => w.fake.exited());
   await until(() => !w.c.controlled(SESSION, NATIVE)); // released once the exit is observed
   assert.notEqual(entry(w, r.handle)?.state, 'controlled');
+});
+
+// ---- XAIBO-PROD-709 code review (.handoff/v1a-t05b-code-review.md L3-L7, L9) ----
+
+test('T05b code review L4: a renderer op never starts a channel; other renderer ops pass through', async () => {
+  const w = await world();
+  assert.deepEqual(await w.c.fromRenderer(1, { op: 'start', launchToken: w.token() }), { status: 'refused', reason: 'invalid' });
+  assert.equal(w.fake.calls.spawned.length, 0);
+  assert.deepEqual(await w.c.fromRenderer(1, { op: 'list' }), { status: 'list', channels: [] });
+});
+
+test('T05b code review L5: homeOf turns the chosen profile into the home the app-server runs under', () => {
+  assert.deepEqual(homeOf([], null), { default: true });
+  assert.deepEqual(homeOf(['CODEX_HOME'], '/tmp/xaibo-fixture/alt'), { key: 'CODEX_HOME', root: '/tmp/xaibo-fixture/alt' });
+  assert.deepEqual(homeOf(['CODEX_HOME'], null), { key: 'CODEX_HOME', root: null });
+});
+
+test('T05b code review L6: the entry carries main\'s prompt state (idle, sending, unknown)', async () => {
+  const w = await world();
+  const h = await started(w);
+  assert.equal(entry(w, h)?.prompt, 'idle');
+  await prompted(w, h);
+  assert.ok(w.pushes.some((l) => l.find((e: Any) => e.handle === h)?.prompt === 'sending'), 'pushed while the turn/start call is in flight');
+  assert.equal(entry(w, h)?.prompt, 'idle');
+});
+
+test('T05b code review L3: authority stale replaces an older notice while the service is down', async () => {
+  const w = await world({ scenario: loadScenario('oversize') });
+  const h = await started(w);
+  await prompted(w, h);
+  await until(() => entry(w, h)?.notice === 'A request could not be shown (too large)');
+  await w.c.service(false);
+  assert.equal(entry(w, h)?.notice, 'Control unavailable — authority stale');
+});
+
+test('T05b code review L7: Quit closes an open Deny sheet: nothing is sent', async () => {
+  let release: () => void = () => {};
+  const w = await world({ confirmImpl: (_k, _d, signal) => new Promise<boolean>((res) => { release = () => res(true); signal?.addEventListener('abort', () => res(false)); }) });
+  const h = await started(w);
+  await prompted(w, h);
+  const card = await pending(w, h);
+  const answer = respond(w, h, card, 'decline');
+  await settle();
+  w.c.admission(false);
+  assert.equal((await answer).status, 'cancelled');
+  release();
+  assert.deepEqual(replies(w, 0), [], 'no decline sent');
+});
+
+test('T05b code review L9: Agent protocol is offered only while a channel slot is free (checked before the grant dialog)', async () => {
+  const w = await world({ limits: { live: 1 } });
+  assert.equal(w.c.available(), null);
+  await started(w);
+  assert.equal(w.c.available(), 'Agent protocol limit reached. End an owned channel first.');
 });

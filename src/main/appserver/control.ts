@@ -42,7 +42,8 @@ import { teardown, type Snapshot } from '../pty/teardown.ts';
 
 export const PIN = '0.160.0';
 export const VISIBILITY = 'Codex Desktop / VS Code visibility not verified for this thread'; // EC-68: no verified catalog row says otherwise
-const GRANT_KEY = 'codex-appserver', TEMPLATE = ['app-server'];
+/** XAIBO-PROD-709 (T05b review L4): the launch flow grants and control.ts revalidates exactly this key and template. */
+export const GRANT_KEY = 'codex-appserver', TEMPLATE: readonly string[] = ['app-server'];
 const MAX_LINE = 1 << 20; // threat 5: a longer line is dropped whole
 const TOKEN_MS = 60_000, TOKENS = 16, SHOWN_MS = 300, GRACE_MS = 2000, TICK_MS = 50, REFRESH_MS = 5000;
 const CARDS = 16, DONE_KEPT = 16, CLOSED_KEPT = 8, FIELD_MAX = 64 * 1024, FILE_ITEMS = 64, FILE_CHANGES = 256;
@@ -51,13 +52,8 @@ const LIMITS = { live: 4, floodBytes: 8 << 20, floodWindowMs: 10_000 };
 const TOO_LARGE = 'A request could not be shown (too large)', TOO_LONG = 'Request too long to show in full';
 const LOST = 'Control unavailable — connection lost', FLOOD = 'Control unavailable — protocol flood', REFUSED = 'Control unavailable';
 const UNREADABLE = 'Request detail unreadable';
-
-/** Review L1: the E2E stub is a fixed scenario name, honoured only under the XAIBO_E2E marker with an explicit data dir. */
-const STUBS = ['approval', 'permissions', 'input', 'exit'] as const;
-export function appServerStub(env: Record<string, string | undefined>): (typeof STUBS)[number] | null {
-  if (env.XAIBO_E2E !== '1' || !env.XAIBO_DATA_DIR) return null;
-  return STUBS.find((s) => s === env.XAIBO_APPSERVER_STUB) ?? null;
-}
+const STALE = 'Control unavailable — authority stale'; // XAIBO-PROD-709 (T05b review M2, §6.15.2)
+const CAPACITY = 'Agent protocol limit reached. End an owned channel first.'; // T05b code review L9: the renderer's protocol-capacity words
 
 // review M2 (the renderer's visible() rule, plus zero-width): C0, C1 and DEL as \xHH; bidi and zero-width marks as \uHHHH
 const CONTROL = /[\u{0}-\u{1f}\u{7f}-\u{9f}]/gu;
@@ -72,8 +68,9 @@ export type Choice = { choice: 'accept' | 'decline' | 'answer'; label: string; d
 export type Question = { id: string; header: string; question: string; options: string[]; other: boolean; secret: boolean };
 export type Card = { card: string; kind: 'permission' | 'input'; action: 'command' | 'fileChange' | 'permissions' | 'input'; choices: Choice[]; outcome: Outcome | null;
   fields: Record<string, string>; paths?: { path: string; change: string }[]; profile?: { network: string; read: string[]; write: string[] }; questions?: Question[] };
-export type Entry = { handle: string; session: string | null; title: string; profileLabel: string; state: State; active: boolean; requests: Card[]; visibility: string;
-  warnings: string[]; notice: string | null; hidden: number };
+export type Entry = { handle: string; session: string | null; title: string; /** XAIBO-PROD-709 (T05b review M5): rows match by it */ profile: string; profileLabel: string; state: State; active: boolean;
+  /** XAIBO-PROD-709 (T05b code review L6): a turn/start in flight (sending) or unanswered (unknown); Send stays off, across a remount too */ prompt: 'idle' | 'sending' | 'unknown';
+  requests: Card[]; visibility: string; warnings: string[]; notice: string | null; hidden: number };
 export type Reply = { status: 'list'; channels: Entry[] } | { status: 'started'; handle: string } | { status: 'refused'; reason: string }
   | { status: 'sent' | 'requested' | 'cancelled' | 'ended' | 'failed' | Exclude<Outcome, 'sent'> };
 export interface OwnedDeps {
@@ -91,8 +88,9 @@ export interface OwnedDeps {
   publish(c: OwnedCommand): boolean | Promise<boolean>;
   push(list: Entry[]): void;
   log(event: string, fields?: Record<string, string | number | boolean>): void;
-  /** Main's Cancel-default sheet: Deny a request, End a channel. */
-  confirm(kind: 'deny' | 'end'): Promise<boolean>;
+  /** Main's Cancel-default sheet: Deny a request, End a channel. XAIBO-PROD-709 (T05b review L3): detail names the destination
+   *  (Codex · <profile> · <folder>); the signal closes the sheet when Quit closes admission (as ACP's End). */
+  confirm(kind: 'deny' | 'end', detail: string, signal: AbortSignal): Promise<boolean>;
   limits?: Partial<typeof LIMITS>;
   version?: string;
   /** C-M1: the exact version of the granted bytes (version.ts exactVersion), read with the launch environment. */
@@ -110,18 +108,21 @@ interface Pending {
 }
 interface Files { list: { path: string; change: string }[]; cut: boolean; bad: boolean }
 interface Channel {
-  handle: string; title: string; profile: string; profileLabel: string; /** the resumed stored session (EC-20 lock) */ session: number | null; held: Held; pid: number; members: Map<number, string>; recorded: boolean;
+  handle: string; title: string; /** XAIBO-PROD-709: escaped basename of the cwd */ folder: string; profile: string; profileLabel: string; /** the resumed stored session (EC-20 lock) */ session: number | null; held: Held; pid: number; members: Map<number, string>; recorded: boolean;
   running: boolean; stopping: boolean; /** End or Quit asked for it: its control ends released (review L-4) */ ending: boolean; done: boolean; rpc: Rpc; thread: string | null; gen: string; seq: number; bound: boolean; state: State;
   notice: string | null; warnings: string[]; turn: string | null; prompting: boolean; unknown: boolean; cards: Map<string, Pending>; hidden: number;
   files: Map<string, Files>; bytes: number; windowAt: number; flooded: boolean; wrote: boolean;
 }
 type From = { op: 'resume' | 'fork'; session: number; thread: string };
-interface Ticket { window: number; profile: string; profileLabel: string; cwd: string; envKeys: string[]; home: Profile; at: number; from: From | null }
+/** XAIBO-PROD-709 (T05b review H1, M1): home is the chosen profile and loginPath the detected login PATH (as embedded and ACP). */
+interface Ticket { window: number; profile: string; profileLabel: string; cwd: string; envKeys: string[]; home: Profile; loginPath: string | null; at: number; from: From | null }
 type Obj = Record<string, unknown>;
 
 /** A field as shown: escaped, cut at FIELD_MAX (cut: Allow once disabled). */
 const shown = (v: string) => ({ s: esc(v.length > FIELD_MAX ? v.slice(0, FIELD_MAX) : v), cut: v.length > FIELD_MAX });
 const strs = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+/** XAIBO-PROD-709 (T05b code review L5, H1's last hop): the chosen profile as the home the app-server runs under; no env keys: the default. */
+export const homeOf = (envKeys: readonly string[], profileRoot: string | null): Profile => (envKeys.length ? { key: envKeys[0]!, root: profileRoot } : { default: true });
 
 export function createOwnedControl(d: OwnedDeps) {
   const limits = { ...LIMITS, ...d.limits };
@@ -134,6 +135,13 @@ export function createOwnedControl(d: OwnedDeps) {
     && (c.session === session || (n !== undefined && n.agent === 'codex' && c.profile === n.profile && c.thread === n.thread)));
   let reserved = 0, svc = true, admission = true, scheduled = false;
   let timer: ReturnType<typeof setInterval> | null = null;
+  const asking = new Set<AbortController>(); // XAIBO-PROD-709 (T05b review L3): open Deny/End sheets; Quit closes them
+  /** XAIBO-PROD-709 (T05b review L3): main's sheet naming the destination; aborted (Quit) is Cancel. */
+  const ask = async (kind: 'deny' | 'end', c: Channel) => {
+    const ac = new AbortController();
+    asking.add(ac);
+    try { return (await d.confirm(kind, `Codex · ${esc(c.profileLabel)} · ${c.folder}`, ac.signal).catch(() => false)) && !ac.signal.aborted; } finally { asking.delete(ac); }
+  };
   const refused = (reason: string): Reply => ({ status: 'refused', reason });
   const live = () => [...channels.values()].filter((c) => c.running).length;
 
@@ -141,8 +149,11 @@ export function createOwnedControl(d: OwnedDeps) {
   const view = (c: Channel): Entry => {
     const now = d.now();
     const requests = [...c.cards.values()].map((p) => { p.shownAt ??= now; return structuredClone(p.view); }); // shown: listed or pushed (L9)
-    return { handle: c.handle, session: c.thread, title: c.title, profileLabel: c.profileLabel, state: c.state, active: c.turn !== null, requests,
-      visibility: VISIBILITY, warnings: [...c.warnings], notice: c.notice, hidden: c.hidden };
+    // XAIBO-PROD-709 (T05b review M2): controlled without a bound live service is shown unavailable (authority stale), never Controlled here
+    const stale = c.state === 'controlled' && !(svc && c.bound);
+    return { handle: c.handle, session: c.thread, title: c.title, profile: c.profile, profileLabel: c.profileLabel, state: stale ? 'unavailable' : c.state, active: c.turn !== null,
+      prompt: c.prompting ? 'sending' : c.unknown ? 'unknown' : 'idle', requests, visibility: VISIBILITY, warnings: [...c.warnings],
+      notice: stale ? STALE : c.notice, hidden: c.hidden }; // T05b code review L3: stale wins over an older notice while it lasts
   };
   const list = () => [...channels.values()].map(view);
   const flush = () => { scheduled = false; d.push(list()); };
@@ -404,7 +415,7 @@ export function createOwnedControl(d: OwnedDeps) {
   async function launch(t: Ticket, cx: { executable: string; names: readonly string[] }): Promise<Reply> {
     const f = t.from;
     const spec = { exe: cx.executable, template: TEMPLATE, envKeys: t.envKeys };
-    // ponytail: no grant dialog here yet (the Agent protocol destination in the launch fieldset brings it); no grant is refused
+    // XAIBO-PROD-709: the launch flow asks the grant (Agent protocol destination) before issuing; no grant here is refused
     const check = await revalidate(d.dataDir, GRANT_KEY, spec);
     if (!check.ok) return refused('grant');
     const b = buildCommand({ agent: 'codex', executable: cx.executable, args: TEMPLATE, cwd: t.cwd, names: cx.names, envKeys: t.envKeys });
@@ -412,7 +423,7 @@ export function createOwnedControl(d: OwnedDeps) {
     if (b.argv[0] !== check.exeReal) return refused('grant'); // not what was granted
     let cwd: string;
     try { cwd = realpathSync.native(t.cwd); } catch { return refused('spawn-failed'); }
-    const env = ptyEnv({ trusted: d.trusted, envKeys: t.envKeys, profile: t.home });
+    const env = ptyEnv({ trusted: d.trusted, envKeys: t.envKeys, profile: t.home, loginPath: t.loginPath }); // XAIBO-PROD-709 (T05b review M1)
     if (!env.ok) return refused('spawn-failed');
     if ((await d.exactVersion(check.exeReal, check.exeSha256, env.env).catch(() => null)) !== PIN) return refused('version'); // C-M1
     if (f) {
@@ -442,7 +453,7 @@ export function createOwnedControl(d: OwnedDeps) {
     });
     if (held.pid === undefined) return refused('spawn-failed');
     const ch: Channel = c = {
-      handle: d.uuid(), title: `Codex · ${esc(basename(cwd))}`, profile: t.profile, profileLabel: t.profileLabel, session: f?.op === 'resume' ? f.session : null, held, pid: held.pid, members: new Map(), recorded: false,
+      handle: d.uuid(), folder: esc(basename(cwd)), title: `Codex · ${esc(basename(cwd))}`, profile: t.profile, profileLabel: t.profileLabel, session: f?.op === 'resume' ? f.session : null, held, pid: held.pid, members: new Map(), recorded: false,
       running: true, stopping: false, ending: false, done: false, thread: null, gen: '', seq: 0, bound: false, state: 'starting', notice: null, warnings: [], turn: null,
       prompting: false, unknown: false, cards: new Map(), hidden: 0, files: new Map(), bytes: 0, windowAt: d.now(), flooded: false, wrote: true,
       rpc: createRpc({
@@ -536,7 +547,7 @@ export function createOwnedControl(d: OwnedDeps) {
     if (reply === null) return refused('answers');
     if (choice === 'decline') { // threat 3: Deny through main's Cancel-default sheet
       p.sending = true;
-      const yes = await d.confirm('deny').catch(() => false);
+      const yes = await ask('deny', c);
       p.sending = false;
       if (!yes) return { status: 'cancelled' };
       const late = settled();
@@ -552,6 +563,7 @@ export function createOwnedControl(d: OwnedDeps) {
     if (!actionable(c) || c.turn !== null || c.prompting || c.unknown) return refused('unavailable');
     const params: TurnStartParams = { threadId: c.thread!, input: [{ type: 'text', text, text_elements: [] }] };
     c.prompting = true;
+    changed(); // T05b code review L6: the region shows Sending… from main's list
     const x = await c.rpc.call('turn/start', params);
     c.prompting = false;
     changed();
@@ -564,56 +576,62 @@ export function createOwnedControl(d: OwnedDeps) {
     return refused('unavailable');
   }
 
+  async function op(window: number, raw: unknown): Promise<Reply> {
+    const op = parseOwnedOp(raw);
+    if (!op) return refused('invalid');
+    if (op.op === 'list') return { status: 'list', channels: list() };
+    if (op.op === 'start') return start(window, op.launchToken);
+    const c = channels.get(op.handle);
+    if (!c) return refused('unknown');
+    switch (op.op) {
+      case 'prompt': return prompt(c, op.text);
+      case 'interrupt': {
+        if (!actionable(c) || c.turn === null) return refused('unavailable');
+        const params: TurnInterruptParams = { threadId: c.thread!, turnId: c.turn };
+        c.wrote = false; // review L-2: a call refused before writing (capacity, closed) is not requested
+        void c.rpc.call('turn/interrupt', params);
+        return c.wrote ? { status: 'requested' } : refused('unavailable'); // never "interrupted": status shows the outcome
+      }
+      case 'respond': return respond(c, op.card, op.choice, op.choice === 'answer' ? op.answers : undefined);
+      case 'end': {
+        if (c.stopping) return refused('busy');
+        if (!(await ask('end', c))) return { status: 'cancelled' };
+        disconnect(c);
+        c.ending = true;
+        const failed = await stop(c);
+        if (!failed) channels.delete(c.handle);
+        changed();
+        return { status: failed ? 'failed' : 'ended' };
+      }
+    }
+  }
+
   return {
     /** Review M4: the launch flow's validated request, as a single-use token for its window. */
     /** from: set only by main's launch flow, from the service's resume target (C-L4); checked again at start. ponytail (707 review
-     *  L4): no caller passes from yet; T05b builds it only from d.target(session) in main (agent codex, uuid nativeId, appserver true,
+     *  L4): no caller passes from yet; V1A-T06b (D-A-16) builds it only from d.target(session) in main (agent codex, uuid nativeId, appserver true,
      *  never a renderer value) and adds the C-L4 issuing test. Until then start/launch revalidate every field, so a bad from spawns nothing. */
-    issue(q: { window: number; profile: string; profileLabel: string; cwd: string; envKeys: readonly string[]; home?: Profile; from?: From }): string {
+    issue(q: { window: number; profile: string; profileLabel: string; cwd: string; envKeys: readonly string[]; home?: Profile; loginPath?: string | null; from?: From }): string {
       const token = d.uuid();
-      tokens.set(token, { window: q.window, profile: q.profile, profileLabel: q.profileLabel, cwd: q.cwd, envKeys: [...q.envKeys], home: q.home ?? { default: true }, at: d.now(),
+      tokens.set(token, { window: q.window, profile: q.profile, profileLabel: q.profileLabel, cwd: q.cwd, envKeys: [...q.envKeys], home: q.home ?? { default: true }, loginPath: q.loginPath ?? null, at: d.now(),
         from: q.from ? { op: q.from.op, session: q.from.session, thread: q.from.thread } : null });
       if (tokens.size > TOKENS) tokens.delete(tokens.keys().next().value!);
       return token;
     },
-    /** null: offered; otherwise why Agent protocol is disabled for Codex (threat 12). */
+    /** null: offered; otherwise why Agent protocol is disabled for Codex (threat 12; T05b code review L9: no free channel slot, so the
+     *  launch preview is refused before the grant dialog; start() checks capacity again). */
     available(): string | null {
       const cx = d.codex();
       if (!cx) return 'Codex not detected';
-      if (cx.version === PIN) return null;
-      return cx.version !== null && /^\d+\.\d+\.\d+$/.test(cx.version) ? `Codex app-server not verified for ${cx.version}` : 'Codex app-server not verified for this version';
+      if (cx.version !== PIN)
+        return cx.version !== null && /^\d+\.\d+\.\d+$/.test(cx.version) ? `Codex app-server not verified for ${cx.version}` : 'Codex app-server not verified for this version';
+      return live() + reserved >= limits.live ? CAPACITY : null;
     },
     list,
     controlled,
-    async op(window: number, raw: unknown): Promise<Reply> {
-      const op = parseOwnedOp(raw);
-      if (!op) return refused('invalid');
-      if (op.op === 'list') return { status: 'list', channels: list() };
-      if (op.op === 'start') return start(window, op.launchToken);
-      const c = channels.get(op.handle);
-      if (!c) return refused('unknown');
-      switch (op.op) {
-        case 'prompt': return prompt(c, op.text);
-        case 'interrupt': {
-          if (!actionable(c) || c.turn === null) return refused('unavailable');
-          const params: TurnInterruptParams = { threadId: c.thread!, turnId: c.turn };
-          c.wrote = false; // review L-2: a call refused before writing (capacity, closed) is not requested
-          void c.rpc.call('turn/interrupt', params);
-          return c.wrote ? { status: 'requested' } : refused('unavailable'); // never "interrupted": status shows the outcome
-        }
-        case 'respond': return respond(c, op.card, op.choice, op.choice === 'answer' ? op.answers : undefined);
-        case 'end': {
-          if (c.stopping) return refused('busy');
-          if (!(await d.confirm('end').catch(() => false))) return { status: 'cancelled' };
-          disconnect(c);
-          c.ending = true;
-          const failed = await stop(c);
-          if (!failed) channels.delete(c.handle);
-          changed();
-          return { status: failed ? 'failed' : 'ended' };
-        }
-      }
-    },
+    op,
+    /** T05b code review L4 (design L5): the renderer's entry: never a start (the launch flow starts in process with its token). */
+    fromRenderer: (window: number, raw: unknown): Promise<Reply> => (isObj(raw) && raw.op === 'start' ? Promise.resolve(refused('invalid')) : op(window, raw)),
     /** Threat 13: down, nothing is sent for the owner; back, control binds again (a new generation) for threads still loaded. */
     async service(up: boolean) {
       svc = up;
@@ -629,7 +647,7 @@ export function createOwnedControl(d: OwnedDeps) {
     },
     /** Review L8: channels with an active turn or a pending request (the one Quit warning counts them). */
     quitCount: () => [...channels.values()].filter((c) => c.running && (c.turn !== null || c.prompting || [...c.cards.values()].some((p) => !p.view.outcome))).length,
-    admission(open: boolean) { admission = open; },
+    admission(open: boolean) { admission = open; if (!open) for (const ac of asking) ac.abort(); }, // XAIBO-PROD-709 (T05b review L3)
     /** Quit: pending cards are disconnected (and pushed) before any signal; every channel is torn down. */
     async endAll(): Promise<{ failed: boolean }> {
       for (const c of channels.values()) if (c.state === 'starting') c.rpc.close(); // review L-3: a pending handshake ends now, not at its deadline

@@ -287,6 +287,8 @@ One icon per meaning across screens; semantic reuse (conversation navigation/cou
 | Approve / Allow once | check | Affirm exactly the named scope |
 | Stop / End terminal | square | Stop a process; words remain |
 | Deny | ban | Refuse permission, distinct from dismissal |
+| Interrupt (owned turn) | circle-pause | Pause the running turn; the word remains (§6.15.4, mock D-A-14) |
+| Send prompt | play | Send the owner's prompt to an owned session (§6.15.4, mock D-A-14) |
 | Quit Xaibo | power | Exit application with confirmation |
 | New worktree | git-branch-plus | Create checkout branch |
 | Add (plus) | plus | Add an item |

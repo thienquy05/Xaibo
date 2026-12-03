@@ -33,6 +33,10 @@ export interface LaunchOptions {
   unpackaged?: boolean;
   /** Denied attempts are not killed (the NetLog control needs the process to survive). */
   logOnly?: boolean;
+  /** XAIBO-PROD-709 (V1A-T05b; owner 2026-12-03): no sandbox-exec around the app, because any Seatbelt profile blocks the setuid /bin/ps
+   *  main needs to record an owned channel's identity (the start fails closed there). NetLog, process-death, repo and agent-store
+   *  audits still apply; every other spec keeps the kill-on-attempt profile. */
+  unaudited?: boolean;
   /** The test makes an attempt on purpose: teardown then requires that a detector fired. */
   expectAttempt?: boolean;
   serviceKills?: number;
@@ -134,7 +138,8 @@ export const test = base.extend<{ xaibo: Xaibo }>({
       home,
       async launch(o = {}) {
         const { dataDir, netlog, env, args } = prepare(o);
-        const app = await _electron.launch({ executablePath: WRAPPER, args, env, cwd: REPO, timeout: 30_000 });
+        const direct = o.unaudited ? { executablePath: o.unpackaged ? ELECTRON : PACKAGED, args: [...args, '-ApplePersistenceIgnoreState', 'YES', '-NSQuitAlwaysKeepsWindows', 'NO'] } : null;
+        const app = await _electron.launch({ executablePath: direct?.executablePath ?? WRAPPER, args: direct?.args ?? args, env, cwd: REPO, timeout: 30_000 });
         const r = track(app.process(), { app, dataDir, netlog, opts: o });
         await app.evaluate(({ app: a }, mark) => {
           const say = (type: string, reason: string, name: string) => process.stdout.write(`${mark}${JSON.stringify({ type, reason, name })}\n`);

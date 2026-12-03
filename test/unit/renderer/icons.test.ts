@@ -14,6 +14,7 @@ const MAP: Record<string, string> = {
   'chevron-down': 'chevron-down', first: 'chevrons-up', latest: 'chevrons-down', 'panel-close': 'panel-bottom-close', 'panel-open': 'panel-bottom-open',
   accessibility: 'accessibility', terminal: 'terminal', stop: 'square', folder: 'folder', file: 'file', pin: 'pin', trash: 'trash-2', restore: 'undo-2',
   loading: 'loader-circle', resume: 'play', fork: 'git-fork', filter: 'list-filter', agent: 'bot', tokens: 'coins', cost: 'dollar-sign', refresh: 'rotate-cw', launch: 'rocket',
+  deny: 'ban', interrupt: 'circle-pause', send: 'play', // XAIBO-PROD-709 (V1A-T05b; §4 rows, mock D-A-14)
 };
 
 test('the §4 map: each icon id names its Lucide icon', () => {

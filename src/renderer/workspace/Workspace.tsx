@@ -19,6 +19,9 @@ import { OwnershipBadge } from '../status/Ownership.tsx';
 import { TerminalPanel, useLaunchTerminal } from '../terminal/TerminalPanel.tsx';
 import { useTerminalList } from '../terminal/terminal-list.ts';
 import type { PtyInfo } from '../terminal/terminal-model.ts';
+import { OwnedControls } from '../owned/OwnedControls.tsx'; // XAIBO-PROD-709
+import { callOwned, useOwnedList } from '../owned/owned-list.ts';
+import type { OwnedEntry } from '../owned/owned-model.ts';
 
 // XAIBO-PROD-529 (P5-T18 part 3a): the list pane is the history browser (history/SessionBrowser.tsx); `list` (the live
 // session feed) still keeps the open session's row current.
@@ -116,6 +119,22 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
   const orphans = terms.filter((t) => t.running && !t.exit && t.session === null && !provisional.some((r) => r.key === t.launch));
   const [orph, setOrph] = useState<string | null>(null);
   const orphTerm = orph ? orphans.find((t) => t.handle === orph) ?? null : null;
+  // XAIBO-PROD-709 (V1A-T05b): Owned controls channels (Agent protocol for Codex): listed here while main lists them; a protocol launch opens
+  // its pane (before any session row matches its thread); a channel that was shown and left the list (End) closes it, and focus left in
+  // the pane (or on the page body once End's button went) moves to a visible heading (code review L8, as removeProv)
+  const ownedList = useOwnedList();
+  const [ownedOpen, setOwnedOpen] = useState<string | null>(null);
+  const ownedEntry = ownedOpen ? ownedList.find((e) => e.handle === ownedOpen) ?? null : null;
+  const ownedSeen = useRef<string | null>(null);
+  if (ownedEntry) ownedSeen.current = ownedOpen;
+  useEffect(() => {
+    if (!ownedOpen || ownedEntry || ownedSeen.current !== ownedOpen) return;
+    const here = document.activeElement === document.body || !!document.querySelector('.x-provisional-pane')?.contains(document.activeElement);
+    setOwnedOpen(null);
+    if (row || supp || prov) return;
+    setShowList(true);
+    if (here) requestAnimationFrame(() => (document.getElementById('starting-heading') ?? document.getElementById('sessions-heading'))?.focus());
+  }, [ownedOpen, ownedEntry]);
   if (provRow) provSeen.current = prov;
   const openLaunch = (prefill: Prefill | null, retry: string | null = null) => {
     trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -127,6 +146,7 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
     if (!d) { requestAnimationFrame(() => trigger.current?.focus()); return; } // Cancel restores the trigger
     if (retryOf.current) removeProvisional(retryOf.current);
     retryOf.current = null;
+    if (d.owned) { setSupp(null); setOpened(null); setBinding(null); setProv(null); setOrph(null); setOwnedOpen(d.key); return; } // XAIBO-PROD-709
     setSupp(null); setOpened(null); setBinding(boundSeen.current.get(d.key) ?? null); setProv(d.key);
   };
   useEffect(() => {
@@ -153,6 +173,7 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
   const agentName = (a: string) => agents.find((x) => x.agent === a)?.name ?? a;
   const back = () => {
     setOrph(null);
+    setOwnedOpen(null); // XAIBO-PROD-709
     setProv(null);
     setBinding(null); // Gate 7 (c4): a late binding never opens a session over the list
     setSupp(null);
@@ -165,14 +186,19 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
       <div className="x-area-head"><h1 id="sessions-heading" tabIndex={-1}>Session</h1>
         <button type="button" className="x-btn x-btn-secondary" onClick={() => openLaunch(null)}>Launch</button></div>
       <LaunchDialog open={launchOpen} api={launch} rows={list.rows} refresh={agents.map((a) => `${a.agent}:${a.state}:${a.version ?? ''}`).join(',')} onDone={launched} />
-      <div className={`x-workspace${showList ? '' : ' x-no-list'}${row || supp || prov ? ' x-has-open' : ''}`}>
+      <div className={`x-workspace${showList ? '' : ' x-no-list'}${row || supp || prov || ownedOpen ? ' x-has-open' : ''}`}>
         {/* XAIBO-PROD-452 (G4d-1): Hide only while a session is open, whose header offers Show session list; the browser
             stays mounted while hidden so its mode, search and filters survive */}
         <div hidden={!showList} className="x-list-slot">
-          {provisional.length || orphans.length ? (
+          {provisional.length || orphans.length || ownedList.length ? (
             <section className="x-provisional" aria-labelledby="starting-heading">
               <h2 id="starting-heading" className="x-label" tabIndex={-1}>Launched from Xaibo</h2>
-              <ul>{orphans.map((t) => (
+              <ul>{ownedList.map((e) => ( // XAIBO-PROD-709: Codex · <folder>, so the owner can return to its controls
+                <li key={e.handle}><button type="button" className="x-srow" aria-current={(ownedOpen === e.handle && !row && !prov && !supp) || undefined}
+                  onClick={() => { setOrph(null); setSupp(null); setOpened(null); setBinding(null); setProv(null); setOwnedOpen(e.handle); onListOpen(); }}>
+                  <strong>Owned controls</strong><small>{visible(e.title)}</small>
+                </button></li>
+              ))}{orphans.map((t) => (
                 <li key={t.handle}><button type="button" className="x-srow" aria-current={orph === t.handle || undefined} onClick={() => { setSupp(null); setOpened(null); setBinding(null); setProv(null); setOrph(t.handle); onListOpen(); }}>
                   <strong>Embedded terminal</strong><small>{visible(t.title)}</small>
                 </button></li>
@@ -196,6 +222,7 @@ export function Workspace({ list, changes, browse, agents, live, lastKnown, api,
           onReturn={row.id === returnFor ? onReturn : undefined} returnTo={returnTo} history={history} onHistory={shareHistory} onTrashed={onTrashed}
           actions={{ api: launch, onStarted: (key) => launched({ key, note: null }) }} />
           : supp ? <SuppressedPane key={supp.key} row={supp} inflight={reimporting.current.has(supp.key)} send={sendReimport} outcome={outcome} onBack={back} onGone={goneSupp} />
+          : ownedOpen ? <OwnedPane key={ownedOpen} entry={ownedEntry} onBack={back} />
             : <section className="x-pane x-choose" aria-label="Open session"><p>Choose a session to read its conversation</p></section>}
       </div>
     </section>
@@ -233,6 +260,20 @@ function ProvisionalPane({ row, name, binding, onBack, onRemove, onRetry, term: 
         {row && !termRunning ? <button type="button" className="x-btn x-btn-secondary" onClick={onRemove}>Remove provisional row</button> : null}
       </div>
       {term ? <TerminalPanel key={term.handle} info={term} /> : null}
+    </section>
+  );
+}
+
+/** XAIBO-PROD-709 (V1A-T05b, §6.15.4): the Owned controls of a channel launched here, before any session row matches its thread.
+ *  ponytail: it stays this pane once a row matches (that session's open view shows the same region); open the session from the list. */
+function OwnedPane({ entry, onBack }: { entry: OwnedEntry | null; onBack: () => void }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, []);
+  return (
+    <section className="x-pane x-provisional-pane" aria-labelledby="owned-pane-title">
+      <div className="x-open-title"><button type="button" className="x-btn x-btn-secondary x-back" onClick={onBack}>Back to session list</button></div>
+      <h2 id="owned-pane-title" ref={heading} tabIndex={-1}>{entry ? visible(entry.title) : 'Starting…'}</h2>
+      {entry ? <OwnedControls entry={entry} row={null} call={callOwned} /> : <p aria-live="polite">Waiting for the agent protocol channel…</p>}
     </section>
   );
 }
