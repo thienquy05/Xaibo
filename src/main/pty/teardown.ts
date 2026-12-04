@@ -36,6 +36,39 @@ export function collect(s: Snapshot, a: Anchor, known: ReadonlyMap<number, strin
   return out;
 }
 
+/** XAIBO-PROD-718 #12: a protocol channel's processes (main/acp.ts, appserver/control.ts). */
+export interface Member { pid: number; running: boolean; recorded: boolean; members: Map<number, string> }
+/** The child's pid + start once while it runs (never a reused pid), then start-matched members plus descendants, in place. */
+export function recordMembers(c: Member, s: Snapshot) {
+  if (c.running && !c.recorded) { const me = s.get(c.pid); if (me) { c.members.set(c.pid, me.start); c.recorded = true; } }
+  const next = collect(s, { pid: c.pid, start: null, tty: '' }, c.members);
+  c.members.clear();
+  for (const [pid, start] of next) c.members.set(pid, start);
+}
+/** XAIBO-PROD-718 #12: records the channels record() picks; refreshes every ms while watch() holds for any. */
+export function refresher<C extends Member>(o: { ps(): Snapshot | null | Promise<Snapshot | null>; channels(): Iterable<C>; record(c: C): boolean; watch(c: C): boolean; ms: number }) {
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const refresh = async () => {
+    const s = await o.ps();
+    if (s) for (const c of o.channels()) if (o.record(c)) recordMembers(c, s);
+    const watched = [...o.channels()].some((c) => o.watch(c));
+    if (watched && !timer) { timer = setInterval(() => { void refresh(); }, o.ms); timer.unref?.(); }
+    else if (!watched && timer) { clearInterval(timer); timer = null; }
+  };
+  return refresh;
+}
+/** XAIBO-PROD-718 #18: at most three rounds; the last round run decides (GA-1 a3). stop: true = failed; false or null = not. */
+export async function rounds<T>(todo: () => T[], stop: (x: T) => Promise<boolean | null>): Promise<T[]> {
+  let failed: T[] = [];
+  for (let round = 0; round < 3; round++) {
+    const xs = todo();
+    if (!xs.length) break;
+    const r = await Promise.all(xs.map(stop));
+    failed = xs.filter((_, i) => r[i] === true);
+  }
+  return failed;
+}
+
 export interface TeardownDeps {
   anchor: Anchor;
   known: ReadonlyMap<number, string>;

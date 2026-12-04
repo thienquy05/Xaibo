@@ -6,6 +6,7 @@
 // terminal report never sets a lifecycle. Never confirmed, ended, error, a notification or an ownership input. In memory only.
 import type { DatabaseSync } from 'node:sqlite';
 import type { LiveStatus, ServiceCommand, TermFacet } from '../../shared/ipc.ts';
+import { sessionKey as k } from './control.ts';
 
 type Cmd = Extract<ServiceCommand, { type: 'terminalStatus' }>;
 type Key = { agent: string; profile: string; sid: string };
@@ -17,7 +18,6 @@ export const terminalAllowed = (agent: string, version: string | null) => versio
 
 export function createTerminalFacets() {
   const recs = new Map<string, { gen: number; seq: number; facet: TermFacet }>(); // insertion order = least recently updated first
-  const k = (agent: string, profile: string, sid: string) => `${agent}\0${profile}\0${sid}`;
   return {
     /** True when the message changed the stored facet; a lower generation or a stale seq is dropped. */
     apply(m: Cmd): boolean {

@@ -18,7 +18,8 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { CAP, copyInto, measure, MEASURE_MS, POLICIES } from '../../src/service/worktrees/copy.ts';
+import { CAP, copyInto, measure, MEASURE_MS } from '../../src/service/worktrees/copy.ts';
+import { WORKTREE_POLICIES } from '../../src/shared/ipc.ts';
 
 const ADD_MS = 120_000; // interactive.ts ADD_MS, the creation timeout this evidence sizes
 // The copy runs inside the same creation (one creation at a time with the mission engine), so a copy at the cap gets the same budget
@@ -92,7 +93,7 @@ function cloneProbe(dir: string): { ok: boolean; code: string | null } {
   finally { for (const f of [a, b]) rmSync(f, { force: true }); }
 }
 
-async function policyRun(top: string, wt: string, policy: (typeof POLICIES)[number], clone: boolean) {
+async function policyRun(top: string, wt: string, policy: (typeof WORKTREE_POLICIES)[number], clone: boolean) {
   const sels = [{ rel: 'ignored', policy }];
   const t0 = performance.now();
   const m = await measure(top, sels, { sameDevice: true, cloneOk: clone, deadline: Date.now() + MEASURE_MS, cap: CAP });
@@ -145,7 +146,7 @@ export async function worktreeCopy() {
       plant(src, sh.entries, sh.fileBytes);
       const plantMs = ms(t0);
       const policies = [];
-      for (const p of POLICIES) policies.push(await policyRun(top, wt, p, probe.ok));
+      for (const p of WORKTREE_POLICIES) policies.push(await policyRun(top, wt, p, probe.ok));
       let nativeClone: { ms: number; allocatedBytes: 'unavailable' } | 'unavailable' = 'unavailable';
       if (process.platform === 'darwin' && sh.atCap) {
         const dst = path.join(root, 'native-clone'), t1 = performance.now();

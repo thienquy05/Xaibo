@@ -568,9 +568,9 @@ test('review M4 (service): control and owned facts keyed by session and gen; a n
   const dir = tempDir('xaibo-owned-svc-');
   const { db } = await openStore({ file: join(dir, 'xaibo.db'), backupDir: join(dir, 'b') });
   const T0 = Date.parse('2026-01-01T00:00:00.000Z');
-  let now = T0, e!: ReturnType<typeof createEngine>;
-  const control = createControl({ onEnd: (gen, k) => e.ingest({ source: 'owned', agent: k.agent, profile: k.profile, sessionId: k.sessionId, gen, seq: Number.MAX_SAFE_INTEGER, evs: [{ k: 'channel.lost', gen }], receivedTs: now }) });
-  e = createEngine({ db, now: () => now, settleMs: 4000, log: () => {}, control });
+  let now = T0;
+  const control = createControl(); // applyOwned ingests channel.lost itself when control ends, as the service does
+  const e = createEngine({ db, now: () => now, settleMs: 4000, log: () => {}, control });
   const G1 = U(0xb001), G2 = U(0xb002), key = { agent: 'codex', profile: 'p1', sessionId: TID };
   const ctl = (gen: string, live: boolean) => parseServiceCommand({ v: 1, type: 'control', agent: 'codex', profile: 'p1', session: TID, gen, live })!;
   const own = (gen: string, seq: number, evs: unknown[], ms: number) => { now = T0 + ms; return parseServiceCommand({ v: 1, type: 'owned', agent: 'codex', profile: 'p1', session: TID, gen, seq, ts: now, evs })!; };
@@ -665,9 +665,8 @@ const KEY = { agent: 'codex', profile: 'p1', sessionId: TID };
 async function serviceSide() {
   const dir = tempDir('xaibo-owned-svc2-');
   const { db } = await openStore({ file: join(dir, 'xaibo.db'), backupDir: join(dir, 'b') });
-  let e!: ReturnType<typeof createEngine>;
-  const control = createControl({ onEnd: (gen, k) => e.ingest({ source: 'owned', agent: k.agent, profile: k.profile, sessionId: k.sessionId, gen, seq: Number.MAX_SAFE_INTEGER, evs: [{ k: 'channel.lost', gen }], receivedTs: Date.now() }) });
-  e = createEngine({ db, now: Date.now, settleMs: 4000, log: () => {}, control });
+  const control = createControl(); // applyOwned ingests channel.lost itself, as the service does
+  const e = createEngine({ db, now: Date.now, settleMs: 4000, log: () => {}, control });
   const apply = (cmd: Any) => { const c = parseServiceCommand(JSON.parse(JSON.stringify(cmd))); return c ? applyOwned(c, { control, engine: e, now: Date.now }) : false; };
   return { apply, evidence: () => control.evidence(KEY), status: () => e.status('codex', 'p1', TID) };
 }

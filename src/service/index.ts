@@ -35,7 +35,7 @@ import { createApprovals } from './missions/approval.ts';
 import { createIntakes } from './missions/intakes.ts';
 import { createReporter, createReportScan, createReportTicker, REPORT_TICK_MS } from './missions/report.ts';
 import { createWorktreeEngine, resolveGit } from './worktrees/engine.ts';
-import { answerWorktree, createInteractiveWorktrees, type InteractiveWorktrees } from './worktrees/interactive.ts';
+import { ackProvisional, answerWorktree, createInteractiveWorktrees, type InteractiveWorktrees } from './worktrees/interactive.ts';
 import { worktreeSessions } from './worktrees/sessions.ts';
 import type { MissionAdmission } from '../shared/ipc.ts';
 
@@ -337,9 +337,7 @@ const command = accept(parseServiceCommand, (m, transferred: MessagePortMain[]) 
     provisional.register(m.row);
     const row = m.row, ack = () => parent.postMessage({ v: IPC_VERSION, type: 'provisionalAck', key: row.key } satisfies ServiceEvent);
     // XAIBO-PROD-702 (review H1): a launch into an interactive worktree is recorded durably before the ack; unrecorded, no ack (main refuses)
-    if (row.state !== 'starting') ack();
-    else void booted.then((s) => interactiveOf(s).recordLaunch({ commandId: row.key, cwd: row.cwd, key: row.key, nativeId: row.nativeId }))
-      .then((r) => { if ('ok' in r) ack(); }, () => {});
+    void ackProvisional(row, () => booted.then((s) => interactiveOf(s).recordLaunch({ commandId: row.key, cwd: row.cwd, key: row.key, nativeId: row.nativeId })), ack);
   }
   else if (m.type === 'worktree') { // XAIBO-PROD-702/703: parent channel only, never a port; always one reply
     const c = m;

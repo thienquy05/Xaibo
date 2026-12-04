@@ -23,12 +23,11 @@ import type { LaunchAgentInfo, ResumeTarget } from '../shared/ipc.ts';
 import { esc } from './appserver/control.ts';
 import { SANDBOX, q as quoted, type GrantDialog } from './grants.ts';
 import { buildCommand } from './launch/command.ts';
-import { CLICK_MS, COOLDOWN_MS, launchable, type NativeThread } from './launch/flow.ts';
+import { CLICK_MS, COOLDOWN_MS, launchable, NO_VERIFIED, type NativeThread } from './launch/flow.ts';
 import { fingerprint, grantLaunch, readGrants, revalidate, type Check, type Fingerprint } from './launch/grants.ts';
 import { isPtyEnv, ptyEnv, type Profile } from './pty/env.ts';
-import { teardown, type Snapshot } from './pty/teardown.ts';
+import { recordMembers, refresher, rounds, teardown, type Snapshot } from './pty/teardown.ts';
 
-export const NO_VERIFIED = 'No verified agent protocol support';
 export const NO_LOAD = 'Agent protocol load unsupported';
 export const NO_RESUME = 'Agent protocol resume unsupported';
 const BAD_VERSION = 'Agent protocol version unsupported';
@@ -145,7 +144,6 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
   let reserved = 0, admission = true, current: number | null = null;
   let ending: AbortController | null = null;
   const granting = new Set<AbortController>(); // GA-6 R-M2: open grant sheets; Quit closes them
-  let timer: ReturnType<typeof setInterval> | null = null;
   const launching = new Set<Promise<AcpStart>>(); // review M-2: Quit waits for launches in flight
   const loading = new Set<number>(); // review L-4: stored sessions a Load reserved (EC-20 from reservation, not from spawn)
   // XAIBO-PROD-708 review L3: a channel holds its session while any of its processes may live (running, members left or a failed
@@ -172,25 +170,14 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
   const busyProcs = (c: Channel) => c.running || c.members.size > 0 || c.failed;
   const verified = (decl: AcpDeclaration | null | undefined, op: string) => !!decl && decl.protocolVersion === 1 && decl.verified.some((v) => v.operations.includes(op));
 
-  /** Records the child's identity (pid + start) and the descendants of every recorded process in one snapshot. */
-  function record(c: Channel, s: Snapshot) {
-    if (c.running && !c.recorded) { const me = s.get(c.pid); if (me) { c.members.set(c.pid, me.start); c.recorded = true; } }
-    for (const [pid, start] of c.members) if (s.get(pid)?.start !== start) c.members.delete(pid);
-    for (let grew = true; grew;) { grew = false; for (const [pid, p] of s) if (!c.members.has(pid) && c.members.has(p.ppid)) { c.members.set(pid, p.start); grew = true; } }
-  }
-  async function refresh() {
-    const s = await d.ps();
-    if (s) for (const c of channels.values()) record(c, s);
-    const watched = [...channels.values()].some(busyProcs);
-    if (watched && !timer) { timer = setInterval(() => { void refresh(); }, REFRESH_MS); timer.unref?.(); }
-    else if (!watched && timer) { clearInterval(timer); timer = null; }
-  }
+  // every channel recorded; the timer runs while any channel's processes may live
+  const refresh = refresher({ ps: () => d.ps(), channels: () => channels.values(), record: () => true, watch: busyProcs, ms: REFRESH_MS });
   /** Ends the channel and tears its processes down; true when that cannot be proven (review H2: never reported stopped). */
   async function stop(c: Channel): Promise<boolean> {
     // descendants are recorded before anything can end the child (an agent may exit on stdin EOF and orphan them); review H2:
     // this snapshot is also the retry for an identity the spawn did not record
     const s = await d.ps();
-    if (s) record(c, s);
+    if (s) recordMembers(c, s);
     c.held.end(); // review L-1: stdin ends only after that snapshot (the client's own close never ends it)
     if (c.running && !c.recorded) { c.client.close('end'); c.held.kill?.('SIGKILL'); c.failed = true; d.log('acp_teardown_unrecorded'); return true; }
     const r = await teardown({ anchor: { pid: c.pid, start: null, tty: '-' }, known: c.members, ps: d.ps, kill: d.kill, sleep: async (ms) => { await d.sleep(ms); } });
@@ -258,13 +245,11 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     const b = buildCommand({ agent: q.agent, executable: a.exe, args: decl.args, cwd, names: a.names, envKeys: [] });
     if (!b.ok) return no(b.reason);
     if (b.argv[0] !== check.exeReal) return no('renewal required'); // not what was granted
-    const all = readGrants(d.dataDir), g = Object.hasOwn(all, key) ? all[key] : undefined;
-    if (!g || g.exeReal !== check.exeReal) return no('renewal required');
     // review L3: never another environment; D-A-15 B-L2: PATH from the login environment, as the embedded launch
     const env = ptyEnv({ trusted: d.trusted, envKeys: [], profile, loginPath: a.loginPath ?? null });
     if (!env.ok || !isPtyEnv(env.env)) return no('profile');
     // review M6: the release of exactly the bytes the grant check just proved (D-A-15 A-L2: read with this launch's environment)
-    const version = await d.version(check.exeReal, g.exeSha256, env.env).catch(() => null);
+    const version = await d.version(check.exeReal, check.exeSha256, env.env).catch(() => null);
     const row = version === null ? undefined : decl.verified.find((v) => v.version === version);
     if (!row?.operations.includes(q.op)) return no(NO_VERIFIED);
     let dir: string;
@@ -277,8 +262,9 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     // review L-3: revalidated last, after the version probe, immediately before spawn; the probe's hash must still be the grant's
     const last = await revalidate(d.dataDir, key, spec);
     if (!last.ok) return no(last.blocked);
-    const now = readGrants(d.dataDir);
-    if (last.exeReal !== check.exeReal || !Object.hasOwn(now, key) || now[key]!.exeSha256 !== g.exeSha256) return no('renewal required');
+    // XAIBO-PROD-718 #17: the grant as stored now must still be the one the probe was bound to (a rewrite or a revocation during it refuses)
+    const now = readGrants(d.dataDir), g = Object.hasOwn(now, key) ? now[key] : undefined;
+    if (last.exeReal !== check.exeReal || last.exeSha256 !== check.exeSha256 || !g || g.exeReal !== check.exeReal || g.exeSha256 !== check.exeSha256) return no('renewal required');
     if (!admission) return no('closed'); // review M-2: Quit may have started while this launch was in flight
     let c: Channel | null = null;
     const held = hold(check.exeReal, b.argv.slice(1), {
@@ -301,8 +287,8 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     channels.set(handle, ch);
     changed();
     const s = await d.ps();
-    if (s) record(ch, s);
-    if (!ch.recorded) { const s2 = await d.ps(); if (s2) record(ch, s2); } // review H2: retried once; still none = End fails visibly
+    if (s) recordMembers(ch, s);
+    if (!ch.recorded) { const s2 = await d.ps(); if (s2) recordMembers(ch, s2); } // review H2: retried once; still none = End fails visibly
     void refresh();
     const fail = async (reason: string) => {
       const failed = await stop(ch); // descendants recorded before stdin ends
@@ -434,13 +420,8 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
     async endAll(): Promise<{ failed: boolean; unresolved?: string[] }> {
       for (const c of channels.values()) if (!c.ready && !c.client.closed()) c.client.close('end'); // GA-6 R-M2: a pending handshake ends now, not at its deadline
       await Promise.allSettled([...launching]); // review M-2: admission is closed, so they end refused or spawned (and torn down below)
-      let unresolved: string[] = [];
-      for (let round = 0; round < 3; round++) {
-        const todo = [...channels.values()].filter(busyProcs);
-        if (!todo.length) break;
-        const failed = await Promise.all(todo.map(stop));
-        unresolved = todo.filter((_, i) => failed[i]).map((c) => c.title); // GA-1 a3: the last round decides; named on the Quit failure sheet
-      }
+      // GA-1 a3: the last round decides; named on the Quit failure sheet
+      const unresolved = (await rounds(() => [...channels.values()].filter(busyProcs), stop)).map((c) => c.title);
       return unresolved.length ? { failed: true, unresolved } : { failed: false };
     },
   };

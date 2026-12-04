@@ -372,7 +372,7 @@ export interface Health { v: 1; type: 'health'; state: HealthState; attempt: num
 type Msg = Record<string, unknown>;
 const envelope = (x: unknown): Msg | null =>
   typeof x === 'object' && x !== null && !Array.isArray(x) && (x as Msg).v === IPC_VERSION ? (x as Msg) : null;
-const oneOf = <T extends string>(values: readonly T[], x: unknown): x is T => typeof x === 'string' && (values as readonly string[]).includes(x);
+export const oneOf = <T extends string>(values: readonly T[], x: unknown): x is T => typeof x === 'string' && (values as readonly string[]).includes(x);
 const READ_ONLY = ['migration-failed', 'insufficient-space', 'newer-schema'] as const;
 const readOnlyOk = (x: unknown): x is ReadOnlyReason | null => x === null || oneOf(READ_ONLY, x);
 
@@ -381,14 +381,15 @@ const MAX_TEXT = 64 * 1024; // any single transcript-derived string in a list ro
 const text = (x: unknown, max = MAX_TEXT): x is string => typeof x === 'string' && x.length <= max;
 const textOrNull = (x: unknown): x is string | null => x === null || text(x);
 const boolOrNull = (x: unknown): x is boolean | null => x === null || typeof x === 'boolean';
-const count = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) >= 0;
+export const count = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) >= 0;
 /** A plain object (not null, not an array); the one shared guard for untrusted JSON (the SEA mains keep a copy). */
 export const isObj = (x: unknown): x is Msg => typeof x === 'object' && x !== null && !Array.isArray(x);
+/** A non-empty string of at most 256 characters: the one bounded-id check (ids, profiles, sessions, generations). */
+export const boundedId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 256;
 const timeOrNull = (x: unknown): x is number | null => x === null || Number.isFinite(x);
 
 export const ACP_EVENTS_MAX = 256;
 export const ACP_COMMAND_MAX = 1 << 20;
-const acpId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 256;
 /** XAIBO-PROD-701 (V1A-T06; design §6.15.4): the renderer's Agent protocol ops (ipcMain.handle('acp'), the current window only). Opaque
  *  handles and tokens and bounded text only: never a method, executable, argument, environment, pid or raw JSON. */
 export type AcpOp = { op: 'list' } | { op: 'prompt'; handle: string; text: string } | { op: 'cancel' | 'end'; handle: string }
@@ -425,7 +426,7 @@ export function parseOwnedOp(x: unknown): OwnedOp | null {
   if (x.choice === 'accept' || x.choice === 'decline') return exactKeys(x, ['op', 'handle', 'card', 'choice']) ? { op: 'respond', handle, card, choice: x.choice } : null;
   if (x.choice !== 'answer' || !exactKeys(x, ['op', 'handle', 'card', 'choice', 'answers']) || !isObj(x.answers) || Object.getPrototypeOf(x.answers) !== Object.prototype) return null;
   const entries = Object.entries(x.answers);
-  return entries.length > 0 && entries.length <= 32 && entries.every(([k, v]) => acpId(k) && ownedText(v, OWNED_ANSWER_MAX))
+  return entries.length > 0 && entries.length <= 32 && entries.every(([k, v]) => boundedId(k) && ownedText(v, OWNED_ANSWER_MAX))
     ? { op: 'respond', handle, card, choice: 'answer', answers: Object.fromEntries(entries) as Record<string, string> } : null;
 }
 /** XAIBO V1A-T05: the evidence kinds main's app-server channel sends (adapters/codex/appserver/status.ts), checked again here. */
@@ -438,8 +439,8 @@ function ownedEv(e: unknown, gen: unknown): e is OwnedEv {
     case 'session.start': case 'session.end': case 'turn.end': case 'turn.idle': case 'turn.error': case 'interrupt': return exactKeys(e, ['k']);
     case 'turn.start': return typeof e.typed === 'boolean' && (exactKeys(e, ['k', 'typed']) || (exactKeys(e, ['k', 'typed', 'turn']) && uuid(turn)));
     case 'activity': return exactKeys(e, ['k']) || (exactKeys(e, ['k', 'reopen']) && reopen === true);
-    case 'request': return exactKeys(e, ['k', 'kind', 'id']) && (e.kind === 'permission' || e.kind === 'input') && acpId(e.id);
-    case 'resolve': return exactKeys(e, ['k', 'id', 'outcome']) && acpId(e.id) && e.outcome === null;
+    case 'request': return exactKeys(e, ['k', 'kind', 'id']) && (e.kind === 'permission' || e.kind === 'input') && boundedId(e.id);
+    case 'resolve': return exactKeys(e, ['k', 'id', 'outcome']) && boundedId(e.id) && e.outcome === null;
     case 'channel.open': return exactKeys(e, ['k', 'gen']) && e.gen === gen; // only its own generation opens
     default: return false; // never a forged owned marker, loss or any other kind
   }
@@ -480,8 +481,7 @@ export function parseServiceCommand(x: unknown): ServiceCommand | null {
   if (m.type === 'provisional') { const row = parseProvisionalRow(m.row); return exactKeys(m, ['v', 'type', 'row']) && row ? { v: 1, type: 'provisional', row } : null; }
   if (m.type === 'terminalStatus') { // XAIBO-PROD-704: closed enums, bounded strings, safe integers, exact keys
     const pos = (v: unknown, min: number) => Number.isSafeInteger(v) && (v as number) >= min;
-    const str = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 256;
-    const ok = exactKeys(m, ['v', 'type', 'agent', 'profile', 'sid', 'gen', 'seq', 'state', 'kind', 'at']) && agentOk(m.agent) && str(m.profile) && str(m.sid)
+    const ok = exactKeys(m, ['v', 'type', 'agent', 'profile', 'sid', 'gen', 'seq', 'state', 'kind', 'at']) && agentOk(m.agent) && boundedId(m.profile) && boundedId(m.sid)
       && pos(m.gen, 1) && pos(m.seq, 1) && pos(m.at, 0) && (m.state === null || oneOf(TERM_STATES, m.state))
       && (m.kind === null || (m.state === 'blocked' && oneOf(TERM_KINDS, m.kind)));
     return ok ? { v: 1, type: 'terminalStatus', agent: m.agent as string, profile: m.profile as string, sid: m.sid as string, gen: m.gen as number, seq: m.seq as number,
@@ -492,16 +492,16 @@ export function parseServiceCommand(x: unknown): ServiceCommand | null {
     return exactKeys(m, ['v', 'type', 'key']) && uuid(m.key) ? { v: 1, type: 'removeProvisional', key: m.key } : null;
   }
   if (m.type === 'acp') { // XAIBO-PROD-701 (review M5): bounded before the service reads it; every event parses as report v1
-    const ok = exactKeys(m, ['v', 'type', 'agent', 'profile', 'session', 'generation', 'history', 'events']) && agentOk(m.agent) && acpId(m.profile) && acpId(m.session)
-      && acpId(m.generation) && typeof m.history === 'boolean' && Array.isArray(m.events) && m.events.length <= ACP_EVENTS_MAX && m.events.every((e) => parseReport(e).ok);
+    const ok = exactKeys(m, ['v', 'type', 'agent', 'profile', 'session', 'generation', 'history', 'events']) && agentOk(m.agent) && boundedId(m.profile) && boundedId(m.session)
+      && boundedId(m.generation) && typeof m.history === 'boolean' && Array.isArray(m.events) && m.events.length <= ACP_EVENTS_MAX && m.events.every((e) => parseReport(e).ok);
     let size = Infinity;
     try { if (ok) size = JSON.stringify(m).length; } catch { /* not serializable */ }
     return ok && size <= ACP_COMMAND_MAX ? { v: 1, type: 'acp', agent: m.agent as string, profile: m.profile as string, session: m.session as string, generation: m.generation as string,
       history: m.history as boolean, events: [...m.events as ReportEvent[]] } : null;
   }
-  if (m.type === 'acpEnd') return exactKeys(m, ['v', 'type', 'generation', 'lost']) && acpId(m.generation) && typeof m.lost === 'boolean' ? { v: 1, type: 'acpEnd', generation: m.generation, lost: m.lost } : null;
+  if (m.type === 'acpEnd') return exactKeys(m, ['v', 'type', 'generation', 'lost']) && boundedId(m.generation) && typeof m.lost === 'boolean' ? { v: 1, type: 'acpEnd', generation: m.generation, lost: m.lost } : null;
   if (m.type === 'owned' || m.type === 'control') { // XAIBO V1A-T05 (review M4): bounded ids, uuid session and generation
-    const base = m.agent === 'codex' && acpId(m.profile) && uuid(m.session) && uuid(m.gen);
+    const base = m.agent === 'codex' && boundedId(m.profile) && uuid(m.session) && uuid(m.gen);
     if (m.type === 'control') {
       const keys = ['v', 'type', 'agent', 'profile', 'session', 'gen', 'live'], flagged = m.live === false && Object.hasOwn(m, 'lost'); // review L-4
       return exactKeys(m, flagged ? [...keys, 'lost'] : keys) && base && typeof m.live === 'boolean' && (!flagged || typeof m.lost === 'boolean')
@@ -533,7 +533,7 @@ export function parseServiceEvent(x: unknown): ServiceEvent | null {
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: 'apply', id: m.id, result } : null;
   }
   if (m?.type === 'provisionalAck') return exactKeys(m, ['v', 'type', 'key']) && uuid(m.key) ? { v: 1, type: 'provisionalAck', key: m.key } : null;
-  if (m?.type === 'acpAck') return exactKeys(m, ['v', 'type', 'generation', 'ok']) && acpId(m.generation) && typeof m.ok === 'boolean' ? { v: 1, type: 'acpAck', generation: m.generation, ok: m.ok } : null;
+  if (m?.type === 'acpAck') return exactKeys(m, ['v', 'type', 'generation', 'ok']) && boundedId(m.generation) && typeof m.ok === 'boolean' ? { v: 1, type: 'acpAck', generation: m.generation, ok: m.ok } : null;
   if (m?.type === 'provisionalBound') { // XAIBO-PROD-699: bounded like the provisional rows (at most 32)
     const ok = exactKeys(m, ['v', 'type', 'bound']) && Array.isArray(m.bound) && m.bound.length <= 32
       && m.bound.every((b) => isObj(b) && exactKeys(b, ['key', 'session']) && uuid(b.key) && count(b.session) && (b.session as number) > 0);
@@ -615,8 +615,8 @@ export interface LiveStatus {
   /** XAIBO-PROD-704 (V1A-T11): the terminal report facet (service side; the renderer parser drops it until its label ships, review M5). */
   terminal?: TermFacet | null;
 }
-const TERM_STATES = ['idle', 'working', 'done', 'blocked', 'error', 'unknown'] as const;
-const TERM_KINDS = ['permission', 'question', 'auth'] as const;
+export const TERM_STATES = ['idle', 'working', 'done', 'blocked', 'error', 'unknown'] as const;
+export const TERM_KINDS = ['permission', 'question', 'auth'] as const;
 /** A self-emitted OSC 7501 root report from a PTY Xaibo owns: heuristic, unattributable (FR-55); at = main's clock at ingress. */
 export interface TermFacet { state: typeof TERM_STATES[number]; kind: typeof TERM_KINDS[number] | null; at: number }
 export const GAP_REASONS = ['spool-overflow', 'spool-saturated', 'spool-torn', 'disk-full'] as const;
@@ -1148,7 +1148,7 @@ export function parseContext(x: unknown): ContextReading | undefined {
 }
 
 // XAIBO-PROD-417: cost breakdown reply; exact key sets at every level, fixed names, finite non-negative numbers.
-const exactKeys = (x: unknown, keys: string[]): x is Msg => isObj(x) && Object.keys(x).length === keys.length && keys.every((k) => Object.hasOwn(x, k));
+export const exactKeys = (x: unknown, keys: string[]): x is Msg => isObj(x) && Object.keys(x).length === keys.length && keys.every((k) => Object.hasOwn(x, k));
 const usd = (x: unknown): x is number | null => x === null || (typeof x === 'number' && Number.isFinite(x) && x >= 0);
 export const COST_CODE = /^[a-z0-9_-]{1,48}$/;
 const code = (x: unknown) => (typeof x === 'string' && COST_CODE.test(x) ? x : null);

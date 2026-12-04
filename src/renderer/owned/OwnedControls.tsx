@@ -8,6 +8,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { LiveStatus } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
 import { seenAt } from './owned-list.ts'; // GA-6 R-R5: first-seen times outlive a remount
+import { useCardTiming } from './card-timing.ts'; // XAIBO-PROD-719 (cleanup B #20)
 import { Icon } from '../status/StatusBadge.tsx';
 import { IconButton } from '../components/IconButton.tsx';
 import { lastKnownLine } from '../workspace/launch.ts';
@@ -15,7 +16,6 @@ import { ACTION_TEXT, APP_SERVER, CHOICE_LABEL, FIELD_LABEL, OUTCOME_TEXT, SCOPE
   promptLine, type ChoiceId, type OwnedCard, type OwnedEntry, type OwnedReply } from './owned-model.ts';
 import { OWNED_ANSWER_MAX } from '../../shared/ipc.ts';
 
-const ARM_MS = 300;
 const ANNOUNCE = { permission: 'Permission requested for Codex', input: 'Input requested for Codex' } as const;
 type Call = (request: object) => Promise<OwnedReply | null>;
 type Row = { title: string | null; live?: Pick<LiveStatus, 'lifecycle' | 'confidence' | 'health'> | null };
@@ -36,7 +36,6 @@ export function OwnedControls({ entry, row, call, inert }: { entry: OwnedEntry; 
   const [promptNote, setPromptNote] = useState('');
   const [endNote, setEndNote] = useState('');
   const [ending, setEnding] = useState(false);
-  const [armed, setArmed] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [made, setMade] = useState<Record<string, ChoiceId>>({});
@@ -44,36 +43,8 @@ export function OwnedControls({ entry, row, call, inert }: { entry: OwnedEntry; 
   const [wipes, setWipes] = useState<Record<string, number>>({}); // code review L1: per card, remounts its uncontrolled secret inputs, so a dropped secret leaves the DOM too
   const wiped = useRef(new Set<string>());
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
-  const [announce, setAnnounce] = useState('');
-  const known = useRef<Set<string> | null>(null);
-  const focusOutcome = useRef<string | null>(null);
-  const outcomes = useRef(new Map<string, HTMLElement>());
-  const now = Date.now();
-  const armAt = useRef(new Map<string, number>()); // the 300 ms arm counts from this mount's first render of a card
-  for (const c of entry.requests) {
-    if (!seenAt.has(c.card)) seenAt.set(c.card, now); // first seen by this window
-    if (!armAt.current.has(c.card)) armAt.current.set(c.card, now);
-  }
-  useEffect(() => { // review M3 (L9 mirror): a card's choices arm 300 ms after it first rendered
-    const timers = entry.requests.filter((c) => !armed.has(c.card))
-      .map((c) => setTimeout(() => setArmed((a) => new Set(a).add(c.card)), Math.max(0, ARM_MS - (Date.now() - (armAt.current.get(c.card) ?? 0)))));
-    return () => { for (const t of timers) clearTimeout(t); };
-  }, [entry.requests, armed]);
-  useEffect(() => { // one polite announcement per new request, never its content; cards present at mount are not new
-    if (known.current === null) { known.current = new Set(entry.requests.map((c) => c.card)); return; }
-    const fresh = entry.requests.filter((c) => !known.current!.has(c.card));
-    for (const c of fresh) known.current.add(c.card);
-    const p = fresh.find((c) => !c.outcome);
-    // ponytail: two requests in one push are announced once; the same words twice in a row may not be re-read by every screen reader
-    if (p) setAnnounce(ANNOUNCE[p.kind]);
-  }, [entry.requests]);
-  useEffect(() => { // after a response focus stays on its outcome (only when focus is still in that card)
-    const c = focusOutcome.current ? entry.requests.find((x) => x.card === focusOutcome.current && x.outcome) : undefined;
-    if (!c) return;
-    focusOutcome.current = null;
-    const el = outcomes.current.get(c.card);
-    if (el?.closest('article')?.contains(document.activeElement)) el.focus();
-  }, [entry.requests]);
+  // ponytail: two requests in one push are announced once; the same words twice in a row may not be re-read by every screen reader
+  const { now, armed, announce, focusOutcome, outcomes } = useCardTiming(entry.requests, seenAt, (fresh) => { const p = fresh.find((c) => !c.outcome); return p ? ANNOUNCE[p.kind] : null; });
 
   const actionable = entry.state === 'controlled';
   const promptOff = canPrompt(entry, { sending });

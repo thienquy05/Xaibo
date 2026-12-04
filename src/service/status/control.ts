@@ -5,24 +5,27 @@
 // stale release (pid or handle reuse) never touches a newer binding. A lost channel revokes control until a new generation
 // binds; losing control never ends the session (EC-01). Held in memory: a service restart revokes everything until main
 // rebinds (shared security boundaries: service loss revokes session actions).
+import { boundedId as ok } from '../../shared/ipc.ts';
 import type { OwnershipEvidence } from './ownership.ts';
 
 export type Channel = 'pty' | 'app-server' | 'acp';
 export interface SessionKey { agent: string; profile: string; sessionId: string }
 const CHANNELS = new Set<string>(['pty', 'app-server', 'acp']);
-const MAX = 256; // id field bound
-export const ok = (s: unknown): s is string => typeof s === 'string' && s.length > 0 && s.length <= MAX;
+/** The one session key join (status engine, terminal facets, ticks). */
+export const sessionKey = (agent: string, profile: string, sid: string) => `${agent}\0${profile}\0${sid}`;
+/** Whether a holder's binding is this session (each caller keeps its own channel test). */
+export const matches = (h: { key: SessionKey }, agent: string, profile: string, session: string) =>
+  h.key.agent === agent && h.key.profile === profile && h.key.sessionId === session;
 // ponytail: spent generations are remembered up to SPENT (oldest forgotten first) and lost entries stay one per session; a
 // forgotten spent generation could bind again only if main reused a random id. Persist or widen if ids ever stop being random.
 const SPENT = 4096;
 
-/** onEnd (T04 review M1): a release or loss of a bound generation, told once; the service turns it into the engine's
- *  channel.lost, so control and status never disagree about an open channel. */
-export function createControl(o: { onEnd?: (gen: string, key: SessionKey) => void } = {}) {
+/** A release or loss ends only control: the caller (owned.ts, acp.ts end()) ingests the engine's channel.lost itself (T04 review M1). */
+export function createControl() {
   const bySession = new Map<string, { gen: string; live: boolean }>();
   const byGen = new Map<string, { sk: string; key: SessionKey; channel: Channel }>();
   const spent = new Set<string>();
-  const k = (s: SessionKey) => `${s.agent}\0${s.profile}\0${s.sessionId}`;
+  const k = (s: SessionKey) => sessionKey(s.agent, s.profile, s.sessionId);
   const end = (gen: string, keep: boolean) => {
     const b = byGen.get(gen);
     spent.add(gen);
@@ -30,7 +33,6 @@ export function createControl(o: { onEnd?: (gen: string, key: SessionKey) => voi
     if (b === undefined) return;
     byGen.delete(gen);
     if (bySession.get(b.sk)?.gen === gen) { if (keep) bySession.set(b.sk, { gen, live: false }); else bySession.delete(b.sk); }
-    o.onEnd?.(gen, b.key);
   };
   return {
     /** The live binding of a generation (its session and channel), or null once released, lost or never bound. */

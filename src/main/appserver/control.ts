@@ -38,7 +38,7 @@ import { buildCommand } from '../launch/command.ts';
 import type { NativeThread } from '../launch/flow.ts';
 import { revalidate } from '../launch/grants.ts';
 import { ptyEnv, type Profile } from '../pty/env.ts';
-import { teardown, type Snapshot } from '../pty/teardown.ts';
+import { recordMembers, refresher, teardown, type Snapshot } from '../pty/teardown.ts';
 
 export const PIN = '0.160.0';
 export const VISIBILITY = 'Codex Desktop / VS Code visibility not verified for this thread'; // EC-68: no verified catalog row says otherwise
@@ -137,7 +137,6 @@ export function createOwnedControl(d: OwnedDeps) {
   const controlled = (session: number, n?: NativeThread) => resuming.has(session) || [...channels.values()].some((c) => c.running
     && (c.session === session || (n !== undefined && n.agent === 'codex' && c.profile === n.profile && c.thread === n.thread)));
   let reserved = 0, svc = true, admission = true, scheduled = false, endSheet = false; // GA-6 R-m5: one End sheet registry-wide
-  let timer: ReturnType<typeof setInterval> | null = null;
   const asking = new Set<AbortController>(); // XAIBO-PROD-709 (T05b review L3): open Deny/End sheets; Quit closes them
   /** XAIBO-PROD-709 (T05b review L3): main's sheet naming the destination; aborted (Quit) is Cancel. */
   const ask = async (kind: 'deny' | 'end', c: Channel) => {
@@ -198,25 +197,15 @@ export function createOwnedControl(d: OwnedDeps) {
   };
 
   // ---- processes ----
-  function record(c: Channel, s: Snapshot) {
-    if (c.running && !c.recorded) { const me = s.get(c.pid); if (me) { c.members.set(c.pid, me.start); c.recorded = true; } }
-    for (const [pid, start] of c.members) if (s.get(pid)?.start !== start) c.members.delete(pid);
-    for (let grew = true; grew;) { grew = false; for (const [pid, p] of s) if (!c.members.has(pid) && c.members.has(p.ppid)) { c.members.set(pid, p.start); grew = true; } }
-  }
-  async function refresh() {
-    const s = await d.ps();
-    if (s) for (const c of channels.values()) if (c.running) record(c, s);
-    const watched = [...channels.values()].some((c) => c.running);
-    if (watched && !timer) { timer = setInterval(() => { void refresh(); }, REFRESH_MS); timer.unref?.(); }
-    else if (!watched && timer) { clearInterval(timer); timer = null; }
-  }
+  // running channels only are recorded, and watched
+  const refresh = refresher({ ps: () => d.ps(), channels: () => channels.values(), record: (c) => c.running, watch: (c) => c.running, ms: REFRESH_MS });
   const sweep = (c: Channel) => teardown({ anchor: { pid: c.pid, start: null, tty: '' }, known: c.members, ps: d.ps, kill: d.kill, sleep: async (ms) => { await d.sleep(ms); } });
   const exited = async (c: Channel, ms: number) => { for (let t = 0; c.running && t < ms; t += TICK_MS) await d.sleep(TICK_MS); return !c.running; };
   /** Stdin ends after a snapshot recorded the descendants; then the recorded identities go (HUP, then KILL). True: not proven stopped. */
   async function stop(c: Channel): Promise<boolean> {
     c.stopping = true;
     const s = await d.ps();
-    if (s) record(c, s);
+    if (s) recordMembers(c, s);
     c.held.end();
     // never anchored (start null): a no-tty process would otherwise match every other no-tty (??) process
     const r = await sweep(c);
@@ -469,7 +458,7 @@ export function createOwnedControl(d: OwnedDeps) {
     channels.set(ch.handle, ch);
     // review M1: the identity is recorded right after spawn, or the start fails (stdin ended, the direct child signalled)
     const s = await d.ps();
-    if (s) record(ch, s);
+    if (s) recordMembers(ch, s);
     if (!ch.recorded) {
       ch.done = true;
       ch.rpc.close();

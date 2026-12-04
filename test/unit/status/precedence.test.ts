@@ -25,13 +25,19 @@ async function harness(extra: { maxSessions?: number } = {}) {
   let now = T0;
   const waits: string[] = [];
   let e: ReturnType<typeof createEngine>;
-  let control = createControl({ onEnd: (gen, k) => e.ingest({ source: 'owned', agent: k.agent, profile: k.profile, sessionId: k.sessionId, gen, seq: Number.MAX_SAFE_INTEGER, evs: [{ k: 'channel.lost', gen }], receivedTs: now }) });
+  let control = createControl();
+  // as the service's owned-channel intake (owned.ts, acp.ts end()): ending a generation it holds also ingests the engine's channel.lost
+  const ended = (end: (gen: string) => void) => (gen: string) => {
+    const held = control.holder(gen);
+    end(gen);
+    if (held) e.ingest({ source: 'owned', ...held.key, gen, seq: Number.MAX_SAFE_INTEGER, evs: [{ k: 'channel.lost', gen }], receivedTs: now });
+  };
   const make = () => createEngine({ db, now: () => now, settleMs: 4000, log: () => {}, control, onWait: (...a) => waits.push(a.join('/')), ...extra });
   e = make();
   const feed = (o: Observation | OwnedObservation, ms: number) => { now = T0 + ms; e.ingest(o); return e.status('claude', 'p1', SID)!; };
   const bind = (gen: string, channel: 'app-server' | 'acp' | 'pty' = 'app-server', sessionId = SID) => control.bind({ agent: 'claude', profile: 'p1', sessionId, channel, gen });
-  return { db, feed, waits, bind, control: () => control, st: () => e.status('claude', 'p1', SID)!, at: (ms: number) => { now = T0 + ms; },
-    restart: () => { e.close(); control = createControl({ onEnd: () => {} }); e = make(); } };
+  return { db, feed, waits, bind, control: () => ({ ...control, lost: ended(control.lost), release: ended(control.release) }), st: () => e.status('claude', 'p1', SID)!, at: (ms: number) => { now = T0 + ms; },
+    restart: () => { e.close(); control = createControl(); e = make(); } };
 }
 let n = 0;
 const O = (gen: string, evs: Ev[], at: number, seq = ++n): OwnedObservation =>
@@ -235,10 +241,12 @@ test('control is bound to session and generation, never a pid; old releases and 
   c.release('h3');
   assert.equal(c.evidence(key), null, 'released: no control evidence, and the session itself is untouched');
   const ends: string[] = [];
-  const d = createControl({ onEnd: (gen, k) => ends.push(`${gen}:${k.sessionId}`) });
+  const d = createControl();
+  // the intake tells the engine only for a generation the registry still holds (owned.ts, acp.ts end())
+  const end = (f: (gen: string) => void, gen: string) => { const held = d.holder(gen); f(gen); if (held) ends.push(`${gen}:${held.key.sessionId}`); };
   d.bind({ ...key, channel: 'acp', gen: 'a1' });
   assert.deepEqual(d.holder('a1'), { key, channel: 'acp', live: true });
-  d.lost('a1'); d.lost('a1'); d.release('nope');
+  end(d.lost, 'a1'); end(d.lost, 'a1'); end(d.release, 'nope');
   assert.deepEqual([ends, d.holder('a1')], [[`a1:${SID}`], null], 'one end per generation; the engine hears it once');
 });
 

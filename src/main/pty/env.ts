@@ -5,7 +5,7 @@
 import { BASE_ENV, ENV_KEY } from '../../shared/ipc.ts';
 
 export type Profile = { default: true } | { key: string; root: string | null };
-const PROFILE_KEYS = new Set(['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME']);
+export const PROFILE_KEYS = new Set(['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME']);
 // code review M-f (PRD v1.5 CRED14): provider and credential keys too, even when a (possibly tampered) grant names them
 const REFUSED = /^(DYLD_|NODE_OPTIONS$|ELECTRON_|XAIBO_|ANTHROPIC_|OPENAI_|GEMINI_|GOOGLE_|CLAUDE_CODE_OAUTH)|(_API_KEY|_TOKEN|_SECRET|_CREDENTIALS?|OAUTH)/i;
 // code review M-e: the host starts a PTY only with an object built here, never main's own environment or the trusted environment

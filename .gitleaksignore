@@ -5,3 +5,5 @@
 cd0a289360ae425706e7f61dc3d3442a29e4248e:test/unit/forwarder.test.ts:generic-api-key:220
 # SHA-256 digests of the vendored Codex app-server bindings in the generator stamp (V1A-T05), not credentials: src/service/adapters/codex/appserver/generated/STAMP.json:1
 6a9d0aa97c6500634fdefd9b4b9aeeaed02b66d2:src/service/adapters/codex/appserver/generated/STAMP.json:generic-api-key:1
+# The same stamp after the cleanup A pruning (XAIBO-PROD-718, PR #34): digests, not credentials
+352c801e8c68c378a3789296054c302eda536fd0:src/service/adapters/codex/appserver/generated/STAMP.json:generic-api-key:1

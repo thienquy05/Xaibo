@@ -2,14 +2,14 @@
 // Close hides the window and collection continues; Quit stops the service, then exits. The service is supervised
 // (P1-T06): restarted with backoff, a fresh port brokered to the renderer after every start and every page load.
 import { app, BrowserWindow, dialog, ipcMain, Menu, MessageChannelMain, Notification, powerMonitor, shell, utilityProcess } from 'electron';
-import type { MessagePortMain, Tray } from 'electron';
+import type { MessageBoxOptions, MessagePortMain, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { release, tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { installCrashPolicy } from '../shared/crash.ts';
-import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, parseWorktreeAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type StartupReply } from '../shared/ipc.ts';
+import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, parseWorktreeAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type ServiceCommand, type StartupReply } from '../shared/ipc.ts';
 import { launchFlow, type NativeThread } from './launch/flow.ts';
 import { worktreeFlow } from './launch/worktree.ts';
 import { launchEmbedded } from './launch/embed.ts';
@@ -130,18 +130,21 @@ function start(dataDir: string) {
   // latest launch info (the flow reads it right before every preview and launch); the declarations only from the bundled catalog.
   let lastInfo: LaunchAgentInfo[] | null = null;
   const acpDecls = bundledAcp();
-  const launchInfo = (): Promise<LaunchAgentInfo[] | null> => new Promise((resolve) => {
+  // XAIBO-PROD-718 #14: one parent-channel request (launch info, resume target, worktree ask) under the shared infoId counter; the
+  // waiter answers once (a reply, or null from a service restart); the timeout resolves fallback without it, so onReply never runs then
+  const parentAsk = <T>(waits: Map<number, (r: T) => void>, msg: (id: number) => ServiceCommand, ms: number, fallback: T, onReply?: (r: T) => void): Promise<T> => new Promise((resolve) => {
     const id = ++infoId;
-    const timer = setTimeout(() => { infoWaits.delete(id); resolve(null); }, 10_000);
-    infoWaits.set(id, (agents) => { clearTimeout(timer); infoWaits.delete(id); lastInfo = agents; resolve(agents); });
-    supervisor.send({ v: IPC_VERSION, type: 'launchInfo', id });
+    const timer = setTimeout(() => { waits.delete(id); resolve(fallback); }, ms);
+    waits.set(id, (r) => { clearTimeout(timer); waits.delete(id); onReply?.(r); resolve(r); });
+    supervisor.send(msg(id));
   });
-  const resumeTarget = (session: number): Promise<ResumeTarget | null> => new Promise((resolve) => {
-    const id = ++infoId;
-    const timer = setTimeout(() => { targetWaits.delete(id); resolve(null); }, 10_000);
-    targetWaits.set(id, (t) => { clearTimeout(timer); targetWaits.delete(id); resolve(t); });
-    supervisor.send({ v: IPC_VERSION, type: 'resumeTarget', id, session });
-  });
+  const launchInfo = () => parentAsk<LaunchAgentInfo[] | null>(infoWaits, (id) => ({ v: IPC_VERSION, type: 'launchInfo', id }), 10_000, null, (agents) => { lastInfo = agents; });
+  const resumeTarget = (session: number) => parentAsk<ResumeTarget | null>(targetWaits, (id) => ({ v: IPC_VERSION, type: 'resumeTarget', id, session }), 10_000, null);
+  // XAIBO-PROD-718 #13: a Cancel-default sheet on our window (options exactly as given); no window is answered as Cancel
+  const sheet = async (o: MessageBoxOptions, showFirst = true) => {
+    if (showFirst) show();
+    return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, o)).response === 1 : false;
+  };
   // XAIBO-PROD-707 (D-A-15 C-M2, C-M3): one EC-20 lock for the embedded terminal, ACP, app-server channels (also by thread id) and
   // the launch flow's reservation (an embedded resume between its last check and its registration); the flow, ACP and app-server
   // all ask this one function.
@@ -195,14 +198,10 @@ function start(dataDir: string) {
   // (M7) and removal (M6) in native sheets; the service runs git. One reply per request id; none after a service restart.
   const worktreeWaits = new Map<number, (r: unknown) => void>();
   const worktrees = worktreeFlow({
-    send: (c) => new Promise((resolve) => {
-      const id = ++infoId;
-      const timer = setTimeout(() => worktreeWaits.get(id)?.(null), c.op === 'create' ? 15 * 60_000 : 120_000); // ponytail: a 2 GiB copy at the cap fits 15 min
-      worktreeWaits.set(id, (r) => { clearTimeout(timer); worktreeWaits.delete(id); resolve(r ?? { status: 'refused', code: 'unavailable' }); });
-      supervisor.send({ v: IPC_VERSION, type: 'worktree', id, ask: c });
-    }),
+    // ponytail: a 2 GiB copy at the cap fits 15 min; a timeout or no reply is unavailable
+    send: async (c) => (await parentAsk<unknown>(worktreeWaits, (id) => ({ v: IPC_VERSION, type: 'worktree', id, ask: c }), c.op === 'create' ? 15 * 60_000 : 120_000, null)) ?? { status: 'refused', code: 'unavailable' },
     uuid: randomUUID, mono: () => performance.now(),
-    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    confirm: (d) => sheet(d, false),
     pickFolder: async () => {
       if (!win || win.isDestroyed()) return null;
       const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
@@ -398,19 +397,14 @@ function start(dataDir: string) {
   // An embedded launch's PTY binds its terminal status once the bridge made it Controlled here (code review M-2: osc7501.ts)
   const termBinder = createTermBinder({ term, controlled: (h) => bridge.inputAllowed(h) });
   const bindTerm = termBinder.bound;
-  const ptys = createPtyHost({
-    spawn: nodePtySpawn, ps: psSnapshot, uuid: randomUUID, inputAllowed: (h) => bridge.inputAllowed(h), pending: queuedBytes, term,
-    kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-  });
+  const kill = (pid: number, signal: 'SIGHUP' | 'SIGKILL') => { try { process.kill(pid, signal); return true; } catch { return false; } };
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const ptys = createPtyHost({ spawn: nodePtySpawn, ps: psSnapshot, uuid: randomUUID, inputAllowed: (h) => bridge.inputAllowed(h), pending: queuedBytes, term, kill, sleep });
   // XAIBO-PROD-689 (V1A-T03b): the renderer's side of the PTYs: opaque handles, bounded ops, End confirmed here (Cancel default).
   const bridge = createPtyBridge({
     host: ptys,
     send: (m) => { if (win && !win.isDestroyed()) win.webContents.send('pty', m); },
-    confirmEnd: async (title, signal) => {
-      show();
-      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', message: 'End this terminal and its child processes? Unsaved work may be lost.', detail: title, buttons: ['Cancel', 'End terminal'], defaultId: 0, cancelId: 0, signal })).response === 1 : false;
-    },
+    confirmEnd: (title, signal) => sheet({ type: 'warning', message: 'End this terminal and its child processes? Unsaved work may be lost.', detail: title, buttons: ['Cancel', 'End terminal'], defaultId: 0, cancelId: 0, signal }),
   });
   // Quit (design §6.15.6; review H4, M3): one Cancel-default warning while terminals live, before anything stops; `quitting` (the
   // window really closes) is set only once the quit is confirmed. SIGTERM and OS shutdown cannot answer a dialog: teardown directly.
@@ -426,19 +420,14 @@ function start(dataDir: string) {
     profile: (profileId, agent) => acpProfile(lastInfo, agent, profileId),
     profileLabel: (profileId, agent) => lastInfo?.find((x) => x.agent === agent)?.profiles.find((x) => x.id === profileId)?.label ?? null, // GA-2 f5
     mono: () => performance.now(),
-    confirmGrant: async (d, signal) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { ...d, signal })).response === 1 : false), // GA-6 R-M2
-    confirmEnd: async (detail, signal) => {
-      show();
-      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', message: 'End this agent and its child processes? Unsaved work may be lost.', detail, buttons: ['Cancel', 'End agent'], defaultId: 0, cancelId: 0, signal })).response === 1 : false;
-    },
+    confirmGrant: (d, signal) => sheet({ ...d, signal }, false), // GA-6 R-M2
+    confirmEnd: (detail, signal) => sheet({ type: 'warning', message: 'End this agent and its child processes? Unsaved work may be lost.', detail, buttons: ['Cancel', 'End agent'], defaultId: 0, cancelId: 0, signal }),
     stored: async (session) => acpStored(await resumeTarget(session)), // D-A-15 Part B: acp = the service's kv mark; liveness as classified there
     locked: controlled, // C-M2: the shared lock (its own channels included; code review L3: by session id too) // C-M2: the shared lock (its own channels included)
     send: (c) => supervisor.send(c),
     ended: (generation, lost) => supervisor.send({ v: IPC_VERSION, type: 'acpEnd', generation, lost }),
     log: (event, fields) => log.log(event, fields),
-    ps: psSnapshot,
-    kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    ps: psSnapshot, kill, sleep,
     uuid: randomUUID,
     push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('acp', list); }, // XAIBO-PROD-710 (review M4)
   });
@@ -451,8 +440,7 @@ function start(dataDir: string) {
     dataDir: dataDir!, trusted, spawn: hold, ps: psSnapshot, uuid: randomUUID, now: () => performance.now(), version: app.getVersion(),
     codex: () => { const a = lastInfo?.find((x) => x.agent === 'codex'); return a?.executable ? { executable: a.executable, version: a.version, names: a.names } : null; }, // XAIBO-PROD-709
     exactVersion, target: resumeTarget, locked: controlled, worktreeBlocked: (cwd) => worktrees.blocksLaunch(cwd), // D-A-15 C-M1, C-M2, C-L4
-    kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    kill, sleep,
     publish: (c) => {
       if (c.type !== 'control' || !c.live) { supervisor.send(c); return true; }
       return new Promise<boolean>((resolve) => {
@@ -464,11 +452,10 @@ function start(dataDir: string) {
     push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('owned', list); },
     log: (event, fields) => log.log(event, fields),
     // XAIBO-PROD-709 (T05b review L3): the sheet names its destination and closes with Quit's signal (as ACP's End)
-    confirm: async (kind, detail, signal) => {
-      show();
+    confirm: (kind, detail, signal) => {
       const o = kind === 'deny' ? { message: 'Deny this request?', detail: `${detail}\nThe agent is told the request was denied.`, buttons: ['Cancel', 'Deny'] }
         : { message: 'End this agent and its child processes? Unsaved work may be lost.', detail, buttons: ['Cancel', 'End agent'] };
-      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', ...o, defaultId: 0, cancelId: 0, signal })).response === 1 : false;
+      return sheet({ type: 'warning', ...o, defaultId: 0, cancelId: 0, signal });
     },
   });
   const quitFlow = createQuitFlow({
@@ -478,8 +465,7 @@ function start(dataDir: string) {
       const o = { type: 'warning' as const, message: 'Quit with live terminals?', detail: `Quitting ends ${n} terminal${n === 1 ? '' : 's'} and their child processes. Unsaved work may be lost.`, buttons: ['Cancel', 'Quit Xaibo'], defaultId: 0, cancelId: 0 };
       // code review M-h, fix re-review H-1: always a sheet on the shown window (an app-modal box blocks main on macOS and cannot be
       // closed by a takeover); no window at all is answered as Cancel
-      show();
-      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { ...o, signal })).response === 1 : false;
+      return sheet({ ...o, signal });
     },
     // GA-1 a3 (§6.15.6): a teardown failure is visible before the shutdown: a fixed reason and the unresolved names (a sheet, as ask)
     failed: async (names, signal) => {

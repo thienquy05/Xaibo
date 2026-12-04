@@ -8,6 +8,8 @@ import { openStore } from '../../../src/service/store/db.ts';
 import { createEngine, type Ev } from '../../../src/service/status/engine.ts';
 import { createControl } from '../../../src/service/status/control.ts';
 import { toEvs } from '../../../src/service/adapters/codex/appserver/status.ts';
+import { applyOwned } from '../../../src/service/status/owned.ts';
+import { parseServiceCommand } from '../../../src/shared/ipc.ts';
 import { tempDir } from '../../helpers/tmp.ts';
 
 const TID = '00000000-0000-4000-8000-0000000a5e01', OTHER = '00000000-0000-4000-8000-0000000a5e09', TURN = '00000000-0000-4000-8000-0000000a5e02';
@@ -20,9 +22,9 @@ const turnMsg = (method: 'turn/started' | 'turn/completed', s: string) =>
 async function world() {
   const dir = tempDir('xaibo-appserver-status-');
   const { db } = await openStore({ file: join(dir, 'xaibo.db'), backupDir: join(dir, 'b') });
-  let now = T0, seq = 0, e!: ReturnType<typeof createEngine>;
-  const control = createControl({ onEnd: (gen, k) => e.ingest({ source: 'owned', agent: k.agent, profile: k.profile, sessionId: k.sessionId, gen, seq: Number.MAX_SAFE_INTEGER, evs: [{ k: 'channel.lost', gen }], receivedTs: now }) });
-  e = createEngine({ db, now: () => now, settleMs: 4000, log: () => {}, control });
+  let now = T0, seq = 0;
+  const control = createControl();
+  const e = createEngine({ db, now: () => now, settleMs: 4000, log: () => {}, control });
   assert.equal(control.bind({ agent: 'codex', profile: 'p1', sessionId: TID, channel: 'app-server', gen: GEN }), true);
   const ingest = (evs: Ev[], ms: number) => { now = T0 + ms; e.ingest({ source: 'owned', agent: 'codex', profile: 'p1', sessionId: TID, gen: GEN, seq: ++seq, evs, receivedTs: now }); };
   ingest([{ k: 'channel.open', gen: GEN }], 0);
@@ -32,7 +34,13 @@ async function world() {
     if (out) ingest(out.evs, ms);
     return out;
   };
-  return { feed, control, st: () => e.status('codex', 'p1', TID)!, at: (ms: number) => { now = T0 + ms; } };
+  /** Main's control command (live false) as the service applies it: control lost and the engine's channel.lost (owned.ts). */
+  const lost = () => {
+    const c = parseServiceCommand({ v: 1, type: 'control', agent: 'codex', profile: 'p1', session: TID, gen: GEN, live: false });
+    assert.ok(c);
+    assert.equal(applyOwned(c, { control, engine: e, now: () => now }), true);
+  };
+  return { feed, lost, st: () => e.status('codex', 'p1', TID)!, at: (ms: number) => { now = T0 + ms; } };
 }
 
 test('§6.3: active is busy; active + waitingOnApproval is waiting-for-permission; + waitingOnUserInput is needs-input', async () => {
@@ -64,7 +72,7 @@ test('§6.3: notLoaded is detached: last lifecycle kept, confidence reduced, con
   const out = w.feed(status('notLoaded'), 30);
   assert.equal(out?.detached, true, 'main revokes control for it (control live false, ownership detached)');
   assert.equal(out?.evs.some((x: Ev) => x.k === 'session.end' || x.k === 'turn.end' || x.k === 'turn.idle'), false, 'never an ending');
-  w.control.lost(GEN); // what main's control command does in the service
+  w.lost(); // what main's control command does in the service
   assert.deepEqual([w.st().lifecycle, w.st().confidence], ['busy', 'inferred']);
 });
 
@@ -143,7 +151,7 @@ test('GA-6 R-S2: one app-server approval (its server request and the waitingOnAp
     const { db } = await openStore({ file: join(dir, 'xaibo.db'), backupDir: join(dir, 'b') });
     let now = T0, seq = 0;
     const waits: string[] = [];
-    const control = createControl({ onEnd: () => {} });
+    const control = createControl();
     const e = createEngine({ db, now: () => now, settleMs: 4000, log: () => {}, control, onWait: (...a) => { waits.push(a.join('/')); } });
     assert.equal(control.bind({ agent: 'codex', profile: 'p1', sessionId: TID, channel: 'app-server', gen: GEN }), true);
     const ingest = (evs: Ev[], ms: number) => { now = T0 + ms; e.ingest({ source: 'owned', agent: 'codex', profile: 'p1', sessionId: TID, gen: GEN, seq: ++seq, evs, receivedTs: now }); };

@@ -5,10 +5,10 @@
 // the sequence. No Electron import. XAIBO-PROD-706 (D-A-15 Part A, design .handoff/v1a-d15-design.md with review A-H1): a probe is
 // answered only for a handle main opened to answer (allowlisted agent and exact version, decided at spawn from launch facts), once,
 // for the exact body "?", within PROBE_WINDOW_MS of spawn and before bind; ingress only counts it, the host writes the reply.
-import type { ServiceCommand } from '../../shared/ipc.ts';
+import { TERM_KINDS, TERM_STATES, type ServiceCommand, type TermFacet } from '../../shared/ipc.ts';
 
-export type TermState = 'idle' | 'working' | 'done' | 'blocked' | 'error' | 'unknown';
-export type TermKind = 'permission' | 'question' | 'auth';
+export type TermState = TermFacet['state'];
+export type TermKind = (typeof TERM_KINDS)[number];
 export type DropWhy = 'oversize' | 'malformed' | 'aborted' | 'child';
 export type ScanEvent = { t: 'report'; state: TermState; kind: TermKind | null } | { t: 'reset' } | { t: 'probe'; exact: boolean } | { t: 'drop'; why: DropWhy };
 
@@ -16,8 +16,8 @@ const ESC = '\x1b', BEL = '\x07', CAN = '\x18', SUB = '\x1a';
 const MAX_SEQ = 4096; // characters from ESC ] through the terminator (non-ASCII in a body is malformed, so characters = bytes)
 const HEAD = 7; // ESC ] 7501 ;
 const MAX_PAIRS = 16;
-const STATES: readonly string[] = ['idle', 'working', 'done', 'blocked', 'error'];
-const KINDS: readonly string[] = ['permission', 'question', 'auth'];
+const STATES: readonly string[] = TERM_STATES.filter((s) => s !== 'unknown'); // 'unknown' is never sent, only defaulted to
+const KINDS: readonly string[] = TERM_KINDS;
 const PAIR = /^([a-z]{1,16})=([A-Za-z0-9_.,+/=-]*)$/;
 /** The spec rev 0.4 minimal reply (the S15 form): no CR or LF, so it can never submit a line. */
 export const PROBE_REPLY = '\x1b]7501;?\x1b\\';

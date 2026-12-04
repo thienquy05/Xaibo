@@ -5,19 +5,17 @@
 // new card) with title, tool kind, locations and input, choices by kind (Deny first, Allow always outlined with the agent's words as a
 // hint), off for 300 ms after a card first renders (review L6 ponytail: renderer only; the window-bound token already limits who can
 // answer), an outcome only from main's list; one polite announcement per new request without its content; focus never moves on arrival.
-// ponytail: this region duplicates OwnedControls' layout and its arm/announce/outcome-focus logic (710 code review L7); merge both into
-// shared hooks when a third source arrives or either one changes again.
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useState } from 'react';
 import type { LiveStatus } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
 import { seenAt } from './acp-list.ts'; // GA-6 R-R5: first-seen times outlive a remount
+import { useCardTiming } from './card-timing.ts'; // XAIBO-PROD-719 (cleanup B #20; 710 code review L7)
 import { Icon } from '../status/StatusBadge.tsx';
 import { IconButton } from '../components/IconButton.tsx';
 import { lastKnownLine } from '../workspace/launch.ts';
 import { hhmm, OUTCOME_TEXT, promptLine } from './owned-model.ts';
 import { acpCanPrompt, acpPromptNote, acpRespondNote, AUTHORITY_TEXT, orderedOptions, type AcpChannel, type AcpReply, type AcpRequest } from './acp-model.ts';
 
-const ARM_MS = 300;
 const TONE = { danger: 'x-btn-danger', allow: 'x-btn-primary x-owned-allow', outline: 'x-btn-secondary', off: 'x-btn-secondary' } as const;
 type Call = (request: object) => Promise<AcpReply | null>;
 type Row = { title: string | null; live?: Pick<LiveStatus, 'lifecycle' | 'confidence' | 'health'> | null };
@@ -34,40 +32,13 @@ export function AcpControls({ channel: ch, row, call, inert }: { channel: AcpCha
   const [promptNote, setPromptNote] = useState('');
   const [endNote, setEndNote] = useState('');
   const [ending, setEnding] = useState(false);
-  const [armed, setArmed] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [made, setMade] = useState<Record<string, string>>({});
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
-  const [announce, setAnnounce] = useState('');
-  const known = useRef<Set<string> | null>(null);
-  const focusOutcome = useRef<string | null>(null);
-  const outcomes = useRef(new Map<string, HTMLElement>());
-  const now = Date.now();
-  const armAt = useRef(new Map<string, number>()); // the 300 ms arm counts from this mount's first render of a card
-  for (const c of ch.pending) {
-    if (!seenAt.has(c.card)) seenAt.set(c.card, now); // first seen by this window
-    if (!armAt.current.has(c.card)) armAt.current.set(c.card, now);
-  }
-  useEffect(() => { // a card's choices arm 300 ms after it first rendered (by card, so a new token never re-arms it)
-    const timers = ch.pending.filter((c) => !armed.has(c.card))
-      .map((c) => setTimeout(() => setArmed((a) => new Set(a).add(c.card)), Math.max(0, ARM_MS - (Date.now() - (armAt.current.get(c.card) ?? 0)))));
-    return () => { for (const t of timers) clearTimeout(t); };
-  }, [ch.pending, armed]);
-  useEffect(() => { // one polite announcement per new request, never its content; cards present at mount are not new
-    if (known.current === null) { known.current = new Set(ch.pending.map((c) => c.card)); return; }
-    const fresh = ch.pending.filter((c) => !known.current!.has(c.card));
-    for (const c of fresh) known.current.add(c.card);
-    // ponytail: the display name is main's title up to its first " · " (title = <display name> · <folder>)
-    if (fresh.some((c) => !c.outcome)) setAnnounce(`Permission requested for ${ch.title.split(' · ')[0]}`);
-  }, [ch.pending]);
-  useEffect(() => { // after a response focus stays on its outcome (only when focus is still in that card)
-    const c = focusOutcome.current ? ch.pending.find((x) => x.card === focusOutcome.current && x.outcome) : undefined;
-    if (!c) return;
-    focusOutcome.current = null;
-    const el = outcomes.current.get(c.card);
-    if (el?.closest('article')?.contains(document.activeElement)) el.focus();
-  }, [ch.pending]);
+  // ponytail: the display name is main's title up to its first " · " (title = <display name> · <folder>)
+  const { now, armed, announce, focusOutcome, outcomes } = useCardTiming(ch.pending, seenAt,
+    (fresh) => (fresh.some((c) => !c.outcome) ? `Permission requested for ${ch.title.split(' · ')[0]}` : null));
 
   const actionable = ch.authority === 'controlled';
   const promptOff = acpCanPrompt(ch, sending);

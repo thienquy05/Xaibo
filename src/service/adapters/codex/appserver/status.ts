@@ -3,15 +3,14 @@
 // never content (no command, reason, question, path or error text): a request is keyed by a hash of its JSON-RPC id. A message for
 // any other thread, or of a shape the pinned 0.160.0 schema does not give, maps to nothing.
 import { createHash } from 'node:crypto';
-import { uuid } from '../../../../shared/ipc.ts';
+import { isObj as obj, uuid } from '../../../../shared/ipc.ts';
 import type { Ev } from '../../../status/engine.ts';
 import type { RequestId } from './generated/RequestId.ts';
+import { key, rpcId } from './rpc.ts';
 import type { ThreadActiveFlag } from './generated/v2/ThreadActiveFlag.ts';
 import type { TurnStatus } from './generated/v2/TurnStatus.ts';
 
 export interface AppServerMessage { method: string; params: unknown; id?: RequestId }
-type Obj = Record<string, unknown>;
-const obj = (x: unknown): x is Obj => typeof x === 'object' && x !== null && !Array.isArray(x);
 const FLAGS: Record<ThreadActiveFlag, { kind: 'permission' | 'input'; id: string }> = {
   waitingOnApproval: { kind: 'permission', id: 'flag:approval' }, waitingOnUserInput: { kind: 'input', id: 'flag:input' },
 };
@@ -21,8 +20,7 @@ const KIND: Record<string, 'permission' | 'input'> = {
 };
 const TURN_END: Partial<Record<TurnStatus, Ev>> = { completed: { k: 'turn.end' }, interrupted: { k: 'interrupt' }, failed: { k: 'turn.error' } };
 /** A JSON-RPC id as an evidence id: a hash, so an agent-chosen id string is never stored. */
-export const requestKey = (id: RequestId) => `r:${createHash('sha256').update(`${typeof id}:${id}`).digest('hex').slice(0, 16)}`;
-const rpcId = (x: unknown): x is RequestId => Number.isSafeInteger(x) || (typeof x === 'string' && x.length > 0 && x.length <= 256);
+const requestKey = (id: RequestId) => `r:${createHash('sha256').update(key(id)).digest('hex').slice(0, 16)}`;
 const clearFlags = (): Ev[] => Object.values(FLAGS).map((f) => ({ k: 'resolve', id: f.id, outcome: null }));
 
 /** detached: the thread is no longer loaded in our process (notLoaded): main revokes control; the last lifecycle stays. */

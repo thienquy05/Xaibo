@@ -4,7 +4,7 @@
 // main's or the agent's text): Deny kinds first, then Allow once, then Allow always (outline) with the agent's own words only as a hint.
 // A request's outcome comes only from main's list (review M2); a reply only sets a transient line. Agent text stays plain: callers
 // render it through visible().
-import { isObj, uuid, type SessionRow } from '../../shared/ipc.ts';
+import { exactKeys, isObj, oneOf, uuid, type SessionRow } from '../../shared/ipc.ts'; // XAIBO-PROD-719 (cleanup B #21): exactKeys, oneOf
 import { hhmm } from './owned-model.ts';
 
 const AUTHORITIES = ['pending', 'controlled', 'stale', 'lost', 'unavailable'] as const;
@@ -32,15 +32,13 @@ const RANK: Record<string, number> = { reject_once: 0, reject_always: 1, allow_o
 const LIST_MAX = 32, CARDS_MAX = 64, LINE_MAX = 4096, INPUT_MAX = 64 * 1024;
 const str = (v: unknown, max = LINE_MAX): v is string => typeof v === 'string' && v.length <= max;
 const strs = (v: unknown, n: number, max = LINE_MAX): v is string[] => Array.isArray(v) && v.length <= n && v.every((x) => str(x, max));
-const only = (o: Record<string, unknown>, keys: readonly string[]) => Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
-const oneOf = <T extends string>(list: readonly T[], v: unknown): v is T => typeof v === 'string' && (list as readonly string[]).includes(v);
 
 function parseOption(o: unknown): AcpOption | null {
-  return isObj(o) && only(o, ['id', 'kind', 'label', 'name', 'enabled']) && str(o.id, 128) && o.id !== '' && str(o.kind, 64) && str(o.label, 256) && str(o.name, 256)
+  return isObj(o) && exactKeys(o, ['id', 'kind', 'label', 'name', 'enabled']) && str(o.id, 128) && o.id !== '' && str(o.kind, 64) && str(o.label, 256) && str(o.name, 256)
     && typeof o.enabled === 'boolean' ? { id: o.id, kind: o.kind, name: o.name, enabled: o.enabled } : null;
 }
 function parseRequest(r: unknown): AcpRequest | null {
-  if (!isObj(r) || !only(r, ['card', 'token', 'outcome', 'kind', 'title', 'toolKind', 'locations', 'input', 'incomplete', 'options'])) return null;
+  if (!isObj(r) || !exactKeys(r, ['card', 'token', 'outcome', 'kind', 'title', 'toolKind', 'locations', 'input', 'incomplete', 'options'])) return null;
   const answered = oneOf(OUTCOMES, r.outcome);
   if (!uuid(r.card) || !(r.outcome === null || answered) || !(uuid(r.token) || (r.token === null && answered)) || r.kind !== 'permission' || !str(r.title, 1024)
     || !str(r.toolKind, 64) || !strs(r.locations, 16) || !str(r.input, INPUT_MAX) || typeof r.incomplete !== 'boolean' || !Array.isArray(r.options) || r.options.length < 1 || r.options.length > 8) return null;
@@ -52,7 +50,7 @@ function parseRequest(r: unknown): AcpRequest | null {
 function parseChannel(c: unknown): AcpChannel | null {
   const keys = ['handle', 'title', 'session', 'agent', 'profile', 'nativeId', 'authority', 'active', 'permission', 'pending', 'coverage'];
   // GA-2 f5: profileLabel is optional (absent = none), a string or null
-  if (!isObj(c) || !only(c, Object.hasOwn(c, 'profileLabel') ? [...keys, 'profileLabel'] : keys) || !(c.profileLabel === undefined || c.profileLabel === null || str(c.profileLabel))) return null;
+  if (!isObj(c) || !exactKeys(c, Object.hasOwn(c, 'profileLabel') ? [...keys, 'profileLabel'] : keys) || !(c.profileLabel === undefined || c.profileLabel === null || str(c.profileLabel))) return null;
   if (!uuid(c.handle) || !str(c.title, 2048) || !(c.session === null || (Number.isSafeInteger(c.session) && (c.session as number) > 0)) || !str(c.agent, 32) || c.agent === ''
     || !str(c.profile, 128) || c.profile === '' || !(c.nativeId === null || (str(c.nativeId, 256) && c.nativeId !== '')) || !oneOf(AUTHORITIES, c.authority)
     || typeof c.active !== 'boolean' || typeof c.permission !== 'boolean' || !Array.isArray(c.pending) || c.pending.length > CARDS_MAX || !strs(c.coverage, 16, 1024)) return null;
@@ -66,10 +64,10 @@ export function parseAcpList(x: unknown): AcpChannel[] {
 }
 export function parseAcpReply(x: unknown): AcpReply | null {
   if (!isObj(x)) return null;
-  if (x.ok === false) return only(x, ['ok', 'code']) && (x.code === 'invalid' || x.code === 'unknown') ? { ok: false, code: x.code } : null;
+  if (x.ok === false) return exactKeys(x, ['ok', 'code']) && (x.code === 'invalid' || x.code === 'unknown') ? { ok: false, code: x.code } : null;
   if (x.ok !== true) return null;
-  if (only(x, ['ok', 'channels'])) return { ok: true, channels: parseAcpList(x.channels) };
-  return only(x, ['ok', 'result']) && oneOf(RESULTS, x.result) ? { ok: true, result: x.result } : null;
+  // XAIBO-PROD-719: result first, since exactKeys is a type guard (the two key sets never both match)
+  return exactKeys(x, ['ok', 'result']) && oneOf(RESULTS, x.result) ? { ok: true, result: x.result } : exactKeys(x, ['ok', 'channels']) ? { ok: true, channels: parseAcpList(x.channels) } : null;
 }
 
 export type AcpChoice = { id: string; label: string; tone: 'danger' | 'allow' | 'outline' | 'off'; disabled: string | false; hint: string | null };

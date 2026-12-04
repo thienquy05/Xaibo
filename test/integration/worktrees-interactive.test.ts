@@ -14,6 +14,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { join } from 'node:path';
 import { createWorktreeEngine } from '../../src/service/worktrees/engine.ts';
 import { createLaunchWorktreeStore } from '../../src/service/worktrees/launch-store.ts';
+import * as interactive from '../../src/service/worktrees/interactive.ts';
+import type { ProvisionalRow } from '../../src/shared/ipc.ts';
 import { worktreeSessions } from '../../src/service/worktrees/sessions.ts';
 import type { Health, Lifecycle } from '../../src/service/status/engine.ts';
 import { cwdKey } from '../../src/service/paths.ts';
@@ -499,4 +501,78 @@ test('GA-6 R-S5: startup reconcile is serialized with creation: a pending row is
   assert.ok(rec, 'the seam ran');
   assert.equal(await rec, 0, 'reconcile ran once the creation finished: nothing to change');
   assert.equal(w.store.get(id(r))?.state, 'created');
+});
+
+// ---- XAIBO-PROD-718 DL-A9 (design .handoff/v1a-cl-a-design.md, findings A, security review fix 5): main's provisional row is
+// acknowledged at once unless it is starting; a starting launch is acknowledged only once record() answers ok. A refusal, a
+// rejection or a synchronous throw from record() posts no ack (main refuses the launch), and ackProvisional never rejects. ----
+
+type Recorded = { ok: true; worktreeId: string | null } | { status: 'refused'; code: string };
+type AckProvisional = (row: ProvisionalRow, record: () => Promise<Recorded>, ack: () => void) => unknown;
+const ackProvisional = (): AckProvisional => {
+  const f = (interactive as Record<string, unknown>).ackProvisional;
+  assert.equal(typeof f, 'function', 'ackProvisional is exported from worktrees/interactive.ts');
+  return f as AckProvisional;
+};
+const row = (over: Partial<ProvisionalRow> = {}): ProvisionalRow =>
+  ({ key: uid(), agent: 'claude', profileId: 'p1', cwd: '/tmp/xaibo-fixture/work', nativeId: null, startedAt: 1, state: 'starting', reason: null, ...over });
+const settled = () => new Promise((r) => setImmediate(r));
+/** Runs ackProvisional; returns how often it acked and how often record ran (its returned value never rejects). */
+async function acked(r: ProvisionalRow, record: () => Promise<Recorded>) {
+  const run = ackProvisional();
+  let acks = 0, records = 0;
+  await assert.doesNotReject(async () => { await run(r, () => { records++; return record(); }, () => { acks++; }); });
+  await settled();
+  return { acks, records };
+}
+
+test('DL-A9: a row that is not starting (failed) is acknowledged at once; record never runs', async () => {
+  assert.deepEqual(await acked(row({ state: 'failed', reason: 'spawn-failed' }), async () => ({ ok: true, worktreeId: null })), { acks: 1, records: 0 });
+});
+
+test('DL-A9: a starting row is acknowledged once, after record answers ok', async () => {
+  assert.deepEqual(await acked(row(), async () => ({ ok: true, worktreeId: null })), { acks: 1, records: 1 });
+});
+
+test('DL-A9: a starting row whose record is refused is never acknowledged', async () => {
+  assert.deepEqual(await acked(row(), async () => ({ status: 'refused', code: 'worktree' })), { acks: 0, records: 1 });
+});
+
+test('DL-A9: a record that rejects posts no ack, and ackProvisional does not reject', async () => {
+  assert.deepEqual(await acked(row(), () => Promise.reject(new Error('service unavailable'))), { acks: 0, records: 1 });
+});
+
+test('DL-A9: a record that throws synchronously posts no ack and throws nothing', async () => {
+  assert.deepEqual(await acked(row(), () => { throw new Error('interactiveOf failed'); }), { acks: 0, records: 1 });
+});
+
+test('DL-A9: a starting launch into a created worktree is recorded durably, then acknowledged', { skip, timeout: 60_000 }, async () => {
+  const run = ackProvisional();
+  const w = await world();
+  const { r } = await w.createFrom();
+  const wt = (r as Reply).cwd!;
+  const p = row({ cwd: wt, nativeId: '00000000-0000-4000-8000-0000000000b1' });
+  let acks = 0;
+  await run(p, () => w.svc.recordLaunch({ commandId: p.key, cwd: p.cwd, key: p.key, nativeId: p.nativeId }), () => { acks++; });
+  await settled();
+  assert.equal(acks, 1);
+  assert.deepEqual(w.store.launches(id(r)).map((l) => [l.key, l.nativeId]), [[p.key, p.nativeId]], 'the store holds the launch');
+});
+
+test('DL-A9: a starting launch into a pending worktree is refused by record and never acknowledged', { skip, timeout: 60_000 }, async () => {
+  const run = ackProvisional();
+  let acks = 0;
+  let pending: unknown = null;
+  let w2: Awaited<ReturnType<typeof world>> | null = null;
+  w2 = await world({ seams: { beforeGit: () => {
+    const p = row({ cwd: join(w2!.dir, 'repo-feature-x') });
+    pending = run(p, () => w2!.svc.recordLaunch({ commandId: p.key, cwd: p.cwd, key: p.key, nativeId: p.nativeId }), () => { acks++; });
+  } } });
+  const { r } = await w2.createFrom();
+  assert.equal((r as Reply).status, 'created', JSON.stringify(r));
+  assert.ok(pending !== null, 'the seam ran');
+  await pending;
+  await settled();
+  assert.equal(acks, 0, 'no ack while the worktree is pending');
+  assert.deepEqual(w2.store.launches(id(r)), []);
 });

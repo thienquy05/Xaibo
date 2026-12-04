@@ -105,7 +105,9 @@ Object.assign(globalThis, { __xaiboFakeReact: {
 } });
 const FAKE_REACT = `data:text/javascript,${encodeURIComponent('export const { useState, useRef, useEffect, useId } = globalThis.__xaiboFakeReact;')}`;
 const f4Loader = registerHooks({
-  resolve: (spec, context, nextResolve) => (spec === 'react' && context.parentURL?.endsWith('.tsx?f4') ? { url: FAKE_REACT, shortCircuit: true } : nextResolve(spec, context)),
+  // XAIBO-PROD-719 (cleanup B #20): the region's hook module (card-timing.ts) runs under the same stand-in 'react'
+  resolve: (spec, context, nextResolve) => (!context.parentURL?.endsWith('?f4') ? nextResolve(spec, context) : spec === 'react' ? { url: FAKE_REACT, shortCircuit: true }
+    : spec === './card-timing.ts' ? { url: new URL('../../../src/renderer/owned/card-timing.ts?f4', import.meta.url).href, shortCircuit: true } : nextResolve(spec, context)),
   load: (url, context, nextLoad) => (url.endsWith('.tsx?f4') ? { format: 'module', shortCircuit: true, source: ts.transpileModule(readFileSync(new URL(url), 'utf8'), {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2024 },
   }).outputText } : nextLoad(url, context)),

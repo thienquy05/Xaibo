@@ -46,13 +46,11 @@ export function createQuitFlow(d: QuitDeps) {
   let phase: 'idle' | 'asking' | 'stopping' | 'done' = 'idle';
   let forced = false; // review round 1 #1: a non-interactive request arrived; no sheet from then on
   let asking: AbortController | null = null;
-  const stop = async (ptys: boolean, interactive = false) => {
+  const stop = async (interactive = false) => {
     phase = 'stopping';
-    if (ptys) {
-      const r = await d.endAll().catch((): Ended => ({ failed: true }));
-      if (r.failed) d.log('pty_teardown_failed');
-      if (r.failed && interactive && !forced) { asking = new AbortController(); await d.failed(r.unresolved ?? [], asking.signal).catch(() => undefined); }
-    }
+    const r = await d.endAll().catch((): Ended => ({ failed: true }));
+    if (r.failed) d.log('pty_teardown_failed');
+    if (r.failed && interactive && !forced) { asking = new AbortController(); await d.failed(r.unresolved ?? [], asking.signal).catch(() => undefined); }
     await d.shutdown().catch(() => d.log('shutdown_failed'));
     phase = 'done';
     d.exit();
@@ -63,17 +61,17 @@ export function createQuitFlow(d: QuitDeps) {
     request(interactive: boolean) {
       // code review M-g: SIGTERM or OS shutdown while the warning is open cannot wait for an answer
       if (!interactive) { forced = true; asking?.abort(); } // fix re-review H-1, GA-1 a3: closes the open warning or failure sheet
-      if (phase === 'asking' && !interactive) { void stop(true); return; }
+      if (phase === 'asking' && !interactive) { void stop(); return; }
       if (phase !== 'idle') return;
       phase = 'asking';
       d.admission(false);
       const n = d.pending();
-      if (n === 0) { void stop(true, interactive); return; } // GA-6 R-m4: idle app-server channels still end, and a failure is shown
-      if (!interactive) { void stop(true); return; }
+      if (n === 0) { void stop(interactive); return; } // GA-6 R-m4: idle app-server channels still end, and a failure is shown
+      if (!interactive) { void stop(); return; }
       asking = new AbortController();
       void d.ask(n, asking.signal).catch(() => false).then((ok) => {
         if (phase !== 'asking') return; // answered after a non-interactive quit took over
-        if (ok) return stop(true, true);
+        if (ok) return stop(true);
         phase = 'idle';
         d.admission(true);
         d.log('quit_cancelled');
