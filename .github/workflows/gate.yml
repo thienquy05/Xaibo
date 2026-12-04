@@ -29,6 +29,13 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      # node-pty ships no linux-x64 prebuild, so npm ci builds it with node-gyp; node-gyp's header download breaks under
+      # the tar 8 override (extract API), so fetch the headers with the system tar and point node-gyp at them.
+      - name: Node headers for node-gyp
+        run: |
+          V=$(node -p process.version)
+          curl -fsSL "https://nodejs.org/download/release/$V/node-$V-headers.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          echo "npm_config_nodedir=$RUNNER_TEMP/node-$V" >> "$GITHUB_ENV"
       - run: npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1" # no check here runs Electron

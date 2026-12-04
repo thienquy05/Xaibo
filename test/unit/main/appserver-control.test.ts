@@ -308,7 +308,8 @@ test('H1 d: a command request without a command, or with a network context, is n
   send(w, cmd('c-2', 'curl -I https://example.org', { networkApprovalContext: { host: 'example.org', protocol: 'https' }, proposedExecpolicyAmendment: ['curl'],
     proposedNetworkPolicyAmendments: [{ host: 'example.org', action: 'allow' }] }));
   const net = await pending(w, h, 2);
-  assert.ok(strings(net).includes('example.org') && strings(net).includes('https'), 'host and protocol shown');
+  const shown = strings(net); // an array: exact values, not substrings
+  assert.ok(shown.some((s) => s === 'example.org') && shown.some((s) => s === 'https'), 'host and protocol shown');
   assert.deepEqual(net.choices.map((x: Any) => x.choice).sort(), ['accept', 'decline'], 'no session scope or policy amendment offered');
 });
 
