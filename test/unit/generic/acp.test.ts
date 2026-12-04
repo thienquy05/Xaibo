@@ -654,3 +654,25 @@ test('GA-6 R-S6: a request whose detail is only in toolCall.content never leaves
     if (!shown) assert.equal(v.incomplete, true, c.toolCall.title);
   }
 });
+
+// XAIBO-PROD-718 L2 (design .handoff/v1a-cl-a-design.md): a present toolCall.content that is not an array (schema-breaking: object,
+// string, null) is never shown either, so the request is incomplete and Allow is disabled, even with a complete rawInput
+test('L2: a non-array toolCall.content (object, string, null) makes the request incomplete; every Allow option disabled', async () => {
+  const h = client();
+  await ready(h);
+  void h.c.prompt('go');
+  const options = [...OPTIONS, { optionId: 'opt-always', name: 'Always', kind: 'allow_always' }];
+  const base = { toolCallId: 'T-2', title: 'Write file', kind: 'edit', locations: [{ path: '/tmp/xaibo-fixture/notes.txt' }], rawInput: { path: 'notes.txt' } };
+  const contents = [{ type: 'text', text: 'x' }, 'x', null];
+  h.agent(permission('q-base', { toolCall: base, options }));
+  for (const [i, content] of contents.entries()) h.agent(permission(`q-${i}`, { toolCall: { ...base, toolCallId: `T-${i + 7}`, content }, options }));
+  const views = pending(h);
+  assert.equal(views.length, contents.length + 1, 'every request is a pending card');
+  assert.deepEqual([views[0]!.incomplete, views[0]!.options.filter((o) => o.kind.startsWith('allow')).map((o) => o.enabled)], [false, [true, true]], 'without content the same request is complete');
+  for (const [i, content] of contents.entries()) {
+    const v = views[i + 1]!;
+    assert.equal(v.incomplete, true, `content ${JSON.stringify(content)}`);
+    assert.deepEqual(v.options.filter((o) => o.kind.startsWith('allow') && o.enabled), [], `content ${JSON.stringify(content)}: Allow disabled`);
+    assert.equal(v.options.find((o) => o.kind === 'reject_once')?.enabled, true, 'Deny stays');
+  }
+});

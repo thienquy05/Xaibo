@@ -14,8 +14,9 @@
 import { MAX_FRAME, type Envelope } from '../../../shared/hook-protocol.ts';
 import { isObj, type ServiceCommand } from '../../../shared/ipc.ts';
 import type { ReportEvent } from '../../../shared/report/schema.ts';
-import type { Control } from '../../status/control.ts';
+import { matches, type Control } from '../../status/control.ts';
 import type { Ev, OwnedObservation } from '../../status/engine.ts';
+import { key as rpcKey } from '../codex/appserver/rpc.ts';
 import { reportEvidence } from './report.ts';
 
 export const ACP_LIMITS = { inFlight: 8, pendingRequests: 16, replayUpdates: 50_000, replayBytes: 64 << 20 };
@@ -103,7 +104,8 @@ function permissionView(params: Record<string, unknown>, token: string, card: st
   const input = tc.rawInput == null ? { text: '', cut: false } : clip(JSON.stringify(tc.rawInput), 16 * 1024);
   // GA-6 R-S6, GA-7, GA-8: toolCall.content (text or a diff) is never shown, so any of it makes the request incomplete, whatever rawInput says
   // ponytail: an edit sent with its diff can only be rejected here; show bounded, escaped content to let Allow back
-  const unshown = Array.isArray(tc.content) && tc.content.length > 0;
+  // XAIBO-PROD-718 L2: a present non-array value (object, string, null) is schema-breaking and never shown either: fail closed
+  const unshown = tc.content !== undefined && !(Array.isArray(tc.content) && tc.content.length === 0);
   const incomplete = !title.text || title.cut || locs.length > 16 || paths.some((p) => p.cut) || input.cut || unshown;
   for (const o of options) if (incomplete && o.kind.startsWith('allow')) o.enabled = false; // review M2: Allow needs the whole detail
   return { card, token, outcome: null, kind: 'permission', title: title.text, toolKind: typeof tc.kind === 'string' && TOOL_KINDS.has(tc.kind) ? tc.kind : 'other',
@@ -133,7 +135,6 @@ export function createAcpClient(d: AcpClientDeps) {
   const cover = new Set<string>();
   const counters: Record<string, number> = {};
   const bump = (k: string) => { counters[k] = (counters[k] ?? 0) + 1; };
-  const rpcKey = (id: Id) => `${typeof id}:${id}`;
 
   const send = (x: object) => {
     if (closed) return false;
@@ -404,7 +405,7 @@ export function createAcpIntake(d: AcpIntakeDeps) {
       const h = d.control.holder(c.generation);
       let bound = false;
       if (h) {
-        if (h.channel !== 'acp' || h.key.agent !== c.agent || h.key.profile !== c.profile || h.key.sessionId !== c.session) return no('acp_binding_mismatch');
+        if (h.channel !== 'acp' || !matches(h, c.agent, c.profile, c.session)) return no('acp_binding_mismatch');
       } else {
         if (c.history || !c.events.some((e) => e.event === 'session.start')) return no('acp_unbound');
         if (d.stored(c.agent, c.profile, c.session) === 'observed') return no('acp_session_collision');

@@ -10,7 +10,7 @@
 // ponytail: destination and clone paths are path-based through parents Xaibo just checked, so a same-user swap between the check
 // and the call is not caught (SEC5); the post-create lstat/fstat checks catch the common cases. Native fclonefileat would close
 // the clone window (OQ5, a native dependency: owner approval).
-import { closeSync, constants, copyFileSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readlinkSync, symlinkSync, unlinkSync, chmodSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, copyFileSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readlinkSync, symlinkSync, unlinkSync, chmodSync, type BigIntStats, type Stats } from 'node:fs';
 import { lstat, open, opendir, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { fold } from '../missions/tasks.ts';
@@ -18,14 +18,12 @@ import type { CopyKind, CopyOutcome, CopyRow, Policy } from './launch-store.ts';
 
 export const CAP = { bytes: 2 * 1024 ** 3, entries: 50_000 } as const;
 export const DEPTH_MAX = 256;
-export const POLICIES = ['clone-or-copy', 'clone', 'copy', 'hardlink', 'symlink'] as const;
-export const VISIT_MAX = 60_000;
+const VISIT_MAX = 60_000;
 export const MEASURE_MS = 10_000;
 const BATCH = 500;
 const CONTROL = /[\0-\x1f\x7f]/;
 
 const posix = path.posix;
-const foldKey = (s: string) => fold(s);
 const under = (a: string, b: string) => a === b || a.startsWith(b + '/');
 
 /** A selection's problem, or null. tracked: every path at the base; others: the other selections. */
@@ -33,11 +31,11 @@ export function selectionProblem(rel: unknown, o: { tracked: readonly string[]; 
   if (typeof rel !== 'string' || rel === '' || rel.length > 1024 || rel.startsWith('/') || CONTROL.test(rel)) return 'invalid';
   const segs = rel.split('/');
   if (segs.some((s) => s === '' || s === '.' || s === '..')) return 'invalid';
-  if (segs.some((s) => foldKey(s) === '.git')) return 'git-dir';
+  if (segs.some((s) => fold(s) === '.git')) return 'git-dir';
   if (o.others.some((x) => under(rel, x) || under(x, rel))) return 'overlap';
   if (o.tracked.some((t) => t === rel || t.startsWith(rel + '/'))) return 'tracked';
-  const k = foldKey(rel); // a tracked file above the selection is the caller's link-parent case
-  if (o.tracked.some((t) => under(foldKey(t), k)) || o.others.some((x) => { const y = foldKey(x); return under(k, y) || under(y, k); })) return 'alias';
+  const k = fold(rel); // a tracked file above the selection is the caller's link-parent case
+  if (o.tracked.some((t) => under(fold(t), k)) || o.others.some((x) => { const y = fold(x); return under(k, y) || under(y, k); })) return 'alias';
   return null;
 }
 
@@ -80,7 +78,7 @@ export function copyVerdict(row: Pick<CopyRow, 'policy' | 'dstIno' | 'dstSize' |
 
 export interface Entry { rel: string; kind: CopyKind | 'other'; dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; mode: number; sel: number }
 export interface Measured { rel: string; policy: Policy; bytes: number; entries: number; state: 'measured' | 'incomplete' | 'over-cap' | 'unavailable' | 'refused'; reason: string | null; fallback: 'copy' | null }
-const kindOf = (s: BigIntStats): Entry['kind'] => (s.isDirectory() ? 'dir' : s.isFile() ? 'file' : s.isSymbolicLink() ? 'link' : 'other');
+export const kindOf = (s: Stats | BigIntStats): Entry['kind'] => (s.isDirectory() ? 'dir' : s.isFile() ? 'file' : s.isSymbolicLink() ? 'link' : 'other');
 const bytesOf = (e: Pick<Entry, 'kind' | 'size'>) => (e.kind === 'file' || e.kind === 'link' ? Number(e.size) : 0);
 
 /** M2/M8: the selections' inventory. Ancestors of every selection must be real directories (recorded for the copy's swap check);
@@ -135,6 +133,7 @@ export interface CopySeams { beforeEntry?: (rel: string) => void; afterOpen?: (r
   /** GA-3 e3: one write call (a short write in tests) */ write?: (out: FileHandle, buf: Buffer, off: number, len: number) => Promise<{ bytesWritten: number }> }
 const errno = (e: unknown) => (e as NodeJS.ErrnoException)?.code;
 const skip = (reason: string): CopyOutcome => ({ state: 'skipped', reason });
+const failedOrExists = (x: unknown) => skip(errno(x) === 'EEXIST' ? 'exists' : 'failed');
 const facts = (s: BigIntStats) => ({ ino: s.ino, size: s.size, mtimeNs: s.mtimeNs, ctimeNs: s.ctimeNs });
 const same = (a: BigIntStats, e: Entry) => a.dev === e.dev && a.ino === e.ino && kindOf(a) === e.kind && (e.kind === 'dir' || (a.size === e.size && a.mtimeNs === e.mtimeNs));
 
@@ -159,31 +158,25 @@ export async function copyInto(o: { top: string; wt: string; sels: { rel: string
   const made = new Map<string, { dev: bigint; ino: bigint }>(); // directories Xaibo created in this copy: children go only into those
   const used = { bytes: 0, entries: 0 };
   const items: CopyItem[] = [];
-  const ancestorsOk = (rel: string) => {
+  /** Every ancestor of rel under base is a real directory and, where map has it, still that one; requireEntry: map must have each.
+   *  Source: every ancestor is a known one (known, required). GA-3 i1, destination: each one Xaibo made is still the one it made. */
+  const ancestorsMatch = (base: string, rel: string, map: Map<string, { dev: bigint; ino: bigint }>, requireEntry: boolean) => {
     const segs = rel.split('/');
     for (let k = 1; k < segs.length; k++) {
-      const a = segs.slice(0, k).join('/'), want = known.get(a);
-      try { const st = lstatSync(path.join(o.top, a), { bigint: true }); if (!want || !st.isDirectory() || st.dev !== want.dev || st.ino !== want.ino) return false; } catch { return false; }
-    }
-    return true;
-  };
-  /** GA-3 i1: every destination ancestor is still a real directory, and each one Xaibo made is still the one it made. */
-  const madeOk = (rel: string) => {
-    const segs = rel.split('/');
-    for (let k = 1; k < segs.length; k++) {
-      const a = segs.slice(0, k).join('/'), want = made.get(a);
+      const a = segs.slice(0, k).join('/'), want = map.get(a);
       let st: BigIntStats;
-      try { st = lstatSync(path.join(o.wt, a), { bigint: true }); } catch { return false; }
-      if (!st.isDirectory() || (want && (st.dev !== want.dev || st.ino !== want.ino))) return false;
+      try { st = lstatSync(path.join(base, a), { bigint: true }); } catch { return false; }
+      if ((requireEntry && !want) || !st.isDirectory() || (want && (st.dev !== want.dev || st.ino !== want.ino))) return false;
     }
     return true;
   };
+  const ancestorsOk = (rel: string) => ancestorsMatch(o.top, rel, known, true);
   const one = async (e: Entry): Promise<CopyOutcome> => {
     const policy = o.sels[e.sel]!.policy, top = e.rel === o.sels[e.sel]!.rel;
     const src = path.join(o.top, e.rel), dst = path.join(o.wt, e.rel);
     const parent = posix.dirname(e.rel);
     if (!top && !made.has(parent)) return skip('parent');
-    if (!top && !madeOk(e.rel)) return skip('link-parent');
+    if (!top && !ancestorsMatch(o.wt, e.rel, made, false)) return skip('link-parent');
     if (top && !realDirs(o.wt, e.rel, false)) return skip('link-parent');
     if (e.kind === 'other') return skip('unsupported');
     if (overCap({ bytes: used.bytes + bytesOf(e), entries: used.entries + 1 }, o.cap)) return skip('cap');
@@ -193,14 +186,14 @@ export async function copyInto(o: { top: string; wt: string; sels: { rel: string
     if (policy === 'symlink' && top) {
       if (e.kind === 'link') return skip('source-link'); // GA-3 e1: measure refuses it; never a link to a link
       const target = path.join(o.top, e.rel); // the validated source path: every ancestor checked as a real directory
-      try { symlinkSync(target, dst); } catch (x) { return skip(errno(x) === 'EEXIST' ? 'exists' : 'failed'); }
+      try { symlinkSync(target, dst); } catch (x) { return failedOrExists(x); }
       used.entries++;
       const d = lstatSync(dst, { bigint: true });
       if (!d.isSymbolicLink() || readlinkSync(dst) !== target) { try { unlinkSync(dst); } catch { /* gone */ } return { state: 'failed', reason: 'verify' }; }
       return { state: 'done', dst: facts(d) };
     }
     if (e.kind === 'dir') {
-      try { mkdirSync(dst, { mode: 0o700 }); } catch (x) { return skip(errno(x) === 'EEXIST' ? 'exists' : 'failed'); }
+      try { mkdirSync(dst, { mode: 0o700 }); } catch (x) { return failedOrExists(x); }
       const d = lstatSync(dst, { bigint: true });
       if (!d.isDirectory()) return { state: 'failed', reason: 'verify' };
       chmodSync(dst, safeMode(e.mode) | 0o700);
@@ -212,12 +205,12 @@ export async function copyInto(o: { top: string; wt: string; sels: { rel: string
     if (e.kind === 'link') { // M5: recreated only when it stays inside, through real directories
       const target = readlinkSync(src);
       if (!linkTargetInside(e.rel, target) || !realDirs(o.wt, posix.normalize(posix.join(parent, target)), true)) return skip('link-escapes');
-      try { symlinkSync(target, dst); } catch (x) { return skip(errno(x) === 'EEXIST' ? 'exists' : 'failed'); }
+      try { symlinkSync(target, dst); } catch (x) { return failedOrExists(x); }
       used.entries++;
       return { state: 'done', dst: facts(lstatSync(dst, { bigint: true })) };
     }
     if (policy === 'hardlink') {
-      try { linkSync(src, dst); } catch (x) { return skip(errno(x) === 'EEXIST' ? 'exists' : 'failed'); }
+      try { linkSync(src, dst); } catch (x) { return failedOrExists(x); }
       const d = lstatSync(dst, { bigint: true });
       if (d.ino !== e.ino || d.dev !== e.dev || !d.isFile()) { try { unlinkSync(dst); } catch { /* gone */ } return { state: 'failed', reason: 'verify' }; } // OQ6
       used.bytes += bytesOf(e); used.entries++;
@@ -303,20 +296,23 @@ export async function copyInto(o: { top: string; wt: string; sels: { rel: string
   }
   // M2: entries that appeared after measurement are never copied, and say so. GA-6 e2: streamed, and stopped past the entry cap
   // or the measurement time bound (GA-6 minor 2: a scan cut short leaves the result partial; the copied directory is never re-listed)
+  // XAIBO-PROD-718 L1: a scan stopped by time, or a folder it cannot read or that was swapped, says so with one item for the
+  // folder; the trailing '/' keeps the rel unique (an entry never ends in '/')
   const inv = new Set(o.entries.map((e) => e.rel)), until = Date.now() + MEASURE_MS;
   let unmeasured = 0, cut = false;
   scan: for (const e of o.entries) {
     if (e.kind !== 'dir' || o.sels[e.sel]!.policy === 'symlink') continue;
+    const folder = (reason: string) => items.push({ rel: `${e.rel}/`, state: 'skipped', reason });
     try {
       const st = lstatSync(path.join(o.top, e.rel), { bigint: true });
-      if (!st.isDirectory() || st.dev !== e.dev || st.ino !== e.ino) continue; // swapped: never list another directory
+      if (!st.isDirectory() || st.dev !== e.dev || st.ino !== e.ino) { folder('unreadable'); continue; } // swapped: never list another directory
       for await (const x of await opendir(path.join(o.top, e.rel))) {
-        if (Date.now() > until) { cut = true; break scan; }
+        if (Date.now() > until) { cut = true; folder('time'); break scan; }
         if (inv.has(e.rel + '/' + x.name)) continue;
         items.push({ rel: e.rel + '/' + x.name, state: 'skipped', reason: 'unmeasured' });
         if (++unmeasured > o.cap.entries) { cut = true; break scan; }
       }
-    } catch { continue; }
+    } catch { if (cut) break scan; folder('unreadable'); continue; }
   }
   return { partial: cut || items.some((x) => x.state !== 'done'), items };
 }

@@ -7,12 +7,13 @@
 // worktree is removed (review L6). Refusals are results, never throws.
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import type { WORKTREE_POLICIES } from '../../shared/ipc.ts';
 import type { Writer } from '../store/writer.ts';
 import { WT_EDGES, type WorktreeState } from '../missions/journal.ts';
 
 export interface LaunchWorktreeRow { id: string; repo_key: string; repo_top: string; root: string; path: string; branch: string; base: string; state: WorktreeState; head: string | null; reason: string | null }
 export type CopyKind = 'file' | 'dir' | 'link';
-export type Policy = 'clone-or-copy' | 'clone' | 'copy' | 'hardlink' | 'symlink';
+export type Policy = (typeof WORKTREE_POLICIES)[number];
 export type CopyState = 'intended' | 'done' | 'skipped' | 'failed' | 'uncertain';
 export interface CopyRow { seq: number; rel: string; kind: CopyKind; policy: Policy; state: CopyState; reason: string | null; fallback: 'copy' | null; bytes: number;
   srcDev: bigint | null; srcIno: bigint | null; dstIno: bigint | null; dstSize: bigint | null; dstMtimeNs: bigint | null; dstCtimeNs: bigint | null }

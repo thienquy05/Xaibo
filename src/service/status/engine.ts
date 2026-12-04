@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Envelope } from '../../shared/hook-protocol.ts';
-import { isObj } from '../../shared/ipc.ts';
+import { boundedId as idOk, isObj } from '../../shared/ipc.ts';
 import { agyFileEvidence } from '../adapters/agy/status-map.ts';
 import { claudeEvidence } from '../adapters/claude/status-map.ts';
 import { codexEvidence } from '../adapters/codex/status-map.ts';
@@ -18,7 +18,8 @@ import { reportEvidence } from '../adapters/generic/report.ts';
 import { loadCatalog, type Catalog } from '../catalog/validate.ts';
 import { awake, freshPatterns, onCall, RULE_DEFAULTS, type Patterns, type RuleSettings } from './rules.ts';
 import { counters } from '../perf-counters.ts';
-import { ok as idOk, type Control } from './control.ts';
+import { matches, sessionKey, type Control } from './control.ts';
+
 
 export type Lifecycle = 'idle' | 'busy' | 'waiting-for-permission' | 'needs-input' | 'error' | 'ended' | 'unknown';
 export type Confidence = 'confirmed' | 'inferred' | 'heuristic';
@@ -369,7 +370,7 @@ export function createEngine(o: EngineOptions): StatusEngine {
   // load (through step, not ingest) never notifies. A session leaves only once all it holds is stored (`unstored`).
   const max = o.maxSessions ?? MAX_SESSIONS;
   const sessions = new Map<string, Sess>();
-  const key = (agent: string, profile: string, sid: string) => `${agent}\0${profile}\0${sid}`;
+  const key = sessionKey;
   // Rows stored before 011 have profile '' (a session no profile reads) and no producer: harmless derived data.
   const rowsOf = o.db.prepare(`SELECT dedup, ts, rank, seq, confidence, ev, producer_id AS pid, producer_seq AS pseq FROM status_evidence
     WHERE agent = ? AND native_session_id = ? AND profile_id = ? ORDER BY ts, rank, seq, coalesce(producer_seq, 0), id`);
@@ -527,7 +528,7 @@ export function createEngine(o: EngineOptions): StatusEngine {
     if (!lost && obs.evs.some((e) => e.k === 'channel.lost')) { o.log('status_owned_rejected'); return; } // re-review N4: a loss only alone
     if (!lost) {
       const h = o.control?.holder(gen);
-      if (!h || h.channel === 'pty' || h.key.agent !== agent || h.key.profile !== profile || h.key.sessionId !== sid) { o.log('status_owned_unbound'); return; }
+      if (!h || h.channel === 'pty' || !matches(h, agent, profile, sid)) { o.log('status_owned_unbound'); return; }
     }
     const dedup = ownedDedup(gen, obs.seq);
     const known = find(agent, profile, sid);

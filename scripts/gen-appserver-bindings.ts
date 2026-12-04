@@ -18,13 +18,12 @@ const COMMAND = 'codex app-server generate-ts --out <tmp>';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const OUT = join(ROOT, 'src/service/adapters/codex/appserver/generated');
 const PROFILE = join(ROOT, 'test/e2e/audit.sb');
-/** The allowlisted methods' params and responses, the server requests Xaibo answers, the notifications it reads, and RequestId.
- *  thread/resume, thread/fork and thread/read stay as types only (review M3: unreachable at runtime until the live check). */
-const ROOTS = ['InitializeParams', 'InitializeResponse', 'RequestId',
-  ...['ThreadStart', 'ThreadResume', 'ThreadFork', 'ThreadRead', 'ThreadLoadedList', 'TurnStart', 'TurnInterrupt'].flatMap((m) => [`v2/${m}Params`, `v2/${m}Response`]),
-  ...['CommandExecutionRequestApproval', 'FileChangeRequestApproval', 'PermissionsRequestApproval', 'ToolRequestUserInput'].flatMap((m) => [`v2/${m}Params`, `v2/${m}Response`]),
-  ...['ErrorNotification', 'ThreadStartedNotification', 'ThreadStatusChangedNotification', 'TurnStartedNotification', 'TurnCompletedNotification',
-    'ServerRequestResolvedNotification', 'ItemStartedNotification'].map((n) => `v2/${n}`)];
+/** XAIBO-PROD-718 #25: only what the client imports (main/appserver/control.ts, appserver/status.ts): the params of the methods it
+ *  calls, its answers to the server requests, RequestId, and the two status enums status.ts reads (explicit roots: no other root
+ *  reaches them). Responses and notifications are parsed at runtime, never typed from these bindings. */
+const ROOTS = ['InitializeParams', 'RequestId', 'v2/ThreadActiveFlag', 'v2/TurnStatus',
+  ...['ThreadStart', 'ThreadResume', 'ThreadFork', 'TurnStart', 'TurnInterrupt'].map((m) => `v2/${m}Params`),
+  ...['CommandExecutionRequestApproval', 'FileChangeRequestApproval', 'PermissionsRequestApproval', 'ToolRequestUserInput'].map((m) => `v2/${m}Response`)];
 const URL_COMMENT = /^\s*(?:\/\/|\/?\*).*(?:\b[a-z]+:\/\/|codex\s+exec\b|claude\s+-p\b|count_tokens|get_context_usage)/i;
 const IMPORT = /(\bimport\s+type\s+[^;]*?\s+from\s+")(\.{1,2}\/[^"]+)(")/g;
 const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');

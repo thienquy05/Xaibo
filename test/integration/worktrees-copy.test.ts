@@ -458,6 +458,58 @@ test('GA-6 minor 2: the post-copy scan hitting its deadline never re-lists the c
   assert.equal(r.partial, true, 'a scan cut short by its deadline still leaves the result partial');
 });
 
+// XAIBO-PROD-718 L1 (design .handoff/v1a-cl-a-design.md, security review fix 6): a scan stopped by its time bound, or a source folder
+// it cannot read (or that was swapped), says so with one item for the folder (a trailing '/' keeps the rel unique); still partial
+async function scanWorld(prefix: string) {
+  const dir = realpathSync(tempDir(prefix)), src = join(dir, 'src'), wt = join(dir, 'wt');
+  mkdirSync(join(src, 'cache'), { recursive: true });
+  mkdirSync(wt);
+  writeFileSync(join(src, 'cache', 'f0'), 'x');
+  const sels: Sel[] = [{ rel: 'cache', policy: 'copy' }], cap = { bytes: 1 << 20, entries: 20 };
+  const m = await measureSel(src, sels, { sameDevice: true, deadline: Date.now() + 10_000, cap });
+  assert.equal(m.authorizes, true, JSON.stringify(m.selections));
+  const run = (settle: () => boolean = () => true) => copyEntries({ top: src, wt, sels, entries: m.entries, ancestors: m.ancestors, clone: false, cap, seams: {}, intend: () => true, settle });
+  return { src, run };
+}
+
+test('L1: the post-copy scan hitting its time bound leaves a skipped item for the folder (reason time, rel ending in /); partial', async () => {
+  const { src, run } = await scanWorld('xwc-scancut-');
+  writeFileSync(join(src, 'cache', 'g1'), 'y'); // grew after measurement
+  const realOpendir = fsp.opendir, realNow = Date.now, t0 = realNow();
+  let late = false;
+  // as GA-6 minor 2: copyInto opens a directory only in its post-copy scan; the scan deadline passes as soon as it opens one
+  fsp.opendir = (async (...a: Parameters<typeof realOpendir>) => { const d = await realOpendir(...a); late = true; return d; }) as typeof realOpendir;
+  syncBuiltinESMExports();
+  Date.now = () => (late ? t0 + 60_000 : t0);
+  let r: Awaited<ReturnType<typeof copyEntries>>;
+  try { r = await run(); } finally { Date.now = realNow; fsp.opendir = realOpendir; syncBuiltinESMExports(); }
+  assert.ok(late, 'the scan opened the grown directory');
+  assert.deepEqual(r.items.filter((x) => x.reason === 'time'), [{ rel: 'cache/', state: 'skipped', reason: 'time' }], JSON.stringify(r.items));
+  assert.equal(r.partial, true);
+});
+
+test('L1: a source folder the scan cannot read, or one swapped after the copy, leaves a skipped unreadable item; partial', async () => {
+  { // unreadable: opendir fails (the scan is copyInto's only opendir)
+    const { run } = await scanWorld('xwc-scanunread-');
+    const realOpendir = fsp.opendir;
+    fsp.opendir = (async () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); }) as unknown as typeof realOpendir;
+    syncBuiltinESMExports();
+    let r: Awaited<ReturnType<typeof copyEntries>>;
+    try { r = await run(); } finally { fsp.opendir = realOpendir; syncBuiltinESMExports(); }
+    assert.equal(r.items.find((x) => x.rel === 'cache')?.state, 'done');
+    assert.deepEqual(r.items.filter((x) => x.rel === 'cache/'), [{ rel: 'cache/', state: 'skipped', reason: 'unreadable' }], JSON.stringify(r.items));
+    assert.equal(r.partial, true, 'unreadable');
+  }
+  { // swapped: another directory now stands at the source path (never listed)
+    const { src, run } = await scanWorld('xwc-scanswap-');
+    let swapped = false;
+    const r = await run(() => { if (!swapped) { swapped = true; renameSync(join(src, 'cache'), join(src, 'cache-old')); mkdirSync(join(src, 'cache')); writeFileSync(join(src, 'cache', 'other'), 'z'); } return true; });
+    assert.ok(swapped);
+    assert.deepEqual(r.items.filter((x) => x.rel.startsWith('cache/') && x.state !== 'done'), [{ rel: 'cache/', state: 'skipped', reason: 'unreadable' }], JSON.stringify(r.items));
+    assert.equal(r.partial, true, 'swapped');
+  }
+});
+
 test('GA-6 e2: the measurement walk checks its deadline while reading a directory, not only between entries', async () => {
   const top = realpathSync(tempDir('xwc-deadline-'));
   mkdirSync(join(top, 'big'));

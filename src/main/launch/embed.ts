@@ -7,7 +7,7 @@
 // values. Every outcome is a result, never a rejection.
 import { buildCommand, type LaunchCommand, type Refusal } from './command.ts';
 import { revalidate, type Field } from './grants.ts';
-import { ptyEnv, type Profile } from '../pty/env.ts';
+import { PROFILE_KEYS, ptyEnv, type Profile } from '../pty/env.ts';
 import { PROBE_ANSWER } from '../pty/osc7501.ts';
 import type { StartRequest, StartResult } from '../pty/host.ts';
 
@@ -21,7 +21,6 @@ export interface EmbedDeps {
   version?(exeReal: string, sha256: string, env: Record<string, string>): Promise<string | null>;
 }
 
-const PROFILE_KEYS = new Set(['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME']);
 const COLS = 80, ROWS = 24; // the panel refits after it attaches
 
 export async function launchEmbedded(r: EmbedRequest, d: EmbedDeps): Promise<EmbedResult> {

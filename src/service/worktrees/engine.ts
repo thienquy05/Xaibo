@@ -26,7 +26,7 @@ const TASK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,71}$/; // a 64-character task id plus
 const MIN_GIT: [number, number] = [2, 36]; // code review L5: worktree list --porcelain -z
 const LOCK = (id: string) => `xaibo-mission:${id}`;
 const uid = process.getuid?.();
-const realOr = (p: string) => { try { return realpathSync.native(p); } catch { return path.resolve(p); } };
+export const realOr = (p: string) => { try { return realpathSync.native(p); } catch { return path.resolve(p); } };
 
 export function branchName(prefix: unknown, taskId: unknown): string | null {
   if (typeof prefix !== 'string' || !PREFIX.test(prefix) || typeof taskId !== 'string' || !TASK.test(taskId)) return null;
@@ -168,14 +168,62 @@ export function gitRunner(o: { dataDir: string; git: string; lock: (id: string) 
     const head = succeeded(h.r) ? h.r.stdout.toString('utf8').trim() : null;
     return head === w.base ? { state: 'created', head } : { state: 'partial', reason: 'head' };
   }
-  return { env, setup, g, preflight, safe, verify };
+  type Step = { refused: string } | { r: RunResult };
+  type Row = { id: string; repo_key: string; path: string; branch: string; base: string; state: string; head: string | null };
+  /** XAIBO-PROD-718 #7: creation's git step, shared by both engines. around runs the add (a caller already holding serialCreation
+   *  passes it straight through; the mission engine takes the lock inside around, so its verify stays outside). git failing over a
+   *  created-looking result is partial; reason: the add's refusal, else the verify's, for any state but created. */
+  async function addVerified(repoTop: string, common: string, w: { id: string; path: string; branch: string; base: string },
+    around: (add: () => Promise<Step>) => Promise<Step>, lim: { timeoutMs?: number } = {}) {
+    const add = await around(() => safe(repoTop, ['worktree', 'add', '--lock', '--reason', o.lock(w.id), '--no-track', '-b', w.branch, w.path, w.base], [], lim));
+    const v = await verify(common, w);
+    const okGit = !('refused' in add) && succeeded(add.r);
+    const state = okGit ? v.state : v.state === 'created' ? 'partial' : v.state;
+    const reason = state === 'created' ? undefined : 'refused' in add ? add.refused : v.reason ?? 'git-failed';
+    return { add, v, state, reason };
+  }
+  /** XAIBO-PROD-718 #7: open rows against the disk at start; never removes or prunes. An interrupted removal is re-locked before it is
+   *  verified (code review M4); a row ever created (head recorded) is verified without the base check (re-review L1); a created or
+   *  partial row never becomes failed (code review M2). transition: the caller's store write (its own command ids); true counts. */
+  async function reconcileRows<W extends Row>(rows: readonly W[], transition: (w: W, t: { to: 'created' | 'partial' | 'failed' | 'removed'; head?: string; reason?: string }) => boolean) {
+    let changed = 0;
+    for (const w of rows) {
+      if (w.state === 'removing') {
+        const gone = !findAdmin(w.repo_key, w.path) && (() => { try { lstatSync(w.path); return false; } catch { return true; } })();
+        if (!gone) await safe(w.repo_key, ['worktree', 'lock', '--reason', o.lock(w.id), w.path], ['--git-dir', w.repo_key]);
+        const to = gone ? 'removed' : (await verify(w.repo_key, w, false)).state === 'created' ? 'created' : 'partial';
+        if (transition(w, { to })) changed++;
+        continue;
+      }
+      const v = await verify(w.repo_key, w, w.state === 'pending' || (w.state === 'partial' && w.head === null));
+      const to = w.state === 'pending' ? v.state : v.state === 'created' ? 'created' : 'partial';
+      if (to === w.state) continue;
+      if (transition(w, { to, ...(v.head ? { head: v.head } : {}), ...(to !== 'created' ? { reason: v.reason ?? 'unverified' } : {}) })) changed++;
+    }
+    return changed;
+  }
+  /** XAIBO-PROD-718 #7: removal's git step, never --force: unlock, then remove only after a successful unlock (preArgs go before
+   *  'worktree'); on any failure re-lock (even after a failed unlock) and restore the verified state (git can delete files before
+   *  failing: never an assumed one). null once removed, else the failure code. */
+  async function removeLocked(w: { id: string; repo_key: string; path: string; branch: string; base: string }, preArgs: string[],
+    restore: (t: { to: 'created' | 'partial'; reason?: string }) => void): Promise<string | null> {
+    const common = ['--git-dir', w.repo_key];
+    const un = await safe(w.repo_key, ['worktree', 'unlock', w.path], common);
+    const rm = !('refused' in un) && succeeded(un.r) ? await safe(w.repo_key, [...preArgs, 'worktree', 'remove', w.path], common) : un;
+    if (!('refused' in rm) && succeeded(rm.r)) return null;
+    await safe(w.repo_key, ['worktree', 'lock', '--reason', o.lock(w.id), w.path], common);
+    const v = await verify(w.repo_key, w, false);
+    restore({ to: v.state === 'created' ? 'created' : 'partial', ...(v.state !== 'created' ? { reason: v.reason ?? 'remove-failed' } : {}) });
+    return 'refused' in rm ? rm.refused : 'git-failed';
+  }
+  return { env, setup, g, preflight, safe, verify, addVerified, reconcileRows, removeLocked };
 }
 
 /** ponytail (code review N11): beforeGit/afterGit are test seams (a foreign write, a crash between git and the manifest); production
  *  callers never pass them. */
 export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; denied: string[] | null; git?: string | null; beforeGit?: () => void; afterGit?: () => void }) {
   const git = o.git === undefined ? resolveGit() : o.git;
-  const { env, setup, g, preflight, safe, verify } = gitRunner({ dataDir: o.dataDir, git: git ?? '', lock: LOCK });
+  const { env, setup, g, preflight, safe, verify, addVerified, reconcileRows, removeLocked } = gitRunner({ dataDir: o.dataDir, git: git ?? '', lock: LOCK });
 
   return {
     async available(): Promise<{ ok: true } | Fail> { return git ? { ok: true } : fail('no-git'); },
@@ -247,17 +295,14 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
       if (!rec.ok) return fail(rec.code);
       if (rec.duplicate) return fail('duplicate'); // code review M1: a replayed command id never runs git again
       const id = rec.value;
-      const add = await serialCreation(async () => { // V1A-T09 review L1: never beside an interactive creation
+      const { add, v, state, reason } = await addVerified(tp.repoTop, tp.repoKey, { id, path: wtPath, branch, base: want }, (step) => serialCreation(async () => { // V1A-T09 review L1: never beside an interactive creation
         o.beforeGit?.();
-        const a = await safe(tp.repoTop, ['worktree', 'add', '--lock', '--reason', LOCK(id), '--no-track', '-b', branch, wtPath, want]);
+        const a = await step();
         o.afterGit?.();
         return a;
-      });
-      const v = await verify(tp.repoKey, { id, path: wtPath, branch, base: want });
-      const okGit = !('refused' in add) && succeeded(add.r);
-      const state = okGit ? v.state : v.state === 'created' ? 'partial' : v.state;
+      }));
       const moved = o.store.transitionWorktree({ commandId: `${c.commandId}:${state}`, worktreeId: id, to: state, ...(v.head ? { head: v.head } : {}),
-        ...(state !== 'created' ? { reason: 'refused' in add ? add.refused : v.reason ?? 'git-failed' } : {}) });
+        ...(reason !== undefined ? { reason } : {}) });
       if (!moved.ok) return fail(moved.code);
       if (state === 'created') return { ok: true, id, path: wtPath, branch, head: v.head! };
       return fail('refused' in add ? add.refused : 'git-failed');
@@ -353,24 +398,7 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
     /** At start: pending, partial, created and removing rows against the disk; never removes or prunes. */
     async reconcile(): Promise<number> {
       if (!git || !setup()) return 0;
-      let changed = 0;
-      for (const w of o.store.openWorktrees()) {
-        if (w.state === 'removing') {
-          const gone = !findAdmin(w.repo_key, w.path) && (() => { try { lstatSync(w.path); return false; } catch { return true; } })();
-          // code review M4: an interrupted removal is re-locked before it is verified
-          if (!gone) await safe(w.repo_key, ['worktree', 'lock', '--reason', LOCK(w.id), w.path], ['--git-dir', w.repo_key]);
-          const to = gone ? 'removed' : (await verify(w.repo_key, w, false)).state === 'created' ? 'created' : 'partial';
-          if (o.store.transitionWorktree({ commandId: `reconcile:${w.id}:${Date.now()}`, worktreeId: w.id, to }).ok) changed++;
-          continue;
-        }
-        // re-review L1: a row that was ever created (head recorded) is verified without the base check
-        const v = await verify(w.repo_key, w, w.state === 'pending' || (w.state === 'partial' && w.head === null));
-        // a created/partial row never becomes failed (code review M2: a vanished created row is partial)
-        const to = w.state === 'pending' ? v.state : v.state === 'created' ? 'created' : 'partial';
-        if (to === w.state) continue;
-        if (o.store.transitionWorktree({ commandId: `reconcile:${w.id}:${Date.now()}`, worktreeId: w.id, to, ...(v.head ? { head: v.head } : {}), ...(to !== 'created' ? { reason: v.reason ?? 'unverified' } : {}) }).ok) changed++;
-      }
-      return changed;
+      return reconcileRows(o.store.openWorktrees(), (w, t) => o.store.transitionWorktree({ commandId: `reconcile:${w.id}:${Date.now()}`, worktreeId: w.id, ...t }).ok);
     },
 
     /** Individually owner-confirmed. Only ours (manifest + lock), preflighted with the manifest's git dir, no gitlinks, clean;
@@ -395,16 +423,8 @@ export function createWorktreeEngine(o: { store: MissionStore; dataDir: string; 
       const own = o.store.ownerRemoveWorktree({ commandId: c.commandId, worktreeId: w.id, approval: c.approval });
       if (!own.ok) return fail(own.code);
       if (own.duplicate) return fail('duplicate'); // code review M1: a single-use approval is never replayed
-      const common = ['--git-dir', w.repo_key];
-      const un = await safe(w.repo_key, ['worktree', 'unlock', w.path], common);
-      const rm = !('refused' in un) && succeeded(un.r) ? await safe(w.repo_key, ['worktree', 'remove', w.path], common) : un;
-      if ('refused' in rm || !succeeded(rm.r)) {
-        await safe(w.repo_key, ['worktree', 'lock', '--reason', LOCK(w.id), w.path], common);
-        // git can delete the worktree's files before failing: the row takes the verified state, never an assumed one
-        const v = await verify(w.repo_key, w, false);
-        o.store.transitionWorktree({ commandId: `${c.commandId}:restore`, worktreeId: w.id, to: v.state === 'created' ? 'created' : 'partial', ...(v.state !== 'created' ? { reason: v.reason ?? 'remove-failed' } : {}) });
-        return fail('refused' in rm ? rm.refused : 'git-failed');
-      }
+      const bad = await removeLocked(w, [], (t) => { o.store.transitionWorktree({ commandId: `${c.commandId}:restore`, worktreeId: w.id, ...t }); });
+      if (bad) return fail(bad);
       const done = o.store.transitionWorktree({ commandId: `${c.commandId}:removed`, worktreeId: w.id, to: 'removed' });
       return done.ok ? { ok: true } : fail(done.code);
     },

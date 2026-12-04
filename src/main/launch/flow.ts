@@ -15,6 +15,7 @@ import { basename } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { SANDBOX, q, type GrantDialog } from '../grants.ts';
 import { BASE_ENV, HEADLESS, type LaunchDestination } from '../../shared/ipc.ts';
+import { expiring, PREVIEW_MS, PREVIEWS_MAX } from '../../shared/expiring.ts';
 import type { EmbedRequest, EmbedResult } from './embed.ts';
 import type { AcpOperation, AcpStart } from '../acp.ts';
 import type { LaunchAgentInfo, LaunchOptionsReply, LaunchPreviewReply, LaunchRefusal, LaunchReply, ProvisionalRow, ResumeOptionsReply, ResumeTarget, VsCodeReply } from '../../shared/ipc.ts';
@@ -78,8 +79,6 @@ const PROFILE_UNSUPPORTED = 'Launch from this profile is not supported yet';
 // 624 security review: only a known profile-directory variable, never one a compromised service names (NODE_OPTIONS, DYLD_*…)
 const PROFILE_ENV = new Set(['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME']);
 export const launchable = (p: { default: boolean; envKey: string | null }) => p.default || (p.envKey !== null && PROFILE_ENV.has(p.envKey));
-export const PREVIEW_MS = 10 * 60_000;
-export const PREVIEWS_MAX = 8;
 export const CLICK_MS = 750;
 // 623 security review (MEDIUM/LOW): launches at least GAP_MS apart and none within COOLDOWN_MS of a cancelled grant, so a
 // compromised renderer can neither flood Terminal nor reopen the grant sheet at once. ponytail: per-launch confirmation stays the
@@ -123,7 +122,7 @@ export function launchDialog(name: string, agent: string, fp: Fingerprint, args:
 }
 
 interface Preview {
-  agent: string; profileId: string; cwd: string; nativeId: string | undefined; exe: string; args: string[]; names: string[]; envKeys: string[]; at: number;
+  agent: string; profileId: string; cwd: string; nativeId: string | undefined; exe: string; args: string[]; names: string[]; envKeys: string[];
   /** XAIBO-PROD-626: the grant this kind binds (the agent for Launch, <agent>-resume / <agent>-fork), the provisional row's id
    *  (Launch: the pre-allocated one; Resume: the session's; Fork: none) and the re-read before execution (the agent's entry when
    *  nothing changed). */
@@ -144,16 +143,13 @@ const sameAgent = (a: LaunchAgentInfo | undefined, p: Pick<Preview, 'exe' | 'nam
   && a.profiles.some((x) => x.id === p.profileId && launchable(x) && (x.envKey === null ? [] : [x.envKey]).join('\0') === p.envKeys.join('\0'));
 
 export function launchFlow(d: LaunchFlowDeps) {
-  const previews = new Map<string, Preview>();
+  const previews = expiring<Preview>({ ttlMs: PREVIEW_MS, max: PREVIEWS_MAX, now: () => d.mono() });
   let busy = false, lastLaunch = -Infinity, cooldownUntil = -Infinity, lastVsCode = -Infinity;
   const reserving = new Set<number>(); // D-A-15 C-M2: an embedded resume's session from its last lock check until the PTY is registered
   const refused = <T>(code: Extract<LaunchReply, { status: 'refused' }>['code']) => ({ status: 'refused', code }) as T;
-  const hold = (p: Omit<Preview, 'at'>, argv: string[]): LaunchPreviewReply => {
-    const now = d.mono();
-    for (const [k, x] of previews) if (now - x.at > PREVIEW_MS) previews.delete(k);
-    while (previews.size >= PREVIEWS_MAX) previews.delete(previews.keys().next().value!);
+  const hold = (p: Preview, argv: string[]): LaunchPreviewReply => {
     const previewId = d.uuid();
-    previews.set(previewId, { ...p, at: now });
+    previews.keep(previewId, p);
     return { status: 'ok', previewId, command: argv.map(quote).join(' '), cwd: p.cwd, env: [...BASE_ENV, ...p.envKeys] };
   };
   /** The agent and profile a launch of any kind needs: detected, launchable profile, its pass-through variable. */
@@ -359,9 +355,8 @@ export function launchFlow(d: LaunchFlowDeps) {
     async launch(previewId: string): Promise<LaunchReply> {
       const t = d.mono();
       if (busy || t - lastLaunch < GAP_MS || t < cooldownUntil) return refused('busy'); // the preview is kept
-      const p = previews.get(previewId);
-      previews.delete(previewId); // single use
-      if (!p || d.mono() - p.at > PREVIEW_MS) return refused('expired');
+      const p = previews.take(previewId); // single use
+      if (!p) return refused('expired');
       busy = true;
       try {
         const a = await p.recheck();

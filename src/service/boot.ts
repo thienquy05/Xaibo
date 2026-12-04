@@ -16,6 +16,7 @@ import type { Ingester } from './adapters/tail-adapter.ts';
 import { detectAgent, manualPath, manualRoots, profileRoots, setManualPath, syncProfiles, type Detection, type ProbeGrant, type Profile } from './catalog/detect.ts';
 import { coverageBanners } from './status/coverage.ts';
 import { createEngine, type StatusEngine } from './status/engine.ts';
+import { sessionKey } from './status/control.ts';
 import { createControl } from './status/control.ts';
 import { applyOwned } from './status/owned.ts';
 import { acpMarkKey as acpKey, createAcpIntake } from './adapters/generic/acp.ts';
@@ -262,6 +263,7 @@ export async function boot(o: BootOptions): Promise<Service> {
     o.onNotify?.({ agent: catalog?.agents.find((a) => a.id === agent)?.displayName ?? agent, label: approvedLabel(db, agent, profile, sid), state });
   // XAIBO-PROD-701 (V1A-T06): the control registry (T04) for owned channels; main's acp commands are its only binder here
   const control = createControl();
+  const marked = (agent: string, profile: string, sid: string) => db.prepare('SELECT 1 FROM kv WHERE key = ?').get(acpKey(agent, profile, sid)) !== undefined;
   const engine: StatusEngine | null = readOnly ? null : createEngine({ db, now: clock, settleMs: SETTLE_MS, log: (l) => o.log?.log(l.split(' ')[0]!), onWait, control });
   // review M-1: the sessions an Agent protocol channel of this Xaibo bound are recorded in kv (no new table), so a restarted service
   // recognises its own channel's session (rebind, Load); a session stored only by observation never has the mark (M4).
@@ -274,7 +276,7 @@ export async function boot(o: BootOptions): Promise<Service> {
       try {
         if (db.prepare('SELECT 1 FROM sessions WHERE agent = ? AND profile_id = ? AND native_session_id = ?').get(agent, profile, sid) === undefined) return null;
       } catch { return 'observed'; } // unknown: never bind over it (review M4)
-      try { return db.prepare('SELECT 1 FROM kv WHERE key = ?').get(acpKey(agent, profile, sid)) === undefined ? 'observed' : 'acp'; } catch { return 'observed'; }
+      try { return marked(agent, profile, sid) ? 'acp' : 'observed'; } catch { return 'observed'; }
     },
     now: clock,
     log: (code) => o.log?.log(code),
@@ -640,21 +642,21 @@ export async function boot(o: BootOptions): Promise<Service> {
     missionDenied: () => { const d = env.PATH ? deniedRootsFrom(env) : null; return d ? [o.dataDir, ...d] : null; },
     setAutonomy: (x) => (readOnly ? { ok: false, problems: [{ code: 'read-only' }] } : writeAutonomy(writer, x)),
     kinds: () => catalog?.sessionKinds ?? [],
-    terminal: (m) => { if (facets.apply(m)) o.onTick?.([`${m.agent}\0${m.profile}\0${m.sid}`]); },
+    terminal: (m) => { if (facets.apply(m)) o.onTick?.([sessionKey(m.agent, m.profile, m.sid)]); },
     acp: (m) => {
       const r = acpIntake.command(m);
       if (r === 'bound') {
         try { db.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING').run(acpKey(m.agent, m.profile, m.session), String(clock())); }
         catch (err) { o.log?.log('acp_mark_failed', { error: errorCode(err) }); } // read-only or full store: the rebind after a restart refuses (fail closed)
       }
-      if (r !== 'refused') o.onTick?.([`${m.agent}\0${m.profile}\0${m.session}`]);
+      if (r !== 'refused') o.onTick?.([sessionKey(m.agent, m.profile, m.session)]);
       return r;
     },
     acpEnd: (generation, lost) => acpIntake.end(generation, lost),
-    acpMarked: (agent, profile, sid) => { try { return db.isOpen && db.prepare('SELECT 1 FROM kv WHERE key = ?').get(acpKey(agent, profile, sid)) !== undefined; } catch { return false; } },
+    acpMarked: (agent, profile, sid) => { try { return db.isOpen && marked(agent, profile, sid); } catch { return false; } },
     owned: (m) => {
       const r = applyOwned(m, { control, engine, now: clock });
-      if (r) o.onTick?.([`${m.agent}\0${m.profile}\0${m.session}`]);
+      if (r) o.onTick?.([sessionKey(m.agent, m.profile, m.session)]);
       return r;
     },
     catalog: () => catalog ?? null,

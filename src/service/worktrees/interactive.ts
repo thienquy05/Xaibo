@@ -16,15 +16,17 @@
 // cwd only: a shell started elsewhere that later changes into the worktree is not seen by main's in-use check (security review
 // L-2, a residual beside L9); stored sessions and recorded launches still are.
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, copyFileSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { expiring, PREVIEW_MS, PREVIEWS_MAX } from '../../shared/expiring.ts';
+import { WORKTREE_POLICIES, type ProvisionalRow } from '../../shared/ipc.ts';
 import type { Logger } from '../../shared/log.ts';
 import { resolveRepository } from '../history/repository.ts';
 import type { MissionStore } from '../missions/journal.ts';
 import { fold, inside } from '../missions/tasks.ts';
 import { succeeded, type RunResult } from '../spawn.ts';
-import { CAP, copyInto, copyVerdict, measure, POLICIES, selectionProblem, type CopySeams, type Entry, type Measured } from './copy.ts';
-import { findAdmin, gitRunner, preflightProblem, readTrim, resolveGit, serialCreation } from './engine.ts';
+import { CAP, copyInto, copyVerdict, kindOf, measure, MEASURE_MS, selectionProblem, type CopySeams, type Entry, type Measured } from './copy.ts';
+import { findAdmin, gitRunner, preflightProblem, readTrim, realOr, resolveGit, serialCreation } from './engine.ts';
 import type { LaunchWorktreeRow, LaunchWorktreeStore, Policy } from './launch-store.ts';
 
 export const SETUP_SCRIPTS = ['script/setup', 'scripts/setup.sh', 'bin/setup'] as const;
@@ -33,12 +35,11 @@ const FOLDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const ID = /^[\x21-\x7e]{1,128}$/;
 const HEX = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-const PREVIEW_MS = 10 * 60_000, PREVIEWS_MAX = 8, PAGE = 100, BRANCHES_MAX = 200, CANDIDATES_MAX = 10_000, BLOB_MAX = 64 << 10, ATTR_FILES_MAX = 32;
+const PAGE = 100, BRANCHES_MAX = 200, CANDIDATES_MAX = 10_000, BLOB_MAX = 64 << 10, ATTR_FILES_MAX = 32;
 // ponytail (review L8): a fixed creation timeout until the App. E #29 evidence (a 50k-file checkout) sizes it
 const ADD_MS = 120_000;
 const uid = process.getuid?.();
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
-const realOr = (p: string) => { try { return realpathSync.native(p); } catch { return path.resolve(p); } };
 const out = (r: RunResult) => r.stdout.toString('utf8');
 const records = (s: string) => { const a = s.split('\0'); a.pop(); return a; }; // only complete NUL-terminated records
 
@@ -101,7 +102,7 @@ interface PartA extends Inspected { ask: Ask; parent: string; parentId: { dev: n
 type Slim = Omit<PartA, 'tree'> & { checkoutTotal: number; treeHash: string };
 const treeHash = (t: readonly Tree[]) => sha(JSON.stringify(t.map((x) => [x.mode, x.oid, x.path])));
 const slim = ({ tree, ...a }: PartA): Slim => ({ ...a, checkoutTotal: tree.length, treeHash: treeHash(tree) });
-interface Held { at: number; a: Slim; clone: boolean; cands: { complete: boolean; items: { rel: string; kind: string }[] }; sels: { rel: string; policy: Policy }[];
+interface Held { a: Slim; clone: boolean; cands: { complete: boolean; items: { rel: string; kind: string }[] }; sels: { rel: string; policy: Policy }[];
   m: Awaited<ReturnType<typeof measure>> | null; inventory: string; sameDevice: boolean; digest: string }
 
 function readSmall(file: string): string | 'absent' | null {
@@ -122,20 +123,9 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
   const runner = git ? gitRunner({ dataDir: o.dataDir, git, lock: LOCK }) : null;
   const cap = { bytes: o.limits?.bytes ?? CAP.bytes, entries: CAP.entries };
   const deniedNow = () => (typeof o.denied === 'function' ? o.denied() : o.denied);
-  const previews = new Map<string, Held>(), removals = new Map<string, { at: number; worktreeId: string; digest: string }>();
+  const previews = expiring<Held>({ ttlMs: PREVIEW_MS, max: PREVIEWS_MAX, now: () => Date.now() });
+  const removals = expiring<{ worktreeId: string; digest: string }>({ ttlMs: PREVIEW_MS, max: PREVIEWS_MAX, now: () => Date.now() });
   const note = (event: string, code?: string, fields?: Record<string, number>) => o.log.log(`worktree_${event}${code ? '_' + code.replaceAll('-', '_') : ''}`, fields);
-  const keep = <T extends { at: number }>(m: Map<string, T>, id: string, v: T) => {
-    const now = Date.now();
-    for (const [k, x] of m) if (now - x.at > PREVIEW_MS) m.delete(k);
-    while (m.size >= PREVIEWS_MAX) m.delete(m.keys().next().value!);
-    m.set(id, v);
-  };
-  const take = <T extends { at: number }>(m: Map<string, T>, id: unknown, keepIt = false): T | null => {
-    if (typeof id !== 'string') return null;
-    const v = m.get(id);
-    if (!keepIt) m.delete(id);
-    return v && Date.now() - v.at <= PREVIEW_MS ? v : null;
-  };
 
   /** The base commit's tree (recursive), bounded; over the cap is refused, never a partial list. */
   async function listTree(top: string, oid: string): Promise<Tree[] | { refused: string }> {
@@ -272,7 +262,7 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
     const items = recs.slice(0, max).map((rec) => {
       const rel = rec.endsWith('/') ? rec.slice(0, -1) : rec;
       let kind = 'other';
-      try { const s = lstatSync(path.join(top, rel)); kind = s.isDirectory() ? 'dir' : s.isFile() ? 'file' : s.isSymbolicLink() ? 'link' : 'other'; } catch { /* gone */ }
+      try { kind = kindOf(lstatSync(path.join(top, rel))); } catch { /* gone */ }
       return { rel, kind };
     });
     return { complete: succeeded(r.r) && recs.length <= max, items };
@@ -367,14 +357,14 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
       const a = await compute({ cwd: c.cwd, base: c.base, branch: c.branch, folder: c.folder, parent: c.parent });
       if ('refused' in a) { note('refused', a.refused); return refused(a.refused); }
       const cands = await candidates(a.repo.top);
-      const h: Held = { at: Date.now(), a: slim(a), clone: false, cands, sels: [], m: null, inventory: sha('[]'), sameDevice: false, digest: '' };
+      const h: Held = { a: slim(a), clone: false, cands, sels: [], m: null, inventory: sha('[]'), sameDevice: false, digest: '' };
       h.digest = digestOf(h.a, { ...h, selections: [] });
-      keep(previews, c.previewId, h);
+      previews.keep(c.previewId, h);
       return reply(c.previewId, h);
     },
 
     async page(c: { previewId: string; list: string; cursor: number }) {
-      const h = take(previews, c.previewId, true);
+      const h = previews.take(c.previewId, true);
       if (!h) return refused('expired');
       let tree: Tree[] | null = null;
       if (c.list === 'checkout') { const t = await relist(h.a); if ('refused' in t) return refused(t.refused); tree = t; }
@@ -386,7 +376,7 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
 
     /** M2/M8: a new preview (new id, new digest) with the measured selections; an over-cap or incomplete one cannot authorize. */
     async measure(c: { previewId: string; newPreviewId: string; selections: { rel: string; policy: Policy }[] }) {
-      const h = take(previews, c.previewId, true);
+      const h = previews.take(c.previewId, true);
       if (!h) return refused('expired');
       if (typeof c.newPreviewId !== 'string' || !ID.test(c.newPreviewId) || !Array.isArray(c.selections) || c.selections.length > 200) return refused('invalid');
       const sels = c.selections;
@@ -394,7 +384,7 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
       if ('refused' in tree) return refused(tree.refused);
       const tracked = tree.map((t) => t.path), files = new Set(tracked.map(fold));
       for (const [i, s] of sels.entries()) {
-        if (!s || typeof s !== 'object' || !(POLICIES as readonly string[]).includes(s.policy)) return refused('invalid');
+        if (!s || typeof s !== 'object' || !(WORKTREE_POLICIES as readonly string[]).includes(s.policy)) return refused('invalid');
         const segs = typeof s.rel === 'string' ? s.rel.split('/') : [];
         if (segs.slice(0, -1).some((_, k) => files.has(fold(segs.slice(0, k + 1).join('/'))))) return refused('link-parent'); // a tracked file (a symlink) where a folder must be
         const p = selectionProblem(s.rel, { tracked, others: sels.filter((_, j) => j !== i).map((x) => x.rel) });
@@ -406,22 +396,22 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
       let sameDevice = false, parentDev = -1;
       try { parentDev = lstatSync(h.a.parent).dev; sameDevice = lstatSync(h.a.repo.top).dev === parentDev; } catch { /* another volume */ }
       const cloneOk = sameDevice && cloneProbe(parentDev);
-      const m = await measure(h.a.repo.top, sels, { sameDevice, cloneOk, ...(o.limits?.entries ? { visits: o.limits.entries } : {}), deadline: Date.now() + 10_000, cap });
+      const m = await measure(h.a.repo.top, sels, { sameDevice, cloneOk, ...(o.limits?.entries ? { visits: o.limits.entries } : {}), deadline: Date.now() + MEASURE_MS, cap });
       const inventory = sha(JSON.stringify(m.entries.map((e: Entry) => [e.rel, e.kind, String(e.dev), String(e.ino), String(e.size), String(e.mtimeNs)])));
-      const n: Held = { ...h, at: Date.now(), clone: cloneOk, sels: sels.map((s) => ({ rel: s.rel, policy: s.policy })), m, inventory, sameDevice, digest: '' };
+      const n: Held = { ...h, clone: cloneOk, sels: sels.map((s) => ({ rel: s.rel, policy: s.policy })), m, inventory, sameDevice, digest: '' };
       n.digest = digestOf(h.a, { ...n, selections: m.selections });
-      keep(previews, c.newPreviewId, n);
+      previews.keep(c.newPreviewId, n);
       return { ...reply(c.newPreviewId, n), authorizes: m.authorizes, totals: m.totals };
     },
 
     async create(c: { commandId: string; previewId: string; digest: string }) {
-      const h = take(previews, c.previewId);
+      const h = previews.take(c.previewId);
       if (!h) return refused('expired');
       if (typeof c.commandId !== 'string' || !ID.test(c.commandId) || typeof c.digest !== 'string') return refused('invalid');
       if (h.sels.length && !h.m?.authorizes) { note('refused', 'measure'); return refused('measure'); }
       const a = await compute(h.a.ask);
       if ('refused' in a || digestOf(slim(a), { ...h, selections: h.m?.selections ?? [] }) !== h.digest || c.digest !== h.digest) { note('changed'); return { status: 'changed' as const }; }
-      type Added = { id: string; v: Awaited<ReturnType<NonNullable<typeof runner>['verify']>>; state: string; reason: string | undefined };
+      type Added = { id: string; state: string; reason: string | undefined };
       // review L1: one creation at a time with the mission engine; GA-6 R-S5: settled inside, so a reconcile never judges it pending
       const res = await serialCreation(async (): Promise<{ refused: string } | Added> => {
         const rec = o.store.record({ commandId: c.commandId, repoKey: a.repo.key, repoTop: a.repo.top, root: a.parent, path: a.destination, pathKey: fold(a.destination),
@@ -429,15 +419,14 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
         if (!rec.ok) return { refused: rec.code };
         if (rec.duplicate) return { refused: 'duplicate' }; // a replayed command id never runs git again
         const id = rec.value;
-        o.seams?.beforeGit?.();
-        const add = await runner!.safe(a.repo.top, ['worktree', 'add', '--lock', '--reason', LOCK(id), '--no-track', '-b', a.ask.branch, a.destination, a.oid], [], { timeoutMs: ADD_MS });
-        o.seams?.afterGit?.();
-        const v = await runner!.verify(a.repo.key, { id, path: a.destination, branch: a.ask.branch, base: a.oid });
-        const okGit = !('refused' in add) && succeeded(add.r);
-        const state = okGit ? v.state : v.state === 'created' ? 'partial' : v.state;
-        const reason = state === 'created' ? undefined : 'refused' in add ? add.refused : v.reason ?? 'git-failed';
+        const { v, state, reason } = await runner!.addVerified(a.repo.top, a.repo.key, { id, path: a.destination, branch: a.ask.branch, base: a.oid }, async (step) => {
+          o.seams?.beforeGit?.();
+          const add = await step();
+          o.seams?.afterGit?.();
+          return add;
+        }, { timeoutMs: ADD_MS });
         o.store.transition({ worktreeId: id, to: state, ...(v.head ? { head: v.head } : {}), ...(reason ? { reason } : {}) });
-        return { id, v, state, reason };
+        return { id, state, reason };
       });
       if ('refused' in res) { note('refused', res.refused); return refused(res.refused); }
       const { id, state, reason } = res;
@@ -479,13 +468,13 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
       if (!w) return refused('invalid');
       const r = await removal(w);
       if ('refused' in r) { note('removal_refused', r.refused); return refused(r.refused, r.paths); }
-      keep(removals, c.removalId, { at: Date.now(), worktreeId: w.id, digest: r.digest });
+      removals.keep(c.removalId, { worktreeId: w.id, digest: r.digest });
       return { status: 'ok' as const, removalId: c.removalId, digest: r.digest, ...r.view };
     },
 
     /** Individually owner-confirmed (main's sheet). Recomputed: anything new since the preview answers changed; never --force. */
     async remove(c: { commandId: string; removalId: string; digest: string }) {
-      const h = take(removals, c.removalId);
+      const h = removals.take(c.removalId);
       if (!h) return refused('expired');
       const w = o.store.get(h.worktreeId);
       if (!w) return refused('invalid');
@@ -502,16 +491,11 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
         note('removal_refused', late);
         return refused(late);
       }
-      const common = ['--git-dir', w.repo_key];
-      const un = await runner!.safe(w.repo_key, ['worktree', 'unlock', w.path], common);
       // L4: unchanged copies git reports untracked are Xaibo's own, checked just above; git would otherwise refuse them
-      const rm = !('refused' in un) && succeeded(un.r) ? await runner!.safe(w.repo_key, [...(r.untracked ? ['-c', 'status.showUntrackedFiles=no'] : []), 'worktree', 'remove', w.path], common) : un;
-      if ('refused' in rm || !succeeded(rm.r)) {
-        await runner!.safe(w.repo_key, ['worktree', 'lock', '--reason', LOCK(w.id), w.path], common);
-        const v = await runner!.verify(w.repo_key, w, false); // git can delete files before failing: the verified state, never an assumed one
-        o.store.transition({ worktreeId: w.id, to: v.state === 'created' ? 'created' : 'partial', ...(v.state !== 'created' ? { reason: v.reason ?? 'remove-failed' } : {}) });
+      const bad = await runner!.removeLocked(w, r.untracked ? ['-c', 'status.showUntrackedFiles=no'] : [], (t) => { o.store.transition({ worktreeId: w.id, ...t }); });
+      if (bad) {
         note('removal_failed');
-        return refused('refused' in rm ? rm.refused : 'git-failed');
+        return refused(bad);
       }
       o.store.transition({ worktreeId: w.id, to: 'removed' });
       o.store.prune(w.id);
@@ -525,21 +509,11 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
      *  mark that copy's intended rows uncertain (or skipped); serialize the copy phase too if reconcile ever runs past start. */
     reconcile: (): Promise<number> => serialCreation(async () => {
       if (!runner || !runner.setup()) return 0;
-      let changed = 0;
-      for (const w of o.store.open()) {
-        if (w.state === 'removing') {
-          const gone = !findAdmin(w.repo_key, w.path) && (() => { try { lstatSync(w.path); return false; } catch { return true; } })();
-          if (!gone) await runner.safe(w.repo_key, ['worktree', 'lock', '--reason', LOCK(w.id), w.path], ['--git-dir', w.repo_key]);
-          const to = gone ? 'removed' : (await runner.verify(w.repo_key, w, false)).state === 'created' ? 'created' : 'partial';
-          if (o.store.transition({ worktreeId: w.id, to }).ok) changed++;
-          if (to === 'removed') o.store.prune(w.id);
-          continue;
-        }
-        const v = await runner.verify(w.repo_key, w, w.state === 'pending' || (w.state === 'partial' && w.head === null));
-        const to = w.state === 'pending' ? v.state : v.state === 'created' ? 'created' : 'partial';
-        if (to === w.state) continue;
-        if (o.store.transition({ worktreeId: w.id, to, ...(v.head ? { head: v.head } : {}), ...(to !== 'created' ? { reason: v.reason ?? 'unverified' } : {}) }).ok) changed++;
-      }
+      const changed = await runner.reconcileRows(o.store.open(), (w, t) => {
+        const ok = o.store.transition({ worktreeId: w.id, ...t }).ok;
+        if (t.to === 'removed') o.store.prune(w.id); // only a removing row becomes removed
+        return ok;
+      });
       o.store.uncertainCopies();
       for (const w of o.store.list()) for (const c of o.store.copies(w.id)) {
         if (c.state !== 'uncertain') continue;
@@ -550,6 +524,14 @@ export function createInteractiveWorktrees(o: InteractiveOptions) {
   };
 }
 export type InteractiveWorktrees = ReturnType<typeof createInteractiveWorktrees>;
+
+/** XAIBO-PROD-718 DL-A9 (review H1): main's provisional row is acknowledged at once unless it is starting; a starting launch only once
+ *  record() answers ok (a launch into an interactive worktree is recorded durably first). A refusal, a rejection or a synchronous throw
+ *  posts no ack (main refuses the launch); a rejection stays silent and the returned promise never rejects. */
+export function ackProvisional(row: ProvisionalRow, record: () => Promise<{ ok: true; worktreeId: string | null } | Refused>, ack: () => void): Promise<void> {
+  if (row.state !== 'starting') { ack(); return Promise.resolve(); }
+  try { return record().then((r) => { if ('ok' in r) ack(); }, () => {}); } catch { return Promise.resolve(); }
+}
 
 /** One ask routed by main (parsed there; a: main's command id and fields). Each method checks its own fields again. */
 export function answerWorktree(w: InteractiveWorktrees, a: { id: string; op: string } & Record<string, unknown>): Promise<unknown> {

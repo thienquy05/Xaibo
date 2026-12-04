@@ -10,7 +10,7 @@ import pty from 'node-pty';
 import { run } from '../../service/spawn.ts';
 import { isPtyEnv } from './env.ts';
 import { PROBE_REPLY } from './osc7501.ts';
-import { parsePs, teardown, type Anchor, type Snapshot, type TeardownResult } from './teardown.ts';
+import { parsePs, rounds, teardown, type Anchor, type Snapshot, type TeardownResult } from './teardown.ts';
 
 export interface PtyLike {
   readonly pid: number;
@@ -224,13 +224,8 @@ export function createPtyHost(d: HostDeps) {
     /** Every PTY and every exited record with processes left, in parallel (code review M-d). GA-1 a3: left names the handles whose
      *  teardown failed (main maps them to terminal titles for the Quit failure sheet). */
     async endAll(): Promise<{ failed: boolean; left: string[] }> {
-      let left: string[] = [];
-      for (let round = 0; round < 3; round++) {
-        const todo = [...recs.entries()].filter(([, r]) => r.running || r.members.size).map(([h]) => h);
-        if (!todo.length) break;
-        const res = await Promise.all(todo.map(end));
-        left = todo.filter((_, i) => res[i]?.failed); // fix re-review L-1: the last round decides
-      }
+      // fix re-review L-1: the last round decides; end() null (nothing to end) is not failed
+      const left = await rounds(() => [...recs.entries()].filter(([, r]) => r.running || r.members.size).map(([h]) => h), async (h) => (await end(h))?.failed ?? null);
       return { failed: left.length > 0, left };
     },
   };

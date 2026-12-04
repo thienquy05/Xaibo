@@ -11,7 +11,8 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { q, type GrantDialog } from '../grants.ts';
-import { CLICK_MS, COOLDOWN_MS, GAP_MS, PREVIEW_MS, PREVIEWS_MAX } from './flow.ts';
+import { CLICK_MS, COOLDOWN_MS, GAP_MS } from './flow.ts';
+import { expiring, PREVIEW_MS, PREVIEWS_MAX } from '../../shared/expiring.ts';
 import type { WorktreeAsk } from '../../shared/ipc.ts';
 
 export type WorktreeDialog = GrantDialog;
@@ -44,10 +45,10 @@ const LOGGED = new Set(['created', 'partial', 'failed', 'changed', 'removed', 'c
   'filter', 'submodules', 'setup', 'too-large', 'worktree']);
 const SANDBOX_NOTE = 'Nothing runs in it: setup scripts are shown, never run.';
 
-interface Held { at: number; digest: string; destination: string; branch: string; links: { hard: number; symbolic: number }; copies: number }
-interface Removal { at: number; digest: string; directory: string; branch: string; checkoutFiles: number; deletions: number; links: { rel: string; target: string }[] }
+interface Held { digest: string; destination: string; branch: string; links: { hard: number; symbolic: number }; copies: number }
+interface Removal { digest: string; directory: string; branch: string; checkoutFiles: number; deletions: number; links: { rel: string; target: string }[] }
 
-export function createDialog(h: Held): WorktreeDialog {
+function createDialog(h: Held): WorktreeDialog {
   const detail = [
     `Folder: ${q(h.destination)}`, `New branch: ${q(h.branch)}`, `Ignored files copied or linked: ${h.copies}`,
     ...(h.links.hard ? [`Hard links: ${h.links.hard} (Shared contents: edits affect the source)`] : []),
@@ -56,7 +57,7 @@ export function createDialog(h: Held): WorktreeDialog {
   ].join('\n');
   return { type: 'warning', title: 'Create worktree', message: 'Create this worktree?', detail, buttons: ['Cancel', 'Create worktree'], defaultId: 0, cancelId: 0, noLink: true };
 }
-export function removeDialog(r: Removal): WorktreeDialog {
+function removeDialog(r: Removal): WorktreeDialog {
   const detail = [
     `Folder: ${q(r.directory)}`, `Checkout files: ${r.checkoutFiles}`, `Ignored or copied files: ${r.deletions}`,
     ...(r.links.length ? [`Links removed, targets kept: ${r.links.length}`, ...r.links.slice(0, 5).map((l) => `  ${q(l.rel)} -> ${q(l.target)}`)] : []),
@@ -66,18 +67,11 @@ export function removeDialog(r: Removal): WorktreeDialog {
 }
 
 export function worktreeFlow(d: WorktreeDeps) {
-  const previews = new Map<string, Held>(), removals = new Map<string, Removal>();
+  const previews = expiring<Held>({ ttlMs: PREVIEW_MS, max: PREVIEWS_MAX, now: () => d.mono() });
+  const removals = expiring<Removal>({ ttlMs: PREVIEW_MS, max: PREVIEWS_MAX, now: () => d.mono() });
   let job = false, creating = false, removing = false, lastCreate = -Infinity, cooldownUntil = -Infinity, lastJob = -Infinity;
   let parent: { id: string; path: string } | null = null;
   const send = (op: string, args: Record<string, unknown> = {}) => d.send({ id: d.uuid(), op, ...args }) as Promise<Reply>;
-  const keep = <T extends { at: number }>(m: Map<string, T>, id: string, v: T) => {
-    const now = d.mono();
-    for (const [k, x] of m) if (now - x.at > PREVIEW_MS) m.delete(k);
-    while (m.size >= PREVIEWS_MAX) m.delete(m.keys().next().value!);
-    m.set(id, v);
-  };
-  /** Single use: taken, then checked for expiry. */
-  const take = <T extends { at: number }>(m: Map<string, T>, id: string): T | null => { const v = m.get(id); m.delete(id); return v && d.mono() - v.at <= PREVIEW_MS ? v : null; };
   /** M8: one options, preview or measure job at a time; review L-4: GAP_MS apart. */
   const exclusive = async (fn: () => Promise<Reply | Refused>): Promise<Reply | Refused> => {
     if (job || d.mono() - lastJob < GAP_MS) return refused('busy');
@@ -95,7 +89,7 @@ export function worktreeFlow(d: WorktreeDeps) {
     const yes = await d.confirm(dialog);
     return yes && d.mono() - opened >= CLICK_MS;
   };
-  const held = (r: Reply, sels: { policy: string }[]): Held => ({ at: d.mono(), digest: str(r.digest), destination: str(r.destination), branch: str(r.branch), copies: sels.length,
+  const held = (r: Reply, sels: { policy: string }[]): Held => ({ digest: str(r.digest), destination: str(r.destination), branch: str(r.branch), copies: sels.length,
     links: { hard: sels.filter((s) => s.policy === 'hardlink').length, symbolic: sels.filter((s) => s.policy === 'symlink').length } });
 
   const api = {
@@ -116,31 +110,29 @@ export function worktreeFlow(d: WorktreeDeps) {
       return exclusive(async () => {
         const previewId = d.uuid();
         const r = await send('preview', { previewId, cwd: a.cwd, base: a.base, branch: a.branch, folder: a.folder, parent: parentPath });
-        if (r.status === 'ok' && r.previewId === previewId) keep(previews, previewId, held(r, []));
+        if (r.status === 'ok' && r.previewId === previewId) previews.keep(previewId, held(r, []));
         return r;
       });
     },
 
     async page(a: Omit<Extract<WorktreeAsk, { op: 'page' }>, 'op'>) {
-      const h = previews.get(a.previewId);
-      if (!h || d.mono() - h.at > PREVIEW_MS) return refused('expired');
+      if (!previews.take(a.previewId, true)) return refused('expired');
       return send('page', { previewId: a.previewId, list: a.list, cursor: a.cursor });
     },
 
     /** A measurement is a new preview with a new main-minted id (M2). */
     measure: (a: Omit<Extract<WorktreeAsk, { op: 'measure' }>, 'op'>) => exclusive(async () => {
-      const h = previews.get(a.previewId);
-      if (!h || d.mono() - h.at > PREVIEW_MS) return refused('expired');
+      if (!previews.take(a.previewId, true)) return refused('expired');
       const newPreviewId = d.uuid();
       const r = await send('measure', { previewId: a.previewId, newPreviewId, selections: a.selections });
-      if (r.status === 'ok' && r.previewId === newPreviewId) keep(previews, newPreviewId, held(r, a.selections)); // links named from what main forwarded
+      if (r.status === 'ok' && r.previewId === newPreviewId) previews.keep(newPreviewId, held(r, a.selections)); // links named from what main forwarded
       return r;
     }),
 
     async create(a: { previewId: string; digest: string }): Promise<Reply | Refused> {
       const t = d.mono();
       if (creating || t - lastCreate < GAP_MS || t < cooldownUntil) return refused('busy'); // the preview is kept
-      const h = take(previews, a.previewId);
+      const h = previews.take(a.previewId); // single use: taken, then checked for expiry
       if (!h) return refused('expired');
       if (a.digest !== h.digest) return refused('changed');
       creating = true;
@@ -169,7 +161,7 @@ export function worktreeFlow(d: WorktreeDeps) {
       const r = await send('removalPreview', { removalId, worktreeId: a.worktreeId });
       if (r.status !== 'ok' || r.removalId !== removalId) return r;
       if (ptyInside(str(r.directory))) return refused('in-use'); // H1: a live embedded terminal inside it
-      keep(removals, removalId, { at: d.mono(), digest: str(r.digest), directory: str(r.directory), branch: str(r.branch),
+      removals.keep(removalId, { digest: str(r.digest), directory: str(r.directory), branch: str(r.branch),
         checkoutFiles: Number(r.checkoutFiles) || 0, deletions: Array.isArray(r.deletions) ? r.deletions.length : 0,
         links: Array.isArray(r.links) ? (r.links as { rel: unknown; target: unknown }[]).map((l) => ({ rel: str(l?.rel), target: str(l?.target) })) : [] });
       return r;
@@ -177,7 +169,7 @@ export function worktreeFlow(d: WorktreeDeps) {
 
     async remove(a: { removalId: string; digest: string }): Promise<Reply | Refused> {
       if (removing) return refused('busy');
-      const h = take(removals, a.removalId);
+      const h = removals.take(a.removalId);
       if (!h) return refused('expired');
       if (a.digest !== h.digest) return refused('changed');
       if (ptyInside(h.directory)) return refused('in-use');

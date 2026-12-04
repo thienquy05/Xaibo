@@ -39,10 +39,10 @@ async function until(f: () => boolean, ms = 10_000) {
 async function service() {
   const dir = tempDir('xaibo-appserver-svc-');
   const { db } = await openStore({ file: join(dir, 'xaibo.db'), backupDir: join(dir, 'b') });
-  let skew = 0, e!: ReturnType<typeof createEngine>;
+  let skew = 0;
   const now = () => Date.now() + skew;
-  const control = createControl({ onEnd: (gen, k) => e.ingest({ source: 'owned', agent: k.agent, profile: k.profile, sessionId: k.sessionId, gen, seq: Number.MAX_SAFE_INTEGER, evs: [{ k: 'channel.lost', gen }], receivedTs: now() }) });
-  e = createEngine({ db, now, settleMs: 4000, log: () => {}, control });
+  const control = createControl(); // applyOwned ingests channel.lost itself when control ends, as the service does
+  const e = createEngine({ db, now, settleMs: 4000, log: () => {}, control });
   const commands: Any[] = [], seen: string[] = [];
   const publish = (cmd: Any) => {
     commands.push(structuredClone(cmd));

@@ -4,10 +4,11 @@
 // notifications and server requests reach Xaibo; every other server request gets an immediate -32601 error (an error is never an
 // approval). Error replies surface only their code. At most 32 outstanding calls, each with its deadline; a late reply is dropped.
 // Counters only (never a method name, message or param) for diagnostics.
+import { isObj as obj } from '../../../../shared/ipc.ts';
 import type { RequestId } from './generated/RequestId.ts';
 
 export type AllowedMethod = 'initialize' | 'thread/start' | 'thread/resume' | 'thread/fork' | 'thread/loaded/list' | 'turn/start' | 'turn/interrupt';
-/** Review M3: thread/read has no caller (types only); thread/resume and thread/fork since the V1A-T05 live check (D-A-15 Part C). */
+/** Review M3: thread/read is never called (and no longer vendored, XAIBO-PROD-718 #25); thread/resume and thread/fork since the V1A-T05 live check (D-A-15 Part C). */
 export const ALLOWED_METHODS: ReadonlySet<string> = new Set<AllowedMethod>(['initialize', 'thread/start', 'thread/resume', 'thread/fork', 'thread/loaded/list', 'turn/start', 'turn/interrupt']);
 /** item/started: main keeps a file change's path list for its approval card (review H1 a); nothing else of items. */
 export const NOTIFICATIONS: ReadonlySet<string> = new Set(['thread/started', 'thread/status/changed', 'turn/started', 'turn/completed', 'serverRequest/resolved', 'error', 'item/started']);
@@ -51,9 +52,8 @@ export interface RpcDeps {
   onRequest(method: string, id: RequestId, params: unknown): void;
 }
 type Obj = Record<string, unknown>;
-const obj = (x: unknown): x is Obj => typeof x === 'object' && x !== null && !Array.isArray(x);
-const rpcId = (x: unknown): x is RequestId => Number.isSafeInteger(x) || (typeof x === 'string' && x.length > 0 && x.length <= ID_MAX);
-const key = (id: RequestId) => `${typeof id}:${id}`;
+export const rpcId = (x: unknown): x is RequestId => Number.isSafeInteger(x) || (typeof x === 'string' && x.length > 0 && x.length <= ID_MAX);
+export const key = (id: RequestId) => `${typeof id}:${id}`;
 
 export function createRpc(d: RpcDeps) {
   const calls = new Map<number, { resolve(r: CallResult): void; timer: ReturnType<typeof setTimeout> }>();
