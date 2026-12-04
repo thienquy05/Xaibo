@@ -372,7 +372,7 @@ export interface Health { v: 1; type: 'health'; state: HealthState; attempt: num
 type Msg = Record<string, unknown>;
 const envelope = (x: unknown): Msg | null =>
   typeof x === 'object' && x !== null && !Array.isArray(x) && (x as Msg).v === IPC_VERSION ? (x as Msg) : null;
-const oneOf = <T extends string>(values: readonly T[], x: unknown): x is T => typeof x === 'string' && (values as readonly string[]).includes(x);
+export const oneOf = <T extends string>(values: readonly T[], x: unknown): x is T => typeof x === 'string' && (values as readonly string[]).includes(x);
 const READ_ONLY = ['migration-failed', 'insufficient-space', 'newer-schema'] as const;
 const readOnlyOk = (x: unknown): x is ReadOnlyReason | null => x === null || oneOf(READ_ONLY, x);
 
@@ -381,7 +381,7 @@ const MAX_TEXT = 64 * 1024; // any single transcript-derived string in a list ro
 const text = (x: unknown, max = MAX_TEXT): x is string => typeof x === 'string' && x.length <= max;
 const textOrNull = (x: unknown): x is string | null => x === null || text(x);
 const boolOrNull = (x: unknown): x is boolean | null => x === null || typeof x === 'boolean';
-const count = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) >= 0;
+export const count = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) >= 0;
 /** A plain object (not null, not an array); the one shared guard for untrusted JSON (the SEA mains keep a copy). */
 export const isObj = (x: unknown): x is Msg => typeof x === 'object' && x !== null && !Array.isArray(x);
 /** A non-empty string of at most 256 characters: the one bounded-id check (ids, profiles, sessions, generations). */
@@ -1148,7 +1148,7 @@ export function parseContext(x: unknown): ContextReading | undefined {
 }
 
 // XAIBO-PROD-417: cost breakdown reply; exact key sets at every level, fixed names, finite non-negative numbers.
-const exactKeys = (x: unknown, keys: string[]): x is Msg => isObj(x) && Object.keys(x).length === keys.length && keys.every((k) => Object.hasOwn(x, k));
+export const exactKeys = (x: unknown, keys: string[]): x is Msg => isObj(x) && Object.keys(x).length === keys.length && keys.every((k) => Object.hasOwn(x, k));
 const usd = (x: unknown): x is number | null => x === null || (typeof x === 'number' && Number.isFinite(x) && x >= 0);
 export const COST_CODE = /^[a-z0-9_-]{1,48}$/;
 const code = (x: unknown) => (typeof x === 'string' && COST_CODE.test(x) ? x : null);

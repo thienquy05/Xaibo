@@ -18,6 +18,8 @@ import { BASE_ENV, HEADLESS, type LaunchDestination } from '../../shared/ipc.ts'
 import { expiring, PREVIEW_MS, PREVIEWS_MAX } from '../../shared/expiring.ts';
 import type { EmbedRequest, EmbedResult } from './embed.ts';
 import type { AcpOperation, AcpStart } from '../acp.ts';
+/** XAIBO-PROD-719: defined here, not in acp.ts (which imports this module), so neither import is a load-order cycle. */
+export const NO_VERIFIED = 'No verified agent protocol support';
 import type { LaunchAgentInfo, LaunchOptionsReply, LaunchPreviewReply, LaunchRefusal, LaunchReply, ProvisionalRow, ResumeOptionsReply, ResumeTarget, VsCodeReply } from '../../shared/ipc.ts';
 import { buildCommand, quote } from './command.ts';
 import { fingerprint, grantLaunch, revalidate, type Check, type Field, type Fingerprint } from './grants.ts';
@@ -93,7 +95,7 @@ const RUNNING = 'Session may be running; agent protocol resume needs it stopped'
 // XAIBO-PROD-708: the registry's refusals as launch replies. ponytail: any other reason (an agent's sign-in hint, a protocol error
 // after spawn) is 'unavailable' here; give it its own words when an owner needs them.
 const ACP_REFUSAL: Record<string, LaunchRefusal> = { capacity: 'capacity', controlled: 'controlled', concurrent: 'concurrent', busy: 'busy', closed: 'closed',
-  'grant required': 'grant', 'renewal required': 'grant', cwd: 'cwd', profile: 'profile', unavailable: 'changed', invalid: 'invalid', 'No verified agent protocol support': 'disabled' };
+  'grant required': 'grant', 'renewal required': 'grant', cwd: 'cwd', profile: 'profile', unavailable: 'changed', invalid: 'invalid', [NO_VERIFIED]: 'disabled' };
 // XAIBO-PROD-709 (T05b review L2): the owned control's start refusals as launch replies; anything else is unavailable
 const APPSERVER_REFUSAL: Record<string, LaunchRefusal> = { capacity: 'protocol-capacity', version: 'changed', token: 'expired', handshake: 'appserver', 'spawn-failed': 'appserver',
   grant: 'grant', closed: 'closed', worktree: 'worktree', controlled: 'controlled', target: 'changed', concurrent: 'concurrent' }; // XAIBO-PROD-710 review L1
@@ -266,7 +268,8 @@ export function launchFlow(d: LaunchFlowDeps) {
         : t.agent === 'codex' ? (t.appserver ? null : NOT_APPSERVER) : t.acp ? null : NOT_ACP)
         ?? (mode !== 'fork' && locked ? CONTROLLED : mode !== 'fork' && t.liveness !== 'not-live' ? RUNNING : t.cwd === null ? FOLDER : null);
       return { status: 'ok', resume: locked ? CONTROLLED : of(t.resume), fork: of(t.fork), vscode: t.vscode, liveness: t.liveness,
-        ...(d.protocol ? { protocol: { load: proto('load'), resume: proto('resume'), fork: proto('fork') } } : {}) };
+        // XAIBO-PROD-719 (DL-A12): no protocol line when the agent has no verified support for any of the three
+        ...(d.protocol && (['load', 'resume', 'fork'] as const).some((m) => d.protocol?.(t.agent, m) !== NO_VERIFIED) ? { protocol: { load: proto('load'), resume: proto('resume'), fork: proto('fork') } } : {}) };
     },
     /** Resume runs in the session's original folder with the catalog's resume template; Fork with the fork template (FR-21). */
     async resumePreview(session: number, mode: 'resume' | 'fork', confirmed = false, destination: LaunchDestination = 'external'): Promise<LaunchPreviewReply> {

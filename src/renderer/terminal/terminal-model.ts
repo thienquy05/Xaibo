@@ -150,8 +150,7 @@ export function pickTerminal(list: readonly PtyInfo[], match: (t: PtyInfo) => bo
   const all = list.filter(match);
   return all.find((t) => t.running && !t.exit) ?? all.at(-1) ?? null;
 }
-export function exitText(exit: Exit | null): string {
-  if (!exit) return 'Terminal running';
+export function exitText(exit: Exit): string { // XAIBO-PROD-719 (cleanup B #23): processText handles no exit
   if (exit.signal) return `Terminal exited · signal ${exit.signal}`;
   return Number.isFinite(exit.code) ? `Terminal exited · code ${exit.code}` : 'Terminal exited · exit detail unavailable';
 }

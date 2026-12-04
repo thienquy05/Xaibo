@@ -148,3 +148,16 @@ test('code review L8: no folder, a live agy session; the reply parser refuses a 
   assert.ok(parseResumeOptionsReply(ok));
   assert.equal(parseResumeOptionsReply({ ...ok, protocol: { ...ok.protocol, extra: null } }), null);
 });
+
+// ---- XAIBO-PROD-719 (cleanup B, DL-A12) ----
+
+test('DL-A12: protocol is attached only when some Load/Resume/Fork reason is not "No verified agent protocol support"; Codex and agy keep it', async () => {
+  const claude = await world({ target: (t) => ({ ...t, agent: 'claude', profileId: 'c1', nativeId: 'sess-c001', appserver: false, acp: false }) }).flow.resumeOptions(7);
+  assert.equal(claude.status, 'ok');
+  assert.equal(Object.hasOwn(claude, 'protocol'), false, 'three identical NO_VERIFIED reasons: no protocol line');
+  assert.ok(parseResumeOptionsReply(claude), 'protocol is optional in the reply');
+  const codex = await world().flow.resumeOptions(7);
+  assert.ok(codex.status === 'ok' && codex.protocol, 'Codex: NO_LOAD and app-server reasons keep the line');
+  const agy = await world({ target: (t) => ({ ...t, agent: 'agy', profileId: 'g1', nativeId: 'sess-0001', appserver: false, acp: true }) }).flow.resumeOptions(7);
+  assert.ok(agy.status === 'ok' && agy.protocol, 'agy keeps its line');
+});

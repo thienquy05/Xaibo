@@ -5,11 +5,11 @@ import { sanitizePaste } from './terminal-model.ts';
 
 export const TERM_INITIAL = 160;
 export const TERM_MIN = 80;
-export const TERM_STEP = 16;
-export const TRANSCRIPT_MIN = 80; // End keeps this much transcript body
+const TERM_STEP = 16; // XAIBO-PROD-719 (cleanup B #23): file-local, as are TRANSCRIPT_MIN and clampHeight
+const TRANSCRIPT_MIN = 80; // End keeps this much transcript body
 export const ANNOUNCE = 'New terminal output available';
 
-export const clampHeight = (h: number, max: number) => Math.max(TERM_MIN, Math.min(h, max));
+const clampHeight = (h: number, max: number) => Math.max(TERM_MIN, Math.min(h, max));
 /** Focused separator keys (§6.15.1): Up/Down by 16 px, Home to the minimum, End to the room left; null for any other key. */
 export function termHeightKey(h: number, key: string, max: number): number | null {
   switch (key) {

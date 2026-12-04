@@ -3,7 +3,7 @@
 // state, identity or an extra key is dropped; a card without a readable id, kind, action, outcome or choices is not shown and counted as
 // not shown; any other unreadable part makes the card Deny only with no detail (never a partial card that Allow once would grant whole).
 // Words are fixed by id here (main's choice labels are ignored). Agent text stays plain: callers render it through visible().
-import { OWNED_ANSWER_MAX, isObj, uuid, type SessionRow } from '../../shared/ipc.ts';
+import { OWNED_ANSWER_MAX, count, isObj, oneOf, uuid, type SessionRow } from '../../shared/ipc.ts'; // XAIBO-PROD-719 (cleanup B #21): count, oneOf
 
 export const STATES = ['starting', 'controlled', 'unavailable', 'detached', 'exited'] as const;
 const PROMPTS = ['idle', 'sending', 'unknown'] as const;
@@ -47,8 +47,6 @@ const LIST_MAX = 32, CARDS_MAX = 64, TEXT_MAX = 1 << 18, LINE_MAX = 4096, ITEMS_
 const str = (v: unknown, max = LINE_MAX): v is string => typeof v === 'string' && v.length <= max;
 const strs = (v: unknown, max = TEXT_MAX): v is string[] => Array.isArray(v) && v.length <= ITEMS_MAX && v.every((x) => str(x, max));
 const only = (o: Record<string, unknown>, keys: readonly string[]) => Object.keys(o).every((k) => keys.includes(k));
-const oneOf = <T extends string>(list: readonly T[], v: unknown): v is T => typeof v === 'string' && (list as readonly string[]).includes(v);
-const count = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 
 function parseChoices(v: unknown): OwnedChoice[] | null {
   if (!Array.isArray(v) || v.length === 0 || v.length > 3) return null;

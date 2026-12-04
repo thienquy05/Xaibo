@@ -23,12 +23,11 @@ import type { LaunchAgentInfo, ResumeTarget } from '../shared/ipc.ts';
 import { esc } from './appserver/control.ts';
 import { SANDBOX, q as quoted, type GrantDialog } from './grants.ts';
 import { buildCommand } from './launch/command.ts';
-import { CLICK_MS, COOLDOWN_MS, launchable, type NativeThread } from './launch/flow.ts';
+import { CLICK_MS, COOLDOWN_MS, launchable, NO_VERIFIED, type NativeThread } from './launch/flow.ts';
 import { fingerprint, grantLaunch, readGrants, revalidate, type Check, type Fingerprint } from './launch/grants.ts';
 import { isPtyEnv, ptyEnv, type Profile } from './pty/env.ts';
 import { recordMembers, refresher, rounds, teardown, type Snapshot } from './pty/teardown.ts';
 
-export const NO_VERIFIED = 'No verified agent protocol support';
 export const NO_LOAD = 'Agent protocol load unsupported';
 export const NO_RESUME = 'Agent protocol resume unsupported';
 const BAD_VERSION = 'Agent protocol version unsupported';

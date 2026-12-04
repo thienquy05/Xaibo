@@ -39,7 +39,7 @@ test('Resume and Fork from the header: warning, grant, recorded scripts, binding
   await openTitled(page, /(?<!resume )fixture prompt/);
   const head = page.locator('.x-open-head');
   await page.getByRole('button', { name: 'Details' }).click();
-  await expect(page.locator('[data-field="resume"]')).toHaveText('Transcript only, not resumable. Resume: Print mode (-p) needs a prompt; not offered as an interactive resume; Fork: Fork not verified for this agent; Open in VS Code: VS Code history visibility: unverified for 2.1.319; Agent protocol: No verified agent protocol support', { timeout: 20_000 }); // XAIBO-PROD-710 (T06b): the protocol reason
+  await expect(page.locator('[data-field="resume"]')).toHaveText('Transcript only, not resumable. Resume: Print mode (-p) needs a prompt; not offered as an interactive resume; Fork: Fork not verified for this agent; Open in VS Code: VS Code history visibility: unverified for 2.1.319', { timeout: 20_000 }); // XAIBO-PROD-719 (DL-A12): no protocol line when all three reasons are NO_VERIFIED
   await page.getByRole('button', { name: 'Close details' }).click();
   await expect(head.getByRole('button', { name: /^Resume/ })).toHaveCount(0);
 

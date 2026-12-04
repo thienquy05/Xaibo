@@ -5,7 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as acpModule from '../../../src/main/acp.ts';
-import { acpAgent, acpProfile, bundledAcp, createAcpRegistry, NO_VERIFIED } from '../../../src/main/acp.ts';
+import { acpAgent, acpProfile, bundledAcp, createAcpRegistry } from '../../../src/main/acp.ts';
+import { NO_VERIFIED } from '../../../src/main/launch/flow.ts';
 import type { LaunchAgentInfo, ResumeTarget } from '../../../src/shared/ipc.ts';
 
 const AGY = { args: ['acp'], protocolVersion: 1, verified: [{ version: '1.5.6', operations: ['start', 'load', 'resume', 'permission'], evidence: 'V1A-ACP-T1 2.4b; D-A-14, D-A-15' }] };

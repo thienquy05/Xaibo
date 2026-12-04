@@ -9,11 +9,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { visible, visibleBlock } from '../text.ts';
 import type { LaunchApi } from './launch.ts';
+import type { WORKTREE_POLICIES } from '../../shared/ipc.ts';
 
 type Rep = Record<string, unknown> & { status?: string; code?: string };
 interface Opts { available: boolean; reason?: string; branches?: string[]; defaultBranchName?: string; repoFolder?: string }
 interface Sel { rel: string; policy: Policy }
-type Policy = 'clone-or-copy' | 'clone' | 'copy' | 'hardlink' | 'symlink';
+type Policy = (typeof WORKTREE_POLICIES)[number]; // XAIBO-PROD-719 (cleanup B #5)
 const POLICY_TEXT: Record<Policy, string> = { 'clone-or-copy': 'Clone if supported; otherwise copy', clone: 'Clone only', copy: 'Copy', hardlink: 'Hard link', symlink: 'Symbolic link' };
 const WARN: Partial<Record<Policy, string>> = { hardlink: 'Shared contents: edits affect the source', symlink: 'Depends on the source path' };
 export const REASON: Record<string, string> = {

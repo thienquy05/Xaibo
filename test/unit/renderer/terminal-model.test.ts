@@ -79,7 +79,6 @@ test('SGR: while skipping an over-long sequence, C0 bytes still run and DEL is i
 test('panel words: ownership and process state are the design strings', () => {
   assert.equal(ownershipText('controlled'), 'Controlled here');
   assert.equal(ownershipText('unbound'), 'Ownership unavailable — awaiting session evidence');
-  assert.equal(exitText(null), 'Terminal running');
   assert.equal(exitText({ code: 3, signal: null }), 'Terminal exited · code 3');
   assert.equal(exitText({ code: 0, signal: 9 }), 'Terminal exited · signal 9');
   assert.equal(exitText({ code: Number.NaN, signal: null }), 'Terminal exited · exit detail unavailable');
