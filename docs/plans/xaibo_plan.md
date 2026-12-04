@@ -3008,19 +3008,19 @@ Marked at the owner's Gate M approval (2026-12-01, gate SHA `48fd3ee`; evidence,
 **V1A-T08 — v1-A gate** — GS.
 
 **v1-A gate checklist**
-- [ ] S2 passed and recorded.
-- [ ] EC-68 (S6 + I, v1-A), EC-69 (E (v1)), EC-88 (I, v1-A) pass.
-- [ ] MVP regressions green, especially EC-20, EC-76, EC-84 with embedded spawns.
-- [ ] M6 audit attributes by process tree: Xaibo processes (main, service, renderer, forwarder) 0 attempts; agent children (PTY, app-server, ACP) outside the guarantee (P2), reported separately.
-- [ ] Visual baselines for the terminal panel; A11Y: focus-trap escape and labeled controls.
-- [ ] GS complete; licenses recorded for `node-pty`, `@xterm/xterm`, `@xterm/addon-fit`, `@xterm/addon-unicode11`.
-- [ ] S2 packaged input/resize/Unicode/Ctrl-C/exit/close-reopen/Quit criteria pass; native load, helper permissions, unpacking and the CSP solution recorded; owner accepted S2 before production work.
-- [ ] T02 has Claude review, owner approval, browser visual/A11Y evidence and affected baselines.
-- [ ] EC-111 interactive/copy cases and EC-112 pass at their classes; affected concurrency, grant, identity and provisional regressions pass.
-- [ ] S15 results and ACP qualification limits recorded; disabled ACP actions do not count as delivery of S-30.
-- [ ] Metrics per the setup traceability pass or have explicit owner dispositions; one-PTY evidence claims nothing about eight PTYs.
-- [ ] Shutdown cancellation, repeated Quit, descendant cleanup, service loss, stale controls and display replay covered.
-- [ ] Privacy/security review, native packaging and reproducible binding generation complete; gate package records the exact SHA and evidence limits.
+- [x] S2 passed and recorded. (Spike report § S2; owner accepted, D-A-02.)
+- [x] EC-68 (S6 + I, v1-A), EC-69 (E (v1)), EC-88 (I, v1-A) pass. (EC-68 integration against the pinned schema, the T05 live check (D-A-14; coverage limits DL-A7), E2E `owned-controls`; EC-69 E2E `embedded-terminal`; EC-88 integration `acp.test.ts` and E2E `acp-controls`; `gateA.md`.)
+- [x] MVP regressions green, especially EC-20, EC-76, EC-84 with embedded spawns. (Full E2E 122/122 on `53e2582`; affected specs 12/12 on the gate SHA `aaadca2`.)
+- [x] M6 audit attributes by process tree: Xaibo processes (main, service, renderer, forwarder) 0 attempts; agent children (PTY, app-server, ACP) outside the guarantee (P2), reported separately. (`gate-audit --pty`: Xaibo processes 0 attempts, the PTY control attempt killed and attributed to the agent subtree; app-server and ACP paths by canaries and NetLog, DL-A1.)
+- [x] Visual baselines for the terminal panel; A11Y: focus-trap escape and labeled controls. (8 terminal baselines (T03c), delta 5 (T12c, D-A-13); `embedded-terminal` and `visual` specs.)
+- [x] GS complete; licenses recorded for `node-pty`, `@xterm/xterm`, `@xterm/addon-fit`, `@xterm/addon-unicode11`. (Codex rounds 1-5, Claude second and final delta reviews, owner approval 2026-12-03 on `aaadca2` (D-A-19); licenses (all MIT, plus `node-addon-api` MIT and `lucide-react` ISC) in `gateA.md` and progress §3g.)
+- [x] S2 packaged input/resize/Unicode/Ctrl-C/exit/close-reopen/Quit criteria pass; native load, helper permissions, unpacking and the CSP solution recorded; owner accepted S2 before production work. (N-API prebuild, `spawn-helper` mode by `scripts/pty-helper.ts` (postinstall and the `dist:mac` check), `asarUnpack`, CSP `style-src 'unsafe-inline'` for xterm; D-A-02.)
+- [x] T02 has Claude review, owner approval, browser visual/A11Y evidence and affected baselines. (Design delta 4 and 5, D-A-05; baselines T03c, T12c.)
+- [x] EC-111 interactive/copy cases and EC-112 pass at their classes; affected concurrency, grant, identity and provisional regressions pass. (`worktrees-interactive`, `worktrees-copy`, E2E `worktree-launch`; `pty-term-status`, `term-status-boot`; App. E #29 measured, DL-A5.)
+- [x] S15 results and ACP qualification limits recorded; disabled ACP actions do not count as delivery of S-30. (S15 no-prompt discovery and the probe answer, D-A-15; ACP enabled for agy 1.5.6 only for the demonstrated operations, Gemini disabled, Claude and Codex no entry point (DL-A6); S-30 counted for agy 1.5.6 only. Claude 2.1.335 no longer gets the probe answer, DL-A2.)
+- [x] Metrics per the setup traceability pass or have explicit owner dispositions; one-PTY evidence claims nothing about eight PTYs. (D-A-18 metric set: T0 live, owned paths, m11-launch, m16, cold, M4/M5 with one live PTY, TP for M14 (DL-A11) pass; M11 file-only accepted miss (D-P3-19); M4 window closed borderline accepted by the owner (DL-A21, D-A-19); all figures are for one live PTY only.)
+- [x] Shutdown cancellation, repeated Quit, descendant cleanup, service loss, stale controls and display replay covered. (`pty-quit`, `pty-teardown`, `pty-host`, `pty-bridge`, `main/appserver-control`, `main/acp` unit tests and the `generic/acp` integration (EC-88 replay); GA-1 and GA-6 gate fixes.)
+- [x] Privacy/security review, native packaging and reproducible binding generation complete; gate package records the exact SHA and evidence limits. (Codex and Claude reviews; `privacy:scan --all` clean (`--history` DL-A13); `dist:mac` with the node-pty check; `gen-appserver-bindings.ts --check` "bindings match codex 0.160.0 (127 files)" on 2026-12-03; `gateA.md` records `aaadca2` and the limits.)
 
 **Metrics.** M1 and M11 on T0 incl. app-server and ACP status paths; M4, M5 with one live PTY; M6 as above; M14 (T2) if dispatch code changed.
 **Risks.** No node-pty prebuild for the Electron ABI forces a local toolchain (App. E #7); orphaned PTY children after a crash; app-server schema drift (pinning, generated bindings); ACP mistaken for external-session observation (§11) → capability negotiation, no attachment claims.
