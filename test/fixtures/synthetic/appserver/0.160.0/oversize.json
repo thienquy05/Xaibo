@@ -1,0 +1,36 @@
+{
+ "comment": "A server request line above the 1 MiB line cap.",
+ "steps": {
+  "turn/start": [
+   {
+    "method": "turn/started",
+    "params": {
+     "threadId": "$THREAD",
+     "turn": {
+      "id": "$TURN",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": 1767225601,
+      "completedAt": null,
+      "durationMs": null
+     }
+    }
+   },
+   {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "$THREAD",
+     "status": {
+      "type": "active",
+      "activeFlags": []
+     }
+    }
+   },
+   {
+    "$oversize": 1200000
+   }
+  ]
+ }
+}

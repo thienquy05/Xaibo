@@ -173,16 +173,6 @@ test('review L: a pause before any Running health (disk already full at start) s
   assert.equal(lastKnownLabel(c, 'paused'), 'since 2026-01-02 09:08');
 });
 
-// XAIBO-PROD-437 (P4-T15; design §8.1): repeated Open session actions name their record; an ordinal only where two
-// records would otherwise read the same. The visible text stays "Open session" (its name starts with it).
-test('Open session names: agent and folder per record; exact duplicates get "k of n"', async () => {
-  const { openSessionLabels } = await import('../../src/renderer/model.ts');
-  assert.deepEqual(openSessionLabels([{ agent: 'Claude Code', place: '/tmp/a' }, { agent: 'Claude Code', place: '/tmp/b' }]),
-    ['Open session: Claude Code · /tmp/a', 'Open session: Claude Code · /tmp/b']);
-  assert.deepEqual(openSessionLabels([{ agent: 'Codex', place: '/tmp/a' }, { agent: 'Codex', place: '/tmp/b' }, { agent: 'Codex', place: '/tmp/a' }]),
-    ['Open session: Codex · /tmp/a (1 of 2)', 'Open session: Codex · /tmp/b', 'Open session: Codex · /tmp/a (2 of 2)']);
-  assert.deepEqual(openSessionLabels([]), []);
-});
 
 // XAIBO-PROD-437 (design §5.3/§5.4): Return to Dashboard restores the same record, else the following one, else the
 // previous one (in the order shown when the user left), else null (the view heading).

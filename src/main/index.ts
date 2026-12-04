@@ -6,11 +6,14 @@ import type { MessagePortMain, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { release, userInfo } from 'node:os';
+import { release, tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { installCrashPolicy } from '../shared/crash.ts';
-import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type StartupReply } from '../shared/ipc.ts';
-import { launchFlow } from './launch/flow.ts';
+import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, parseWorktreeAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type StartupReply } from '../shared/ipc.ts';
+import { launchFlow, type NativeThread } from './launch/flow.ts';
+import { worktreeFlow } from './launch/worktree.ts';
+import { launchEmbedded } from './launch/embed.ts';
+import { exactVersion } from './launch/version.ts';
 import { sweepLaunchScripts, terminalSpawner } from './launch/terminal.ts';
 import { grantFlow } from './grants.ts';
 import { applyFlow } from './apply-confirm.ts';
@@ -27,6 +30,13 @@ import { Supervisor } from './service-supervisor.ts';
 import { createTray } from './tray.ts';
 import { hideWindow, showWindow } from './window.ts';
 import { createRemotePort } from './missions/remote-port.ts';
+import { createPtyHost, nodePtySpawn, psSnapshot, queuedBytes } from './pty/host.ts';
+import { createTermBinder, createTermStatus } from './pty/osc7501.ts';
+import { composeQuit, createQuitFlow, failedDetail } from './pty/quit.ts';
+import { acpAgent, acpProfile, acpStored, bundledAcp, createAcpRegistry, NO_LOAD } from './acp.ts';
+import { createOwnedControl, homeOf } from './appserver/control.ts';
+import { createPtyBridge, ptyStubRow } from './pty/bridge.ts';
+import { ptyEnv } from './pty/env.ts';
 import { createMissionRuntime } from './missions/runtime.ts';
 import { createApprovalFlow } from './missions/approve.ts';
 import { createProvision, setupPlan } from './missions/provision.ts';
@@ -116,12 +126,27 @@ function start(dataDir: string) {
   const ackWaits = new Map<string, (ok: boolean) => void>(); // G7-3: a provisional row is registered (acknowledged) before Terminal opens
   const externalStub = trusted.XAIBO_EXTERNAL_STUB === '1' ? path.join(app.getPath('logs'), 'external-stub.jsonl') : null;
   const launchStub = trusted.XAIBO_LAUNCH_STUB === '1' ? path.join(app.getPath('logs'), 'launch-stub.jsonl') : null;
+  // XAIBO-PROD-708 (D-A-15 Part B): the Agent protocol registry's rows take the executable, names, login PATH and profiles from the
+  // latest launch info (the flow reads it right before every preview and launch); the declarations only from the bundled catalog.
+  let lastInfo: LaunchAgentInfo[] | null = null;
+  const acpDecls = bundledAcp();
   const launchInfo = (): Promise<LaunchAgentInfo[] | null> => new Promise((resolve) => {
     const id = ++infoId;
     const timer = setTimeout(() => { infoWaits.delete(id); resolve(null); }, 10_000);
-    infoWaits.set(id, (agents) => { clearTimeout(timer); infoWaits.delete(id); resolve(agents); });
+    infoWaits.set(id, (agents) => { clearTimeout(timer); infoWaits.delete(id); lastInfo = agents; resolve(agents); });
     supervisor.send({ v: IPC_VERSION, type: 'launchInfo', id });
   });
+  const resumeTarget = (session: number): Promise<ResumeTarget | null> => new Promise((resolve) => {
+    const id = ++infoId;
+    const timer = setTimeout(() => { targetWaits.delete(id); resolve(null); }, 10_000);
+    targetWaits.set(id, (t) => { clearTimeout(timer); targetWaits.delete(id); resolve(t); });
+    supervisor.send({ v: IPC_VERSION, type: 'resumeTarget', id, session });
+  });
+  // XAIBO-PROD-707 (D-A-15 C-M2, C-M3): one EC-20 lock for the embedded terminal, ACP, app-server channels (also by thread id) and
+  // the launch flow's reservation (an embedded resume between its last check and its registration); the flow, ACP and app-server
+  // all ask this one function.
+  const controlled = (session: number, native?: NativeThread): boolean =>
+    bridge.controlled(session) || acp.controlled(session, native) || owned.controlled(session, native) || launches.reserved(session);
   const launches = launchFlow({
     dataDir: dataDir!,
     info: launchInfo,
@@ -133,14 +158,60 @@ function start(dataDir: string) {
       ackWaits.set(row.key, (ok) => { clearTimeout(timer); ackWaits.delete(row.key); resolve(ok); });
       supervisor.send({ v: IPC_VERSION, type: 'provisional', row });
     }),
-    remove: (key) => supervisor.send({ v: IPC_VERSION, type: 'removeProvisional', key }),
-    target: (session) => new Promise((resolve) => {
-      const id = ++infoId;
-      const timer = setTimeout(() => { targetWaits.delete(id); resolve(null); }, 10_000);
-      targetWaits.set(id, (t) => { clearTimeout(timer); targetWaits.delete(id); resolve(t); });
-      supervisor.send({ v: IPC_VERSION, type: 'resumeTarget', id, session });
-    }),
+    remove: (key, spawned) => supervisor.send({ v: IPC_VERSION, type: 'removeProvisional', key, ...(spawned === false ? { spawned } : {}) }), // GA-3 d4: settled before spawn
+    target: resumeTarget,
     openExternal: async (url) => { if (externalStub) appendQuiet(externalStub, `${JSON.stringify({ url })}\n`); else await shell.openExternal(url); },
+    // XAIBO-PROD-699 (V1A-T07): embedded launches start in a main-owned PTY, registered unbound under their provisional row; the
+    // service's binding of that row makes them Controlled here (onProvisionalBound), which also locks a second resume (EC-20)
+    embed: async (r) => {
+      const res = await launchEmbedded(r, { trusted, start: (q) => ptys.start(q), version: exactVersion }); // XAIBO-PROD-706: probe answer by exact version
+      if (res.status === 'started') {
+        bridge.register(res.handle, { title: r.title, detail: r.detail, session: null, authority: 'unbound', cols: 80, rows: 24, launch: r.key, lock: r.lock ?? null });
+        // XAIBO-PROD-704 (V1A-T11): the terminal status binds with control (embedded needs the session id: D-A-11)
+        if (r.nativeId) termBinder.add(r.key, res.handle, { agent: r.agent, profile: r.profileId, sid: r.nativeId });
+      }
+      return res;
+    },
+    controlled,
+    // XAIBO-PROD-701: shown beside Launch, Load and Resume; XAIBO-PROD-709: a Codex start is main's own app-server; XAIBO-PROD-710 (D-A-16,
+    // review L2): so are its Resume and Fork; Codex has no Agent protocol Load
+    protocol: (agent, op) => (agent === 'codex' ? (op === 'load' ? NO_LOAD : owned.available()) : acp.reason(agent, op)),
+    worktreeBlocked: (cwd) => worktrees.blocksLaunch(cwd), // XAIBO-PROD-702 (review M9)
+    acp: { args: (agent) => acpDecls.get(agent)?.args ?? null, start: (q) => acp.start(q) }, // XAIBO-PROD-708 (review B-M1): only from launch()
+    // XAIBO-PROD-709 (V1A-T05b; review H1, M1, L5): main issues the single-use token for its own window and starts at once (the renderer
+    // never holds one); home is the chosen profile (default, or its variable and root), never the default by omission
+    appserver: {
+      start: async (q) => {
+        if (!win || win.isDestroyed()) return { ok: false, reason: 'closed' };
+        const window = win.webContents.id;
+        const home = homeOf(q.envKeys, q.profileRoot);
+        // XAIBO-PROD-710 (C-L4): from is the flow's, built in main from the stored target only
+        const r = await owned.op(window, { op: 'start', launchToken: owned.issue({ window, profile: q.profileId, profileLabel: q.profileLabel, cwd: q.cwd, envKeys: q.envKeys, home, loginPath: q.loginPath, ...(q.from ? { from: q.from } : {}) }) });
+        return r.status === 'started' ? { ok: true, handle: r.handle } : { ok: false, reason: r.status === 'refused' ? r.reason : r.status };
+      },
+    },
+  });
+  // XAIBO-PROD-702/703 (V1A-T09/T10): New worktree. Main mints the ids, keeps digests and the picked parent, and confirms creation
+  // (M7) and removal (M6) in native sheets; the service runs git. One reply per request id; none after a service restart.
+  const worktreeWaits = new Map<number, (r: unknown) => void>();
+  const worktrees = worktreeFlow({
+    send: (c) => new Promise((resolve) => {
+      const id = ++infoId;
+      const timer = setTimeout(() => worktreeWaits.get(id)?.(null), c.op === 'create' ? 15 * 60_000 : 120_000); // ponytail: a 2 GiB copy at the cap fits 15 min
+      worktreeWaits.set(id, (r) => { clearTimeout(timer); worktreeWaits.delete(id); resolve(r ?? { status: 'refused', code: 'unavailable' }); });
+      supervisor.send({ v: IPC_VERSION, type: 'worktree', id, ask: c });
+    }),
+    uuid: randomUUID, mono: () => performance.now(),
+    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    pickFolder: async () => {
+      if (!win || win.isDestroyed()) return null;
+      const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+      return r.canceled ? null : r.filePaths[0] ?? null;
+    },
+    // ponytail: protocol channels block removal only while main runs (live cwds, no durable reservation for protocol launches);
+    // a durable record like the PTY launch store if a crash between launch and removal matters
+    ptyCwds: () => [...ptys.cwds(), ...acp.cwds(), ...owned.cwds()], // GA-3 d1: protocol channels hold a worktree too
+    log: (event) => log.log(event),
   });
   const notifyStub = trusted.XAIBO_NOTIFY_STUB === '1' ? path.join(app.getPath('logs'), 'notify-stub.jsonl') : null;
   // XAIBO-PROD-647 (V1M-T15b; design v2 D): the mission port to the service over the parent channel and main's mission lifecycle.
@@ -288,15 +359,21 @@ function start(dataDir: string) {
       win?.webContents.send('health', h);
       // review M3: the admission reaches the service before boot reconciles (the parent channel keeps order)
       if (h.state === 'running') void provision.ready().catch(() => null); // V1M-T15e: NO_ADMISSION first (synchronously), then reconcile and admit
+      if (h.state === 'running') term.resend((x) => bridge.inputAllowed(x)); // XAIBO-PROD-704 review L4: a new service rebuilds the facets of controlled terminals (code review L-1)
+      if (h.state === 'running') acp.serviceBack(); // XAIBO-PROD-701 review M3: stale channels bind again under a new generation
+      if (h.state === 'running') void owned.service(true); // V1A-T05 threat 13: control binds again for threads still loaded
     },
     onMission: (m) => remoteMissions.receive(m),
-    onExit: () => { void missions.serviceExit(); }, // review H1 (T11): a service exit stops every lease before any respawn
-    onSpawn: () => { remoteMissions.reset('restart'); serviceMetrics = null; grants.reset(); applies.reset(); for (const w of [...infoWaits.values()]) w(null); for (const w of [...targetWaits.values()]) w(null); for (const w of [...ackWaits.values()]) w(false); sendPort(); }, // a new service process: no stale metrics (review L1), grant or apply flow
+    onExit: () => { void missions.serviceExit(); bridge.lost(); acp.serviceLost(); void owned.service(false); }, // review H1 (T11): a service exit stops every lease before any respawn; T07 review M1: terminal control is lost (input off); XAIBO-PROD-701 review M3: Agent protocol control is stale
+    onSpawn: () => { remoteMissions.reset('restart'); serviceMetrics = null; grants.reset(); applies.reset(); for (const w of [...infoWaits.values()]) w(null); for (const w of [...targetWaits.values()]) w(null); for (const w of [...worktreeWaits.values()]) w(null); for (const w of [...ackWaits.values()]) w(false); for (const w of [...ownedAcks.values()]) w(false); sendPort(); }, // a new service process: no stale metrics (review L1), grant or apply flow
     onGrant: (g) => grants.receive(g),
     onApply: (a) => applies.receive(a),
     onLaunchInfo: (l) => infoWaits.get(l.id)?.(l.agents),
+    onWorktree: (w) => worktreeWaits.get(w.id)?.(w.result),
     onResumeTarget: (r) => targetWaits.get(r.id)?.(r.target),
     onProvisionalAck: (a) => ackWaits.get(a.key)?.(true),
+    onProvisionalBound: (b) => { for (const x of b.bound) { bridge.bind(x.key, x.session); bindTerm(x.key); } },
+    onAcpAck: (a) => { acp.acknowledge(a.generation, a.ok); ownedAcks.get(a.generation)?.(a.ok); }, // XAIBO-PROD-701; V1A-T05 app-server control
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),
     now: Date.now,
@@ -314,16 +391,119 @@ function start(dataDir: string) {
   app.on('second-instance', show);
   app.on('activate', show);
   app.on('window-all-closed', () => { /* tray app: keep running */ });
+  // XAIBO-PROD-688 (V1A-T03a): main owns the PTYs. Input follows the registered authority (XAIBO-PROD-689): nothing in product
+  // registers a terminal as controlled until T04 binds it to its session, so product input stays denied (review M4).
+  // XAIBO-PROD-704 (V1A-T11): terminal program status: main parses PTY output; the service gets enums keyed by main's binding only
+  const term = createTermStatus({ send: (m) => supervisor.send(m), now: Date.now, mono: () => performance.now() }); // XAIBO-PROD-706 code review L2
+  // An embedded launch's PTY binds its terminal status once the bridge made it Controlled here (code review M-2: osc7501.ts)
+  const termBinder = createTermBinder({ term, controlled: (h) => bridge.inputAllowed(h) });
+  const bindTerm = termBinder.bound;
+  const ptys = createPtyHost({
+    spawn: nodePtySpawn, ps: psSnapshot, uuid: randomUUID, inputAllowed: (h) => bridge.inputAllowed(h), pending: queuedBytes, term,
+    kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  });
+  // XAIBO-PROD-689 (V1A-T03b): the renderer's side of the PTYs: opaque handles, bounded ops, End confirmed here (Cancel default).
+  const bridge = createPtyBridge({
+    host: ptys,
+    send: (m) => { if (win && !win.isDestroyed()) win.webContents.send('pty', m); },
+    confirmEnd: async (title, signal) => {
+      show();
+      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', message: 'End this terminal and its child processes? Unsaved work may be lost.', detail: title, buttons: ['Cancel', 'End terminal'], defaultId: 0, cancelId: 0, signal })).response === 1 : false;
+    },
+  });
+  // Quit (design §6.15.6; review H4, M3): one Cancel-default warning while terminals live, before anything stops; `quitting` (the
+  // window really closes) is set only once the quit is confirmed. SIGTERM and OS shutdown cannot answer a dialog: teardown directly.
+  // ponytail: the warning names a count only; it lists each terminal by agent, profile and cwd once T07 records launch metadata.
+  // XAIBO-PROD-701 (V1A-T06; design .handoff/v1a-t06-design.md): Agent protocol channels main owns (acp.ts): real hold, ps and
+  // teardown; dialogs are sheets on our window. XAIBO-PROD-708 (D-A-15 Part B): the bundled catalog declares agy 1.5.6 only (main reads
+  // it itself); start, Load and Resume run only from the launch flow's previews (review B-M1). XAIBO-PROD-710 (V1A-T06b): the channel
+  // list is pushed to our window on every change.
+  const acp = createAcpRegistry({
+    dataDir: dataDir!, trusted,
+    agent: (id) => acpAgent(id, acpDecls, lastInfo),
+    version: exactVersion, // D-A-15: the exact release of the granted bytes, read with the launch environment
+    profile: (profileId, agent) => acpProfile(lastInfo, agent, profileId),
+    profileLabel: (profileId, agent) => lastInfo?.find((x) => x.agent === agent)?.profiles.find((x) => x.id === profileId)?.label ?? null, // GA-2 f5
+    mono: () => performance.now(),
+    confirmGrant: async (d, signal) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { ...d, signal })).response === 1 : false), // GA-6 R-M2
+    confirmEnd: async (detail, signal) => {
+      show();
+      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', message: 'End this agent and its child processes? Unsaved work may be lost.', detail, buttons: ['Cancel', 'End agent'], defaultId: 0, cancelId: 0, signal })).response === 1 : false;
+    },
+    stored: async (session) => acpStored(await resumeTarget(session)), // D-A-15 Part B: acp = the service's kv mark; liveness as classified there
+    locked: controlled, // C-M2: the shared lock (its own channels included; code review L3: by session id too) // C-M2: the shared lock (its own channels included)
+    send: (c) => supervisor.send(c),
+    ended: (generation, lost) => supervisor.send({ v: IPC_VERSION, type: 'acpEnd', generation, lost }),
+    log: (event, fields) => log.log(event, fields),
+    ps: psSnapshot,
+    kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    uuid: randomUUID,
+    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('acp', list); }, // XAIBO-PROD-710 (review M4)
+  });
+  // XAIBO V1A-T05 (design .handoff/v1a-t05-design.md): Codex app-server channels main owns (appserver/control.ts): real hold, ps and
+  // teardown; Deny and End are sheets on our window; the service acknowledges each control generation (its acpAck reply).
+  // XAIBO-PROD-709 (V1A-T05b): Codex detection is the latest launch info main cached (the flow reads it right before every preview and
+  // launch); only the launch flow issues tokens (review L5). E2E runs this real path with a fake codex on PATH (no stub route).
+  const ownedAcks = new Map<string, (ok: boolean) => void>();
+  const owned = createOwnedControl({
+    dataDir: dataDir!, trusted, spawn: hold, ps: psSnapshot, uuid: randomUUID, now: () => performance.now(), version: app.getVersion(),
+    codex: () => { const a = lastInfo?.find((x) => x.agent === 'codex'); return a?.executable ? { executable: a.executable, version: a.version, names: a.names } : null; }, // XAIBO-PROD-709
+    exactVersion, target: resumeTarget, locked: controlled, worktreeBlocked: (cwd) => worktrees.blocksLaunch(cwd), // D-A-15 C-M1, C-M2, C-L4
+    kill: (pid, signal) => { try { process.kill(pid, signal); return true; } catch { return false; } },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    publish: (c) => {
+      if (c.type !== 'control' || !c.live) { supervisor.send(c); return true; }
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => { ownedAcks.delete(c.gen); resolve(false); }, 10_000);
+        ownedAcks.set(c.gen, (ok) => { clearTimeout(timer); ownedAcks.delete(c.gen); resolve(ok); });
+        supervisor.send(c);
+      });
+    },
+    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('owned', list); },
+    log: (event, fields) => log.log(event, fields),
+    // XAIBO-PROD-709 (T05b review L3): the sheet names its destination and closes with Quit's signal (as ACP's End)
+    confirm: async (kind, detail, signal) => {
+      show();
+      const o = kind === 'deny' ? { message: 'Deny this request?', detail: `${detail}\nThe agent is told the request was denied.`, buttons: ['Cancel', 'Deny'] }
+        : { message: 'End this agent and its child processes? Unsaved work may be lost.', detail, buttons: ['Cancel', 'End agent'] };
+      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'warning', ...o, defaultId: 0, cancelId: 0, signal })).response === 1 : false;
+    },
+  });
+  const quitFlow = createQuitFlow({
+    ...composeQuit([{ pending: () => ptys.pending(), admission: (open) => { ptys.admission(open); if (!open) bridge.abort(); else bridge.reopen(); }, endAll: async () => { const r = await ptys.endAll(); return { failed: r.failed, unresolved: r.left.map((h) => bridge.title(h) ?? 'Terminal') }; } }, acp,
+      { pending: () => owned.quitCount(), admission: (open) => owned.admission(open), endAll: () => owned.endAll() }]), // V1A-T05 review L8 // T03b review L11: End sheets close while Quit runs; XAIBO-PROD-701: one warning, PTYs and channels
+    ask: async (n, signal) => {
+      const o = { type: 'warning' as const, message: 'Quit with live terminals?', detail: `Quitting ends ${n} terminal${n === 1 ? '' : 's'} and their child processes. Unsaved work may be lost.`, buttons: ['Cancel', 'Quit Xaibo'], defaultId: 0, cancelId: 0 };
+      // code review M-h, fix re-review H-1: always a sheet on the shown window (an app-modal box blocks main on macOS and cannot be
+      // closed by a takeover); no window at all is answered as Cancel
+      show();
+      return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { ...o, signal })).response === 1 : false;
+    },
+    // GA-1 a3 (§6.15.6): a teardown failure is visible before the shutdown: a fixed reason and the unresolved names (a sheet, as ask)
+    failed: async (names, signal) => {
+      show();
+      if (win && !win.isDestroyed()) await dialog.showMessageBox(win, { type: 'warning', message: 'Some terminals could not be ended', detail: failedDetail(names), buttons: ['Quit Xaibo'], defaultId: 0, signal });
+    },
+    // V1M-T15b review H2: the mission stops always finish (bounded by the supervisor budget) before the service is stopped
+    shutdown: async () => { quitting = true; await owned.endAll().catch(() => null); await missions.quit().catch(() => null); await supervisor.stop(); }, // V1A-T05: idle channels too
+    exit: () => { stopped = true; app.quit(); },
+    log: (event) => log.log(event),
+  });
   app.on('before-quit', (e) => {
     if (stopped) return;
     e.preventDefault();
-    if (quitting) return;
-    quitting = true;
-    // V1M-T15b review H2: the mission stops always finish (bounded by the supervisor budget) before the service is stopped
-    void missions.quit().catch(() => null).then(() => supervisor.stop()).then(() => { stopped = true; app.quit(); });
+    quitFlow.request(true);
   });
-  process.on('SIGTERM', () => app.quit());
+  // code review M-g: interactivity per request, no sticky flag; a non-interactive request while the warning is open takes over
+  process.on('SIGTERM', () => quitFlow.request(false));
+  // fix re-review L-6: Electron 45 types this listener without an event (its d.ts text says e.preventDefault() can delay shutdown;
+  // unverified at runtime), so teardown races the OS shutdown: a documented limit. ponytail: with no window at all an interactive Quit
+  // answers Cancel (only SIGTERM still quits); the window is only ever hidden, never destroyed, while the app runs.
+  powerMonitor.on('shutdown', () => quitFlow.request(false));
   // "Save diagnostics…" (P1-T13): sanitized bundle, 0600, to the file the user picks.
+  const termCounters = () => { const c = term.counters(); return { osc7501Reports: c.osc7501Reports, osc7501ProbesUnanswered: c.osc7501ProbesUnanswered, ...Object.fromEntries(Object.entries(c.osc7501Dropped).map(([k, v]) => [`osc7501Dropped_${k}`, v])) }; };
   const saveDiagnostics = async () => {
     const opts = { title: 'Save diagnostics', defaultPath: 'xaibo-diagnostics.json' };
     const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
@@ -332,7 +512,7 @@ function start(dataDir: string) {
       app: { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
       os: { platform: process.platform, release: release(), arch: process.arch },
       health: supervisor.health,
-      counters: { requestsBlocked: blocked, ipcDropped: supervisor.dropped },
+      counters: { requestsBlocked: blocked, ipcDropped: supervisor.dropped, ...termCounters() }, // XAIBO-PROD-704 code review L-5: counts only
       serviceMetrics,
       logTail: readLogTail(app.getPath('logs'), { lines: 200, bytes: 256 * 1024 }),
     }));
@@ -381,10 +561,20 @@ function start(dataDir: string) {
     if (ask.op === 'options') return launches.options();
     if (ask.op === 'preview') return launches.preview(ask);
     if (ask.op === 'resumeOptions') return launches.resumeOptions(ask.session);
-    if (ask.op === 'resumePreview') return launches.resumePreview(ask.session, ask.mode, ask.confirmed);
+    if (ask.op === 'resumePreview') return launches.resumePreview(ask.session, ask.mode, ask.confirmed, ask.destination);
+    if (ask.op === 'protocolPreview') return launches.protocolPreview(ask.session, ask.mode); // XAIBO-PROD-708
     if (ask.op === 'vscode') { const v = await launches.openVsCode(ask.session); log.log(`vscode_${v.status === 'refused' ? v.code : v.status}`); return v; }
     const out = await launches.launch(ask.previewId);
     log.log(`launch_${out.status === 'refused' ? out.code : out.status}`);
+    return out;
+  });
+  // XAIBO-PROD-702/703: New worktree asks. Our window's main frame only, parsed here; the flow logs only the op and a fixed outcome code.
+  ipcMain.handle('worktree', async (e, request: unknown): Promise<unknown> => {
+    const ask = parseWorktreeAsk(request);
+    if (!win || win.isDestroyed() || !fromOurWindow(e, win) || !ask) return { status: 'refused', code: 'invalid' };
+    const out = await (ask.op === 'options' ? worktrees.options(ask) : ask.op === 'pickParent' ? worktrees.pickParent() : ask.op === 'list' ? worktrees.list()
+      : ask.op === 'preview' ? worktrees.preview(ask) : ask.op === 'page' ? worktrees.page(ask) : ask.op === 'measure' ? worktrees.measure(ask)
+      : ask.op === 'create' ? worktrees.create(ask) : ask.op === 'removalPreview' ? worktrees.removalPreview(ask) : worktrees.remove(ask));
     return out;
   });
   // XAIBO-PROD-648 (V1M-T15c): mission reads and operations. Our window's main frame only, parsed here; run ids only reach the service,
@@ -513,6 +703,9 @@ function start(dataDir: string) {
   // parsed in startup.ts. XAIBO_LOGIN_ITEM_STUB=1 (every E2E run) keeps it in a file, never the machine's login items.
   const loginItems: LoginItems = trusted.XAIBO_LOGIN_ITEM_STUB === '1' ? stubLoginItems(path.join(app.getPath('logs'), 'login-item-stub.json'))
     : { get: () => app.getLoginItemSettings().openAtLogin, set: (on) => app.setLoginItemSettings({ openAtLogin: on }) };
+  ipcMain.handle('pty', (e, request: unknown) => (win && fromOurWindow(e, win) ? bridge.handle(request) : { ok: false, code: 'invalid' })); // XAIBO-PROD-689
+  ipcMain.handle('owned', (e, request: unknown) => (win && fromOurWindow(e, win) ? owned.fromRenderer(e.sender.id, request) : { status: 'refused', reason: 'invalid' })); // V1A-T05: our window only; XAIBO-PROD-709 (review L5, code review L4): never 'start' from the renderer
+  ipcMain.handle('acp', (e, request: unknown) => (win && fromOurWindow(e, win) ? acp.handle(request, e.sender.id) : { ok: false, code: 'invalid' })); // XAIBO-PROD-701: current window only
   ipcMain.handle('startup', (e, request: unknown): StartupReply => (fromOurWindow(e, win) ? answerStartup(request, loginItems) : { status: 'failed', code: 'invalid', enabled: null }));
 
   void app.whenReady().then(() => {
@@ -530,8 +723,16 @@ function start(dataDir: string) {
     win.once('ready-to-show', show);
     win.on('close', (e) => { if (!quitting) { e.preventDefault(); hideWindow(win); } });
     win.webContents.on('did-start-loading', () => { pageReady = false; });
-    win.webContents.on('did-finish-load', () => { pageReady = true; win?.webContents.send('health', supervisor.health); sendPort(); });
+    win.webContents.on('did-finish-load', () => { pageReady = true; win?.webContents.send('health', supervisor.health); sendPort(); if (win) acp.window(win.webContents.id); }); // XAIBO-PROD-701: a page load reissues tokens
     void win.loadURL(dev ? `${dev}/` : `${APP_ORIGIN}/index.html`);
+    // XAIBO-PROD-689 (E2E only; T03b review L7): the test terminal route, honoured only under the XAIBO_E2E marker with an explicit data
+    // dir; /bin/sh bound to the given session row as controlled. The only place a PTY is registered controlled before T04.
+    const stubRow = ptyStubRow(trusted);
+    if (stubRow !== null) {
+      const env = ptyEnv({ trusted, envKeys: [], profile: { default: true } });
+      const r = env.ok ? ptys.start({ file: '/bin/sh', args: ['-i'], cwd: tmpdir(), env: env.env, cols: 80, rows: 24 }) : null;
+      if (r?.ok) bridge.register(r.handle, { title: 'Test terminal', session: stubRow, authority: 'controlled', cols: 80, rows: 24 });
+    }
     forwardPower(powerMonitor, (c) => supervisor.send(c), Date.now); // P3-T12
     supervisor.start();
     log.log('app_ready', { packaged: app.isPackaged, trayReady: tray !== null });

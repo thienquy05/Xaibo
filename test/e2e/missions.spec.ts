@@ -39,8 +39,9 @@ test('Missions: a draft run in the inventory and on its page; read-only views; l
   await expect(page.getByRole('heading', { level: 1, name: 'Missions' })).toBeFocused();
   const row = page.locator('.x-mrow', { hasText: 'nav-polish' });
   await expect(row).toContainText('Awaiting approval');
-  await expect(row).toContainText('Needs you 0');
-  await expect(row).toContainText('Not started');
+  // XAIBO-PROD-696 (design §6.14 DD5): no zero Needs you and no Not started on the row; the page says Not started once
+  await expect(row).not.toContainText('Needs you');
+  await expect(row).not.toContainText('Not started');
   await expect(page.getByRole('region', { name: 'Running missions' })).toHaveCount(0); // a draft holds no authority
   await shot(page, 'missions-list');
 
@@ -54,8 +55,9 @@ test('Missions: a draft run in the inventory and on its page; read-only views; l
 
   await expect(page.getByRole('heading', { level: 1, name: 'nav-polish' })).toBeFocused();
   await expect(page.getByText('Nothing needs you.')).toBeVisible();
+  await expect(page.locator('[data-field="mission-summary"]')).toHaveText(/^Not started · \d+ planned tasks?$/);
   const task = page.locator('#task-nav-labels');
-  await expect(task).toContainText('Evidence unavailable');
+  await expect(task).not.toContainText('Evidence unavailable'); // a pending task nothing has attempted yet
   await expect(task).toContainText('Pending');
   await task.locator('summary').click();
   await expect(task).toContainText('Dependencies');

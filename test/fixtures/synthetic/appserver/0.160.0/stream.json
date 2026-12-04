@@ -1,0 +1,10 @@
+{
+ "comment": "After a prompt, one line that never ends: more bytes than the flood budget the test sets, no newline.",
+ "steps": {
+  "turn/start": [
+   {
+    "$stream": 16777216
+   }
+  ]
+ }
+}

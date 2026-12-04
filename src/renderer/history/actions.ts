@@ -21,8 +21,8 @@ export function menuItems(r: HistoryRow): MenuItem[] {
   ];
 }
 
-/** XAIBO-PROD-535 (design §6.3): the open session's More actions; Keep is its own toggle in the header. */
-export const headerItems = (r: HistoryRow): MenuItem[] => menuItems(r).filter((i) => i.kind !== 'keep');
+/** XAIBO-PROD-535 (design §6.3; XAIBO-PROD-692 DD5): the open session's More actions, Keep included (it is also a toggle in Details). */
+export const headerItems = (r: HistoryRow): MenuItem[] => menuItems(r);
 
 /** review M3: why a fresh row has no menu (gone, or in Trash since the list was read); null = it has one. */
 export function menuClosed(r: HistoryRow | null): string | null {

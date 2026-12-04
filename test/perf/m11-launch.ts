@@ -27,7 +27,7 @@ export async function m11Launch(runs: number) {
       await dialog.getByRole('textbox', { name: 'Working directory' }).fill(cwd);
       await page.waitForFunction(() => document.querySelector('.x-launch-dialog pre')?.textContent?.includes("'--session-id'"), null, { timeout: 30_000 });
       const t = await page.evaluate(() => new Promise<number>((resolve, reject) => {
-        const button = [...document.querySelectorAll('.x-launch-dialog button')].find((b) => b.textContent === 'Launch in terminal') as HTMLButtonElement;
+        const button = [...document.querySelectorAll('.x-launch-dialog button')].find((b) => `${b.getAttribute('aria-label') ?? ''} ${b.textContent ?? ''}`.includes('Launch in terminal')) as HTMLButtonElement; // V1A-T07: icon + verb
         const t0 = performance.now();
         button.click();
         const tick = () => {

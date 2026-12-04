@@ -33,7 +33,8 @@ test('a granted launch revalidates; each bound field changed in turn is blocked 
   assert.equal(g.exeReal, w.exe);
   assert.match(g.exeSha256, /^[0-9a-f]{64}$/);
   assert.deepEqual(g.entry?.path, w.interp, 'the absolute shebang interpreter');
-  assert.deepEqual(await revalidate(w.dataDir, 'claude', w.spec), { ok: true, exeReal: w.exe });
+  // XAIBO-PROD-706 (D-A-15 shared piece): ok also returns the sha256 it just proved, which the version check is bound to
+  assert.deepEqual(await revalidate(w.dataDir, 'claude', w.spec), { ok: true, exeReal: w.exe, exeSha256: g.exeSha256 });
   const blocked = (field: string) => ({ ok: false, blocked: 'renewal required', field });
   assert.deepEqual(await revalidate(w.dataDir, 'claude', { ...w.spec, template: ['--session-id', '{id}', '--extra'] }), blocked('template'));
   assert.deepEqual(await revalidate(w.dataDir, 'claude', { ...w.spec, envKeys: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY'] }), blocked('env'));
@@ -44,7 +45,7 @@ test('a granted launch revalidates; each bound field changed in turn is blocked 
   writeFileSync(w.interp, readFileSync(w.interp).subarray(0, 64)); // the interpreter changed in place
   assert.deepEqual(await revalidate(w.dataDir, 'claude', w.spec), blocked('entry'));
   copyFileSync('/bin/sh', w.interp);
-  assert.deepEqual(await revalidate(w.dataDir, 'claude', w.spec), { ok: true, exeReal: w.exe });
+  assert.deepEqual(await revalidate(w.dataDir, 'claude', w.spec), { ok: true, exeReal: w.exe, exeSha256: g.exeSha256 });
   writeFileSync(w.exe, `#!${w.interp}\necho changed\n`);
   assert.deepEqual(await revalidate(w.dataDir, 'claude', w.spec), blocked('exe-hash'));
   assert.deepEqual(await revalidate(w.dataDir, 'codex', w.spec), { ok: false, blocked: 'grant required' }, 'per agent');
@@ -87,7 +88,7 @@ test('the shown fingerprint binds; env keys are a set; a relative #! is refused;
   await assert.rejects(grantLaunch(w.dataDir, 'claude', w.spec, 'bundled', null, 1));
   await grant(w.dataDir, 'claude', { ...w.spec, envKeys: ['B', 'A', 'A'] }, 'bundled', 1);
   assert.deepEqual(readGrants(w.dataDir)['claude']?.envKeys, ['A', 'B']);
-  assert.deepEqual(await revalidate(w.dataDir, 'claude', { ...w.spec, envKeys: ['A', 'B'] }), { ok: true, exeReal: w.exe });
+  assert.deepEqual(await revalidate(w.dataDir, 'claude', { ...w.spec, envKeys: ['A', 'B'] }), { ok: true, exeReal: w.exe, exeSha256: readGrants(w.dataDir)['claude']!.exeSha256 });
   const rel = join(w.base, 'rel-cli');
   writeFileSync(rel, '#!node_modules/.bin/x\n', { mode: 0o755 });
   assert.equal(await fingerprint(rel), null, 'resolved against the launch cwd: never bound');

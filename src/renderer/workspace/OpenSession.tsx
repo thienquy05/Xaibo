@@ -15,7 +15,7 @@ import { RetryNotice } from '../components/RetryNotice.tsx';
 import { Title } from '../SessionList.tsx';
 import { rovingKey } from '../components/virtual-list-model.ts';
 import { retryIdle, retryStep } from '../retry.ts';
-import { Icon, StatusLine } from '../status/StatusBadge.tsx';
+import { Icon, StatusLine, StatusPill } from '../status/StatusBadge.tsx';
 import { AboutOwnership, OwnershipBadge } from '../status/Ownership.tsx';
 import { resumeLine, SessionActions, type Options } from './SessionActions.tsx';
 import type { LaunchApi } from './launch.ts';
@@ -25,6 +25,14 @@ import { ContextPane } from './context/ContextSection.tsx';
 import { CostPane } from './cost/CostSection.tsx';
 import { Conversation, Files, MarkerNotice, Subagents, Timeline, Tools, type Anchor, type Paged, type SliceFn } from './sections.tsx';
 import { mergeTimeline } from './timeline.ts';
+import { TerminalPanel, useSessionTerminal } from '../terminal/TerminalPanel.tsx';
+import { IconButton } from '../components/IconButton.tsx';
+import { OwnedControls } from '../owned/OwnedControls.tsx'; // XAIBO-PROD-709
+import { callOwned, useOwnedList } from '../owned/owned-list.ts';
+import { ownedFor } from '../owned/owned-model.ts';
+import { AcpControls } from '../owned/AcpControls.tsx'; // XAIBO-PROD-710
+import { callAcp, useAcpList } from '../owned/acp-list.ts';
+import { acpFor } from '../owned/acp-model.ts';
 import { compactStatus, countText, incompleteReasons, initialAt, liveAction, liveAppend, loadAnchor, loadPages, MARKER_PAGES, reloadPlan, retryRequest, settled, trimWindow, WINDOW_MAX, type PageStart } from './view.ts';
 
 import type { WorkspaceApi } from './workspace-api.ts';
@@ -105,7 +113,7 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
   /** Gate 5 G5d-3: a header Move to Trash that succeeded; the Session list shows its Undo notice. */
   onTrashed?: (id: number) => void;
   /** XAIBO-PROD-627: Resume, Fork and Open in VS Code (main's launch asks) and the provisional row of a started one. */
-  actions?: { api: LaunchApi; onStarted: (key: string) => void };
+  actions?: { api: LaunchApi; onStarted: (key: string, channel?: boolean) => void };
 }) {
   const id = row.id;
   // XAIBO-PROD-424: the session's change generation (deltas naming it, resyncs); a lastActivity bucket missed records
@@ -113,6 +121,12 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
   const activity = useThrottled(changed, SIDE_MS); // review M3: detail, cost and the lists at most once a second
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [section, setSection] = useState<Section>('conversation');
+  const term = useSessionTerminal(row.id); // XAIBO-PROD-689: a terminal main bound to this session (design §6.15.1)
+  const ownedList = useOwnedList(); // XAIBO-PROD-709 (§6.15.4): the Codex app-server channel of this row (agent, profile, native id)
+  const owned = ownedFor(row, ownedList);
+  const acpList = useAcpList(); // XAIBO-PROD-710 (V1A-T06b): the Agent protocol channel of this row (stored session, or agent, profile, native id)
+  const acpChannel = acpFor(row, acpList);
+  const [termFocus, setTermFocus] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [resumeOpts, setResumeOpts] = useState<Options | null>(null); // XAIBO-PROD-627: shown in Details
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -180,6 +194,15 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
     setKeepBusy(false);
   };
   const retention = retentionLine(hist, row.live);
+  // T12b1 code review 6: a Retry that succeeds unmounts itself; focus goes to Keep (or the drawer heading), or to Details from the header
+  const retryFocus = useRef(false);
+  const keepRef = useRef<HTMLButtonElement>(null);
+  const retryHist = () => { retryFocus.current = true; setHistRetry((n) => n + 1); };
+  useEffect(() => {
+    if (!retryFocus.current || !hist || hist.failed) return;
+    retryFocus.current = false;
+    (drawer ? (keepRef.current ?? document.getElementById('session-details-title')) : detailsRef.current)?.focus();
+  }, [hist]);
   const keepRow = hist && !hist.failed && hist.row && hist.row.trashedAt === null ? hist.row : null;
   // XAIBO-PROD-534 (design §6.4): a Trash row's conversation stays readable under an explicit Trash banner
   const trashRow = hist && !hist.failed && hist.row && hist.row.trashedAt !== null ? hist.row : null;
@@ -302,25 +325,27 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
     <section className="x-pane x-open" aria-labelledby="open-session-title" onKeyDown={onKey}>
       <div className="x-open-head" inert={drawer}>
         <div className="x-open-title">
-          <button type="button" className="x-btn x-btn-quiet x-icon-btn x-narrow-only" aria-label="Back to session list" onClick={onBack}><Icon id="back" /></button>
-          {!listShown ? <button type="button" className="x-btn x-btn-quiet x-icon-btn x-wide-only" aria-label="Show session list" onClick={onShowList}><Icon id="session" /></button> : null}
-          {onReturn ? <button type="button" className="x-btn x-btn-quiet x-return" onClick={onReturn}><Icon id={returnTo === 'Dashboard' ? 'dashboard' : 'branch'} />Return to {returnTo}</button> : null}
+          <IconButton icon="back" label="Back to session list" wrapClassName="x-narrow-only" onClick={onBack} />
+          {!listShown ? <IconButton icon="session" label="Show session list" wrapClassName="x-wide-only" onClick={onShowList} /> : null}
+          {onReturn ? <button type="button" className="x-btn x-btn-quiet x-return" onClick={onReturn}><Icon id={returnTo === 'Dashboard' ? 'dashboard' : 'map'} />Return to {returnTo}</button> : null}
           <h2 id="open-session-title" ref={titleRef} tabIndex={-1}><Title row={row} /></h2>
         </div>
         <div className="x-actions">
-          <button type="button" ref={detailsRef} className="x-btn x-btn-quiet" aria-expanded={drawer} aria-controls="session-details" onClick={() => openDrawer(!drawer)}><Icon id="information" />Details</button>
-          {keepRow ? <button type="button" ref={moreRef} className="x-btn x-btn-quiet x-icon-btn" popoverTarget={OPEN_MENU} aria-haspopup="menu" aria-label="More actions for this session"
-            aria-disabled={keepBusy || undefined}><Icon id="more" /></button> : null}
+          <IconButton ref={detailsRef} icon="information" label="Details" aria-expanded={drawer} aria-controls="session-details" onClick={() => openDrawer(!drawer)} />
+          {keepRow ? <IconButton ref={moreRef} icon="more" label="More actions for this session" popoverTarget={OPEN_MENU} aria-haspopup="menu"
+            aria-disabled={keepBusy || undefined} /> : null}
         </div>
         <div className="x-chips">
-          <span className="x-chip" data-field="status"><span className={`x-dot x-dot-${status.tone}`} aria-hidden="true" />{lastKnown ? 'Last known: ' : null}{status.text}</span>
+          <span className="x-chip" data-field="status">{lastKnown ? 'Last known: ' : null}<StatusPill p={status} />{status.rest ? ` · ${status.rest}` : null}</span>
           {gaps.length ? <span className="x-chip x-chip-warn"><Icon id="finding" />Content incomplete</span> : null}
           {drift ? <span className="x-chip x-chip-warn"><Icon id="finding" />Source format drift detected</span> : null}
           <span className="x-chip">{visible(row.model)}</span>
           <span className="x-chip">{visible(row.agent)}</span>
-          <OwnershipBadge kind={ownershipOf(row)} />
+          {/* XAIBO-PROD-699 (V1A-T07): a running embedded terminal bound to this session is live local control here */}
+          <OwnershipBadge kind={ownershipOf(row, term ? [term] : [], ownedList, acpList)} />
           <AboutOwnership />
-          {actions && !trashRow ? <SessionActions row={row} api={actions.api} onStarted={actions.onStarted} onOptions={setResumeOpts} /> : null}
+          {actions && !trashRow ? <SessionActions row={row} api={actions.api} onStarted={actions.onStarted} onOptions={setResumeOpts}
+            lock={`${term ? `${term.handle}:${term.authority}:${term.running && !term.exit}` : ''}|${acpChannel?.authority ?? ''}|${owned?.state ?? ''}`} /> : null}
         </div>
         {trashRow && banner ? ( // design §5.1 Banner: glyph, heading, explanation, actions
           <section className="x-banner" aria-labelledby="trash-banner-heading">
@@ -335,17 +360,9 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
               <span className="x-action-note" aria-live="polite">{keepNote}</span>
             </div>
           </section>
-        ) : retention !== null ? ( // design §6.3: retention, then the Keep toggle (aria-pressed; §5.4 polite outcome)
-          <div className="x-retention">
-            <span data-field="retention">{retention}</span>
-            {keepRow ? (
-              <button type="button" className="x-btn x-btn-quiet x-keep" aria-pressed={keepRow.keep} aria-disabled={keepBusy || undefined}
-                onClick={() => void runOp(keepRow, 'keep')}>{keepRow.keep ? <Icon id="check" /> : null}Keep</button>
-            ) : null}
-            {hist?.failed ? <button type="button" className="x-btn x-btn-quiet" onClick={() => setHistRetry((n) => n + 1)}>Retry</button> : null}
-            <span className="x-action-note" aria-live="polite">{keepNote}</span>
-          </div>
-        ) : null}
+        ) : <>{/* XAIBO-PROD-692 (DD5-04): retention and Keep live in Details; a failed read stays visible here (DD5-06, code review 3) */}
+          {hist?.failed ? <span className="x-retention"><span>Retention unavailable</span><button type="button" className="x-btn x-btn-quiet" onClick={retryHist}>Retry</button></span> : null}
+          <span className="x-action-note" aria-live="polite">{keepNote}</span></>}
       </div>
       <Menu id={OPEN_MENU} label="More actions" entries={moreEntries} note={null} />
       <MoveDialog target={moveTarget} api={api} onClosed={() => setMoveTarget(null)} onDone={(_s, to) => {
@@ -389,15 +406,19 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
         {section === 'conversation' || section === 'timeline' ? <MarkerNotice markers={markers} /> : null}
       </div>
       <div className="x-foot" inert={drawer}>
-        <span className="x-foot-left"><Icon id="external" />Read-only observation</span>
-        <span className="x-foot-right">
-          <button type="button" className="x-btn x-btn-secondary" onClick={() => loadAt('first')}>Go to first turn</button>
-          <button type="button" ref={latestRef} className="x-btn x-btn-primary" onClick={() => loadAt('latest')}>Go to latest</button>
+        <span className="x-foot-right">{/* XAIBO-PROD-692 (DD5-03, DD5-06): no repeated read-only sentence, no filled primary */}
+          <IconButton icon="first" label="Go to first turn" onClick={() => loadAt('first')} />
+          <IconButton ref={latestRef} icon="latest" label="Go to latest" onClick={() => loadAt('latest')} />
+          {term && section !== 'conversation' ? <button type="button" className="x-btn x-btn-secondary" onClick={() => { setSection('conversation'); setTermFocus(true); }}>Show terminal</button> : null}
         </span>
       </div>
+      {term && section === 'conversation' ? <TerminalPanel key={term.handle} info={term} focusHeading={termFocus} onFocused={() => setTermFocus(false)} inert={drawer} /> : null}
+      {/* XAIBO-PROD-709 (§6.15.4): Owned controls below the utility row, below the terminal when both */}
+      {owned ? <OwnedControls key={owned.handle} entry={owned} row={row} call={callOwned} inert={drawer} /> : null}
+      {acpChannel ? <AcpControls key={acpChannel.handle} channel={acpChannel} row={row} call={callAcp} inert={drawer} /> : null}
       <aside id="session-details" className={`x-drawer${drawer ? ' x-drawer-open' : ''}`} aria-labelledby="session-details-title" hidden={!drawer}>
         <div className="x-pane-head"><h2 id="session-details-title">Session details</h2>
-          <button type="button" ref={closeRef} className="x-btn x-btn-quiet x-icon-btn" aria-label="Close details" onClick={() => openDrawer(false)}><Icon id="close" /></button></div>
+          <IconButton ref={closeRef} icon="close" label="Close details" onClick={() => openDrawer(false)} /></div>
         <div className="x-scroll">
           <dl className="x-facts">
             <div><dt>Agent</dt><dd>{visible(row.agent)}</dd></div>
@@ -411,6 +432,17 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
             <div><dt>Coverage</dt><dd>{gaps.length || rowMarkers(row).length
               ? [...gaps.map((g) => `Content incomplete: ${g}`), ...rowMarkers(row)].join('; ') : 'No known gaps'}</dd></div>
             {resumeOpts ? <div><dt>Resume</dt><dd data-field="resume">{visible(resumeLine(resumeOpts))}</dd></div> : null}
+            {!trashRow && retention !== null ? ( // XAIBO-PROD-692 (DD5-04): retention, the Keep toggle (aria-pressed; §5.4 polite outcome) and Retry
+              <div><dt>Retention</dt><dd className="x-retention">
+                <span data-field="retention">{retention}</span>
+                {keepRow ? (
+                  <button type="button" ref={keepRef} className="x-btn x-btn-quiet x-keep" aria-pressed={keepRow.keep} aria-disabled={keepBusy || undefined}
+                    onClick={() => void runOp(keepRow, 'keep')}>{keepRow.keep ? <Icon id="check" /> : null}Keep</button>
+                ) : null}
+                {hist?.failed ? <button type="button" className="x-btn x-btn-quiet" onClick={retryHist}>Retry</button> : null}
+                <span className="x-action-note" aria-live="polite">{keepNote}</span>{/* code review 1: the header is inert while the drawer is open */}
+              </dd></div>
+            ) : null}
             {detail?.limits?.length ? <div><dt>Other surfaces</dt><dd>{detail.limits.map((l) => visible(l)).join('; ')}</dd></div> : null}
           </dl>
         </div>

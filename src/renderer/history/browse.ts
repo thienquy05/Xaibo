@@ -11,6 +11,13 @@ export const MODES: { mode: Mode; label: string }[] = [
   { mode: 'all', label: 'All sessions' }, { mode: 'live', label: 'Live' }, { mode: 'archived', label: 'Archived' }, { mode: 'trash', label: 'Trash' },
   { mode: 'suppressed', label: 'Suppressed' }, // XAIBO-PROD-536 (D-P5-09): purged sessions' suppression metadata (suppressed.ts)
 ];
+/** XAIBO-PROD-693 (design §6.4 DD5): the segmented group; Trash and Suppressed sit under the list's More actions. */
+export const SEGMENTS = MODES.slice(0, 3);
+export const LIST_MENU_MODES = MODES.slice(3);
+/** Search applies the settled query this long after the last keystroke (or at once on Enter). */
+export const SEARCH_SETTLE_MS = 300;
+/** XAIBO-PROD-693 (DD5-04): a row's folder as its last path segment (the full path is in Details); never blank. */
+export const folderLabel = (cwd: string | null) => (cwd ? base(cwd) || cwd : 'Cwd unavailable');
 /** search: the applied query ('' = none); group: the Projects and folders choice (null = all). */
 /** XAIBO-PROD-555 (design §6.4 Filters, D-P6-05): cwd (the folder and below), activity [from, to), a record state, a model
  *  (set from the Dashboard month detail); null when unset. */
@@ -18,10 +25,10 @@ export interface Query { mode: Mode; search: string; agent: string | null; group
   state: (typeof HISTORY_STATES)[number] | null; model: string | null }
 export const initialQuery: Query = { mode: 'all', search: '', agent: null, group: null, cwd: null, from: null, to: null, state: null, model: null };
 export const STATE_LABEL: Record<(typeof HISTORY_STATES)[number], string> = { pinned: 'Pinned', kept: 'Kept', 'native-deleted': 'Native deleted', 'native-archived': 'Native archived' };
-/** The Filters disclosure's summary: the active filters in words, or None. */
-export function filterSummary(f: { agent: string | null; cwd: string | null; from: number | null; to: number | null; state: Query['state']; model: string | null }): string {
-  const parts = [f.agent, f.cwd, f.from !== null && f.to !== null ? `${day(f.from)} to ${day(f.to - 1)}` : null, f.state ? STATE_LABEL[f.state] : null, f.model ? `Model ${f.model}` : null];
-  return parts.filter((x): x is string => !!x).join(' · ') || 'None';
+/** XAIBO-PROD-693: the active filters and the chosen project or folder in words ('' when none), shown while Filters is collapsed. */
+export function filterSummary(f: { agent: string | null; cwd: string | null; from: number | null; to: number | null; state: Query['state']; model: string | null; group: string | null }): string {
+  const parts = [f.agent, f.group, f.cwd, f.from !== null && f.to !== null ? `${day(f.from)} to ${day(f.to - 1)}` : null, f.state ? STATE_LABEL[f.state] : null, f.model ? `Model ${f.model}` : null];
+  return parts.filter((x): x is string => !!x).join(' · ');
 }
 /** A ledger month 'YYYY-MM' as its local [first midnight, next month's first midnight); null for anything else. */
 export function monthRange(month: string): { from: number; to: number } | null {
@@ -183,18 +190,14 @@ export function capped(rows: HistoryRow[], capacity: number): { rows: HistoryRow
 
 export interface Line { text: string; tone: 'success' | 'warning' | null }
 /** What the row's overlay and native state say; a live-set row or one inserted from a live update (overlay not read
- *  yet) says nothing about the overlay. */
+ *  yet) says nothing about the overlay. XAIBO-PROD-693 (design §6.4 DD5-04): normal retention (Keep, the scheduled purge) is in Details. */
 export function rowLines(r: BrowseRow): Line[] {
   const lines: Line[] = [];
   if (!r.historyUnknown) {
-    if (r.keep) lines.push({ text: 'Keep', tone: 'success' });
     if (r.trashedAt != null) {
       lines.push({ text: `Trashed ${day(r.trashedAt)}`, tone: null });
       if (r.trashPurgeAt != null) lines.push({ text: `Auto-empty ${day(r.trashPurgeAt)}`, tone: null });
-    } else {
-      if (r.archivedAt != null) lines.push({ text: 'Archived', tone: null });
-      if (r.purgeAt != null) lines.push({ text: `Purges ${day(r.purgeAt)}`, tone: null });
-    }
+    } else if (r.archivedAt != null) lines.push({ text: 'Archived', tone: null });
   }
   const native = r.native ? nativeBadge(r.native) : null; // design C15: the native-state marker, never overlay state
   if (native) lines.push({ text: native, tone: native === 'native deleted' ? 'warning' : null });

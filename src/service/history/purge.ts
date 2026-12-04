@@ -21,6 +21,7 @@
 import { closeSync, constants, existsSync, lstatSync, openSync, readdirSync, readSync, rmSync, unlinkSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { acpMarkKey } from '../adapters/generic/acp.ts';
 import { removeItems, type ChunkKey, type ChunkStore } from '../adapters/generic/chunks.ts';
 import { atomicWrite, fsyncDir } from '../fs-private.ts';
 import { openRegistry, readRegistrations } from '../receivers/registrations.ts';
@@ -345,6 +346,7 @@ function sweep(db: DatabaseSync, who: Identity, regs: string): void {
   }
   db.prepare('DELETE FROM overlays WHERE agent = ? AND profile_id = ? AND native_session_id = ?').run(who.agent, who.profile, who.native);
   if (s) db.prepare('DELETE FROM sessions WHERE id = ?').run(s.id);
+  db.prepare('DELETE FROM kv WHERE key = ?').run(acpMarkKey(who.agent, who.profile, who.native)); // XAIBO-PROD-708 code review L4
   db.prepare('UPDATE suppressions SET purge_phase = NULL WHERE agent = ? AND profile_id = ? AND native_session_id = ?').run(who.agent, who.profile, who.native);
 }
 

@@ -17,7 +17,7 @@ test('Claude cli: resume and fork templates, VS Code unverified with its reason,
   assert.deepEqual(resumeTarget(catalog, s(), '2.1.332'), {
     agent: 'claude', profileId: 'p1', nativeId: ID, cwd: '/synthetic/proj',
     resume: { args: ['--resume', '{id}'] }, fork: { args: ['--resume', '{id}', '--fork-session'] },
-    vscode: 'VS Code history visibility: unverified for 2.1.332', liveness: 'live',
+    vscode: 'VS Code history visibility: unverified for 2.1.332', liveness: 'live', appserver: false, acp: false,
   });
   const t = (o: object) => resumeTarget(catalog, s(o), '2.1.332');
   assert.deepEqual(t({ entrypoint: 'sdk-cli' }).resume, { disabled: 'Print mode (-p) needs a prompt; not offered as an interactive resume' });
@@ -56,7 +56,42 @@ test('fork data: bundled only, interactive, with the {id} token; resumeTarget co
   assert.equal(parseServiceEvent({ v: 1, type: 'resumeTarget', id: 3, target: { ...target, liveness: 'maybe' } }), null);
 });
 
+test('D-A-15 C-L3: app-server resume and fork only for Codex cli, exec and xaibo-appserver sessions (never Desktop, VS Code or the Claude plugin)', () => {
+  const kinds: [object, boolean][] = [
+    [{ entrypoint: 'cli', originator: 'codex-tui' }, true], [{ entrypoint: 'exec', originator: 'codex_exec' }, true], [{ entrypoint: 'vscode', originator: 'xaibo' }, true],
+    [{ entrypoint: 'vscode', originator: 'codex_vscode' }, false], [{ entrypoint: null, originator: 'codex_work_desktop' }, false], [{ entrypoint: 'vscode', originator: 'Claude Code' }, false],
+    [{ entrypoint: null, originator: 'synthetic-other' }, false],
+  ];
+  for (const [k, want] of kinds) assert.equal(resumeTarget(catalog, s({ agent: 'codex', ...k }), '0.160.0').appserver, want, JSON.stringify(k));
+  for (const agent of ['claude', 'agy']) assert.equal(resumeTarget(catalog, s({ agent, entrypoint: 'cli', originator: 'codex-tui' }), null).appserver, false, agent);
+  const target = resumeTarget(catalog, s({ agent: 'codex', entrypoint: 'cli', originator: 'codex-tui' }), '0.160.0');
+  assert.deepEqual(parseServiceEvent({ v: 1, type: 'resumeTarget', id: 3, target }), { v: 1, type: 'resumeTarget', id: 3, target });
+  const { appserver: _, ...without } = target;
+  for (const bad of [without, { ...target, appserver: 'yes' }, { ...target, appserver: 1 }])
+    assert.equal(parseServiceEvent({ v: 1, type: 'resumeTarget', id: 3, target: bad }), null, JSON.stringify(bad).slice(-40));
+});
+
+test('review M2 (707): a Xaibo resume still starting (pending) or a deleted native session is never an app-server target', () => {
+  const cli = { agent: 'codex', entrypoint: 'cli', originator: 'codex-tui' };
+  assert.equal(resumeTarget(catalog, s(cli), '0.160.0').appserver, true);
+  assert.equal(resumeTarget(catalog, s({ ...cli, pending: true }), '0.160.0').appserver, false, 'G7-1: a Terminal resume of it is starting');
+  assert.equal(resumeTarget(catalog, s({ ...cli, nativeAvailable: false }), '0.160.0').appserver, false, 'review L4: deleted');
+});
+
 test('626 reviews: imported agent ids may not end in -resume or -fork (grant keys)', () => {
   const imported = { ...catalog, agents: [{ ...catalog.agents.find((a) => a.id === 'agy')!, id: 'claude-resume', detection: { binaries: [{ id: 'b', names: ['synthetic-cr'], versionArgs: ['--version'] }] }, profileRoots: [{ id: 'r', base: 'home' as const, relative: '.synthetic-cr' }], hookEvents: undefined, launch: undefined, launchDisabled: undefined }], sessionKinds: [] };
   assert.ok(catalogIssues(imported, catalog).some((i) => i.code === 'shadow' && i.at === '/agents/0/id'), JSON.stringify(catalogIssues(imported, catalog)));
+});
+
+test('XAIBO-PROD-708 (D-A-15 Part B): acp is true only for a session an Agent protocol channel recorded (the kv mark), never one known only by observation', () => {
+  const agy = (o: object) => resumeTarget(catalog, s({ agent: 'agy', entrypoint: null, live: { lifecycle: 'ended', health: 'connected' }, ...o }), '1.5.6');
+  assert.equal(agy({ acp: true }).acp, true);
+  assert.equal(agy({}).acp, false, 'observed only (no mark)');
+  assert.equal(agy({ acp: false }).acp, false);
+  assert.equal(agy({ acp: true, nativeAvailable: false }).acp, false, 'deleted: nothing to load or resume');
+  const target = agy({ acp: true });
+  assert.deepEqual(parseServiceEvent({ v: 1, type: 'resumeTarget', id: 3, target }), { v: 1, type: 'resumeTarget', id: 3, target });
+  const { acp: _, ...without } = target;
+  for (const bad of [without, { ...target, acp: 'yes' }, { ...target, acp: 1 }])
+    assert.equal(parseServiceEvent({ v: 1, type: 'resumeTarget', id: 3, target: bad }), null, JSON.stringify(bad).slice(-30));
 });

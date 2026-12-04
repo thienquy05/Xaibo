@@ -120,5 +120,7 @@ export function problemsToErrors(problems: { code: string; at?: string }[]): { f
 
 const hours = (m: number) => (m % 60 === 0 ? `${m / 60} h` : `${m} min`);
 const NAMES: Record<PresetName, string> = { cautious: 'Cautious', balanced: 'Balanced', overnight: 'Overnight' };
+/** XAIBO-PROD-695 (design §6.6 DD5): the draft differs from the last loaded or saved one ('' = nothing saved yet). */
+export const autonomyDirty = (d: Draft, saved: string): boolean => JSON.stringify(d) !== saved;
 export const presetLine = (name: PresetName, p: { workers: number; wallMinutes: number; merge: string }) =>
   `${NAMES[name]} · ${p.workers} worker${p.workers === 1 ? '' : 's'} · ${hours(p.wallMinutes)} · ${p.merge === 'pr-only' ? 'PR only' : 'Small merges'}`;

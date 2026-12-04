@@ -51,6 +51,6 @@ test('resolveAppFile serves files under the root and refuses traversal', () => {
   ]) assert.equal(resolveAppFile(root, url), null, url);
 });
 
-test('CSP is self-only for scripts and connections', () => {
-  assert.equal(CSP, "default-src 'self'; connect-src 'self'");
+test('CSP is self-only for scripts and connections; styles add inline for xterm only (D-A-02, XAIBO-PROD-689)', () => {
+  assert.equal(CSP, "default-src 'self'; connect-src 'self'; style-src 'self'; style-src-elem 'self' 'unsafe-inline'");
 });

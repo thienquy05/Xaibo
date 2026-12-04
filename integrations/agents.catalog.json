@@ -30,7 +30,7 @@
       "compatibility": [
         {"version":"0.160.0","surface":"cli","visible":"verified","resumable":"verified","attach":"unverified","ownership":"unverified","note":"no-daemon mode: attach failed, the TUI owns it; shared daemon untested","evidence":"Gate 0 S6 compatibility matrix (phase0_spikes.md)"},
         {"version":"0.160.0","surface":"exec","visible":"verified","resumable":"verified","attach":"unverified","ownership":"unverified","note":"listed only with --include-non-interactive","evidence":"Gate 0 S6 compatibility matrix (phase0_spikes.md)"},
-        {"version":"0.160.0","surface":"app-server","visible":"verified","resumable":"unverified","attach":"unverified","ownership":"unverified","note":"read with thread/read; resume not exercised","evidence":"Gate 0 S6 compatibility matrix (phase0_spikes.md)"}
+        {"version":"0.160.0","surface":"app-server","visible":"verified","resumable":"verified","attach":"unverified","ownership":"unverified","note":"thread/resume and thread/fork of an app-server thread (a new process, not attach)","evidence":"Gate 0 S6 compatibility matrix (phase0_spikes.md); V1A-T05 live check (progress ledger)"}
       ],
       "detection": {
         "binaries": [{ "id": "main", "names": ["codex"], "versionArgs": ["--version"] }],
@@ -57,6 +57,8 @@
       },
       "profileRoots": [{ "id": "user", "base": "home", "relative": ".gemini/antigravity-cli" }],
       "existenceEvidence": [{ "root": "user", "path": "brain", "kind": "directory" }],
+      "acp": { "args": ["acp"], "protocolVersion": 1,
+        "verified": [{ "version": "1.5.6", "operations": ["start", "load", "resume", "permission"], "evidence": "V1A-ACP-T1 2.4b; D-A-14, D-A-15" }] },
       "hookMappings": {
         "evidence": "P2-T00 agy 1.5.6 hook capture (spikes/p2-agy, D-P2-02); permission, input, compaction, subagent and interrupt behaviour unobserved, so unmapped",
         "model": "modelName",
@@ -90,6 +92,8 @@
       "resumeDisabled": "Started by Claude Code (Codex plugin, app-server); resume not verified", "evidence": "S6: rollout originator = app-server clientInfo.name; Codex plugin 1.0.6 source sends \"Claude Code\" (EC-74)" },
     { "agent": "codex", "id": "desktop", "match": { "originator": "codex_work_desktop" }, "badge": "Desktop", "interactive": true,
       "resumeDisabled": "Desktop app resume not verified (S6)", "evidence": "owner audit (S9 T3); source not paired in the audit" },
+    { "agent": "codex", "id": "xaibo-appserver", "match": { "originator": "xaibo" }, "badge": "Started via app-server", "interactive": true,
+      "resumeDisabled": "App-server thread resume in the TUI not verified (S6)", "evidence": "V1A-T05: rollout originator = app-server clientInfo.name (S6); display only, client-chosen and spoofable, never ownership (review L7)" },
     { "agent": "agy", "id": "agy", "match": {},
       "resume": { "args": ["--conversation={id}"] }, "evidence": "D-P2-02 (10): printed by agy 1.5.6, verified in print mode; no entry point in transcripts (T00)" }
   ]

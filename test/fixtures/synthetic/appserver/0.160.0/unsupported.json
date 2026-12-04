@@ -1,0 +1,94 @@
+{
+ "comment": "Server requests Xaibo never declared, an error notification, a dropped notification and a JSON-RPC error, all carrying $CANARY.",
+ "errors": {
+  "turn/start": {
+   "code": -32000,
+   "message": "$CANARY",
+   "data": {
+    "detail": "$CANARY"
+   }
+  }
+ },
+ "steps": {
+  "initialized": [
+   {
+    "id": 10,
+    "method": "mcpServer/elicitation/request",
+    "params": {
+     "threadId": "$THREAD",
+     "turnId": null,
+     "serverName": "fixture",
+     "message": "$CANARY"
+    }
+   },
+   {
+    "id": 11,
+    "method": "item/tool/call",
+    "params": {
+     "threadId": "$THREAD",
+     "turnId": "$TURN",
+     "callId": "call-1",
+     "tool": "fixture",
+     "arguments": {
+      "text": "$CANARY"
+     }
+    }
+   },
+   {
+    "id": 12,
+    "method": "account/chatgptAuthTokens/refresh",
+    "params": {
+     "reason": "$CANARY"
+    }
+   },
+   {
+    "id": 13,
+    "method": "attestation/generate",
+    "params": {
+     "nonce": "$CANARY"
+    }
+   },
+   {
+    "id": 14,
+    "method": "applyPatchApproval",
+    "params": {
+     "conversationId": "$THREAD",
+     "reason": "$CANARY"
+    }
+   },
+   {
+    "id": 15,
+    "method": "execCommandApproval",
+    "params": {
+     "conversationId": "$THREAD",
+     "command": [
+      "$CANARY"
+     ]
+    }
+   },
+   {
+    "method": "error",
+    "params": {
+     "error": {
+      "message": "$CANARY",
+      "codexErrorInfo": null,
+      "additionalDetails": "$CANARY",
+      "misalignment": null
+     },
+     "willRetry": false,
+     "threadId": "$THREAD",
+     "turnId": "$TURN"
+    }
+   },
+   {
+    "method": "item/agentMessage/delta",
+    "params": {
+     "threadId": "$THREAD",
+     "turnId": "$TURN",
+     "itemId": "item-msg-1",
+     "delta": "$CANARY"
+    }
+   }
+  ]
+ }
+}

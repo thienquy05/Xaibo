@@ -92,7 +92,7 @@ test('item 2: dialogStep: one request in flight; a result changes the dialog onl
 test('items 6, 7: the mode group uses nextFocus; groupLabel takes kindOf and the one base', () => {
   assert.equal('modeKey' in browse, false);
   // diff review L2: the mode group's Left/Right/Home/End go through the shared roving helper
-  assert.match(src('renderer/history/SessionBrowser.tsx'), /nextFocus\(i, e\.key, MODES\.length, 'horizontal'\)/);
+  assert.match(src('renderer/history/SessionBrowser.tsx'), /nextFocus\(i, e\.key, SEGMENTS\.length, 'horizontal'\)/ /* XAIBO-PROD-693: the segmented modes */);
   assert.equal(base('/a/b/'), 'b');
   assert.equal(base('/'), '', 'the map says a blank name is unavailable');
   assert.equal(browse.groupLabel(({ group: { project: null, at: { cwd: '/' } }, project: null }) as never).label, '/', 'the Session list keeps the path, never a blank label');

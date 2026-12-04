@@ -19,5 +19,15 @@ contextBridge.exposeInMainWorld('xaibo', {
   grant: (request: unknown) => ipcRenderer.invoke('grant', request) as Promise<unknown>, // XAIBO-PROD-597: ids only; main parses and confirms natively
   confirmApply: (request: unknown) => ipcRenderer.invoke('confirm-apply', request) as Promise<unknown>, // XAIBO-PROD-600: kind and preview id only
   launch: (request: unknown) => ipcRenderer.invoke('launch', request) as Promise<unknown>, // XAIBO-PROD-623: options, preview, launch; parsed in main
+  worktree: (request: unknown) => ipcRenderer.invoke('worktree', request) as Promise<unknown>, // XAIBO-PROD-702: New worktree asks; parsed in main, ids minted there
   mission: (request: unknown) => ipcRenderer.invoke('mission', request) as Promise<unknown>, // XAIBO-PROD-648: run ids only; parsed in main, approve/resume confirmed natively
+  // XAIBO-PROD-689 (V1A-T03b): terminal ops on opaque handles, parsed in main; main's terminal messages, validated by the page
+  pty: (request: unknown) => ipcRenderer.invoke('pty', request) as Promise<unknown>,
+  onPty: (fn: (m: unknown) => void) => { const l = (_e: unknown, m: unknown) => fn(m); ipcRenderer.on('pty', l); return () => { ipcRenderer.removeListener('pty', l); }; },
+  // XAIBO-PROD-709 (V1A-T05b): Owned controls ops on opaque handles, parsed in main (start refused there); main's channel list, validated by the page
+  owned: (request: unknown) => ipcRenderer.invoke('owned', request) as Promise<unknown>,
+  onOwned: (fn: (m: unknown) => void) => { const l = (_e: unknown, m: unknown) => fn(m); ipcRenderer.on('owned', l); return () => { ipcRenderer.removeListener('owned', l); }; },
+  // XAIBO-PROD-710 (V1A-T06b): Agent protocol ops on opaque handles and tokens, parsed in main; main's channel list, validated by the page
+  acp: (request: unknown) => ipcRenderer.invoke('acp', request) as Promise<unknown>,
+  onAcp: (fn: (m: unknown) => void) => { const l = (_e: unknown, m: unknown) => fn(m); ipcRenderer.on('acp', l); return () => { ipcRenderer.removeListener('acp', l); }; },
 });

@@ -1605,7 +1605,7 @@ export type MissionStore = ReturnType<typeof createMissionStore>;
 // V1M-T04 (XAIBO-PROD-635): the worktree manifest. failed = git verifiably wrote nothing (keys freed); partial keeps them.
 export const WT_STATES = ['pending', 'created', 'failed', 'partial', 'removing', 'removed'] as const;
 export type WorktreeState = typeof WT_STATES[number];
-const WT_EDGES = new Set(['pending>created', 'pending>failed', 'pending>partial', 'partial>created', 'created>partial', // code review N10: no partial>failed
+export const WT_EDGES = new Set(['pending>created', 'pending>failed', 'pending>partial', 'partial>created', 'created>partial', // code review N10: no partial>failed
   'removing>removed', 'removing>created', 'removing>partial']);
 const WT_BASE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const WT_SELECT = 'SELECT id, run_id, task_id, repo_key, root, path, branch, base, state, head, reason FROM mission_worktrees';

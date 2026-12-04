@@ -1,0 +1,127 @@
+{
+ "comment": "A user-input request: one secret question, one with options.",
+ "steps": {
+  "turn/start": [
+   {
+    "method": "turn/started",
+    "params": {
+     "threadId": "$THREAD",
+     "turn": {
+      "id": "$TURN",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": 1767225601,
+      "completedAt": null,
+      "durationMs": null
+     }
+    }
+   },
+   {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "$THREAD",
+     "status": {
+      "type": "active",
+      "activeFlags": []
+     }
+    }
+   },
+   {
+    "id": 2,
+    "method": "item/tool/requestUserInput",
+    "params": {
+     "threadId": "$THREAD",
+     "turnId": "$TURN",
+     "itemId": "item-input-1",
+     "questions": [
+      {
+       "id": "q-token",
+       "header": "Token",
+       "question": "$QUESTION",
+       "isOther": false,
+       "isSecret": true,
+       "options": null
+      },
+      {
+       "id": "q-mode",
+       "header": "Mode",
+       "question": "Pick a mode",
+       "isOther": false,
+       "isSecret": false,
+       "options": [
+        {
+         "label": "fast",
+         "description": "Fast"
+        },
+        {
+         "label": "safe",
+         "description": "Safe"
+        }
+       ]
+      }
+     ],
+     "isBlocking": true,
+     "autoResolutionMs": null
+    }
+   },
+   {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "$THREAD",
+     "status": {
+      "type": "active",
+      "activeFlags": [
+       "waitingOnUserInput"
+      ]
+     }
+    }
+   }
+  ],
+  "reply:2": [
+   {
+    "method": "serverRequest/resolved",
+    "params": {
+     "threadId": "$THREAD",
+     "requestId": 2
+    }
+   },
+   {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "$THREAD",
+     "status": {
+      "type": "active",
+      "activeFlags": []
+     }
+    }
+   },
+   {
+    "method": "turn/completed",
+    "params": {
+     "threadId": "$THREAD",
+     "turn": {
+      "id": "$TURN",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "completed",
+      "error": null,
+      "startedAt": 1767225601,
+      "completedAt": 1767225610,
+      "durationMs": 9000
+     }
+    }
+   },
+   {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "$THREAD",
+     "status": {
+      "type": "idle"
+     }
+    }
+   }
+  ]
+ }
+}

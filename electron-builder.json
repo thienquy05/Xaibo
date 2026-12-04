@@ -13,6 +13,7 @@
     { "from": ".cache/mission-exec/mission-exec", "to": "bin/mission-exec" },
     { "from": ".cache/mission-exec/mission-probe", "to": "bin/mission-probe" }
   ],
+  "asarUnpack": ["node_modules/node-pty/prebuilds/darwin-*/**"],
   "npmRebuild": false,
   "electronFuses": { "runAsNode": false, "enableNodeOptionsEnvironmentVariable": false },
   "mac": { "target": "dir", "identity": "-", "hardenedRuntime": false }

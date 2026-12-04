@@ -79,7 +79,49 @@ if (mode === 'basic') {
   await sleep(listenS * 1000);
   out.notificationsWhileListening = [...notifications].filter((n) => !before.has(n)).sort();
   out.loadedAfter = ids(await call('thread/loaded/list', {})).includes(String(threadId));
-} else { out.error = 'usage: basic | attach <threadId> [--proxy] [--listen-s n]'; }
+} else if (mode === 't05') {
+  // V1A-T05 live check (D-A-14: this one prompt). Thread id vs rollout id, resume/fork on the pinned CLI, schemas as key
+  // names only, then exit on stdin EOF. Approval routing needs a tool action, which this prompt does not cause.
+  const keys = (o: unknown) => (o && typeof o === 'object' ? Object.keys(o).sort() : []);
+  const schemas: Record<string, string[]> = {};
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    try { const m = JSON.parse(line) as Msg; if (m.method && !schemas[m.method]) schemas[m.method] = keys(m.params); } catch { /* counted by the main reader */ }
+  });
+  const start = await call('thread/start', { cwd: process.cwd() });
+  const res = start.result ?? {};
+  const thread = res.thread as { id?: string; source?: unknown } | undefined;
+  out.threadStartKeys = keys(res);
+  out.threadKeys = keys(thread);
+  out.approvalPolicy = res.approvalPolicy; out.approvalsReviewer = res.approvalsReviewer;
+  out.sandboxType = (res.sandbox as { type?: string } | undefined)?.type;
+  out.source = thread?.source;
+  const turn = await call('turn/start', { threadId: thread?.id, input: [{ type: 'text', text: PR_OK, text_elements: [] }] });
+  out.turnStartKeys = keys(turn.result);
+  out.turnCompleted = await until('turn/completed', 120_000);
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const files = (readdirSync(process.env.CODEX_HOME + '/sessions', { recursive: true }) as string[]).filter((f) => f.endsWith('.jsonl'));
+  const mine = files.filter((f) => thread?.id && f.includes(thread.id));
+  out.rolloutFilesNamingThread = mine.length;
+  if (mine[0]) {
+    const meta = JSON.parse(readFileSync(process.env.CODEX_HOME + '/sessions/' + mine[0], 'utf8').split('\n')[0]!) as { type?: string; payload?: { id?: string; source?: unknown; originator?: unknown } };
+    out.rolloutMetaType = meta.type; out.rolloutIdEqualsThreadId = meta.payload?.id === thread?.id;
+    out.rolloutSource = meta.payload?.source; out.rolloutOriginator = meta.payload?.originator;
+  }
+  const resume = await call('thread/resume', { threadId: thread?.id });
+  out.resumeOk = ok(resume); out.resumeErrorCode = resume.error?.code ?? null; out.resumeKeys = keys(resume.result);
+  out.resumeSameId = (resume.result?.thread as { id?: string } | undefined)?.id === thread?.id;
+  const fork = await call('thread/fork', { threadId: thread?.id });
+  const forked = (fork.result?.thread as { id?: string } | undefined)?.id;
+  out.forkOk = ok(fork); out.forkErrorCode = fork.error?.code ?? null; out.forkKeys = keys(fork.result);
+  out.forkNewId = typeof forked === 'string' && forked !== thread?.id;
+  out.forkTurns = ((fork.result?.thread as { turns?: unknown[] } | undefined)?.turns ?? []).length;
+  await sleep(1500);
+  out.schemas = schemas;
+  const t0 = Date.now();
+  child.stdin.end();
+  while (!exited && Date.now() - t0 < 10_000) await sleep(100);
+  out.exitOnStdinEofMs = exited ? Date.now() - t0 : null;
+} else { out.error = 'usage: basic | t05 | attach <threadId> [--proxy] [--listen-s n]'; }
 
 out.notifications = [...notifications].sort();
 out.serverRequests = [...serverRequests].sort();

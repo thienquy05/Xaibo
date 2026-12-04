@@ -182,7 +182,7 @@ async function shoot(page: Page, name: string, mask: Locator[] = [], maxDiffPixe
 }
 
 // Dashboard view → [its button, text shown once its live data has loaded]
-const VIEWS = { live: [/^Live sessions/, 'Live sessions'], attention: [/^Needs attention/, 'Confirmed requests'], usage: [/^Usage and history/, 'Observed quota history'] } as const;
+const VIEWS = { live: [/^Live sessions/, 'Live sessions'], attention: [/^Needs attention/, 'Requests'], usage: [/^Usage and history/, 'Observed quota history'] } as const;
 
 /** The Dashboard top (summary) and each view scrolled to its heading; `ready` waits for the seeded live data. */
 async function dashboardShots(page: Page, name: (view: string) => string, ready: boolean) {
@@ -205,12 +205,11 @@ async function dashboardShots(page: Page, name: (view: string) => string, ready:
  *  status first, since a session opened before its status is known opens at its first turn, not its latest (design §6.3). */
 async function openSession(page: Page, cwd: string, status?: RegExp) {
   await openSessions(page);
-  const row = page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: cwd }).filter({ hasNotText: `${cwd}-` }).first();
+  const label = path.basename(cwd); // XAIBO-PROD-693: rows show the folder label
+  const row = page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: label }).filter({ hasNotText: `${label}-` }).first();
   if (status) await expect(row).toContainText(status, { timeout: 20_000 });
   await row.click({ timeout: 20_000 });
   await expect(page.locator('#open-session-title')).toBeFocused();
-  // XAIBO-PROD-533/534: shots wait for the history row's retention line (the line is reserved while it loads)
-  await expect(page.locator('.x-open-head [data-field="retention"]')).not.toHaveText('Loading retention…', { timeout: 15_000 });
   // the click scrolled the shell to the record wherever live activity put it; shots start from the top
   await page.evaluate(() => { const shell = document.querySelector('.x-shell'); if (shell) shell.scrollTop = 0; });
 }
@@ -250,6 +249,8 @@ for (const size of SIZES) {
     }
     await page.getByRole('button', { name: 'Details', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Close details' })).toBeVisible();
+    // XAIBO-PROD-533/534, moved by XAIBO-PROD-692: the history row's retention line now lives in Details; wait until it loads
+    await expect(page.locator('[data-field="retention"]')).not.toHaveText('Loading retention…', { timeout: 15_000 });
     await page.mouse.move(0, 0);
     await shoot(page, `session-details-${size.join('x')}`);
   });
@@ -331,7 +332,7 @@ test('Agent Map: wide fan-out with connectors and stacked rows, light and dark',
       await page.mouse.move(0, 0);
       await shoot(page, `agents-${size[0]}x${size[1]}`, [page.getByText(/^Evidence checked/)]);
       // XAIBO-PROD-578 (unit 4b): the integration panel for Claude Code's default profile (times masked), then Back to map
-      await page.getByRole('button', { name: 'Open integration: Claude Code · Default profile' }).click();
+      await page.getByRole('button', { name: 'Claude Code · Default profile' }).click();
       const pane = page.getByRole('region', { name: 'Integration: Claude Code' });
       await expect(pane.getByText('Lifecycle receipt')).toBeVisible({ timeout: 20_000 });
       await page.mouse.move(0, 0);

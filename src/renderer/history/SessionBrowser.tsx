@@ -15,13 +15,16 @@ import { Menu, type MenuEntry } from '../components/Menu.tsx';
 import { VirtualList } from '../components/VirtualList.tsx';
 import { Title } from '../SessionList.tsx';
 import { day, findingBadges, formatTime, PAGE, recordLabel } from '../model.ts';
-import { Icon } from '../status/StatusBadge.tsx';
+import { StatusPill, Icon } from '../status/StatusBadge.tsx';
 import { OwnershipBadge } from '../status/Ownership.tsx';
 import { ownershipOf } from '../status/ownership-view.ts';
-import { show, visible } from '../text.ts';
+import { useTerminalList } from '../terminal/terminal-list.ts';
+import { useOwnedList } from '../owned/owned-list.ts'; // XAIBO-PROD-709
+import { useAcpList } from '../owned/acp-list.ts'; // XAIBO-PROD-710
+import { visible } from '../text.ts';
 import { compactStatus, type SessionChanges } from '../workspace/view.ts';
-import { canLoadMore, capped, COVERAGE, emptyShown, focusLost, incompleteAfter, incompleteNote, emphasis, failureNote, dayRange, filterOf, filterSummary, freshList, groupLabel, initialQuery, STATE_LABEL, isPlain, listTexts, mergeLive, mergeRows, MODES,
-  lastKnownRows, refill, rowLines, startLoad, type BrowseRow, type ListState, type LiveState, type Query } from './browse.ts';
+import { canLoadMore, capped, COVERAGE, emptyShown, focusLost, incompleteAfter, incompleteNote, emphasis, failureNote, dayRange, filterOf, filterSummary, freshList, groupLabel, initialQuery, STATE_LABEL, isPlain, listTexts, mergeLive, mergeRows,
+  folderLabel, LIST_MENU_MODES, lastKnownRows, refill, rowLines, SEARCH_SETTLE_MS, SEGMENTS, startLoad, type BrowseRow, type ListState, type LiveState, type Mode, type Query } from './browse.ts';
 import { doneText, errorText, goneUndo, menuClosed, menuItems, NOTICE, opOf, place, trashed, undoFocus, undoLabel, undone, type Shared, type Toggle, type Undo } from './actions.ts';
 import { MoveDialog, type MoveApi, type MoveOutcome, type MoveTarget } from './MoveDialog.tsx';
 import { moveFocus } from './move.ts';
@@ -30,6 +33,7 @@ import { PurgeDialog, type PurgeTarget } from './PurgeDialog.tsx';
 import { neighbourId } from './trash.ts';
 import { holdsSessions } from '../agent-map/tree.ts';
 import { nextFocus } from '../components/virtual-list-model.ts';
+import { IconButton } from '../components/IconButton.tsx';
 
 export interface BrowseApi extends MoveApi, SuppressedApi {
   history(filter: HistoryFilter, cursor: HistoryKey | null, limit: number): Promise<{ rows: HistoryRow[]; next: HistoryKey | null }>;
@@ -42,6 +46,7 @@ export interface BrowseApi extends MoveApi, SuppressedApi {
   purge(session: number): Promise<PurgeResult>;
 }
 const MENU = 'session-row-menu';
+const LIST_MENU = 'session-list-menu'; // XAIBO-PROD-693 (design §6.4 DD5): Trash and Suppressed
 /** The Dashboard's live set as Live mode shows it. */
 export type LiveRows = LiveState & { rows: SessionRow[] };
 
@@ -55,6 +60,9 @@ function Row({ row, open, lastKnown, search, snippet, onOpen, onMore, trash }: {
   /** XAIBO-PROD-534: a Trash row's Restore and Purge (null elsewhere). */
   trash: { restore: (r: BrowseRow) => void; purge: (r: BrowseRow, trigger: HTMLElement) => void } | null;
 }) {
+  const terms = useTerminalList(); // XAIBO-PROD-705
+  const owned = useOwnedList(); // XAIBO-PROD-709: Owned controls channels (ownership by agent, profile, native id)
+  const acp = useAcpList(); // XAIBO-PROD-710: Agent protocol channels (by stored session, or agent, profile, native id)
   const status = compactStatus(row.live);
   const lines = rowLines(row);
   return (
@@ -64,14 +72,13 @@ function Row({ row, open, lastKnown, search, snippet, onOpen, onMore, trash }: {
         {row.pinned ? <span className="x-pin"><Icon id="pin" /><span className="x-sr-only">Pinned: </span></span> : null}<Title row={row} />
       </span>
       <span className="x-s-meta">
-        <span className={`x-dot x-dot-${status.tone}`} aria-hidden="true" />
-        <span data-field="agent">{visible(row.agent)}</span>
-        <span data-field="status">{lastKnown ? 'Last known: ' : null}{status.text}
+        {/* XAIBO-PROD-693 (DD5-04): agent · folder label; the full path is in the open session's Details */}
+        <span data-field="agent">{visible(row.agent)} · <span data-field="folder">{visible(folderLabel(row.cwd))}</span></span>
+        <span data-field="status">{lastKnown ? 'Last known: ' : null}<StatusPill p={status} />{status.rest ? ` · ${status.rest}` : null}
           {findingBadges(row.live).map((t) => <span key={t} className="x-tone-warning"> · {t}</span>)}</span>
         <span data-field="activity">{formatTime(row.lastActivity)}</span>
-        <OwnershipBadge kind={ownershipOf(row)} />
+        <OwnershipBadge kind={ownershipOf(row, terms, owned, acp)} />
       </span>
-      <span className="x-s-path" data-field="folder">{show(row.cwd, 'Unknown')}</span>
       {snippet !== undefined ? (
         <span className="x-snippet" data-field="snippet">
           {emphasis(visible(snippet), search).map((p, i) => (p.hit ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>))}
@@ -84,8 +91,8 @@ function Row({ row, open, lastKnown, search, snippet, onOpen, onMore, trash }: {
       ) : null}
     </button>
     {onMore ? (
-      <button type="button" className="x-btn x-btn-quiet x-icon-btn x-srow-more" popoverTarget={MENU} aria-haspopup="menu" aria-label={`More actions for ${recordLabel(row)}`}
-        onClick={(e) => onMore(row, e.currentTarget)}><Icon id="more" /></button>
+      <IconButton icon="more" label={`More actions for ${recordLabel(row)}`} className="x-srow-more" popoverTarget={MENU} aria-haspopup="menu"
+        onClick={(e) => onMore(row, e.currentTarget)} />
     ) : null}
     {trash ? ( // design §6.4: Trash rows offer Restore and Purge (Purge only through its confirmation)
       <div className="x-acts x-srow-trash">
@@ -168,7 +175,9 @@ export function SessionBrowser({ api, agents, live, changes, lastKnown, openId, 
   const [q, setQ] = useState<Query>(() => ({ ...initialQuery, ...preset }));
   const [list, setList] = useState<List>(fresh);
   const [incomplete, setIncomplete] = useState(false); // round 2 B: a search page was capped
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(q.search);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [agentDraft, setAgentDraft] = useState(q.agent ?? '');
   // XAIBO-PROD-555 (design §6.4 Filters): the form's drafts; a half-empty or reversed date range says so on Apply
   const [cwdDraft, setCwdDraft] = useState(q.cwd ?? '');
@@ -432,6 +441,17 @@ export function SessionBrowser({ api, agents, live, changes, lastKnown, openId, 
   // review L2: leaving Suppressed closes its pane (a later outcome is said beside the list heading)
   useEffect(() => { if (q.mode !== 'suppressed' && suppressedOpen) onOpenSuppressed?.(null); }, [q.mode]);
   const apply = (next: Query) => { setQ(next); requestAnimationFrame(() => heading.current?.focus()); };
+  // XAIBO-PROD-693 (design §6.4 DD5): search takes the settled draft; focus stays in the field
+  const applySearch = (text: string) => { const s = text.trim(); setQ((x) => (x.search === s ? x : { ...x, search: s })); };
+  useEffect(() => {
+    if (draft.trim() === q.search) return undefined;
+    const t = setTimeout(() => applySearch(draft), SEARCH_SETTLE_MS);
+    return () => clearTimeout(t);
+  }, [draft, q.search]);
+  const selectMode = (mode: Mode) => {
+    if (mode === 'trash') setGroupName(null); // review L7: map groups never hold Trash rows
+    setQ((x) => ({ ...x, mode, group: mode === 'trash' ? null : x.group }));
+  };
   useEffect(() => { if (preset) requestAnimationFrame(() => heading.current?.focus()); }, []); // the month link lands on the results
   const applyFilters = () => {
     const range = dayRange(fromDraft, toDraft);
@@ -440,8 +460,8 @@ export function SessionBrowser({ api, agents, live, changes, lastKnown, openId, 
     apply({ ...q, agent: agentDraft || null, cwd: cwdDraft.trim() || null, from: range?.from ?? null, to: range?.to ?? null, state: stateDraft });
   };
   const resetFilters = () => {
-    setAgentDraft(''); setCwdDraft(''); setFromDraft(''); setToDraft(''); setStateDraft(null); setDateError(null);
-    setQ((x) => ({ ...x, agent: null, cwd: null, from: null, to: null, state: null, model: null }));
+    setAgentDraft(''); setCwdDraft(''); setFromDraft(''); setToDraft(''); setStateDraft(null); setDateError(null); setGroupName(null);
+    setQ((x) => ({ ...x, agent: null, cwd: null, from: null, to: null, state: null, model: null, group: null })); // XAIBO-PROD-693: Projects and folders sits in Filters
   };
   const isLive = q.mode === 'live';
   const isSupp = q.mode === 'suppressed';
@@ -451,90 +471,91 @@ export function SessionBrowser({ api, agents, live, changes, lastKnown, openId, 
   const ready = isLive ? live.loaded && !live.failed : list.status === 'ready' || list.status === 'more';
   const agentName = q.agent ? (agents.find((a) => a.agent === q.agent)?.name ?? q.agent) : null;
   const more = isLive ? live.more : list.next !== null;
+  const summary = filterSummary({ agent: agentName, group: groupName, cwd: q.cwd, from: q.from, to: q.to, state: q.state, model: q.model });
 
   return (
     <section className="x-pane x-list-pane" aria-labelledby="session-list-heading">
       <div className="x-pane-head">
         <h2 id="session-list-heading">Session list</h2>
-        {onReturnList ? <button type="button" className="x-btn x-btn-quiet" onClick={onReturnList}>Return to Dashboard</button> : null}
-        {hide ? <button type="button" className="x-btn x-btn-quiet x-icon-btn x-wide-only" aria-label="Hide session list" onClick={hide}><Icon id="back" /></button> : null}
+        {onReturnList ? <IconButton icon="back" label="Return to Dashboard" onClick={onReturnList} /> : null}
+        <IconButton icon="more" label="More list actions" popoverTarget={LIST_MENU} aria-haspopup="menu" />
+        {hide ? <IconButton icon="back" label="Hide session list" wrapClassName="x-wide-only" onClick={hide} /> : null}
       </div>
       <div className="x-browse">
-        <div className="x-modes" role="group" aria-label="Session list mode">
-          {MODES.map((m, i) => (
-            <button key={m.mode} ref={(el) => { modeRefs.current[i] = el; }} type="button" className="x-mode" aria-pressed={q.mode === m.mode}
-              aria-controls="session-results" tabIndex={i === focusMode ? 0 : -1} onFocus={() => setFocusMode(i)}
-              onKeyDown={(e) => { const n = nextFocus(i, e.key, MODES.length, 'horizontal'); if (n === null) return; e.preventDefault(); setFocusMode(n); modeRefs.current[n]?.focus(); }}
-              onClick={() => {
-                if (m.mode === 'trash') setGroupName(null); // review L7: map groups never hold Trash rows
-                setQ((x) => ({ ...x, mode: m.mode, group: m.mode === 'trash' ? null : x.group }));
-              }}>{m.label}</button>
-          ))}
-        </div>
-        {isLive ? <p className="x-hint x-browse-note">Sessions active now. Search and filters apply to the other modes.</p> : null}
-        {isSupp ? <p className="x-hint x-browse-note">Purged sessions Xaibo no longer imports. Open one to Re-import it.</p> : null}
-        {/* kept mounted in Live and Suppressed (review L10): the drafts, disclosures and tree survive a visit there */}
+        {/* XAIBO-PROD-693 (design §6.4 DD5): search applies the settled query (or at once on Enter) and never moves focus */}
         <div className="x-browse-tools" hidden={isLive || isSupp}>
-          <form className="x-search" role="search" aria-label="Search sessions" onSubmit={(e) => { e.preventDefault(); apply({ ...q, search: draft.trim() }); }}>
+          <form className="x-search" role="search" aria-label="Search sessions" onSubmit={(e) => { e.preventDefault(); const s = draft.trim(); setQ((x) => ({ ...x, search: s })); }} /* review: Enter always re-runs */>
             <label className="x-search-field">
               <span className="x-sr-only">Search sessions</span>
               <Icon id="search" />
-              <input className="x-input" type="search" value={draft} maxLength={QUERY_MAX} placeholder="Search sessions" onChange={(e) => setDraft(e.target.value)} />
+              <input className="x-input" type="search" value={draft} maxLength={QUERY_MAX} placeholder="Search sessions" onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && e.repeat) e.preventDefault(); }} /* security review LOW-1: no re-run per key repeat */ />
             </label>
-            <button type="submit" className="x-btn x-btn-secondary">Apply</button>
+            <IconButton icon="information" label="About search" aria-expanded={aboutOpen} aria-controls="search-about" onClick={() => setAboutOpen((o) => !o)} />
           </form>
-          {q.search ? <button type="button" className="x-btn x-btn-quiet x-clear" onClick={() => { setDraft(''); apply({ ...q, search: '' }); }}>Clear search</button> : null}
-          <div className="x-discl">
-            {/* review L5: Live and Suppressed take no list filter (filterOf), so the Filters are not offered there */}
-            <details hidden={isLive || isSupp}>
-              <summary><Icon id="chevron" />Filters<span className="x-sum-val">{visible(filterSummary({ agent: agentName, cwd: q.cwd, from: q.from, to: q.to, state: q.state, model: q.model }))}</span></summary>
-              <form className="x-filters" onSubmit={(e) => { e.preventDefault(); applyFilters(); }}>
-                <label>Agent
-                  <select value={agentDraft} onChange={(e) => setAgentDraft(e.target.value)}>
-                    <option value="">Any agent</option>
-                    {agents.map((a) => <option key={a.agent} value={a.agent}>{visible(a.name)}</option>)}
-                  </select>
-                </label>
-                <label>Cwd
-                  <input className="x-input" type="text" value={cwdDraft} maxLength={CWD_FILTER_MAX} placeholder="Folder and below" onChange={(e) => setCwdDraft(e.target.value)} />
-                </label>
-                <fieldset className="x-date-range">
-                  <legend>Activity between</legend>
-                  <label>From<input ref={fromRef} className="x-input" type="date" min="1970-01-01" value={fromDraft} aria-invalid={dateError ? true : undefined}
-                    aria-describedby={dateError ? 'filter-date-error' : undefined} onChange={(e) => setFromDraft(e.target.value)} /></label>
-                  <label>To<input className="x-input" type="date" min="1970-01-01" value={toDraft} aria-invalid={dateError ? true : undefined}
-                    aria-describedby={dateError ? 'filter-date-error' : undefined} onChange={(e) => setToDraft(e.target.value)} /></label>
-                  {dateError ? <p id="filter-date-error" className="x-field-error">{dateError}</p> : null}
-                </fieldset>
-                <label>State
-                  <select value={stateDraft ?? ''} onChange={(e) => setStateDraft((e.target.value || null) as Query['state'])}>
-                    <option value="">Any state</option>
-                    {HISTORY_STATES.map((s) => <option key={s} value={s}>{STATE_LABEL[s]}</option>)}
-                  </select>
-                </label>
-                {q.model !== null ? <p className="x-filter-model">Model <span className="x-mono">{visible(q.model)}</span>{' '}
-                  <button type="button" className="x-btn x-btn-quiet" onClick={() => apply({ ...q, model: null })}>Remove model filter</button></p> : null}
-                <div className="x-acts">
-                  <button type="submit" className="x-btn x-btn-primary">Apply</button>
-                  <button type="button" className="x-btn x-btn-quiet" onClick={resetFilters}>Reset</button>
-                </div>
-              </form>
-            </details>
-            <details hidden={q.mode === 'trash'} onToggle={(e) => { if (e.currentTarget.open) setTreeShown(true); }}>
-              <summary><Icon id="chevron" />Projects and folders<span className="x-sum-val">{groupName ? visible(groupName) : 'All'}</span></summary>
-              <div className="x-tree-root">
-                <p className="x-hint">Counts cover sessions outside Trash.</p>
-                <button type="button" className="x-tree-pick x-tree-all" aria-pressed={q.group === null} onClick={() => { setGroupName(null); setQ((x) => ({ ...x, group: null })); }}>All projects</button>
-                {treeShown ? <GroupLevel api={api} parent={null} selected={q.group} onPick={(g, name) => { setGroupName(name); setQ((x) => ({ ...x, group: g })); }} /> : null}
-              </div>
-            </details>
+          <p id="search-about" className="x-hint x-browse-note" hidden={!aboutOpen}>{COVERAGE}</p>
+        </div>
+        <div className="x-browse-row">
+          <div className="x-modes" role="group" aria-label="Session list mode">
+            {SEGMENTS.map((m, i) => (
+              <button key={m.mode} ref={(el) => { modeRefs.current[i] = el; }} type="button" className="x-mode" aria-pressed={q.mode === m.mode}
+                aria-controls="session-results" tabIndex={i === focusMode ? 0 : -1} onFocus={() => setFocusMode(i)}
+                onKeyDown={(e) => { const n = nextFocus(i, e.key, SEGMENTS.length, 'horizontal'); if (n === null) return; e.preventDefault(); setFocusMode(n); modeRefs.current[n]?.focus(); }}
+                onClick={() => selectMode(m.mode)}>{m.label}</button>
+            ))}
           </div>
+          {/* review L5: Live and Suppressed take no list filter (filterOf), so Filters is not offered there */}
+          {isLive || isSupp ? null : <IconButton icon="filter" label="Filters" aria-expanded={filtersOpen} aria-controls="session-filters"
+            onClick={() => { setFiltersOpen((o) => !o); setTreeShown(true); }} />}
+        </div>
+        {!isLive && !isSupp && summary ? <p className="x-hint x-browse-note" data-field="filter-summary">Filtered: {visible(summary)}</p> : null}
+        {isSupp ? <p className="x-hint x-browse-note">Purged sessions Xaibo no longer imports. Open one to Re-import it.</p> : null}
+        {/* kept mounted (review L10): the drafts and tree survive a visit to Live or Suppressed */}
+        <div id="session-filters" className="x-filter-region" role="region" aria-label="Filters" hidden={!filtersOpen || isLive || isSupp}>
+          <form className="x-filters" onSubmit={(e) => { e.preventDefault(); applyFilters(); }}>
+            <label>Agent
+              <select value={agentDraft} onChange={(e) => setAgentDraft(e.target.value)}>
+                <option value="">Any agent</option>
+                {agents.map((a) => <option key={a.agent} value={a.agent}>{visible(a.name)}</option>)}
+              </select>
+            </label>
+            <label>Cwd
+              <input className="x-input" type="text" value={cwdDraft} maxLength={CWD_FILTER_MAX} placeholder="Folder and below" onChange={(e) => setCwdDraft(e.target.value)} />
+            </label>
+            <fieldset className="x-date-range">
+              <legend>Activity between</legend>
+              <label>From<input ref={fromRef} className="x-input" type="date" min="1970-01-01" value={fromDraft} aria-invalid={dateError ? true : undefined}
+                aria-describedby={dateError ? 'filter-date-error' : undefined} onChange={(e) => setFromDraft(e.target.value)} /></label>
+              <label>To<input className="x-input" type="date" min="1970-01-01" value={toDraft} aria-invalid={dateError ? true : undefined}
+                aria-describedby={dateError ? 'filter-date-error' : undefined} onChange={(e) => setToDraft(e.target.value)} /></label>
+              {dateError ? <p id="filter-date-error" className="x-field-error">{dateError}</p> : null}
+            </fieldset>
+            <label>State
+              <select value={stateDraft ?? ''} onChange={(e) => setStateDraft((e.target.value || null) as Query['state'])}>
+                <option value="">Any state</option>
+                {HISTORY_STATES.map((s) => <option key={s} value={s}>{STATE_LABEL[s]}</option>)}
+              </select>
+            </label>
+            {q.model !== null ? <p className="x-filter-model">Model <span className="x-mono">{visible(q.model)}</span>{' '}
+              <button type="button" className="x-btn x-btn-quiet" onClick={() => apply({ ...q, model: null })}>Remove model filter</button></p> : null}
+            <div className="x-acts">
+              {/* DD5-03: Session's one filled primary is Launch */}
+              <button type="submit" className="x-btn x-btn-secondary">Apply</button>
+              <button type="button" className="x-btn x-btn-quiet" onClick={resetFilters}>Reset</button>
+            </div>
+          </form>
+          <fieldset className="x-tree-root" hidden={q.mode === 'trash'}>
+            <legend>Projects and folders</legend>
+            <p className="x-hint">Counts cover sessions outside Trash.</p>
+            <button type="button" className="x-tree-pick x-tree-all" aria-pressed={q.group === null} onClick={() => { setGroupName(null); setQ((x) => ({ ...x, group: null })); }}>All projects</button>
+            {treeShown ? <GroupLevel api={api} parent={null} selected={q.group} onPick={(g, name) => { setGroupName(name); setQ((x) => ({ ...x, group: g })); }} /> : null}
+          </fieldset>
         </div>
       </div>
       <div className="x-results-head" id="session-results">
         <h3 id="results-heading" ref={heading} tabIndex={-1}>{t.title}</h3>
         {t.order ? <span>{t.order}</span> : null}
-        <span className="x-sr-only" aria-live="polite">{ready && !isSupp ? `${t.title}: ${rows.length}${more ? ' or more' : ''} shown` : ''}</span>
+        <span className="x-sr-only" aria-live="polite">{ready && !isSupp ? `${t.title}: ${rows.length}${more ? ' or more' : ''} shown${t.searching && incomplete ? `. ${incompleteNote(list.next)}` : ''}` : ''}</span>
       </div>
       <p className="x-action-note" aria-live="polite">{note}</p>
       {movedRow ? <button type="button" className="x-btn x-btn-quiet x-moved-link" onClick={() => onOpen(movedRow)}>View moved session</button> : null}
@@ -559,9 +580,11 @@ export function SessionBrowser({ api, agents, live, changes, lastKnown, openId, 
         ) : null}
         </>}
       </div>
-      {t.searching ? <p className="x-list-foot">{incomplete ? `${incompleteNote(list.next)} ` : ''}{COVERAGE}</p> : null}
+      {t.searching && incomplete ? <p className="x-list-foot">{incompleteNote(list.next)}</p> : null}
       <MoveDialog target={moveTarget} api={api} onDone={(id, to) => void moved(id, to)} onClosed={() => setMoveTarget(null)} />
       <PurgeDialog target={purgeTarget} purge={(id) => api.purge(id)} onDone={purged} onClosed={() => setPurgeTarget(null)} />
+      <Menu id={LIST_MENU} label="More list actions" note={null}
+        entries={LIST_MENU_MODES.map((m) => ({ key: m.mode, label: m.label, checked: q.mode === m.mode, onSelect: () => selectMode(m.mode) }))} />
       <Menu id={MENU} label="More actions" entries={entries} note={menu?.status === 'loading' ? <p className="x-hint">Loading actions…</p>
         : menu?.status === 'failed' ? <p className="x-hint">Actions could not be loaded.</p> : null} />
       {/* design §5.1 Undo notice: one at a time, polite (aria-live: the one status role is health, P4-T03), no timer, no

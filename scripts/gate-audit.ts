@@ -8,7 +8,15 @@
 // Limit: a grandchild forked (not exec'd) by a child and killed while its parent exits 0 is not seen (root-level
 // tracing would be needed); the audit's fake scripts exec, so none exist here.
 // Run unsandboxed (Seatbelt does not nest). Aggregates only: printed and kept under .cache/gate-audit/.
-//   node scripts/gate-audit.ts [--idle-s 300] [--missions]
+//   node scripts/gate-audit.ts [--idle-s 300] [--missions] [--pty]
+// V1A-T08 (--pty; v1-A gate M6 "attributes by process tree"): the app is launched through Playwright and test/e2e/audit-launch.sh (same
+// profile, exec keeps one pid) with the E2E terminal route XAIBO_PTY_STUB, so one embedded PTY (/bin/sh -i, a child of main) is live
+// through idle. Its subtree is an agent child (P2): reported under agentChildren, never in Xaibo's checks. Positive control for the
+// attribution: at the start of idle the PTY runs nc against TEST-NET-1 in the foreground and records "0 <shell pid> <status>";
+// pass needs the shell to be the PTY root under main and the status 137 (killed by the profile). Under any sandbox-exec profile the
+// setuid /bin/ps cannot run, so main's PTY teardown fails closed (pty_teardown_failed, reported): leftover PTY processes are killed by
+// pid (pid, start time and command still matching) after main exits. The Codex app-server and Agent protocol (ACP) launches need /bin/ps for their
+// identity and refuse under the profile, so they are not audited here (owner 2026-12-03, as owned-controls/acp E2E).
 // XAIBO-PROD-670 (V1M-T17c2, GM-M6): --missions seeds the T17c1 declared mission load (and a running run) into the data dir first, so
 // the service's mission store, boot reconciliation (both boots) and 2 s report scan run under the profile. Limit (review 3): without
 // provisioned principals main starts no mission children (admission, supervisor, launcher), and those children are not logged, so a kill
@@ -23,7 +31,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { gitStatus, parseNetLog, treeHashes } from '../test/e2e/audit.ts';
 import { addRunningRun, seedMissions } from '../test/perf/missions-load.ts';
 
-const { values } = parseArgs({ options: { 'idle-s': { type: 'string', default: '300' }, missions: { type: 'boolean', default: false } } });
+const { values } = parseArgs({ options: { 'idle-s': { type: 'string', default: '300' }, missions: { type: 'boolean', default: false }, pty: { type: 'boolean', default: false } } });
 const IDLE_MS = Number(values['idle-s']) * 1000;
 const REPO = path.resolve(import.meta.dirname, '..');
 const BIN = path.join(REPO, 'release', 'mac-arm64', 'Xaibo.app', 'Contents', 'MacOS', 'Xaibo');
@@ -83,14 +91,19 @@ function missionsAfter(rowsBefore: number) {
   } finally { db.close(); }
 }
 const rowsAtLaunch = seeded ? missionsAfter(0).journalRows : 0; // after the added running run, so only the app's own rows count
-const app = launchApp(dataDir, netlog);
+// V1A-T08: --pty goes through Playwright for the renderer's PTY bridge (the control's input); the default path stays without it
+const pw = values.pty ? await (await import('@playwright/test'))._electron.launch({ executablePath: path.join(REPO, 'test', 'e2e', 'audit-launch.sh'),
+  args: [`--log-net-log=${netlog}`], env: { ...envFor(dataDir), XAIBO_AUDIT_PROFILE: PROFILE, XAIBO_AUDIT_BIN: BIN, XAIBO_PTY_STUB: '1' }, cwd: REPO, timeout: 60_000 }) : null;
+const app = pw ? pw.process() : launchApp(dataDir, netlog);
 const exited = new Promise<{ code: number | null; signal: string | null }>((res) => app.on('close', (code, signal) => res({ code, signal })));
 
 // Electron/Chromium helpers under main (sandbox-exec execs the app, so app.pid is main), tracked once per second.
 // Short-lived children of the service (login-shell read, version probes) exit normally and are not tracked; an attempt
 // by main or the service itself shows as a killed main or an extra restart.
-const table = () => execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8', maxBuffer: 16 << 20 }).trim().split('\n')
-  .map((l) => { const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)!; return { pid: Number(m[1]), ppid: Number(m[2]), cmd: m[3]! }; });
+// lstart (C locale, five fields, 1 s resolution) with the command is a process's identity: a reused pid never matches (gate r1 j1)
+const table = () => execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,lstart=,command='], { encoding: 'utf8', maxBuffer: 16 << 20, env: { LC_ALL: 'C', PATH: '/usr/bin:/bin' } }).trim().split('\n')
+  .map((l) => { const m = /^\s*(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(.*)$/.exec(l)!; return { pid: Number(m[1]), ppid: Number(m[2]), start: m[3]!, cmd: m[4]! }; });
+const ident = (r: { start: string; cmd: string }) => `${r.start}\t${r.cmd}`;
 function descendants() {
   const rows = table();
   const out = new Map<number, string>();
@@ -100,12 +113,32 @@ function descendants() {
 }
 const seen = new Map<number, string>();
 const vanished: number[] = [];
+// V1A-T08: the PTY subtree (root: /bin/sh -i whose parent is main), tracked apart; values are start+command identities (ident)
+const ptySeen = new Map<number, string>();
+const ptyVanished: number[] = [];
+let ptyRoot: number | undefined;
+let ptyRootId: string | undefined;
+function ptyTree() {
+  const rows = table();
+  const root = rows.find((r) => r.ppid === app.pid && r.cmd.trim() === '/bin/sh -i');
+  const out = new Map<number, string>();
+  if (!root) return out;
+  if (ptyRoot === undefined) { ptyRoot = root.pid; ptyRootId = ident(root); }
+  out.set(root.pid, ident(root));
+  const walk = (p: number) => { for (const r of rows) if (r.ppid === p && !out.has(r.pid)) { out.set(r.pid, ident(r)); walk(r.pid); } };
+  walk(root.pid);
+  return out;
+}
 let running = true;
 const sample = () => {
   if (!running) return;
   const now = descendants();
   for (const [pid, cmd] of now) if (cmd.includes('--type=')) seen.set(pid, cmd);
   for (const pid of seen.keys()) if (!now.has(pid) && !vanished.includes(pid)) vanished.push(pid);
+  if (!pw) return;
+  const p = ptyTree();
+  for (const [pid, cmd] of p) ptySeen.set(pid, cmd);
+  for (const pid of ptySeen.keys()) if (!p.has(pid) && !ptyVanished.includes(pid)) ptyVanished.push(pid);
 };
 const timer = setInterval(sample, 1000);
 
@@ -118,8 +151,38 @@ const servicePid = () => [...descendants()].find(([, cmd]) => cmd.includes('node
 const reached: Record<string, boolean> = {};
 reached.startup = await until(() => count('service_ready') >= 1, 30_000);
 sample();
-await sleep(IDLE_MS);
+const idleStart = Date.now();
+let ptyControl: { written: string | null; shellPid: number; status: number } | null = null;
+if (pw) {
+  const record = path.join(root, 'pty-control.txt');
+  const page = await pw.firstWindow();
+  // any main sheet (the live-PTY Quit warning at shutdown) answers its second button (Quit), as embedded-terminal.spec.ts does
+  await pw.evaluate(({ dialog: d }) => { d.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as typeof d.showMessageBox; });
+  // the PTY is attached to the fixture session (row 1): open it so the terminal panel attaches, as embedded-terminal.spec.ts does
+  await page.getByRole('link', { name: 'Session' }).click();
+  await page.locator('.x-srow', { hasText: /fixture prompt/ }).first().click({ timeout: 30_000 });
+  await page.locator('textarea.xterm-helper-textarea').first().waitFor({ state: 'attached', timeout: 20_000 });
+  // an interactive shell may flush typeahead while it starts: write until the record appears (at most 3 tries)
+  let written: string | null = null;
+  for (let i = 0; i < 3 && !existsSync(record); i++) {
+  written = await page.evaluate(async (cmd) => {
+    const x = (window as unknown as { xaibo: { pty(r: unknown): Promise<{ terminals?: { handle: string; running: boolean }[]; result?: string }> } }).xaibo;
+    for (let i = 0; i < 100; i++) {
+      const t = (await x.pty({ op: 'list' })).terminals?.find((e) => e.running);
+      if (t) return (await x.pty({ op: 'write', handle: t.handle, data: cmd })).result ?? null;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return null;
+  }, `/usr/bin/nc -z -G 2 192.0.2.1 80; echo "0 $$ $?" > '${record}'\r`); // foreground: no $! (interactive sh history-expands "!")
+  await until(() => existsSync(record) && readFileSync(record, 'utf8').endsWith('\n'), 5_000);
+  }  sample();
+  const [, shellPid, status] = (existsSync(record) ? readFileSync(record, 'utf8') : '').trim().split(' ').map(Number);
+  ptyControl = { written, shellPid: shellPid ?? Number.NaN, status: status ?? Number.NaN };
+}
+await sleep(Math.max(0, IDLE_MS - (Date.now() - idleStart)));
 reached.idle = app.exitCode === null && app.signalCode === null;
+// gate r1 j3: the PTY root (same pid and start) must still be live just before the service kill, so the restart is seen with a live PTY
+const ptyRootAlive = pw !== null && ptyRoot !== undefined && table().some((r) => r.pid === ptyRoot && ident(r) === ptyRootId);
 const killed = servicePid();
 if (killed) process.kill(killed, 'SIGKILL');
 reached['service kill and restart'] = killed !== undefined && await until(() => count('service_ready') >= 2, 30_000);
@@ -131,6 +194,13 @@ app.kill('SIGTERM');
 const exit = await Promise.race([exited, sleep(20_000).then(() => null)]);
 reached.shutdown = exit !== null;
 if (!exit) app.kill('SIGKILL');
+// V1A-T08: PTY processes main could not tear down (ps unavailable under the profile), killed by pid while pid, start and command still match
+let ptyLeftoversKilled = 0;
+if (pw) {
+  for (const r of table()) if (ptySeen.get(r.pid) === ident(r)) { try { process.kill(r.pid, 'SIGKILL'); ptyLeftoversKilled++; } catch { /* gone */ } }
+  await Promise.race([pw.close().catch(() => undefined), sleep(5_000)]);
+}
+const controlAttributed = ptyControl !== null && ptyRoot !== undefined && ptyControl.shellPid === ptyRoot && ptyControl.status === 128 + 9;
 
 const unexpected = vanished.filter((pid) => pid !== killed);
 let nl;
@@ -143,11 +213,17 @@ const result = {
   childrenKilled: serviceEvents(dataDir).filter((e) => e === 'child_killed').length,
   unexpectedKinds: unexpected.map((p) => /--type=([\w-]+)/.exec(seen.get(p) ?? '')?.[1] ?? 'other'),
   mainExit: exit, serviceRestarts: count('service_restart'),
-  netlog: { parsed: nl.parsed, events: nl.events, nonLoopback: nl.nonLocal },
+  netlog: { parsed: nl.parsed, events: nl.events, nonLoopback: nl.nonLocal, types: nl.types }, // types: the non-loopback event types (diagnosis)
   repoUnchanged: gitStatus(REPO) === gitBefore, fixtureStoresUnchanged: stores() === storesBefore,
   ...(seeded ? { missions: { seeded, rowsAtLaunch, ...missionsAfter(rowsAtLaunch) } } : {}),
+  // V1A-T08: agent children (P2), outside Xaibo's checks; the control's kill is the one expected death
+  ...(pw ? { agentChildren: { ptyRootSeen: ptyRoot !== undefined, ptyRootAliveBeforeServiceKill: ptyRootAlive, processesSeen: ptySeen.size, vanishedWhileRunning: ptyVanished.length,
+    killed: controlAttributed ? 1 : 0, control: { inputWritten: ptyControl?.written ?? null, inPtySubtree: ptyControl !== null && ptyControl.shellPid === ptyRoot,
+      status: ptyControl?.status ?? null, attributed: controlAttributed },
+    ptyTeardownFailedLogged: count('pty_teardown_failed'), leftoversKilled: ptyLeftoversKilled },
+  unaudited: 'Codex app-server and Agent protocol (ACP) launches: setuid /bin/ps cannot run under sandbox-exec, so they refuse; not audited here (owner 2026-12-03)' } : {}),
 };
-const pass = (!result.missions || result.missions.processedAtBoot) && Object.values(reached).every(Boolean) && result.killedServiceDetected && controlDetected && controlQuit && result.childrenKilled === 0 && unexpected.length === 0 && exit?.code === 0 && exit.signal === null
+const pass = (!pw || (controlAttributed && ptyRootAlive)) && (!result.missions || result.missions.processedAtBoot) && Object.values(reached).every(Boolean) && result.killedServiceDetected && controlDetected && controlQuit && result.childrenKilled === 0 && unexpected.length === 0 && exit?.code === 0 && exit.signal === null
   && result.serviceRestarts === 1 && nl.parsed && nl.nonLocal === 0 && result.repoUnchanged && result.fixtureStoresUnchanged;
 const out = path.join(REPO, '.cache', 'gate-audit');
 mkdirSync(out, { recursive: true });

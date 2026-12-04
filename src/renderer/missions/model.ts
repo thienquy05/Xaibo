@@ -120,6 +120,25 @@ export function spendText(s: Spend, state: string): string {
   return s.coverage === 'full' ? `${usdText(s.usd)}${limit(s.limitUsd)}` : `${usdText(s.usd)} subtotal${limit(s.limitUsd)} · total unavailable`;
 }
 
+/** XAIBO-PROD-696 (design §6.14 DD5): a list row's facts after its state: Needs you when nonzero; PR ready and spend once started
+ *  (Not started is said once on the page; a measured zero spend stays in Details; unavailable or partial spend is always said). */
+export function rowFacts(m: MissionItem): string[] {
+  const out = m.needsYou > 0 ? [`Needs you ${m.needsYou}`] : [];
+  if (m.state === 'draft') return out;
+  if (m.prepared > 0) out.push(`${m.prepared} PR ready`);
+  if (!(m.spend.usd === 0 && m.spend.coverage === 'full')) out.push(spendText(m.spend, m.state));
+  return out;
+}
+/** The page's one summary line: Not started (and the planned task count) before a run; known nonzero progress and spend after. */
+export function summaryLine(v: Pick<MissionView, 'state' | 'summary'>, planned: number | null): string {
+  if (v.state === 'draft') return `Not started${planned === null ? '' : ` · ${planned} planned ${planned === 1 ? 'task' : 'tasks'}`}`;
+  const s = v.summary;
+  return [s.prepared > 0 && `${s.prepared} PR ready`, s.needsYou > 0 && `Needs you ${s.needsYou}`, s.blocked > 0 && `${s.blocked} blocked`, spendText(s.spend, v.state)]
+    .filter(Boolean).join(' · ');
+}
+/** No Evidence unavailable boilerplate on a task nothing has attempted yet (pending, ready). */
+export const evidenceShown = (t: TaskItem) => !(t.evidence === 'unavailable' && (t.state === 'pending' || t.state === 'ready'));
+
 /** Design §6.14.4: one line and one action each, with the design's action names. */
 export function needText(n: Need): { line: string; action: string } {
   const t = n.taskId ?? 'a task';

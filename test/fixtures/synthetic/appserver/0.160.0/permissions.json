@@ -1,0 +1,113 @@
+{
+ "comment": "A permissions request: network on and one write root.",
+ "steps": {
+  "turn/start": [
+   {
+    "method": "turn/started",
+    "params": {
+     "threadId": "$THREAD",
+     "turn": {
+      "id": "$TURN",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": 1767225601,
+      "completedAt": null,
+      "durationMs": null
+     }
+    }
+   },
+   {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "$THREAD",
+     "status": {
+      "type": "active",
+      "activeFlags": []
+     }
+    }
+   },
+   {
+    "id": "perm-1",
+    "method": "item/permissions/requestApproval",
+    "params": {
+     "threadId": "$THREAD",
+     "turnId": "$TURN",
+     "itemId": "item-perm-1",
+     "environmentId": null,
+     "startedAtMs": 1767225602000,
+     "cwd": "/tmp/xaibo-fixture/appserver",
+     "reason": "$REASON",
+     "permissions": {
+      "network": {
+       "enabled": true
+      },
+      "fileSystem": {
+       "read": null,
+       "write": [
+        "/tmp/xaibo-fixture/appserver/out"
+       ]
+      }
+     }
+    }
+   },
+   {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "$THREAD",
+     "status": {
+      "type": "active",
+      "activeFlags": [
+       "waitingOnApproval"
+      ]
+     }
+    }
+   }
+  ],
+  "reply:perm-1": [
+   {
+    "method": "serverRequest/resolved",
+    "params": {
+     "threadId": "$THREAD",
+     "requestId": "perm-1"
+    }
+   },
+   {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "$THREAD",
+     "status": {
+      "type": "active",
+      "activeFlags": []
+     }
+    }
+   },
+   {
+    "method": "turn/completed",
+    "params": {
+     "threadId": "$THREAD",
+     "turn": {
+      "id": "$TURN",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "completed",
+      "error": null,
+      "startedAt": 1767225601,
+      "completedAt": 1767225610,
+      "durationMs": 9000
+     }
+    }
+   },
+   {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "$THREAD",
+     "status": {
+      "type": "idle"
+     }
+    }
+   }
+  ]
+ }
+}

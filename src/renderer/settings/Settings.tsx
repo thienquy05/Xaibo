@@ -13,12 +13,14 @@ import type { IntegrationKey, UsageProfile, ClearUsageResult, PriceCheck, PriceO
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { SignInFieldset, type SignInApi } from '../usage/SignInFieldset.tsx';
 import { settingsProfiles } from '../usage/sign-in-view.ts';
-import { APPLYING, RESULT_UNAVAILABLE } from '../model.ts';
+import { APPLYING, RESULT_UNAVAILABLE, saveClass } from '../model.ts';
+import { IconButton } from '../components/IconButton.tsx';
+import type { IconId } from '../status/icons.ts';
 import { asOfText, checkText, fallbackRows, reloadText, revealText, sourceText } from './prices-view.ts';
-import { canSave, startupText } from './startup-view.ts';
+import { canSave, startupDirty, startupText } from './startup-view.ts';
 import { AutonomySection } from './Autonomy.tsx';
 import { MissionSetupSection } from './MissionSetup.tsx';
-import { initialRetention, lastRunText, measureStorage, retentionReducer, saveText, storageView, storageWhen, toSend, type Draft, type RetentionState, type StorageRow } from './retention-view.ts';
+import { initialRetention, lastRunText, measureStorage, retentionDirty, retentionReducer, saveText, storageView, storageWhen, toSend, type Draft, type RetentionState, type StorageRow } from './retention-view.ts';
 
 export interface SettingsApi {
   clearUsage(): Promise<ClearUsageResult>;
@@ -226,7 +228,8 @@ export function RetentionSection({ api, readOnly, initial = initialRetention }: 
           </div>
         </fieldset>
         <div className="x-save-row">
-          <button type="button" className="x-btn x-btn-primary" disabled={readOnly} aria-disabled={phase === 'applying' || undefined}
+          {/* XAIBO-PROD-695 (design §6.6 DD5): filled only while this section has unsaved changes */}
+          <button type="button" className={saveClass(retentionDirty(s))} disabled={readOnly} aria-disabled={phase === 'applying' || undefined}
             aria-busy={phase === 'applying' || undefined} onClick={save}>Save</button>
           <span aria-live="polite">{phase !== null ? saveText(phase) : announce}</span>
         </div>
@@ -329,8 +332,10 @@ export function PricesSection({ api }: { api: SettingsApi }) {
   };
   const v = typeof view === 'object' ? view : null;
   const rows = v ? fallbackRows(v) : [];
-  const action = (op: PriceOp | 'reveal', label: string) => (
-    <button type="button" className="x-btn x-btn-secondary" aria-disabled={busy !== null || undefined} aria-busy={busy === op || undefined}
+  // XAIBO-PROD-695 (design §6.6 DD5): Reveal override file and Reload are named icons; Validate keeps its word
+  const action = (op: PriceOp | 'reveal', label: string, icon?: IconId) => (icon
+    ? <IconButton icon={icon} label={label} aria-disabled={busy !== null || undefined} aria-busy={busy === op || undefined} onClick={() => run(op)} />
+    : <button type="button" className="x-btn x-btn-secondary" aria-disabled={busy !== null || undefined} aria-busy={busy === op || undefined}
       onClick={() => run(op)}>{label}</button>
   );
   return (
@@ -351,9 +356,9 @@ export function PricesSection({ api }: { api: SettingsApi }) {
         )}
         {v?.error ? <p key={reloads} className="x-error" role={reloads > 0 ? 'alert' : undefined}>{reloadText(v)}</p> : null}
         <div className="x-save-row">
-          {action('reveal', 'Reveal override file')}
+          {action('reveal', 'Reveal override file', 'external')}
           {action('validate', 'Validate')}
-          {action('reload', 'Reload')}
+          {action('reload', 'Reload', 'refresh')}
           <span aria-live="polite">{busy === 'validate' ? 'Validating…' : note}</span>
         </div>
         {v ? (
@@ -421,7 +426,7 @@ export function StartupSection({ api }: { api: SettingsApi }) {
         <label className="x-radio"><input type="checkbox" checked={draft} aria-describedby="startup-hint" disabled={loaded === 'loading'}
           onChange={(e) => { setTouched(true); setDraft(e.target.checked); }} /> Start Xaibo at login</label>
         <div className="x-save-row">
-          <button type="button" className="x-btn x-btn-primary" aria-disabled={blocked || undefined} aria-busy={busy || undefined} onClick={save}>Save</button>
+          <button type="button" className={saveClass(startupDirty(loaded, touched, draft))} aria-disabled={blocked || undefined} aria-busy={busy || undefined} onClick={save}>Save</button>
           <span aria-live="polite">{busy ? 'Saving…' : note}</span>
         </div>
       </div>

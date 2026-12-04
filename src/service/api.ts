@@ -78,6 +78,7 @@ const display = (s: string | null): string | null => (s === null ? null : cut(s,
 // session by the writer (history/excerpt.ts); a read never walks events for it.
 export { EXCERPT_MAX } from './history/excerpt.ts';
 
+const rowId = (s: string) => s.length > 0 && s.length <= 128 && !s.includes('\0'); // XAIBO-PROD-709: as the IPC row parser
 export const toRow = (db: DatabaseSync, kinds: SessionKind[], models: ModelEntry[], live?: LiveOf) => (r: Raw): SessionRow => {
   const k = sessionKind(kinds, r);
   let cost: { amountUsd: number | null; coverage: SessionRow['costCoverage'] };
@@ -97,9 +98,10 @@ export const toRow = (db: DatabaseSync, kinds: SessionKind[], models: ModelEntry
     // Message-scope rows only (a session-scope cumulative reading is never added on top); Codex/agy cache write
     // has no separate count (relation-unverified/unavailable), so only Claude's reported-missing one is a gap.
     tokens: r.tokens !== null && Number.isSafeInteger(r.tokens) && r.tokens >= 0 ? r.tokens : null, tokensComplete: r.tokens_gap === 0,
+    // XAIBO-PROD-709 (T05b review M5): the ids an owned channel matches by; one the IPC would refuse (> 128, NUL) stays absent, never fails the page
+    ...(rowId(r.native_session_id) ? { nativeId: r.native_session_id } : {}), ...(rowId(r.profile_id) ? { profileId: r.profile_id } : {}),
   };
 };
-
 /** P5-T03 (FR-11, design §6.1/§6.4): trashed sessions leave All sessions, the live set and deltas. A store without the
  *  overlay tables (a read-only older schema) has no Trash. */
 function shown(db: DatabaseSync): string {
@@ -482,7 +484,8 @@ const callIdOf = (id: string | null) => (id !== null && id !== '' && id.length <
  *  Review M2: the size is checked before the sorted read, so an oversized history is never sorted.
  *  ponytail: re-read per page request; reuse the engine's in-memory entries if Tools paging over long sessions is slow. */
 function sessionEvidence(db: DatabaseSync, s: Sess): ConfEv[] | null {
-  const WHERE = 'agent = ? AND profile_id = ? AND native_session_id = ?';
+  // V1A-T04 review L2: owned-channel rows (rank -1) need the engine's open/lost rules; T05 decides how they feed these views
+  const WHERE = 'agent = ? AND profile_id = ? AND native_session_id = ? AND rank >= 0';
   const size = db.prepare(`SELECT count(*) AS n, total(octet_length(ev)) AS bytes FROM (SELECT ev FROM status_evidence WHERE ${WHERE} LIMIT ${EVIDENCE_MAX + 1})`)
     .get(s.agent, s.profile_id, s.native_session_id) as { n: number; bytes: number };
   if (size.n > EVIDENCE_MAX || size.bytes > RAW_BUDGET) return null;

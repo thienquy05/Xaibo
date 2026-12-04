@@ -54,7 +54,7 @@ test('Context tab: Claude without a window, Claude after compaction, Codex with 
   const page = await xaibo.window(run);
   await openSessions(page);
 
-  const plain = await openContext(page, PLAIN.cwd);
+  const plain = await openContext(page, path.basename(PLAIN.cwd)) /* XAIBO-PROD-693: rows show the folder label */;
   await expect(plain).toContainText('10k used · window unavailable');
   await expect(plain.getByText('Context: percentage unavailable; 10,000 tokens used; window unavailable; source Claude transcript; generation 1')).toBeAttached();
   await expect(plain).toContainText('Context meter unavailable — window not reported (no statusLine window yet)');
@@ -62,7 +62,7 @@ test('Context tab: Claude without a window, Claude after compaction, Codex with 
   await expect(plain).not.toContainText(/\d%/);
   await tables(plain);
 
-  const compact = await openContext(page, COMPACT.cwd);
+  const compact = await openContext(page, path.basename(COMPACT.cwd));
   await expect(compact).toContainText('Awaiting next usage');
   await expect(compact).toContainText('Context meter unavailable — awaiting next usage after compaction');
   await expect(compact.getByRole('img', { name: /^Context meter/ })).toHaveCount(0);

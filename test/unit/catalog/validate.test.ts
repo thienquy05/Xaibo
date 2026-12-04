@@ -18,7 +18,7 @@ const bundled = loadCatalog();
 const EXPECTED: Record<string, { code: string; at: string }> = {
   'invalid/unknown-field.json': { code: 'schema-invalid', at: '/agents/0' },
   'invalid/code-field.json': { code: 'schema-invalid', at: '/agents/0' },
-  'invalid/acp-declaration.json': { code: 'schema-invalid', at: '/agents/0' },
+  'invalid/acp-declaration.json': { code: 'schema-invalid', at: '/agents/0/acp' }, // V1A-T06: acp is now declared; a command field is not
   'invalid/shell-binary.json': { code: 'schema-invalid', at: '/agents/0/detection/binaries/0/names/0' },
   'invalid/shell-string-arg.json': { code: 'schema-invalid', at: '/agents/0/detection/binaries/0/versionArgs/0' },
   'invalid/profile-root-escape.json': { code: 'schema-invalid', at: '/agents/0/profileRoots/0/relative' },
@@ -199,4 +199,49 @@ test('P6-T08: compatibility rows validate as bundled data; imported, duplicate o
     assert.ok(issues.length > 0 && issues.every((i) => i.code === 'schema-invalid'), `${why}: ${JSON.stringify(issues)}`);
   }
   assert.deepEqual(catalogIssues(bundled), [], 'the bundled catalog with its rows is valid');
+});
+
+// XAIBO V1A-T06 (design .handoff/v1a-t06-design.md; PRD §7.3, OQ-1): the Agent protocol declaration is bundled-only data: whole
+// argument tokens (no placeholders, at most 8 x 128), protocolVersion 1, and per exact release the operations Xaibo verified.
+// An imported entry may carry none (unsafe-value) and may not take an id ending -acp (main's grant-key namespace). The bundled
+// catalog ships one acp block since XAIBO-PROD-708 (D-A-15 Part B): agy 1.5.6 only; every other agent stays disabled with "No verified
+// agent protocol support".
+const ACP_DECL = { args: ['acp'], protocolVersion: 1, verified: [{ version: '1.0.0', operations: ['start', 'load', 'permission'], evidence: 'synthetic fixture' }] };
+const withAcp = (acp: unknown) => { const c = read('valid/synthagent.json') as Catalog; return { ...c, agents: [{ ...c.agents[0]!, acp }] }; };
+
+test('V1A-T06: a well-formed acp declaration validates as bundled data; malformed ones are schema-invalid at /acp', () => {
+  assert.deepEqual(catalogIssues(withAcp(ACP_DECL)), []);
+  const row = ACP_DECL.verified[0]!;
+  const cases: [string, unknown][] = [
+    ['placeholder arg', { ...ACP_DECL, args: ['{id}'] }],
+    ['shell string arg', { ...ACP_DECL, args: ['acp; id'] }],
+    ['nine args', { ...ACP_DECL, args: Array.from({ length: 9 }, () => 'a') }],
+    ['long arg', { ...ACP_DECL, args: ['a'.repeat(129)] }],
+    ['protocol 2', { ...ACP_DECL, protocolVersion: 2 }],
+    ['unknown operation', { ...ACP_DECL, verified: [{ ...row, operations: ['attach'] }] }],
+    ['version range', { ...ACP_DECL, verified: [{ ...row, version: '>=1.0.0' }] }],
+    ['no evidence', { ...ACP_DECL, verified: [{ version: '1.0.0', operations: ['start'] }] }],
+    ['command field', { ...ACP_DECL, command: 'synthagent' }],
+    ['env field', { ...ACP_DECL, env: { X: '1' } }],
+  ];
+  for (const [why, bad] of cases) {
+    const issues = catalogIssues(withAcp(bad));
+    assert.ok(issues.length > 0 && issues.every((i) => i.code === 'schema-invalid' && i.at.startsWith('/agents/0/acp')), `${why}: ${JSON.stringify(issues)}`);
+  }
+});
+
+test('V1A-T06 OQ-1: an imported entry carrying acp is unsafe-value', () => {
+  assert.deepEqual(catalogIssues(withAcp(ACP_DECL), bundled), [{ code: 'unsafe-value', at: '/agents/0/acp' }]);
+});
+
+test('V1A-T06: an imported id ending -acp is shadow (main grant-key namespace, like -resume and -fork)', () => {
+  const c = read('valid/synthagent.json') as Catalog;
+  assert.deepEqual(catalogIssues({ ...c, agents: [{ ...c.agents[0]!, id: 'synthagent-acp' }] }, bundled), [{ code: 'shadow', at: '/agents/0/id' }]);
+});
+
+test('XAIBO-PROD-708 (D-A-15 Part B): the bundled catalog has exactly one acp block: agy, args [acp], protocol 1, one row 1.5.6 with start, load, resume and permission', () => {
+  assert.deepEqual(bundled.agents.filter((a) => 'acp' in a).map((a) => a.id), ['agy']);
+  assert.deepEqual(bundled.agents.find((a) => a.id === 'agy')!.acp, { args: ['acp'], protocolVersion: 1,
+    verified: [{ version: '1.5.6', operations: ['start', 'load', 'resume', 'permission'], evidence: 'V1A-ACP-T1 2.4b; D-A-14, D-A-15' }] });
+  assert.deepEqual(catalogIssues(bundled), [], 'the bundled file still validates');
 });

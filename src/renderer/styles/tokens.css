@@ -78,6 +78,13 @@
   --x-window-min-height: 560px;
   --x-window-default-width: 960px;
   --x-window-default-height: 640px;
+  /* XAIBO-PROD-689 (design §2, D-A-05): terminal theme, identical in both app themes */
+  --x-terminal-bg: #0B1526; --x-terminal-fg: #F4F7FF; --x-terminal-muted: #B9C9E2; --x-terminal-red: #FFACB9; --x-terminal-green: #8DDFC0;
+  --x-terminal-yellow: #FFD166; --x-terminal-blue: #93B8FF; --x-terminal-cyan: #63E6F5; --x-terminal-panel: #1A2E4B; --x-terminal-tint: #2E4164;
+  --x-terminal-line: #B9C9E2;
+  /* XAIBO-PROD-691 (DD5 rev 2, D-A-04): opaque semantic tints for status pills and chips; foregrounds alias the semantic literals */
+  --x-accent-tint: #E4EAF5; --x-cyan-tint: #E0EDEF; --x-success-tint: #E4ECEA; --x-warning-tint: #EFEBE0; --x-danger-tint: #F3E7E9;
+  --x-accent-fg: var(--x-accent); --x-cyan-fg: var(--x-cyan); --x-success-fg: var(--x-success); --x-warning-fg: var(--x-warning); --x-danger-fg: var(--x-danger);
 }
 
 body {
@@ -108,18 +115,32 @@ body {
   align-items: center;
   gap: var(--x-space-1);
 }
-.x-icon {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.75;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.x-icon .x-fill { fill: currentColor; }
-.x-icon .x-dash { stroke-dasharray: 2 2; }
+/* XAIBO-PROD-691 (§4 DD5 rev 2): Lucide icons, 16 px, stroke 2 (set on the element by lucide-react), aria-hidden */
+.x-icon { width: 16px; height: 16px; flex: none; }
+/* DD5-05: a status pill hugs its content: soft semantic tint, one leading icon, the coloured word; no border, dot or button look */
+.x-pill { display: inline-flex; align-items: center; width: auto; max-width: 100%; gap: 6px; padding: 3px 10px; border: 0; border-radius: 999px; font-size: var(--x-text-small); line-height: 20px; font-weight: 500; overflow-wrap: anywhere; background: var(--x-tint); color: var(--x-muted); }
+.x-pill .x-icon { width: 14px; height: 14px; }
+.x-pill.x-tone-accent { background: var(--x-accent-tint); color: var(--x-accent-fg); }
+.x-pill.x-tone-success { background: var(--x-success-tint); color: var(--x-success-fg); }
+.x-pill.x-tone-warning { background: var(--x-warning-tint); color: var(--x-warning-fg); }
+.x-pill.x-tone-danger { background: var(--x-danger-tint); color: var(--x-danger-fg); }
+/* DD5-02: the icon-button tooltip, the same label as the button, on hover and keyboard focus; an inverse bubble */
+.x-tip-wrap { position: relative; display: inline-flex; }
+.x-tooltip { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 50; display: none; width: max-content; max-width: 240px; padding: 4px 8px; border-radius: 5px; font-size: 13px; line-height: 20px; font-weight: var(--x-weight-normal); white-space: normal; overflow-wrap: anywhere; text-align: center; background: var(--x-ink); color: var(--x-surface); }
+.x-tooltip::after { content: ''; position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); border: 4px solid transparent; border-bottom-color: var(--x-ink); }
+.x-tooltip::before { content: ''; position: absolute; bottom: 100%; left: 0; width: 100%; height: 6px; } /* hover bridge to the button */
+/* code review 2: at a pane's right edge the bubble aligns right (panes clip overflow); a hovered or focused list row lifts above its siblings */
+.x-open-head .x-tooltip, .x-pane-head .x-tooltip, .x-browse .x-tooltip, .x-record-top .x-tooltip, .x-srow .x-tooltip, .x-term-tools .x-tooltip { left: auto; right: 0; transform: none; }
+.x-open-head .x-tooltip::after, .x-pane-head .x-tooltip::after, .x-browse .x-tooltip::after, .x-record-top .x-tooltip::after, .x-srow .x-tooltip::after, .x-term-tools .x-tooltip::after { left: auto; right: 12px; transform: none; }
+.x-vlist-item:hover, .x-vlist-item:focus-within { z-index: 1; }
+/* code review 10: on the dark terminal the bubble is the light one in both app themes */
+.x-term .x-tooltip { background: #F4F7FF; color: #102443; }
+.x-term .x-tooltip::after { border-bottom-color: #F4F7FF; }
+/* code review 5: a status pill is not wrapped in an outlined chip (outlines denote actions) */
+.x-chip[data-field="status"] { border: 0; padding: 0; }
+/* display, not visibility: a hidden tooltip takes no layout room (aria-describedby still reads it) */
+.x-tip-wrap:hover > .x-tooltip, .x-tip-wrap:focus-within > .x-tooltip { display: block; }
+.x-tip-wrap.x-tip-dismissed > .x-tooltip { display: none; }
 .x-tone-muted { color: var(--x-muted); }
 .x-tone-accent { color: var(--x-accent); }
 .x-tone-success { color: var(--x-success); }
@@ -160,15 +181,16 @@ body {
   border-radius: var(--x-radius-panel);
   padding: var(--x-space-3) var(--x-space-4);
 }
-.x-record-head {
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--x-space-1) var(--x-space-3);
-}
 .x-record-title { font-size: var(--x-text-section); line-height: var(--x-leading-section); font-weight: var(--x-weight-strong); }
 .x-record-path { font-family: var(--x-font-mono); color: var(--x-muted); overflow-wrap: anywhere; }
+/* XAIBO-PROD-694 (design §6.1/§6.2 DD5-03): one primary button per record (title, agent · folder), Session details beside it */
+.x-record-top { display: flex; align-items: flex-start; gap: var(--x-space-2); }
+.x-record-main { flex: 1; min-width: 0; display: grid; gap: 2px; margin: 0; padding: 0; font: inherit; color: inherit; text-align: left; background: transparent; border: 0; border-radius: var(--x-radius-control); overflow-wrap: anywhere; }
+button.x-record-main { cursor: pointer; }
+button.x-record-main:hover .x-record-title { text-decoration: underline; }
+.x-record-sub { color: var(--x-muted); }
+.x-record-meta { margin: 0; color: var(--x-muted); font-size: var(--x-text-small); line-height: var(--x-leading-small); overflow-wrap: anywhere; }
+.x-record-fields:not([hidden]) { margin-top: var(--x-space-2); }
 .x-record-status { margin: var(--x-space-1) 0; }
 .x-record-fields {
   display: flex;
@@ -277,14 +299,24 @@ body {
 .x-supp-body p { margin: 0; }
 .x-dashboard-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--x-space-4); }
 .x-views { display: flex; flex-wrap: wrap; gap: var(--x-space-2); padding: var(--x-space-1); }
-.x-view { font-family: var(--x-font-ui); }
-.x-view[aria-pressed="true"] { background: var(--x-selected); border-color: var(--x-accent); }
+/* XAIBO-PROD-694 (DD5-03): the Dashboard view group selects on tint, never a filled or bordered button */
+.x-view { min-height: var(--x-target-min); padding: 0 var(--x-space-3); font: inherit; font-family: var(--x-font-ui); color: var(--x-muted); background: transparent; border: 0; border-radius: var(--x-radius-control); cursor: pointer; }
+.x-view:hover { color: var(--x-ink); background: var(--x-tint); }
+.x-view[aria-pressed="true"] { color: var(--x-accent); background: var(--x-tint); font-weight: var(--x-weight-strong); }
 .x-button { cursor: pointer; overflow-wrap: anywhere; max-width: 100%; }
 .x-button:disabled, .x-button[aria-disabled="true"] { cursor: not-allowed; }
 .x-summary > p { color: var(--x-muted); margin: 0 0 var(--x-space-4); }
 .x-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--x-space-4); margin: 0; padding: 0; }
 .x-metrics > div { position: relative; min-width: 0; background: var(--x-surface); border: 1px solid var(--x-divider); border-radius: var(--x-radius-panel); padding: var(--x-space-4); }
 .x-metrics dt { color: var(--x-muted); margin-bottom: var(--x-space-2); }
+/* XAIBO-PROD-694 (design §5 rev 2): a 36 px metric icon chip, 20 px icon; decorative (the name is the text) */
+.x-metric-head { display: flex; align-items: center; justify-content: space-between; gap: var(--x-space-2); }
+.x-metric-chip { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 36px; height: 36px; border-radius: 8px; }
+.x-metric-chip .x-icon { width: 20px; height: 20px; stroke-width: 1.75; }
+.x-chip-accent { background: var(--x-accent-tint); color: var(--x-accent-fg); }
+.x-chip-cyan { background: var(--x-cyan-tint); color: var(--x-cyan-fg); }
+.x-chip-warning { background: var(--x-warning-tint); color: var(--x-warning-fg); }
+.x-chip-success { background: var(--x-success-tint); color: var(--x-success-fg); }
 .x-metrics dd { margin: 0; font-family: var(--x-font-ui); font-size: var(--x-text-value); line-height: var(--x-leading-value); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .x-metric-evidence { display: block; font-family: var(--x-font-ui); font-size: var(--x-text-small); line-height: var(--x-leading-small); color: var(--x-muted); margin-top: var(--x-space-2); }
 .x-dashboard-panels { display: grid; gap: var(--x-panel-gap); align-items: start; min-width: 0; }
@@ -340,6 +372,11 @@ body {
     --x-line: #7188AD;
     --x-cyan: #63E6F5;
     --x-divider: #293B56;
+    --x-accent-tint: #2E4164;
+    --x-cyan-tint: #234B62;
+    --x-success-tint: #2C4956;
+    --x-warning-tint: #454642;
+    --x-danger-tint: #453E54;
   }
 }
 
@@ -421,7 +458,6 @@ summary:hover { background: var(--x-tint); }
 .x-btn-quiet[aria-expanded="true"] { color: var(--x-accent); background: var(--x-selected); }
 .x-btn[aria-disabled="true"], .x-btn:disabled { cursor: not-allowed; filter: none; opacity: 1; color: var(--x-muted); border-color: var(--x-line); background: var(--x-tint); }
 .x-icon-btn { width: var(--x-target-min); padding: 0; justify-content: center; }
-.x-record-open { margin-top: var(--x-space-3); }
 
 /* Workspace panes */
 .x-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: var(--x-space-4); }
@@ -444,7 +480,6 @@ summary:hover { background: var(--x-tint); }
 /* XAIBO-PROD-509 (EC-66): the first-prompt excerpt after "Untitled" reads as secondary text */
 .x-excerpt { color: var(--x-muted); font-weight: var(--x-weight-normal); font-size: var(--x-text-body); }
 .x-s-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-1) var(--x-space-2); color: var(--x-muted); font-size: var(--x-text-small); line-height: var(--x-leading-small); }
-.x-s-path { font-family: var(--x-font-mono); font-size: var(--x-text-small); line-height: var(--x-leading-small); color: var(--x-muted); overflow-wrap: anywhere; }
 /* XAIBO-PROD-532 (P5-T18 part 3b-3; design §5.1, §6.4): the record's More actions beside its primary control; one
    popover menu in the top layer at its trigger (implicit popover anchor), flipped above when the room below is short;
    the Undo notice fixed at the bottom trailing edge */
@@ -492,10 +527,16 @@ summary:hover { background: var(--x-tint); }
 .x-list-pane > .x-section-list { flex: 1 0 auto; }
 .x-list-pane .x-section-list > .x-vlist { flex: 1 0 18rem; } /* 288 px at default text; grows with text scaling so a record fits */
 .x-browse { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--x-space-2); padding: var(--x-space-3) var(--x-space-3) 0; }
-.x-modes { display: flex; flex-wrap: wrap; gap: var(--x-space-1); }
-.x-mode { min-height: var(--x-target-min); padding: 0 10px; font: inherit; font-size: var(--x-text-small); color: var(--x-muted); background: transparent; border: 1px solid var(--x-line); border-radius: 999px; cursor: pointer; }
+/* XAIBO-PROD-693 (design §6.4 DD5-03/05): a segmented group, selection on tint; Filters beside it */
+.x-list-pane .x-pane-head h2 { margin-right: auto; } /* review: More list actions and Hide sit at the end */
+.x-browse-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--x-space-2); }
+.x-modes { display: flex; flex-wrap: wrap; gap: 2px; min-width: 0; }
+.x-mode { min-height: var(--x-target-min); padding: 0 10px; font: inherit; font-size: var(--x-text-small); color: var(--x-muted); background: transparent; border: 0; border-radius: var(--x-radius-control); cursor: pointer; }
 .x-mode:hover { color: var(--x-ink); background: var(--x-tint); }
-.x-mode[aria-pressed="true"] { color: var(--x-accent); background: var(--x-selected); border-color: var(--x-accent); font-weight: var(--x-weight-strong); }
+.x-mode[aria-pressed="true"] { color: var(--x-accent); background: var(--x-tint); font-weight: var(--x-weight-strong); }
+.x-filter-region { display: grid; gap: var(--x-space-2); border-top: 1px solid var(--x-divider); border-bottom: 1px solid var(--x-divider); padding-top: var(--x-space-2); }
+.x-tree-root { margin: 0; padding: 0 var(--x-space-1) var(--x-space-2); border: 0; min-width: 0; }
+.x-tree-root > legend { padding: 0; margin-bottom: var(--x-space-1); color: var(--x-ink); font-weight: var(--x-weight-strong); }
 .x-main .x-browse-note { margin: 0; }
 .x-browse-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--x-space-2); }
 .x-main .x-tree-root > .x-hint { margin: 0 0 var(--x-space-1); }
@@ -503,13 +544,6 @@ summary:hover { background: var(--x-tint); }
 .x-search-field { position: relative; flex: 1; min-width: 0; display: flex; }
 .x-search-field .x-icon { position: absolute; left: 10px; top: 50%; translate: 0 -50%; color: var(--x-muted); pointer-events: none; }
 .x-search-field .x-input { flex: 1; min-width: 0; padding-left: 32px; }
-.x-clear { justify-self: start; }
-.x-discl > details { border-bottom: 1px solid var(--x-divider); }
-.x-discl summary { display: flex; align-items: center; gap: var(--x-space-2); list-style: none; color: var(--x-ink); font-weight: var(--x-weight-strong); font-size: var(--x-text-small); padding: var(--x-space-1); }
-.x-discl summary::-webkit-details-marker { display: none; }
-.x-discl summary .x-icon { width: 14px; height: 14px; color: var(--x-muted); }
-.x-discl details[open] > summary > .x-icon:first-child { transform: rotate(90deg); }
-.x-sum-val { margin-left: auto; min-width: 0; overflow-wrap: anywhere; text-align: right; color: var(--x-muted); font-weight: var(--x-weight-normal); }
 .x-filters { display: grid; gap: var(--x-space-2); padding: 0 var(--x-space-1) var(--x-space-3); font-size: var(--x-text-small); }
 .x-filters label { display: grid; gap: 2px; color: var(--x-muted); }
 .x-filters select { min-height: var(--x-control-height); font: inherit; color: var(--x-ink); background: var(--x-surface); border: var(--x-border); border-radius: var(--x-radius-control); padding: 0 var(--x-space-2); }
@@ -560,7 +594,7 @@ summary:hover { background: var(--x-tint); }
 .x-tabs { display: flex; gap: 2px; padding: var(--x-space-2) var(--x-space-4); border-bottom: 1px solid var(--x-divider); overflow-x: auto; }
 .x-tabs button { min-height: var(--x-target-min); padding: 0 var(--x-space-3); font: inherit; color: var(--x-muted); background: transparent; border: 0; border-radius: var(--x-radius-control); cursor: pointer; white-space: nowrap; }
 .x-tabs button:hover { color: var(--x-ink); background: var(--x-tint); }
-.x-tabs button[aria-pressed="true"] { color: var(--x-surface); background: var(--x-accent); font-weight: var(--x-weight-strong); }
+.x-tabs button[aria-pressed="true"] { color: var(--x-accent); background: var(--x-tint); font-weight: var(--x-weight-strong); } /* XAIBO-PROD-692 (DD5-03): selection on tint, never a second filled primary */
 .x-count { margin-left: 6px; font-variant-numeric: tabular-nums; }
 .x-open-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .x-open-body .x-vlist-item { padding: var(--x-space-2) var(--x-space-4); }
@@ -715,7 +749,9 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
 .x-agent-state[data-tone="muted"] { color: var(--x-muted); }
 /* XAIBO-PROD-578: the integration panel beside the list (wide), instead of it below 800 px (design §6.5) */
 @media (max-width: 799px) { .x-map-panel-open .x-map-tree { display: none; } }
-.x-agent-open { justify-self: start; margin-top: var(--x-space-1); }
+/* XAIBO-PROD-695 (design §6.5 DD5): the row opens its integration from one button */
+.x-agent-main { justify-self: stretch; }
+button.x-agent-main:hover .x-agent-name { text-decoration: underline; }
 .x-integration .x-pane-head { flex-wrap: wrap; }
 .x-integration .x-pane-head h2 { margin-right: auto; } /* XAIBO-PROD-610: Back to map and Return to Dashboard stay together */
 .x-integration h3 { margin: 0; font-size: var(--x-text-body); }
@@ -772,7 +808,7 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
 .x-map-box[data-kind="repo"], .x-map-box[data-kind="project"] { border-radius: 12px; }
 .x-map-label { display: inline-flex; align-items: center; gap: var(--x-space-2); font-weight: var(--x-weight-strong); min-width: 0; }
 .x-map-sub, .x-map-count { color: var(--x-muted); font-size: var(--x-text-small); line-height: var(--x-leading-small); }
-.x-map-count { justify-self: start; padding: 0 var(--x-space-2); background: var(--x-tint); border-radius: var(--x-radius-badge); color: var(--x-ink); }
+.x-map-count { justify-self: start; } /* XAIBO-PROD-695 (DD5): static totals are plain text, no chip */
 .x-map-more { border-style: dashed; color: var(--x-accent); }
 .x-vlist-item[aria-selected="true"] .x-map-box { border-color: var(--x-accent); background: var(--x-tint); }
 .x-map-detail-body { padding: var(--x-space-4); display: grid; gap: var(--x-space-3); justify-items: start; }
@@ -823,16 +859,19 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
 .x-strip-run { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2); min-width: 0; }
 .x-strip-run a { color: var(--x-ink); font-weight: var(--x-weight-strong); overflow-wrap: anywhere; }
 .x-strip .x-dot { background: var(--x-success); }
-.x-btn-stop { color: var(--x-danger); background: var(--x-surface); border: 1px solid var(--x-line); }
+.x-btn-stop { color: var(--x-danger); background: var(--x-surface); border: 1px solid var(--x-danger); } /* XAIBO-PROD-696: danger outline */
 .x-btn-stop:hover { background: var(--x-tint); }
 .x-mhead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2) var(--x-space-3); margin-bottom: var(--x-space-1); }
 .x-main .x-mhead h1 { margin: 0 var(--x-space-1) 0 0; }
 .x-spacer { flex: 1; }
 .x-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2); }
-.x-mstate { color: var(--x-ink); border-color: var(--x-line); }
-.x-mstate-warn { color: var(--x-warning); }
-.x-mstate-ok { color: var(--x-success); }
-.x-mstate-bad { color: var(--x-danger); }
+/* XAIBO-PROD-696 (design §6.14 DD5, §3): borderless tinted state pills */
+.x-chip.x-mstate { color: var(--x-ink); border-color: transparent; background: var(--x-tint); }
+.x-chip.x-mstate-warn { color: var(--x-warning-fg); background: var(--x-warning-tint); }
+.x-chip.x-mstate-ok { color: var(--x-success-fg); background: var(--x-success-tint); }
+.x-chip.x-mstate-bad { color: var(--x-danger-fg); background: var(--x-danger-tint); }
+.x-btn-success, .x-btn-success:hover:not(:disabled) { color: var(--x-surface); background: var(--x-success); border-color: var(--x-success); } /* review M1: disabled stays muted on hover */
+.x-msum { margin: var(--x-space-2) 0; font-variant-numeric: tabular-nums; }
 .x-main .x-qual { color: var(--x-muted); font-size: var(--x-text-small); line-height: var(--x-leading-small); margin: 0 0 var(--x-space-4); min-height: var(--x-leading-small); }
 .x-back { display: inline-block; margin-bottom: var(--x-space-2); color: var(--x-accent); font-size: var(--x-text-small); }
 .x-mfilters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--x-space-3); margin: var(--x-space-3) 0; }
@@ -840,14 +879,10 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
 .x-mfilters select { min-height: var(--x-control-height); font: inherit; font-size: var(--x-text-body); color: var(--x-ink); background: var(--x-surface); border: var(--x-border); border-radius: var(--x-radius-control); padding: 0 var(--x-space-2); }
 .x-mlist, .x-needs, .x-tasks { list-style: none; margin: 0; padding: 0; }
 .x-mlist { display: grid; gap: var(--x-space-2); }
-.x-mrow { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 150px) minmax(0, 110px) minmax(0, 110px) minmax(0, 2.4fr); align-items: center; gap: var(--x-space-1) var(--x-space-4); min-height: 64px; padding: var(--x-space-2) var(--x-space-4); background: var(--x-surface); border: 1px solid var(--x-divider); border-radius: var(--x-radius-panel); font-variant-numeric: tabular-nums; }
-.x-mrow > * { min-width: 0; overflow-wrap: anywhere; justify-self: start; }
+.x-mrow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-1) var(--x-space-4); min-height: 64px; padding: var(--x-space-2) var(--x-space-4); background: var(--x-surface); border: 1px solid var(--x-divider); border-radius: var(--x-radius-panel); font-variant-numeric: tabular-nums; }
+.x-mrow > * { min-width: 0; overflow-wrap: anywhere; }
 .x-mrow a { color: var(--x-ink); font-weight: var(--x-weight-strong); font-size: var(--x-text-section); line-height: var(--x-leading-section); text-decoration: none; }
 .x-mrow a:hover { text-decoration: underline; }
-.x-sum { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--x-space-4); margin: 0 0 var(--x-space-2); padding: 0; }
-.x-sum > div { min-width: 0; padding: var(--x-space-3) var(--x-space-4); background: var(--x-surface); border: 1px solid var(--x-divider); border-radius: var(--x-radius-panel); }
-.x-sum dt { color: var(--x-muted); font-size: var(--x-text-small); }
-.x-sum dd { margin: 0; font-size: var(--x-text-section); line-height: var(--x-leading-section); font-weight: var(--x-weight-strong); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .x-block { margin-top: var(--x-space-4); padding: var(--x-space-4); background: var(--x-surface); border: 1px solid var(--x-divider); border-radius: var(--x-radius-panel); min-width: 0; }
 .x-main .x-block h2 { margin: 0 0 var(--x-space-2); }
 .x-needs li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--x-space-2); min-height: 44px; padding: var(--x-space-1) 0; border-top: 1px solid var(--x-divider); overflow-wrap: anywhere; }
@@ -904,7 +939,60 @@ html, .x-shell.x-fixed { scroll-padding-top: var(--x-frame-pad, 8px); } /* clear
 .x-approve .x-facts dd { margin: 0; }
 .x-audit td { padding: var(--x-space-1) var(--x-space-2); border-top: 1px solid var(--x-divider); overflow-wrap: anywhere; }
 @media (max-width: 799px) {
-  .x-mrow { grid-template-columns: minmax(0, 1fr); }
-  .x-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .x-tbody dl { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* XAIBO-PROD-689 (V1A-T03b; design §2 terminal tokens, §6.15.1, D-A-05): the terminal keeps its own dark theme in both app themes
+   (the --x-terminal-* tokens are in the first :root block, the same in both themes).
+   Flat: tinted header and gap, 12 px panel and 8 px output corners, a 1 px terminal-line border, no shadows, no dim opacity. */
+.x-term { margin: 0 var(--x-space-4) var(--x-space-4); padding: var(--x-space-2); color: var(--x-terminal-fg); background: var(--x-terminal-panel); border-radius: var(--x-radius-panel); }
+.x-term-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-1) var(--x-space-2); min-width: 0; }
+.x-term-head h2 { margin: 0; font-size: var(--x-text-body); font-weight: var(--x-weight-strong); color: var(--x-terminal-fg); }
+.x-term-title { font-weight: var(--x-weight-strong); overflow-wrap: anywhere; min-width: 0; }
+.x-term-fact, .x-term-help { color: var(--x-terminal-muted); font-size: var(--x-text-small); }
+.x-term-tools { display: inline-flex; flex-wrap: wrap; gap: var(--x-space-1); margin-left: auto; }
+.x-term .x-term-btn { color: var(--x-terminal-fg); background: transparent; } /* not the page's expanded/selected tint */
+.x-term .x-term-end { color: var(--x-terminal-red); }
+.x-term .x-term-btn:hover { background: var(--x-terminal-tint); }
+.x-term .x-term-btn[aria-disabled="true"] { color: var(--x-terminal-muted); cursor: not-allowed; background: transparent; }
+.x-term .x-term-btn:focus-visible, .x-term-head h2:focus-visible { outline: 2px solid var(--x-terminal-blue); outline-offset: 2px; }
+.x-term .x-action-note { color: var(--x-terminal-fg); font-size: var(--x-text-small); }
+.x-term-truncated { margin: var(--x-space-2) 0 0; color: var(--x-terminal-yellow); font-size: var(--x-text-small); }
+/* XAIBO-PROD-690: the output height is the Resize terminal separator's value (160 px initially, at least 80 px), set by the panel */
+.x-term-out { margin-top: var(--x-space-2); padding: var(--x-space-1); background: var(--x-terminal-bg); border: 1px solid var(--x-terminal-line); border-radius: var(--x-radius-control); overflow: auto; }
+.x-term-out[hidden] { display: none; }
+.x-open > .x-foot, .x-term { flex-shrink: 0; } /* XAIBO-PROD-690 (§6.15.1): when room runs out the pane scrolls as a whole; nothing overlaps */
+.x-term-sep { display: flex; align-items: center; min-height: 32px; margin: calc(-1 * var(--x-space-2)) 0 0; cursor: row-resize; touch-action: none; border-radius: var(--x-radius-control); }
+.x-term-sep::before { content: ''; flex: 1; height: 1px; background: var(--x-terminal-line); }
+.x-term-sep:focus-visible { outline: 2px solid var(--x-terminal-blue); outline-offset: 2px; }
+.x-term-a11y-tools, .x-term-send { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-1) var(--x-space-2); margin-top: var(--x-space-2); }
+.x-term-plain { box-sizing: border-box; min-height: 80px; margin: var(--x-space-2) 0 0; padding: var(--x-space-2); color: var(--x-terminal-fg); background: var(--x-terminal-bg); border: 1px solid var(--x-terminal-line); border-radius: var(--x-radius-control); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--x-font-mono); font-size: var(--x-text-body); line-height: var(--x-leading-body); }
+.x-term-plain:focus-visible, .x-term-send input:focus-visible { outline: 2px solid var(--x-terminal-blue); outline-offset: 2px; }
+.x-term-send label { color: var(--x-terminal-fg); font-size: var(--x-text-small); }
+.x-term-send input { flex: 1 1 12rem; min-width: 0; min-height: var(--x-target-min); padding: 0 var(--x-space-2); font: inherit; font-family: var(--x-font-mono); color: var(--x-terminal-fg); background: var(--x-terminal-bg); border: 1px solid var(--x-terminal-line); border-radius: var(--x-radius-control); }
+.x-term .x-term-btn[aria-pressed="true"] { color: var(--x-terminal-fg); background: var(--x-terminal-tint); }
+/* XAIBO-PROD-691 (DD5-02): the dark-theme tooltip is an explicit light bubble (kept after the theme block, which the contrast test reads) */
+@media (prefers-color-scheme: dark) { .x-tooltip { background: #F4F7FF; color: #102443; } .x-tooltip::after { border-bottom-color: #F4F7FF; } }
+/* XAIBO-PROD-709 (V1A-T05b; §6.15.4, mock D-A-14): the Owned controls region and its request cards. Flat: a 1 px line border, 12 px panel and
+   10 px card corners, a 4 px state edge on cards (warning pending, success resolved, danger unreadable), no shadows, no dim opacity.
+   Allow once is success filled, Deny the danger outline (x-btn-danger). */
+.x-owned { flex-shrink: 0; display: flex; flex-direction: column; gap: var(--x-space-3); margin: 0 var(--x-space-4) var(--x-space-4); padding: var(--x-space-3); background: var(--x-surface); border: 1px solid var(--x-line); border-radius: var(--x-radius-panel); }
+.x-owned h2 { margin: 0; font-size: var(--x-text-body); font-weight: var(--x-weight-strong); }
+.x-owned-head, .x-owned-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2); min-width: 0; }
+.x-owned-row { justify-content: space-between; }
+.x-owned-head .x-owned-end { margin-left: auto; }
+.x-owned-acts { display: inline-flex; flex-wrap: wrap; gap: var(--x-space-2); margin-left: auto; }
+.x-owned p { margin: 0; overflow-wrap: anywhere; }
+.x-owned-line, .x-owned-warn { display: flex; align-items: center; gap: var(--x-space-1); }
+.x-owned-warn { color: var(--x-warning); }
+.x-owned-notice { display: flex; flex-direction: column; gap: var(--x-space-1); padding: var(--x-space-2) var(--x-space-3); color: var(--x-danger); border: 1px solid var(--x-danger); border-radius: var(--x-radius-control); }
+.x-owned-prompt { width: 100%; min-height: 64px; resize: vertical; font: inherit; }
+.x-owned-req { display: flex; flex-direction: column; gap: var(--x-space-2); padding: var(--x-space-3); background: var(--x-canvas); border: 1px solid var(--x-line); border-left: 4px solid var(--x-warning); border-radius: 10px; }
+.x-owned-req.x-owned-done { border-left-color: var(--x-success); }
+.x-owned-req.x-owned-bad { border-left-color: var(--x-danger); }
+.x-owned-req h3 { margin: 0; font-size: var(--x-text-body); font-weight: var(--x-weight-strong); }
+.x-owned-detail { margin: 0; max-height: 120px; overflow: auto; padding: var(--x-space-2); font-family: var(--x-font-mono); font-size: var(--x-text-small); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--x-tint); border-radius: var(--x-radius-badge); }
+.x-owned-q fieldset { display: flex; flex-direction: column; gap: var(--x-space-1); margin: 0; padding: 0; border: 0; }
+.x-owned-q, .x-owned-outcome { display: flex; flex-direction: column; gap: var(--x-space-1); }
+.x-owned .x-owned-allow { color: var(--x-surface); background: var(--x-success); border-color: var(--x-success); }
+.x-owned .x-owned-allow[aria-disabled="true"] { color: var(--x-muted); border-color: var(--x-line); background: var(--x-tint); }

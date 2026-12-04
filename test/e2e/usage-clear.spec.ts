@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, openSessions, shot, test } from './fixtures.ts';
+import { expect, listMode, openSessions, shot, test } from './fixtures.ts';
 
 const CWD = '/tmp/xaibo-fixture/usage-clear';
 const sid = (i: number) => `00000000-0000-4000-8000-0000000fc0${String(i).padStart(2, '0')}`;
@@ -136,13 +136,13 @@ test('Monthly totals unchanged across Move to Trash, Restore and Purge', async (
   await unchanged();
 
   await openSessions(page);
-  await modes.getByRole('button', { name: 'Trash' }).click();
+  await listMode(page, 'Trash');
   await page.getByRole('button', { name: new RegExp(`^Restore .*${target}`) }).click();
   await expect(note).toHaveText('Restored from Trash.');
   await unchanged();
 
   await moveToTrash();
-  await modes.getByRole('button', { name: 'Trash' }).click();
+  await listMode(page, 'Trash');
   await page.getByRole('button', { name: new RegExp(`^Purge .*${target}`) }).click();
   const dialog = page.getByRole('dialog', { name: 'Purge Xaibo copy?' });
   await dialog.getByRole('button', { name: 'Purge' }).click();

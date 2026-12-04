@@ -2,6 +2,7 @@
 import type { CoverageCode, FileItem, LiveStatus, SessionRow, TCursor, ToolItem, TranscriptItem } from '../../shared/ipc.ts';
 import { capText, clock, statusExtras } from '../model.ts';
 import { statusPresentation, type Tone } from '../status/presentation.ts';
+import type { IconId } from '../status/icons.ts';
 import { approvalText, durationLabel, type Entry } from './timeline.ts';
 
 export type StepTone = 'ok' | 'warn' | 'bad' | 'muted';
@@ -81,12 +82,12 @@ export function sizeText(bytes: number): string {
   return Number(kb) >= 1000 ? `${(bytes / 1e6).toFixed(1)} MB` : `${kb} KB`; // review L6: 999,999 B reads 1.0 MB
 }
 
-const DOT: Record<Tone, StepTone | 'busy'> = { accent: 'busy', warning: 'warn', danger: 'bad', success: 'ok', muted: 'muted' };
-/** One-line status for compact rows and the header chip (D-P4-06): label, reasons and health/outcome words; the
- *  evidence detail and confidence glyphs stay in the Details drawer's full status. */
-export function compactStatus(s: LiveStatus | null): { text: string; tone: StepTone | 'busy' } {
+/** One-line status for compact rows and the header chip (D-P4-06; XAIBO-PROD-691 DD5-05): the status pill's parts (label, its full
+ *  accessible evidence, one icon, the tint) and the rest of the line (reasons and health/outcome words). The evidence detail stays in the
+ *  Details drawer's full status. */
+export function compactStatus(s: LiveStatus | null): { label: string; accessible: string; icon: IconId; evidence: IconId | null; tone: Tone; rest: string } {
   const p = statusPresentation(s?.lifecycle ?? null, s?.confidence ?? null, s?.reason ? [s.reason] : []);
-  return { text: [p.label, ...p.reasons.map((r) => r.label), ...(s ? statusExtras(s) : [])].join(' · '), tone: DOT[p.tone] };
+  return { label: p.label, accessible: p.accessible, icon: p.icon, evidence: p.evidence, tone: p.tone, rest: [...p.reasons.map((r) => r.label), ...(s ? statusExtras(s) : [])].join(' · ') };
 }
 
 /** Review M3 (design §5.2): transcript records kept in memory per open session, 3 pages of 50. */

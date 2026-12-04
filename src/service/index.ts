@@ -35,6 +35,8 @@ import { createApprovals } from './missions/approval.ts';
 import { createIntakes } from './missions/intakes.ts';
 import { createReporter, createReportScan, createReportTicker, REPORT_TICK_MS } from './missions/report.ts';
 import { createWorktreeEngine, resolveGit } from './worktrees/engine.ts';
+import { answerWorktree, createInteractiveWorktrees, type InteractiveWorktrees } from './worktrees/interactive.ts';
+import { worktreeSessions } from './worktrees/sessions.ts';
 import type { MissionAdmission } from '../shared/ipc.ts';
 
 // P3-T10: 50 ms keeps one push per window while leaving most of M1's 250 ms hook-to-paint budget; the tick re-reads
@@ -51,7 +53,8 @@ let secret: Buffer | undefined; // the per-install secret (suppressed-session ke
 const STORAGE_MIN_MS = 60_000;
 let resolveBooted: (s: Service) => void = () => {};
 const booted = new Promise<Service>((resolve) => { resolveBooted = resolve; });
-const live: LiveOf = (agent, sid, profileId) => svc?.status(agent, sid, profileId) ?? null;
+// XAIBO-PROD-704 code review L-3: the terminal facet stays in the service until its renderer label ships (review M5)
+const live: LiveOf = (agent, sid, profileId) => { const s = svc?.status(agent, sid, profileId) ?? null; if (!s) return null; const { terminal: _t, ...rest } = s; return rest; };
 
 // Perf trace (XAIBO_PERF_TRACE=1, test only, IDs only): hrtime at commit per delivery/record id, and per pushed delta its
 // id and the ids it carries; the renderer acks a delta's paint to main, which stamps the same monotonic clock.
@@ -110,7 +113,11 @@ const provisional = provisionalRows({
       return rows.length >= 64 ? null : rows.map((r) => r.n); // reviews L3/L4: at the cap the set is unknown: fail closed
     } catch { return null; }
   },
-  changed: (m) => broadcast({ v: IPC_VERSION, type: 'provisional', ...m }),
+  changed: (m) => {
+    broadcast({ v: IPC_VERSION, type: 'provisional', ...m });
+    // XAIBO-PROD-699 (V1A-T07): main makes a bound row's embedded terminal Controlled here (reliable session binding, design §6.15.2)
+    if (m.bound.length) parent.postMessage({ v: IPC_VERSION, type: 'provisionalBound', bound: m.bound } satisfies ServiceEvent);
+  },
 });
 
 /** Sessions left or came back (purge, retention, Trash/restore): the ledger recomputes and open windows resync. */
@@ -131,6 +138,14 @@ const missionPortOf = (s: Service): MissionPort => missionPort ??= (() => {
     engine: () => createWorktreeEngine({ store: s.missions, dataDir: dataDir!, denied: s.missionDenied() }), deniedNow: () => s.missionDenied(),
     finish: { git: () => resolveGit(), dataDir: dataDir!, uid: process.getuid?.() ?? -1 } }); // XAIBO-PROD-655 (V1M-T15j)
 })();
+
+// XAIBO-PROD-702 (V1A-T09, review H1; GA-6 R-S1): the interactive worktree service; its session view is worktrees/sessions.ts.
+let serviceLog: Logger | null = null;
+let interactive: InteractiveWorktrees | null = null;
+const interactiveOf = (s: Service): InteractiveWorktrees => interactive ??= createInteractiveWorktrees({
+  store: s.launchWorktrees, missions: s.missions, dataDir: dataDir!, denied: () => s.missionDenied(), log: { log: (e, f) => serviceLog?.log(e, f) },
+  sessions: worktreeSessions({ db: () => s.store.db, status: (agent, sid, profileId) => s.status(agent, sid, profileId), provisional }),
+});
 
 const removed = () => { ledger?.invalidate(); if (hub.anyLive()) hub.sessions({ v: IPC_VERSION, type: 'resync' }); };
 
@@ -320,9 +335,32 @@ const command = accept(parseServiceCommand, (m, transferred: MessagePortMain[]) 
   // XAIBO-PROD-621 (P7-T04): main's launch flow reads the launch info; the reply goes to main only, never a port, always one
   else if (m.type === 'provisional') { // XAIBO-PROD-622, G7-3: main's row, registered before Terminal opens (acknowledged), or its failed open
     provisional.register(m.row);
-    parent.postMessage({ v: IPC_VERSION, type: 'provisionalAck', key: m.row.key } satisfies ServiceEvent);
+    const row = m.row, ack = () => parent.postMessage({ v: IPC_VERSION, type: 'provisionalAck', key: row.key } satisfies ServiceEvent);
+    // XAIBO-PROD-702 (review H1): a launch into an interactive worktree is recorded durably before the ack; unrecorded, no ack (main refuses)
+    if (row.state !== 'starting') ack();
+    else void booted.then((s) => interactiveOf(s).recordLaunch({ commandId: row.key, cwd: row.cwd, key: row.key, nativeId: row.nativeId }))
+      .then((r) => { if ('ok' in r) ack(); }, () => {});
   }
-  else if (m.type === 'removeProvisional') provisional.remove(m.key); // G7-3: a launch refused before Terminal opened
+  else if (m.type === 'worktree') { // XAIBO-PROD-702/703: parent channel only, never a port; always one reply
+    const c = m;
+    void booted.then((s) => answerWorktree(interactiveOf(s), c.ask)).catch(() => ({ status: 'refused', code: 'unavailable' }))
+      .then((result) => parent.postMessage({ v: IPC_VERSION, type: 'worktree', id: c.id, result } satisfies ServiceEvent));
+  }
+  else if (m.type === 'removeProvisional') { // G7-3: a launch refused before Terminal opened
+    provisional.remove(m.key);
+    const { key } = m; // GA-3 d4: main proved no spawn, so its durable launch record stops blocking removal (never a renderer dismiss)
+    if (m.spawned === false) void booted.then((s) => interactiveOf(s).forgetLaunch({ key })).catch(() => {});
+  }
+  else if (m.type === 'terminalStatus') { const c = m; void booted.then((s) => s.terminal(c)); } // XAIBO-PROD-704: parent channel only, never a port
+  else if (m.type === 'acp') { // XAIBO-PROD-701 (review H1): parent channel only, never a port; a new generation's binding is acknowledged
+    const c = m;
+    void booted.then((s) => { const r = s.acp(c); if (r !== 'accepted') parent.postMessage({ v: IPC_VERSION, type: 'acpAck', generation: c.generation, ok: r === 'bound' } satisfies ServiceEvent); });
+  }
+  else if (m.type === 'acpEnd') { const { generation, lost } = m; void booted.then((s) => s.acpEnd(generation, lost)); }
+  else if (m.type === 'owned' || m.type === 'control') { // XAIBO V1A-T05: parent channel only, never a port; a control binding is acknowledged
+    const c = m;
+    void booted.then((s) => { const r = s.owned(c); if (c.type === 'control' && c.live) parent.postMessage({ v: IPC_VERSION, type: 'acpAck', generation: c.gen, ok: r } satisfies ServiceEvent); });
+  }
   // XAIBO-PROD-647 (V1M-T15b, review L9): mission calls are answered only here, on the parent channel main alone holds; never on the
   // hub or a renderer port. Always one reply per id.
   else if (m.type === 'mission') {
@@ -342,12 +380,12 @@ const command = accept(parseServiceCommand, (m, transferred: MessagePortMain[]) 
       if (!r) return null;
       const d = s.detections.find((x) => x.agent === r.agent), st = s.status(r.agent, r.sid, r.profileId);
       return resumeTarget(cat, { agent: r.agent, profileId: r.profileId, nativeSessionId: r.sid, cwd: r.cwd, entrypoint: r.entrypoint, originator: r.originator, nativeAvailable: r.na !== 0,
-        live: st ? { lifecycle: st.lifecycle, health: st.health } : null, pending: provisional.pending(r.agent, r.profileId, r.sid) }, d?.state === 'detected' ? d.version : null);
+        live: st ? { lifecycle: st.lifecycle, health: st.health } : null, pending: provisional.pending(r.agent, r.profileId, r.sid), acp: s.acpMarked(r.agent, r.profileId, r.sid) }, d?.state === 'detected' ? d.version : null);
     }).catch((): null => null).then(reply);
   }
   else if (m.type === 'launchInfo') {
     const reply = (agents: LaunchAgentInfo[]) => parent.postMessage({ v: IPC_VERSION, type: 'launchInfo', id: m.id, agents } satisfies ServiceEvent);
-    void booted.then((s) => launchInfo(s.catalog(), s.detections, s.profiles(), homedir())).catch((): LaunchAgentInfo[] => []).then(reply);
+    void booted.then((s) => launchInfo(s.catalog(), s.detections, s.profiles(), homedir(), s.loginEnv()?.PATH ?? null)).catch((): LaunchAgentInfo[] => []).then(reply);
   }
   // XAIBO-PROD-600 (P6-T12 slice 2): main's apply offer and confirm; the reply goes to main only, never a port, always one
   else if (m.type === 'applyOffer' || m.type === 'applyConfirm') {
@@ -377,6 +415,8 @@ async function main(dataDir: string, log: Logger) {
     onRemoved: removed, // XAIBO-PROD-542 G5b2-2: a retention run or manual purge removed sessions, Trash or usage history
   });
   resolveBooted(svc);
+  serviceLog = log;
+  void interactiveOf(svc).reconcile().catch((e: unknown) => log.log('worktree_reconcile_failed', { error: errorCode(e) })); // XAIBO-PROD-702: never removes
   // XAIBO-PROD-661 (V1M-T17a1): a report checkpoint for every quiescent run outcome within M22's 5 s; denied roots read per settle
   const reportScan = createReportScan({ store: svc.missions, reporter: () => createReporter({ store: svc!.missions, dataDir: dataDir!, denied: svc!.missionDenied(), now: Date.now }) });
   const reportTick = createReportTicker({ settleDue: () => reportScan.settleDue(), onError: (e) => log.log('mission_report_failed', { error: errorCode(e) }) });

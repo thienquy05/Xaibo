@@ -10,7 +10,7 @@
     "test:electron": "ELECTRON_RUN_AS_NODE=1 electron --import ./test/helpers/tmp-root.ts --test \"test/integration/**/*.test.ts\"",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p src/renderer && tsc --noEmit -p spikes",
-    "dist:mac": "npm run build && sh scripts/build-forwarder.sh && sh scripts/build-mission-exec.sh && electron_config_cache=\"${electron_config_cache:-$INIT_CWD/.cache/electron}\" ELECTRON_CACHE=\"${ELECTRON_CACHE:-$INIT_CWD/.cache/electron}\" ELECTRON_BUILDER_CACHE=\"${ELECTRON_BUILDER_CACHE:-$INIT_CWD/.cache/electron-builder}\" electron-builder --mac --config electron-builder.json",
+    "dist:mac": "npm run build && sh scripts/build-forwarder.sh && sh scripts/build-mission-exec.sh && electron_config_cache=\"${electron_config_cache:-$INIT_CWD/.cache/electron}\" ELECTRON_CACHE=\"${ELECTRON_CACHE:-$INIT_CWD/.cache/electron}\" ELECTRON_BUILDER_CACHE=\"${ELECTRON_BUILDER_CACHE:-$INIT_CWD/.cache/electron-builder}\" electron-builder --mac --config electron-builder.json && node scripts/pty-helper.ts --check release/mac-arm64/Xaibo.app/Contents/Resources/app.asar.unpacked/node_modules/node-pty",
     "spike:build": "tsc -p spikes",
     "spike:test": "node --test \"spikes/**/*.test.ts\"",
     "spike:dist:mac": "npm run spike:build && sh spikes/s3/build-sea.sh && electron_config_cache=\"${electron_config_cache:-$INIT_CWD/.cache/electron}\" ELECTRON_CACHE=\"${ELECTRON_CACHE:-$INIT_CWD/.cache/electron}\" ELECTRON_BUILDER_CACHE=\"${ELECTRON_BUILDER_CACHE:-$INIT_CWD/.cache/electron-builder}\" electron-builder --mac dir --config spikes/app/electron-builder.json && codesign --force --deep --sign - dist/spike/mac-arm64/XaiboSpike.app",
@@ -24,7 +24,8 @@
     "spike:s3": "node spikes/s3/dispatch-bench.ts",
     "spike:s12": "node spikes/s12/run.ts",
     "spike:s10": "node spikes/s10/run.ts",
-    "spike:s13": "sh spikes/s13/build-sea.sh && node spikes/s13/overhead.ts --runtime sea"
+    "spike:s13": "sh spikes/s13/build-sea.sh && node spikes/s13/overhead.ts --runtime sea",
+    "postinstall": "node scripts/pty-helper.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.65.0",
@@ -41,7 +42,12 @@
   },
   "dependencies": {
     "@tanstack/react-virtual": "3.14.26",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-unicode11": "0.9.0",
+    "@xterm/xterm": "6.0.0",
     "ajv": "8.20.0",
+    "lucide-react": "1.85.0",
+    "node-pty": "1.1.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

@@ -68,10 +68,16 @@ const PAIRS: [string, string, number, number, number][] = [
   ['chart', 'surface', 3, 6.45, 11.10],
   ['chart', 'tint', 3, 5.21, 9.22],
   ['chart', 'area-composite', 3, 5.38, 8.32],
+  // XAIBO-PROD-691 (DD5 rev 2, D-A-04): the five semantic tint pairs, status words and icons on their tinted pills
+  ['accent-fg', 'accent-tint', 4.5, 6.33, 5.13],
+  ['cyan-fg', 'cyan-tint', 4.5, 5.38, 6.28],
+  ['success-fg', 'success-tint', 4.5, 6.29, 6.13],
+  ['warning-fg', 'warning-tint', 4.5, 5.72, 6.60],
+  ['danger-fg', 'danger-tint', 4.5, 5.84, 5.73],
 ];
 
 test('every §8.2 pair meets its threshold in both themes and matches the design ratio to 0.01 (31 × 2)', () => {
-  assert.equal(PAIRS.length, 32);
+  assert.equal(PAIRS.length, 37);
   for (const [fg, bg, min, wantLight, wantDark] of PAIRS) {
     for (const [theme, want, name] of [[light, wantLight, 'light'], [dark, wantDark, 'dark']] as const) {
       const background = bg === 'area-composite' ? [1, 3, 5].map((i) =>
@@ -83,10 +89,11 @@ test('every §8.2 pair meets its threshold in both themes and matches the design
   }
 });
 
-test('the dark block redefines exactly the twelve base colors; aliases stay aliases', () => {
-  const base = ['canvas', 'surface', 'tint', 'ink', 'muted', 'accent', 'success', 'warning', 'danger', 'line', 'cyan', 'divider'].map((n) => `--x-${n}`);
+test('the dark block redefines exactly the twelve base colors and the five DD5 tints; aliases stay aliases', () => {
+  const base = ['canvas', 'surface', 'tint', 'ink', 'muted', 'accent', 'success', 'warning', 'danger', 'line', 'cyan', 'divider',
+    'accent-tint', 'cyan-tint', 'success-tint', 'warning-tint', 'danger-tint'].map((n) => `--x-${n}`);
   assert.deepEqual([...declarations(darkBlock).keys()].sort(), [...base].sort());
-  for (const [alias, to] of [['focus', 'accent'], ['chart', 'cyan'], ['selected', 'tint'], ['inset', 'canvas']]) {
+  for (const [alias, to] of [['focus', 'accent'], ['chart', 'cyan'], ['selected', 'tint'], ['inset', 'canvas'], ['accent-fg', 'accent'], ['cyan-fg', 'cyan'], ['success-fg', 'success'], ['warning-fg', 'warning'], ['danger-fg', 'danger']]) {
     assert.equal(light.get(`--x-${alias}`), `var(--x-${to})`, alias);
   }
 });

@@ -116,6 +116,13 @@ export const measureStorage = (api: { storage(refresh: boolean): Promise<Storage
   api.storage(true).catch(() => ({ report: null, failed: true }));
 
 /** Re-review L-A: the Save to send now: the reducer's own pending Save, once per seq (`sent` = the last seq sent). */
+/** XAIBO-PROD-695: the draft differs from the stored setting (an invalid edit counts); nothing loaded is never unsaved. */
+export function retentionDirty(s: RetentionState): boolean {
+  if (s.loaded === 'loading') return false;
+  if (s.loaded === 'failed') return s.touched; // review M1: Save still works after a failed load
+  const a = draftOf(s.loaded.setting), b = s.draft;
+  return a.choice !== b.choice || (b.choice === 'other' && a.days.trim() !== b.days.trim());
+}
 export const toSend = (s: RetentionState, sent: number) => s.pending && s.pending.seq !== sent ? s.pending : null;
 
 /** The line under the total; a failed refresh that still carries the last report says how old it is (review L5). */

@@ -1,0 +1,76 @@
+{
+ "comment": "The process exits while a command approval is pending.",
+ "steps": {
+  "turn/start": [
+   {
+    "method": "turn/started",
+    "params": {
+     "threadId": "$THREAD",
+     "turn": {
+      "id": "$TURN",
+      "items": [],
+      "itemsView": "notLoaded",
+      "status": "inProgress",
+      "error": null,
+      "startedAt": 1767225601,
+      "completedAt": null,
+      "durationMs": null
+     }
+    }
+   },
+   {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "$THREAD",
+     "status": {
+      "type": "active",
+      "activeFlags": []
+     }
+    }
+   },
+   {
+    "id": 3,
+    "method": "item/commandExecution/requestApproval",
+    "params": {
+     "kind": "command",
+     "threadId": "$THREAD",
+     "turnId": "$TURN",
+     "itemId": "item-cmd-1",
+     "startedAtMs": 1767225602000,
+     "approvalId": null,
+     "environmentId": null,
+     "reason": "$REASON",
+     "networkApprovalContext": null,
+     "command": "$COMMAND",
+     "cwd": "/tmp/xaibo-fixture/appserver",
+     "commandActions": [
+      {
+       "type": "unknown",
+       "command": "$COMMAND"
+      }
+     ],
+     "proposedExecpolicyAmendment": null,
+     "proposedNetworkPolicyAmendments": null
+    }
+   },
+   {
+    "method": "thread/status/changed",
+    "params": {
+     "threadId": "$THREAD",
+     "status": {
+      "type": "active",
+      "activeFlags": [
+       "waitingOnApproval"
+      ]
+     }
+    }
+   },
+   {
+    "$sleep": 300
+   },
+   {
+    "$exit": 1
+   }
+  ]
+ }
+}

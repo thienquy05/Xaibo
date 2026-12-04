@@ -18,6 +18,7 @@ import { reportEvidence } from '../adapters/generic/report.ts';
 import { loadCatalog, type Catalog } from '../catalog/validate.ts';
 import { awake, freshPatterns, onCall, RULE_DEFAULTS, type Patterns, type RuleSettings } from './rules.ts';
 import { counters } from '../perf-counters.ts';
+import { ok as idOk, type Control } from './control.ts';
 
 export type Lifecycle = 'idle' | 'busy' | 'waiting-for-permission' | 'needs-input' | 'error' | 'ended' | 'unknown';
 export type Confidence = 'confirmed' | 'inferred' | 'heuristic';
@@ -46,9 +47,12 @@ export type Observation =
   /** profile: the profile id of the batch the line came from (§5.5 identity is agent, profile, native session id). */
   | { source: 'file'; agent: string; profile: string; sessionId: string; file: string; offset: number; line: string; receivedTs: number }
   | { source: 'otel'; agent: string; sessionId: string; record: unknown; receivedTs: number };
+/** XAIBO-PROD-698 (V1A-T04): normalized evidence from an owned control channel (Codex app-server, ACP) under the opaque
+ *  generation main issued; seq orders one channel's evidence. Ranks above hooks only while that generation is open. */
+export type OwnedObservation = { source: 'owned'; agent: string; profile: string; sessionId: string; gen: string; seq: number; evs: Ev[]; receivedTs: number };
 
 export interface StatusEngine {
-  ingest(o: Observation): void;
+  ingest(o: Observation | OwnedObservation): void;
   /** The clock moved; status is read against `now()`, so nothing is scheduled here. */
   advance(now: number): void;
   suspend(now: number): void;
@@ -71,6 +75,8 @@ export interface EngineOptions {
   catalog?: Catalog;
   /** P4-T10b: sessions kept in memory (least recently used leave first); MAX_SESSIONS by default. */
   maxSessions?: number;
+  /** V1A-T04 review M1: the control registry; owned evidence counts only for a generation it holds live. None: no owned tier. */
+  control?: Pick<Control, 'holder'>;
 }
 
 /** Normalized evidence, the output of an agent's status map. Ids are native ids; nothing here is content. */
@@ -93,7 +99,9 @@ export type Ev =
   | { k: 'turn.end' } | { k: 'turn.idle' } | { k: 'turn.error' } | { k: 'interrupt' }
   | { k: 'child.start'; id: string } | { k: 'child.end'; id: string }
   /** Usage under a key (message id, or 'total' for a cumulative counter); the latest per key wins, keys are summed. */
-  | { k: 'usage'; key: string; usage: Record<string, number> };
+  | { k: 'usage'; key: string; usage: Record<string, number> }
+  /** V1A-T04: an owned channel opened or was lost (gen = its generation); 'owned' marks a stored owned row's generation. */
+  | { k: 'channel.open'; gen: string } | { k: 'channel.lost'; gen: string } | { k: 'owned'; gen: string };
 
 /** null = no mapping matched: reduced coverage, nothing stored (P3-T13a). */
 type StatusMap = (o: Observation) => Ev[] | null;
@@ -131,7 +139,9 @@ export const CONFIRMED_ONLY = new Set<Ev['k']>(['session.start', 'session.end', 
 
 /** pid/pseq: a report's producer_id and producer_seq; the last sort key, so a late report placed at its successor's
  *  (ts, rank, seq) sorts before it (G3c-3). */
-interface Entry { ts: number; rank: number; seq: number; conf: 'confirmed' | 'inferred'; evs: Ev[]; pid?: string; pseq?: number }
+interface Entry { ts: number; rank: number; seq: number; conf: 'confirmed' | 'inferred'; evs: Ev[]; pid?: string; pseq?: number;
+  /** V1A-T04: the owned channel generation, for owned evidence only. */
+  gen?: string }
 interface Fold {
   hooked: boolean; started: boolean; ended: boolean; error: boolean; errorAt: number | null;
   active: boolean; activeConf: Confidence; stopAt: number | null; stopConf: Confidence; idle: Confidence | null;
@@ -150,13 +160,28 @@ interface Fold {
   /** Calls that ended (or were rejected): a start delivered after its own end never runs again (P3-T13a). */
   done: Set<string>;
   model: string | null; effort: string | null;
+  /** V1A-T04: the open owned channel generation, or null; while set it outranks hooks and files (§5.5). */
+  owner: string | null;
+  /** V1A-T04 review M2: generations already lost (newest LOST_GENS); never reopened. */
+  lost: Set<string>;
 }
 const fresh = (): Fold => ({
   hooked: false, started: false, ended: false, error: false, errorAt: null, active: false, activeConf: 'inferred', stopAt: null, stopConf: 'inferred',
   idle: null, outcome: null, requests: new Map(), inflight: new Map(), lastTool: null, reqSeq: 0, children: new Set(), bgTurn: false,
   background: false, tools: new Set(), turnIds: new Set(), typed: { confirmed: 0, inferred: 0 }, usage: new Map(), lastTs: -Infinity,
-  lastFileTs: -Infinity, calls: new Map(), pat: freshPatterns(), done: new Set(), model: null, effort: null,
+  lastFileTs: -Infinity, calls: new Map(), pat: freshPatterns(), done: new Set(), model: null, effort: null, owner: null, lost: new Set(),
 });
+const LOST_GENS = 64, LIVE_GENS = 4096;
+const ownedDedup = (gen: string, seq: number) => `o:${createHash('sha256').update(gen).digest('hex').slice(0, 16)}:${seq}`;
+/** V1A-T04 review M3: requests, calls and subagents never cross an owner change (each source resolves only its own); after a
+ *  loss nothing confirms the session's liveness any more, so it is inferred until new evidence. Never ends the session. */
+function handover(f: Fold, loss: boolean) {
+  // re-review N1/N2: no null-id request joins the old authority's call, and its background work keeps nothing busy
+  f.requests.clear(); f.inflight.clear(); f.children.clear(); f.calls.clear(); f.pat = freshPatterns(); f.lastTool = null; f.bgTurn = false; f.background = false;
+  if (loss) { f.activeConf = 'inferred'; f.stopConf = 'inferred'; }
+}
+/** What a hook or file may still add while an owned channel is open: facts that are not lifecycle. */
+const PASSIVE = new Set<Ev['k']>(['model', 'usage']);
 
 function activate(f: Fold, conf: Confidence) {
   f.active = true; f.activeConf = conf; f.stopAt = null; f.idle = null; f.error = false;
@@ -166,10 +191,24 @@ function activate(f: Fold, conf: Confidence) {
  * authoritative source (hooks once the session has any, else files), so a call seen by both counts once and signatures
  * from different sources are never compared. */
 function step(f: Fold, x: Entry, r: RuleSettings, conflict?: (kind: string) => void) {
+  // V1A-T04 (§5.5): owned evidence counts only while its own generation is open; a channel that never opened, or one
+  // already lost, has no authority (stale or replayed evidence). While a channel is open, hooks and files add only facts
+  // that are not lifecycle.
+  const own = x.gen !== undefined;
+  if (own) {
+    // review M2: a lost generation never reopens; review M3: pending work never crosses an owner change
+    if (f.owner !== x.gen && !f.lost.has(x.gen!) && x.evs.some((e) => e.k === 'channel.open' && e.gen === x.gen)) { f.owner = x.gen!; handover(f, false); }
+    if (f.owner !== x.gen) return;
+  }
+  const outranked = !own && f.owner !== null;
   const inferred = x.conf === 'inferred';
-  if (!inferred) f.hooked = true;
+  if (!inferred && !own) f.hooked = true; // GA-2 d3: owned evidence is not a hook; after a loss files drive status again
   const ignored = inferred && f.hooked; // hooks outrank file inference (§5.5)
   for (const e of x.evs) {
+    if (outranked && !PASSIVE.has(e.k)) {
+      if (e.k === 'tool.start' || e.k === 'tool.end' || e.k === 'tool.rejected') f.tools.add(e.id);
+      continue;
+    }
     if (inferred && CONFIRMED_ONLY.has(e.k)) continue;
     switch (e.k) {
       case 'session.start':
@@ -252,6 +291,15 @@ function step(f: Fold, x: Entry, r: RuleSettings, conflict?: (kind: string) => v
         if (f.children.delete(e.id) && f.children.size === 0 && !f.active && f.stopAt !== null) f.stopAt = x.ts;
         break;
       case 'usage': f.usage.set(e.key, e.usage); break;
+      // A lost channel's pending requests can no longer be answered there; hooks drive status again.
+      case 'channel.lost':
+        if (own && e.gen === f.owner) {
+          f.owner = null; f.lost.add(e.gen);
+          if (f.lost.size > LOST_GENS) f.lost.delete(f.lost.values().next().value!);
+          handover(f, true);
+        }
+        break;
+      case 'channel.open': case 'owned': break;
     }
     if (!ignored && TURN_ENDS.has(e.k)) f.pat = freshPatterns(); // R2–R4 belong to the turn that ended (review)
   }
@@ -303,6 +351,8 @@ const raise = (s: Sess, x: Entry) => {
   const t = s.top.get(x.pid!);
   s.top.set(x.pid!, { seq: Math.max(t?.seq ?? -Infinity, x.pseq!), ts: Math.max(t?.ts ?? -Infinity, x.ts) });
 };
+/** GA-6 R-S3: a loss never sorts before evidence of its own generation (a backward wall-clock step would leave the channel open). */
+const lostTs = (s: Sess, gen: string, t: number) => s.entries.reduce((m, e) => (e.gen === gen && e.ts > m ? e.ts : m), t);
 const after = (a: Entry, b: Entry) => a.ts - b.ts || a.rank - b.rank || a.seq - b.seq || (a.pseq ?? 0) - (b.pseq ?? 0);
 
 export function createEngine(o: EngineOptions): StatusEngine {
@@ -334,14 +384,26 @@ export function createEngine(o: EngineOptions): StatusEngine {
     for (const r of rows) {
       s.dedup.add(r.dedup);
       try {
-        const evs = parseEvidence(r.ev);
+        let evs = parseEvidence(r.ev);
         if (!evs) throw new Error('shape');
-        const x: Entry = { ts: r.ts, rank: r.rank, seq: r.seq, conf: r.confidence, evs, ...(r.pid !== null && r.pseq !== null ? { pid: r.pid, pseq: r.pseq } : {}) };
+        // V1A-T04: an owned row's generation marker; review L1: only on owned rows (rank -1, an o: dedup), else the row is skipped
+        const m = evs[0], marked = m?.k === 'owned', gen = marked && r.rank === -1 && r.dedup.startsWith('o:') && typeof m.gen === 'string' ? m.gen : undefined;
+        if (marked && gen === undefined) throw new Error('marker');
+        if (gen !== undefined) evs = evs.slice(1);
+        const x: Entry = { ts: r.ts, rank: r.rank, seq: r.seq, conf: r.confidence, evs, ...(r.pid !== null && r.pseq !== null ? { pid: r.pid, pseq: r.pseq } : {}),
+          ...(gen !== undefined ? { gen } : {}) };
         step(s.fold, x, rules); s.entries.push(x);
         if (x.pid !== undefined) raise(s, x);
       } catch { o.log('status_row_skipped'); } // one corrupt row never stops a load
     }
     sessions.set(k, s);
+    // V1A-T04 review H1: a channel the store says is open but this engine never opened (a service restart) has no authority:
+    // record its loss now, so hooks drive status again (service loss revokes session actions until a new generation binds).
+    const owner = s.fold.owner;
+    if (owner !== null && !liveGens.has(owner)) {
+      const now = o.now();
+      insert(s, agent, profile, sid, { ts: lostTs(s, owner, now), rank: -1, seq: Number.MAX_SAFE_INTEGER, conf: 'confirmed', evs: [{ k: 'channel.lost', gen: owner }], gen: owner }, ownedDedup(owner, Number.MAX_SAFE_INTEGER), now);
+    }
     return s;
   };
   // Runs after each public call, never inside one, so the session being worked on is never dropped mid-call.
@@ -355,14 +417,18 @@ export function createEngine(o: EngineOptions): StatusEngine {
       if (!s.unstored && !s.timed) sessions.delete(k);
     }
   };
+  // V1A-T04: generations whose channel.open this engine accepted (review H1); a reload of any other stored open revokes it.
+  // ponytail: the newest LIVE_GENS only; an older still-open channel would be revoked on reload (fail closed). Widen if needed.
+  const liveGens = new Set<string>();
   let seq = Number((o.db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM status_evidence WHERE rank = 0').get() as { seq: number }).seq);
   let suspendedAt: number | null = null;
   // ponytail: suspended intervals live in memory, so a restart forgets earlier sleeps; persist them if R1/R5 must hold
   // across a restart that follows a sleep inside one long call (P3-T12 owns the sleep/wake source).
   const sleeps: [number, number][] = [];
 
-  const ingest = (obs: Observation) => {
+  const ingest = (obs: Observation | OwnedObservation) => {
     if (obs.source === 'otel') return; // OTel never drives status (§6.6)
+    if (obs.source === 'owned') { owned(obs); return; }
     const hookish = obs.source !== 'file';
     const agent = hookish ? obs.envelope.agent : obs.agent;
     const profile = hookish ? obs.envelope.profile_key : obs.profile;
@@ -411,11 +477,19 @@ export function createEngine(o: EngineOptions): StatusEngine {
       }
     }
     const received = hookish ? obs.envelope.received_ts : x.ts; // the receipt time, before any reordering (G3f-2)
+    insert(s, agent, profile, sid, x, dedup, received);
+  };
+
+  /** Stores one entry, places it in causal order (refolding when it lands before the end) and sends notify intents. Shared by
+   *  hook, report, file and owned evidence (V1A-T04 review M4: owned requests notify like hook requests). */
+  const insert = (s: Sess, agent: string, profile: string, sid: string, x: Entry, dedup: string, received: number) => {
+    s.dedup.add(dedup);
     // An ignored insert (the store's unique key spans profiles) leaves the entry in memory only, like a failed one.
     try {
-      if (put.run(agent, profile, sid, dedup, x.ts, x.rank, x.seq, x.conf, JSON.stringify(x.evs), x.pid ?? null, x.pseq ?? null).changes === 0) s.unstored = true;
+      const ev = JSON.stringify(x.gen !== undefined ? [{ k: 'owned', gen: x.gen }, ...x.evs] : x.evs);
+      if (put.run(agent, profile, sid, dedup, x.ts, x.rank, x.seq, x.conf, ev, x.pid ?? null, x.pseq ?? null).changes === 0) s.unstored = true;
     } catch { s.unstored = true; counters.statusStoreFailed++; o.log('status_store_failed'); }
-    const pending = new Set(s.fold.requests.keys());
+    const pending = new Map([...s.fold.requests].map(([id, r]) => [id, r.kind]));
     let i = s.entries.length;
     while (i > 0 && after(s.entries[i - 1]!, x) > 0) i--;
     s.entries.splice(i, 0, x);
@@ -427,9 +501,46 @@ export function createEngine(o: EngineOptions): StatusEngine {
     // NOTIFY_MAX_AGE_MS ago (a spool replayed after an outage) is stale: its resolution is likely already queued (M3).
     // Age is the receipt time: a live request placed before a newer event of its producer is still new (G3f-2).
     if (s.fold.ended || !x.evs.some((e) => e.k === 'request') || o.now() - received > NOTIFY_MAX_AGE_MS) return;
+    // GA-6 R-S2: an owned channel reports one approval twice (the app-server request and its waitingOnApproval flag), so an owned
+    // request notifies only when no request of its kind is pending already. This also silences a second, separate owned approval
+    // of the same kind while the first is still pending (the owner already has a notice of that kind waiting)
+    const kinds = new Set(pending.values());
     for (const [id, r] of s.fold.requests) {
-      if (!pending.has(id)) o.onWait?.(agent, profile, sid, r.kind === 'input' ? 'needs-input' : 'waiting-for-permission');
+      if (pending.has(id) || (x.gen !== undefined && kinds.has(r.kind))) continue;
+      kinds.add(r.kind);
+      o.onWait?.(agent, profile, sid, r.kind === 'input' ? 'needs-input' : 'waiting-for-permission');
     }
+  };
+
+  // V1A-T04: owned evidence arrives normalized from main's channel adapters; it is stored like other evidence (rank -1, so it
+  // sorts before a hook at the same time) with its generation in a leading marker, and folds through step like the rest.
+  // Review M1: accepted only for a generation the control registry holds live as an app-server or ACP channel of exactly this
+  // session (a PTY binding is ownership, never above-hooks lifecycle); a lone channel.lost needs no binding (losing authority
+  // is always safe). Review L3-L5: bounded ids, finite times, no truncation, seq strictly increasing per generation.
+  const owned = (obs: OwnedObservation) => {
+    const { agent, profile, sessionId: sid, gen } = obs;
+    if (!idOk(agent) || !idOk(profile) || !idOk(sid) || !idOk(gen) || !Number.isSafeInteger(obs.seq) || !Number.isFinite(obs.receivedTs)
+      || !Array.isArray(obs.evs) || obs.evs.length > MAX_EVS || !obs.evs.every((e) => isObj(e) && typeof e.k === 'string' && e.k !== 'owned')) {
+      o.log('status_owned_rejected'); return;
+    }
+    const lost = obs.evs.length === 1 && obs.evs[0]!.k === 'channel.lost';
+    if (!lost && obs.evs.some((e) => e.k === 'channel.lost')) { o.log('status_owned_rejected'); return; } // re-review N4: a loss only alone
+    if (!lost) {
+      const h = o.control?.holder(gen);
+      if (!h || h.channel === 'pty' || h.key.agent !== agent || h.key.profile !== profile || h.key.sessionId !== sid) { o.log('status_owned_unbound'); return; }
+    }
+    const dedup = ownedDedup(gen, obs.seq);
+    const known = find(agent, profile, sid);
+    if (known?.dedup.has(dedup)) return;
+    if (lost && !known) return; // nothing held authority there
+    if (known?.entries.some((e) => e.gen === gen && e.seq >= obs.seq)) { o.log('status_owned_stale'); return; }
+    if (obs.evs.some((e) => e.k === 'channel.open' && e.gen === gen)) {
+      liveGens.add(gen);
+      if (liveGens.size > LIVE_GENS) liveGens.delete(liveGens.values().next().value!);
+    }
+    const s: Sess = known ?? { agent, entries: [], dedup: new Set(), fold: fresh(), top: new Map() };
+    if (!known) sessions.set(key(agent, profile, sid), s);
+    insert(s, agent, profile, sid, { ts: lost ? lostTs(s, gen, obs.receivedTs) : obs.receivedTs, rank: -1, seq: obs.seq, conf: 'confirmed', evs: [...obs.evs], gen }, dedup, obs.receivedTs);
   };
 
   const status = (agent: string, profile: string, sid: string): SessionStatus | null => {

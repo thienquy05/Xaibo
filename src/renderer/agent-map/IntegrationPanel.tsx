@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { uuid, type DETAIL_REFUSALS, type IntegrationDetail, type IntegrationDetailResult, type IntegrationKey } from '../../shared/ipc.ts';
 import { formatTime } from '../model.ts';
 import { Icon } from '../status/StatusBadge.tsx';
+import { IconButton } from '../components/IconButton.tsx';
 import { visible } from '../text.ts';
 import { contentText, reasonsText, receiptText, STATE, stateText } from './integrations-state.ts';
 import { panelActions, teeHint, teeToggle, type DialogAction, type PanelAction } from './integration-dialog.ts';
@@ -115,8 +116,8 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
     <section className="x-pane x-map-detail x-integration" aria-labelledby="integration-heading">
       <div className="x-pane-head">
         <h2 id="integration-heading" ref={heading} tabIndex={-1}>Integration: {visible(nameRef.current)}</h2>
-        <button type="button" className="x-btn x-btn-quiet" onClick={onBack}><Icon id="back" />Back to map</button>
-        {onReturn ? <button type="button" className="x-btn x-btn-quiet" onClick={onReturn}>Return to Dashboard</button> : null}
+        <IconButton icon="back" label="Back to map" onClick={onBack} />{/* XAIBO-PROD-695 (design §6.5 DD5) */}
+        {onReturn ? <IconButton icon="dashboard" label="Return to Dashboard" onClick={onReturn} /> : null}{/* review L1: its destination, not a second back arrow */}
       </div>
       <div className="x-map-detail-body">
         {profiles.length > 1 ? (
@@ -141,7 +142,7 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
               </dl>
               {d.entries.length ? <><h3>Configuration</h3><ul className="x-integration-list">{d.entries.map((e) => <li key={e.entry}>{entryText(e)}</li>)}</ul></> : null}
               {actions.length ? <div className="x-receipt-test"><h3>Connection</h3><div className="x-integration-actions">{actions.map((k) => (
-                <button key={k} type="button" className={`x-btn ${k === 'connect' ? 'x-btn-primary' : k === 'cleanup' ? 'x-btn-secondary' : 'x-btn-danger'}`} aria-disabled={refreshing || undefined}
+                <button key={k} type="button" className={`x-btn ${k === 'connect' || k === 'cleanup' ? 'x-btn-secondary' : 'x-btn-danger'}`} /* XAIBO-PROD-695: Add agent is the one primary */ aria-disabled={refreshing || undefined}
                   onClick={(e) => { if (pid) act(k === 'uninstall' ? { kind: 'uninstall' } : { kind: k, profileId: pid }, e.currentTarget); }}>{ACTION[k]}</button>
               ))}</div><p className="x-hint" aria-live="polite">{visible(note ?? '')}</p></div> : null}
               {d.trustSteps.length ? <><h3>Hooks installed, awaiting trust</h3><ol className="x-integration-list">{d.trustSteps.map((s, i) => <li key={i}>{visible(s)}</li>)}</ol></> : null}

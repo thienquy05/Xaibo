@@ -75,9 +75,10 @@ async function select(l: Launched, k: number): Promise<number | null> {
  *  rows then (the list is virtual: at most a screenful of the 50-row page); null: none in 30 s. */
 async function search(l: Launched, term: string): Promise<{ ms: number; rendered: number } | null> {
   const form = l.page.getByRole('search', { name: 'Search sessions' });
-  const clear = l.page.getByRole('button', { name: 'Clear search' });
-  if (await clear.isVisible()) { await clear.click(); await l.page.locator('[data-field="snippet"]').first().waitFor({ state: 'detached', timeout: 10_000 }); }
-  await form.getByRole('searchbox').fill(term);
+  const box = form.getByRole('searchbox');
+  // XAIBO-PROD-693: no Clear search button; an emptied field applies at once on Enter
+  if (await box.inputValue()) { await box.fill(''); await box.press('Enter'); await l.page.locator('[data-field="snippet"]').first().waitFor({ state: 'detached', timeout: 10_000 }); }
+  await box.fill(term);
   return form.evaluate((el) => new Promise<{ ms: number; rendered: number } | null>((res) => {
     const hits = 'ul[aria-label="Sessions"] [data-field="snippet"]';
     const t0 = performance.now();

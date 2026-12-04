@@ -5,8 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { HistoryRow, MapNode, SessionRow } from '../../../src/shared/ipc.ts';
-import { canLoadMore, capped, COVERAGE, emphasis, failureNote, filterOf, groupLabel, initialQuery, isPlain, lastKnownRows, listTexts, mergeLive, mergeRows, MODES, NO_MATCH, order, orderLabel,
-  refill, rowLines, startLoad, type ListState } from '../../../src/renderer/history/browse.ts';
+import { canLoadMore, capped, COVERAGE, emphasis, failureNote, filterOf, filterSummary, groupLabel, initialQuery, isPlain, lastKnownRows, listTexts, mergeLive, mergeRows, MODES, NO_MATCH, order, orderLabel,
+  refill, rowLines, SEGMENTS, LIST_MENU_MODES, SEARCH_SETTLE_MS, folderLabel, startLoad, type ListState } from '../../../src/renderer/history/browse.ts';
 
 const at = (d: number) => new Date(2026, 10, d, 12).getTime();
 const session = (id: number, extra: Partial<SessionRow> = {}): SessionRow => ({ id, agent: 'claude', entrypoint: null, origin: null, interactive: null, model: 'Model unavailable',
@@ -18,6 +18,35 @@ const hrow = (id: number, extra: Partial<HistoryRow> = {}): HistoryRow => ({ ...
 test('modes: All sessions, Live, Archived, Trash in design §6.4 order', () => {
   assert.deepEqual(MODES.map((m) => m.label), ['All sessions', 'Live', 'Archived', 'Trash', 'Suppressed']); // XAIBO-PROD-536: D-P5-09
   assert.equal(initialQuery.mode, 'all');
+});
+
+// XAIBO-PROD-693 (V1A-T12b2; design §6.4 DD5): the segmented group holds All sessions, Live, Archived; Trash and Suppressed move under the
+// list's More actions; search settles after 300 ms
+test('XAIBO-PROD-693: segmented modes, list-menu modes and the search settle time', () => {
+  assert.deepEqual(SEGMENTS.map((m) => m.label), ['All sessions', 'Live', 'Archived']);
+  assert.deepEqual(LIST_MENU_MODES.map((m) => m.label), ['Trash', 'Suppressed']);
+  assert.equal(SEARCH_SETTLE_MS, 300);
+});
+
+// XAIBO-PROD-693 (DD5-04): a row shows its folder's last segment (the full path is in Details); never a blank label; no cwd says so
+// security review LOW-1: focus stays in the search field, so a held Enter (key auto-repeat) must not re-run the search each repeat
+test('XAIBO-PROD-693: a held Enter in search does not re-submit', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../../../src/renderer/history/SessionBrowser.tsx', import.meta.url), 'utf8');
+  assert.match(src, /if \(e\.key === 'Enter' && e\.repeat\) e\.preventDefault\(\);/);
+});
+
+test('XAIBO-PROD-693: folderLabel', () => {
+  assert.equal(folderLabel('/tmp/xaibo-fixture/atlas'), 'atlas');
+  assert.equal(folderLabel('/tmp/xaibo-fixture/atlas/'), 'atlas');
+  assert.equal(folderLabel('/'), '/');
+  assert.equal(folderLabel(null), 'Cwd unavailable');
+});
+
+test('XAIBO-PROD-693: filterSummary names the active filters and the project or folder, empty when none', () => {
+  const none = { agent: null, cwd: null, from: null, to: null, state: null, model: null, group: null };
+  assert.equal(filterSummary(none), '');
+  assert.equal(filterSummary({ ...none, agent: 'Codex', group: 'scratch', state: 'kept' }), 'Codex · scratch · Kept');
 });
 
 test('filterOf: the service filter for a query; Live pages nothing (it shows the live set)', () => {
@@ -116,11 +145,12 @@ test('E2E-found: capped at the loaded window; trimming moves the cursor back so 
   assert.deepEqual(c.next, { pinned: false, lastActivity: at(7), id: 7 }, 'the keyset cursor of the last kept row');
 });
 
-test('rowLines: Keep, purge date, Archived, Trash dates and the native marker; nothing guessed', () => {
+// XAIBO-PROD-693 (design §6.4 DD5-04): normal retention (Keep, the scheduled purge) lives in Details, not on rows
+test('rowLines: Archived, Trash dates and the native marker; no normal retention; nothing guessed', () => {
   assert.deepEqual(rowLines(hrow(1)), []);
-  assert.deepEqual(rowLines(hrow(1, { keep: true })), [{ text: 'Keep', tone: 'success' }]);
-  assert.deepEqual(rowLines(hrow(1, { purgeAt: at(30) })), [{ text: 'Purges 2026-11-30', tone: null }]);
-  assert.deepEqual(rowLines(hrow(1, { archivedAt: at(2), purgeAt: at(25) })), [{ text: 'Archived', tone: null }, { text: 'Purges 2026-11-25', tone: null }]);
+  assert.deepEqual(rowLines(hrow(1, { keep: true })), []);
+  assert.deepEqual(rowLines(hrow(1, { purgeAt: at(30) })), []);
+  assert.deepEqual(rowLines(hrow(1, { archivedAt: at(2), purgeAt: at(25), keep: true })), [{ text: 'Archived', tone: null }]);
   assert.deepEqual(rowLines(hrow(1, { trashedAt: at(17), trashPurgeAt: at(47) })),
     [{ text: 'Trashed 2026-11-17', tone: null }, { text: 'Auto-empty 2026-12-17', tone: null }]);
   assert.deepEqual(rowLines(hrow(1, { native: { available: false, archived: false } })), [{ text: 'native deleted', tone: 'warning' }]);

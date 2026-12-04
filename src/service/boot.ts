@@ -6,7 +6,8 @@
 import { randomBytes } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { isActive, OUTCOMES, REASONS, RULES, type AgentStatus, type Banner, type ClearUsageResult, type PurgeResult, type ReimportResult, type RetentionSetting, type SaveRetentionResult, type LiveStatus, type NotifyState, type PriceCheck, type RescanResult, type ServiceMetrics, type CatalogImportResult } from '../shared/ipc.ts';
+import { isActive, OUTCOMES, REASONS, RULES, type AgentStatus, type Banner, type ClearUsageResult, type PurgeResult, type ReimportResult, type RetentionSetting, type SaveRetentionResult, type LiveStatus, type NotifyState, type PriceCheck, type RescanResult, type ServiceMetrics, type CatalogImportResult, type ServiceCommand } from '../shared/ipc.ts';
+import { createTerminalFacets, terminalAllowed, terminalEvidence, withTerminal } from './status/terminal.ts';
 import type { Logger } from '../shared/log.ts';
 import { AgyAdapter } from './adapters/agy/index.ts';
 import { ClaudeAdapter } from './adapters/claude/index.ts';
@@ -15,6 +16,9 @@ import type { Ingester } from './adapters/tail-adapter.ts';
 import { detectAgent, manualPath, manualRoots, profileRoots, setManualPath, syncProfiles, type Detection, type ProbeGrant, type Profile } from './catalog/detect.ts';
 import { coverageBanners } from './status/coverage.ts';
 import { createEngine, type StatusEngine } from './status/engine.ts';
+import { createControl } from './status/control.ts';
+import { applyOwned } from './status/owned.ts';
+import { acpMarkKey as acpKey, createAcpIntake } from './adapters/generic/acp.ts';
 import { fileObservations } from './status/feed.ts';
 import { readLoginEnv, type LoginEnv } from './catalog/env.ts';
 import { loadCatalog, type Catalog, type SessionKind } from './catalog/validate.ts';
@@ -33,6 +37,7 @@ import { retentionScheduler, runRetention, type RetentionResult } from './retent
 import { loadInstallSecret } from '../shared/log.ts';
 import { openStore, type Store } from './store/db.ts';
 import { createMissionStore, type MissionStore } from './missions/journal.ts';
+import { createLaunchWorktreeStore, type LaunchWorktreeStore } from './worktrees/launch-store.ts';
 import { retainMissions } from './missions/report.ts';
 import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
@@ -84,6 +89,8 @@ export interface Service {
   loginEnv(): LoginEnv | null;
   /** XAIBO-PROD-648 (V1M-T15c review 2): the roots no mission path may touch (the data folder and every agent store); null until known. */
   missionDenied(): string[] | null;
+  /** XAIBO-PROD-702 (V1A-T09): the owner's interactive worktree manifest (migration 041), on the writer. */
+  launchWorktrees: LaunchWorktreeStore;
   /** XAIBO-PROD-648: Settings -> Autonomy through the writer; read-only refuses. */
   setAutonomy(x: unknown): { ok: true; policy: Policy } | { ok: false; problems: PolicyProblem[] };
   /** Catalog session kinds for list badges (P2-T04); empty if the catalog failed to load. */
@@ -100,6 +107,16 @@ export interface Service {
   checkPrices(): PriceCheck;
   /** P3-T10: live status of a session by agent, native id and profile (§5.5); null without evidence (or a read-only store). */
   status(agent: string, nativeSessionId: string, profileId: string): LiveStatus | null;
+  /** XAIBO-PROD-704 (V1A-T11): main's terminal report for a bound PTY (parent channel only); a change re-broadcasts that session. */
+  terminal(m: Extract<ServiceCommand, { type: 'terminalStatus' }>): void;
+  /** XAIBO-PROD-701 (V1A-T06, review H1): main's Agent protocol evidence (parent channel only): bound, accepted or refused. */
+  acp(m: Extract<ServiceCommand, { type: 'acp' }>): 'bound' | 'accepted' | 'refused';
+  /** XAIBO-PROD-701: main's Agent protocol channel of that generation ended (lost: not by End). */
+  acpEnd(generation: string, lost: boolean): void;
+  /** XAIBO-PROD-708 (D-A-15 Part B): an Agent protocol channel of this Xaibo bound this session (its kv mark); false when unknown. */
+  acpMarked(agent: string, profile: string, sid: string): boolean;
+  /** XAIBO V1A-T05: main's Codex app-server evidence and control facts (parent channel only); for control live, whether it bound. */
+  owned(m: Extract<ServiceCommand, { type: 'owned' | 'control' }>): boolean;
   /** Session keys (`agent\0profile\0native id`) whose status changed with time alone since the last call (settle,
    *  heuristic wait, R1/R5); called on a timer. */
   ticking(): string[];
@@ -243,13 +260,37 @@ export async function boot(o: BootOptions): Promise<Service> {
   // P3-T11: the approved project label (FR-10, D-P3-10): the session's overlay project name (XAIBO-PROD-504), else null.
   const onWait = (agent: string, profile: string, sid: string, state: NotifyState) =>
     o.onNotify?.({ agent: catalog?.agents.find((a) => a.id === agent)?.displayName ?? agent, label: approvedLabel(db, agent, profile, sid), state });
-  const engine: StatusEngine | null = readOnly ? null : createEngine({ db, now: clock, settleMs: SETTLE_MS, log: (l) => o.log?.log(l.split(' ')[0]!), onWait });
+  // XAIBO-PROD-701 (V1A-T06): the control registry (T04) for owned channels; main's acp commands are its only binder here
+  const control = createControl();
+  const engine: StatusEngine | null = readOnly ? null : createEngine({ db, now: clock, settleMs: SETTLE_MS, log: (l) => o.log?.log(l.split(' ')[0]!), onWait, control });
+  // review M-1: the sessions an Agent protocol channel of this Xaibo bound are recorded in kv (no new table), so a restarted service
+  // recognises its own channel's session (rebind, Load); a session stored only by observation never has the mark (M4).
+  // XAIBO-PROD-708 code review L4: a purge removes the mark in the transaction that removes the session row (purge.ts sweep), so a
+  // purged session the agent's files bring back is known only by observation (no Load/Resume, never bound over).
+  const acpIntake = createAcpIntake({
+    control,
+    ingest: (x) => { try { engine?.ingest(x); } catch (err) { o.log?.log('status_feed_failed', { error: errorCode(err) }); } },
+    stored: (agent, profile, sid) => {
+      try {
+        if (db.prepare('SELECT 1 FROM sessions WHERE agent = ? AND profile_id = ? AND native_session_id = ?').get(agent, profile, sid) === undefined) return null;
+      } catch { return 'observed'; } // unknown: never bind over it (review M4)
+      try { return db.prepare('SELECT 1 FROM kv WHERE key = ?').get(acpKey(agent, profile, sid)) === undefined ? 'observed' : 'acp'; } catch { return 'observed'; }
+    },
+    now: clock,
+    log: (code) => o.log?.log(code),
+  });
+  // XAIBO-PROD-704 (V1A-T11): terminal report facets; evidence is checked only for a session that has one (review M4)
+  const facets = createTerminalFacets();
   const read = (agent: string, profile: string, sid: string): LiveStatus | null => {
     const s = engine?.status(agent, profile, sid);
-    if (!s) return null;
     const known = <T extends string>(xs: readonly T[], x: string | null): T | null => (x !== null && (xs as readonly string[]).includes(x) ? x as T : null);
-    return { lifecycle: s.lifecycle, confidence: s.confidence, health: s.health, reason: known(REASONS, s.reason), outcome: known(OUTCOMES, s.outcome),
-      findings: s.findings.filter((r): r is LiveStatus['findings'][number] => (RULES as readonly string[]).includes(r)), since: s.since };
+    const live: LiveStatus | null = s ? { lifecycle: s.lifecycle, confidence: s.confidence, health: s.health, reason: known(REASONS, s.reason), outcome: known(OUTCOMES, s.outcome),
+      findings: s.findings.filter((r): r is LiveStatus['findings'][number] => (RULES as readonly string[]).includes(r)), since: s.since } : null;
+    const f = facets.get(agent, profile, sid);
+    if (!f) return live;
+    const d = detections.find((x) => x.agent === agent);
+    const allowed = terminalAllowed(agent, d?.state === 'detected' ? d.version : null); // code review L-4: query only when it can matter
+    return withTerminal(live, f, { evidence: live !== null || !allowed || terminalEvidence(db, { agent, profile, sid }), allowed });
   };
   // Sessions whose status can change with time alone (busy: settle, R1/R5; heuristic waits), with the last status seen.
   // Keyed `agent\0profile\0native id`, the session identity (§5.5).
@@ -327,6 +368,7 @@ export async function boot(o: BootOptions): Promise<Service> {
   });
   // XAIBO-PROD-632 (V1M-T01, review M8): a full store halts mission authority too; runs that were running pause at startup.
   const missions: MissionStore = createMissionStore({ db, writer, readOnly, now: clock, onHalt: (reason) => o.log?.log('mission_halt', { reason }) });
+  const launchWorktrees = createLaunchWorktreeStore({ db, writer, readOnly, now: clock });
   missionRef = missions;
   missions.reconcileOnStart();
   missions.reconcileIntegrations(); // XAIBO-PROD-680 (Gate M GM-1 b2): every run was just paused, so no integration survives a restart active
@@ -591,13 +633,30 @@ export async function boot(o: BootOptions): Promise<Service> {
   void done.then(() => { settled = true; }, () => { settled = true; }); // XAIBO-PROD-590: rescan waits for startup (review M3)
   done.catch(() => undefined); // callers observe it; this only keeps an early failure from being unhandled meanwhile
   return {
-    store, detections, adapters, done, agents, missions,
+    store, detections, adapters, done, agents, missions, launchWorktrees,
     profiles: () => (synced ? profiles : null),
     setupAccess: (agent) => (bundled ? setupAccess(o.dataDir, bundled, agent, { home: o.home, allowed: o.allowedRoots ?? [], denied: deniedRootsFrom(env) }) : null),
     loginEnv: () => (env.PATH ? env : null),
     missionDenied: () => { const d = env.PATH ? deniedRootsFrom(env) : null; return d ? [o.dataDir, ...d] : null; },
     setAutonomy: (x) => (readOnly ? { ok: false, problems: [{ code: 'read-only' }] } : writeAutonomy(writer, x)),
     kinds: () => catalog?.sessionKinds ?? [],
+    terminal: (m) => { if (facets.apply(m)) o.onTick?.([`${m.agent}\0${m.profile}\0${m.sid}`]); },
+    acp: (m) => {
+      const r = acpIntake.command(m);
+      if (r === 'bound') {
+        try { db.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING').run(acpKey(m.agent, m.profile, m.session), String(clock())); }
+        catch (err) { o.log?.log('acp_mark_failed', { error: errorCode(err) }); } // read-only or full store: the rebind after a restart refuses (fail closed)
+      }
+      if (r !== 'refused') o.onTick?.([`${m.agent}\0${m.profile}\0${m.session}`]);
+      return r;
+    },
+    acpEnd: (generation, lost) => acpIntake.end(generation, lost),
+    acpMarked: (agent, profile, sid) => { try { return db.isOpen && db.prepare('SELECT 1 FROM kv WHERE key = ?').get(acpKey(agent, profile, sid)) !== undefined; } catch { return false; } },
+    owned: (m) => {
+      const r = applyOwned(m, { control, engine, now: clock });
+      if (r) o.onTick?.([`${m.agent}\0${m.profile}\0${m.session}`]);
+      return r;
+    },
     catalog: () => catalog ?? null,
     models: () => prices?.table.models ?? [],
     prices: () => prices,

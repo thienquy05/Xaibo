@@ -153,7 +153,7 @@ for (const layout of Object.keys(LAYOUTS) as (keyof typeof LAYOUTS)[]) {
       await tabTo(page, areas.getByRole('link', { name: 'Session' }));
       await page.keyboard.press('Enter');
       await expect(page.locator('#sessions-heading')).toBeFocused(); // the Areas link moves focus here a frame later
-      const row = page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: CWD }).first();
+      const row = page.getByRole('list', { name: 'Sessions' }).getByRole('button').filter({ hasText: path.basename(CWD) }).first(); // XAIBO-PROD-693: the folder label
       await tabTo(page, row);
       await page.keyboard.press('Enter');
       await expect.poll(() => page.evaluate(() => { const e = document.activeElement; return e?.id === 'open-session-title' ? 'title' : `${e?.tagName}#${e?.id}.${e?.className}`; }),

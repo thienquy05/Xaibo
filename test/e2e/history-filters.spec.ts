@@ -62,8 +62,8 @@ test('Session list filters and the ledger month link: month/model query, Remove 
   await expect(row(page, 'sonnet changelog')).toHaveCount(1, { timeout: 20_000 });
   await expect(row(page, 'opus migration')).toHaveCount(0);
   await expect(row(page, 'current release')).toHaveCount(0);
-  await expect(pane.locator('summary', { hasText: 'Filters' })).toContainText('Model claude-sonnet-5-5');
-  await pane.locator('summary', { hasText: 'Filters' }).click();
+  await expect(pane.locator('[data-field="filter-summary"]')).toContainText('Model claude-sonnet-5-5'); // XAIBO-PROD-693: named while collapsed
+  await pane.getByRole('button', { name: 'Filters', exact: true }).click();
   await shot(page, 'history-filters-month-link');
 
   // Remove model filter keeps the month: the other model's session in that month appears, this month's does not
@@ -81,7 +81,8 @@ test('Session list filters and the ledger month link: month/model query, Remove 
   await page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Session' }).click();
   await expect(row(page, 'current release')).toHaveCount(1, { timeout: 20_000 });
   await expect(pane.getByRole('button', { name: 'Return to Dashboard' })).toHaveCount(0);
-  await pane.locator('summary', { hasText: 'Filters' }).click();
+  await expect(pane.getByRole('button', { name: 'Filters', exact: true })).toHaveAttribute('aria-expanded', 'false');
+  await pane.getByRole('button', { name: 'Filters', exact: true }).click();
 
   // Cwd: the folder and below, never the sibling that shares its prefix
   await pane.getByLabel('Cwd').fill(APP);

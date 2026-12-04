@@ -44,7 +44,7 @@ export interface Profile extends ProfileRoot { id: string }
 const PROBE_BYTES = 64 * 1024;
 const PROBE_MS = 3_000;
 const IMPORTED_PATH = '/usr/bin:/bin'; // review R5: built in code, never process.env
-const VERSION = /\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?/; // a prerelease suffix is kept, never read as the release (part 2b H1)
+export const VERSION = /\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?/; // a prerelease suffix is kept, never read as the release (part 2b H1)
 
 /** realpath of a regular executable file, else null. */
 export async function checkExecutable(p: string): Promise<string | null> {

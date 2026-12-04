@@ -10,7 +10,7 @@ import { Intake } from './Intake.tsx';
 import { needsNotice, parseSetup } from '../settings/MissionSetup.tsx';
 import { formatTime, shortTime } from '../model.ts';
 import { visibleBlock } from '../text.ts';
-import { evidenceText, filterItems, isLive, leftText, resumeText, runName, stopLabel, STOPPING, taskStateLabel, urgentStop, nameOf, needText, PAGE, parseAudit, parseList, parseSlice, parseTasks, parseView, spendText, stateLabel, STATES,
+import { evidenceShown, evidenceText, filterItems, rowFacts, summaryLine, isLive, leftText, resumeText, runName, stopLabel, STOPPING, taskStateLabel, urgentStop, nameOf, needText, PAGE, parseAudit, parseList, parseSlice, parseTasks, parseView, stateLabel, STATES,
   refreshed, type AuditItem, type MissionItem, type MissionView, type Refreshed, type TaskItem } from './model.ts';
 
 export type MissionCall = (request: unknown) => Promise<unknown>;
@@ -53,11 +53,9 @@ export function MissionList(p: { state: ListState; query: string; filter: string
           <li key={m.runId} className="x-mrow">
             <a href={`#mission-${m.runId}`} data-run={m.runId} onClick={(e) => { e.preventDefault(); p.onOpen(m.runId); }}>{nameOf(m)}</a>
             <Chip state={m.state} />
-            <span>Needs you {m.needsYou}</span>
-            <span>{m.prepared} PR ready</span>
-            <span>{spendText(m.spend, m.state)}</span>
+            {rowFacts(m).map((f) => <span key={f}>{f}</span>)}{/* XAIBO-PROD-696: no zero columns */}
           </li>))}</ul>}
-      {s.kind === 'ok' && <p className="x-vlist-end">{`${s.items.length} of ${s.total} missions loaded`}{s.next !== null && <> <button type="button" className="x-btn x-btn-quiet" onClick={p.onMore}>Load more</button></>}</p>}
+      {s.kind === 'ok' && s.next !== null && <p className="x-vlist-end">{`${s.items.length} of ${s.total} missions loaded`} <button type="button" className="x-btn x-btn-quiet" onClick={p.onMore}>Load more</button></p>}
     </section>
   );
 }
@@ -71,11 +69,11 @@ function Tasks({ tasks, onMore }: { tasks: TasksState; onMore(): void }) {
     <ul className="x-tasks">{tasks.items.map((t) => (
       <li key={t.id} id={`task-${t.id}`}><details className="x-task">
         <summary><span>{t.id}</span><Chip state={t.state} task /><span>{t.role}</span><span>{t.tier}</span>
-          <span className={t.evidence === 'current' ? 'x-tone-success' : t.evidence === 'unavailable' ? 'x-tone-muted' : 'x-tone-danger'}>{evidenceText(t.evidence)}</span></summary>
+          {evidenceShown(t) && <span className={t.evidence === 'current' ? 'x-tone-success' : t.evidence === 'unavailable' ? 'x-tone-muted' : 'x-tone-danger'}>{evidenceText(t.evidence)}</span>}</summary>
         <div className="x-tbody"><dl>
           <dt>State</dt><dd>{taskStateLabel(t.state)}</dd>
           <dt>Dependencies</dt><dd>{t.deps.length ? t.deps.join(', ') : 'none'}</dd>
-          <dt>Evidence</dt><dd>{evidenceText(t.evidence)}</dd>
+          {evidenceShown(t) && <><dt>Evidence</dt><dd>{evidenceText(t.evidence)}</dd></>}
         </dl></div>
       </details></li>))}</ul>
     {tasks.next !== null && <button type="button" className="x-btn x-btn-quiet" onClick={onMore}>Load more tasks</button>}
@@ -99,9 +97,10 @@ export function MissionPage(p: { view: ViewState; tasks: TasksState; onBack(): v
     <section aria-labelledby="mission-heading">{back}
       <div className="x-mhead">
         <h1 id="mission-heading" tabIndex={-1}>{nameOf(v)}</h1><Chip state={v.state} />
-        <button type="button" className="x-btn x-btn-secondary" onClick={open('plan')}>Plan</button>
-        <button type="button" className="x-btn x-btn-secondary" onClick={open('prd')}>PRD</button>
-        <button type="button" className="x-btn x-btn-secondary" onClick={open('audit')}>Audit log</button>
+        {/* XAIBO-PROD-696 (DD5): compact domain controls; Review approval stays the one filled action */}
+        <button type="button" className="x-btn x-btn-quiet" onClick={open('plan')}>Plan</button>
+        <button type="button" className="x-btn x-btn-quiet" onClick={open('prd')}>PRD</button>
+        <button type="button" className="x-btn x-btn-quiet" onClick={open('audit')}>Audit log</button>
         {v.actions.approve && <button type="button" className="x-btn x-btn-primary" onClick={(e) => p.onReview?.(e.currentTarget)}>Review approval</button>}
         {v.actions.resume && <button type="button" className="x-btn x-btn-secondary" disabled={p.busy} onClick={p.onResume}>Resume</button>}
         <span className="x-spacer" />
@@ -109,22 +108,18 @@ export function MissionPage(p: { view: ViewState; tasks: TasksState; onBack(): v
       </div>
       <p className="x-qual" aria-live="polite">{[p.stopNote || p.note || (v.pauseReason ? `Paused: ${v.pauseReason}` : ''), old].filter(Boolean).join(' · ')}</p>
       {(old || lastKnown(p.tasks) || p.tasks.kind === 'failed') && <p className="x-row-actions"><button type="button" className="x-btn x-btn-secondary" onClick={p.onRetry}>Retry</button></p>}
-      <dl className="x-sum">
-        <div><dt>PR ready</dt><dd>{v.summary.prepared}</dd></div>
-        <div><dt>Needs you</dt><dd>{v.summary.needsYou}</dd></div>
-        <div><dt>Blocked</dt><dd>{v.summary.blocked}</dd></div>
-        <div><dt>Spend</dt><dd>{spendText(sp, v.state)}</dd></div>
-      </dl>
-      <details><summary>Spend details</summary>
+      {/* XAIBO-PROD-696 (design §6.14 DD5): one summary line, no tiles of zeros; Not started once before a run */}
+      <p className="x-msum" data-field="mission-summary">{summaryLine(v, p.tasks.kind === 'loading' || p.tasks.kind === 'failed' ? null : p.tasks.total)}</p>
+      {v.state !== 'draft' && <details><summary>Spend details</summary>
         <p className="x-hint">{`Tokens ${sp.tokenCoverage === 'full' ? '' : 'at least '}${sp.tokens.toLocaleString('en-US')}${sp.limitTokens === null ? '' : ` / ${sp.limitTokens.toLocaleString('en-US')}`} · coverage ${sp.coverage} · ${sp.unpriced} ${sp.unpriced === 1 ? 'launch' : 'launches'} without a price · overshoot unavailable · thresholds are not hard budgets`}</p>
-      </details>
+      </details>}
       <div className="x-block"><h2 id="mission-needs-heading" tabIndex={-1}>Needs you</h2>
         {v.needs.length ? <ul className="x-needs">{v.needs.map((n, i) => { const t = needText(n); return (
           <li key={i}><span>{t.line}</span><span className="x-hint">{t.action}: see the report in the mission folder</span></li>); })}</ul>
           : <p className="x-hint">Nothing needs you.</p>}
         {v.needsTotal > v.needs.length && <p className="x-hint">{`${v.needsTotal - v.needs.length} more not shown`}</p>}
         <details><summary>Run details</summary>
-          <p className="x-hint">{`Escalations ${v.details.escalations} · unresolved PR packages ${v.details.packages}`
+          <p className="x-hint">{`PR ready ${v.summary.prepared} · Needs you ${v.summary.needsYou} · Blocked ${v.summary.blocked} · Escalations ${v.details.escalations} · unresolved PR packages ${v.details.packages}`
             + (v.details.branches ? ` · ${v.details.branches} integration ${v.details.branches === 1 ? 'branch' : 'branches'} no longer used (listed in the report)` : '')}</p>
         </details>
       </div>

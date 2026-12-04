@@ -143,7 +143,7 @@ test('Agents mode: 31 rows, every FR-06 state, bounded paging, mode anchors, res
   await expect(previous).toHaveCount(0);
   await expect(row(page, /Not detected$/)).toBeFocused(); // nothing earlier left: the first row takes focus
   await expect(list(page).locator('li[tabindex="0"]')).toHaveCount(1); // one roving row
-  await expect(list(page).locator('button[tabindex="0"]')).toHaveCount(1); // and only its own Open integration joins the Tab order
+  await expect(list(page).locator('button[tabindex="0"]')).toHaveCount(1); // and only its own row button joins the Tab order (XAIBO-PROD-695)
 
   // anchors: a focused row survives a round trip to Repositories, which keeps its own state
   await page.keyboard.press('ArrowDown');
@@ -195,7 +195,7 @@ test('Agents mode: 31 rows, every FR-06 state, bounded paging, mode anchors, res
   }
   await expect(pane).toContainText(/Receipt observed: Stop hook, \d{4}-/, { timeout: 15_000 });
   // code review M1: opening another row while the panel is open shows that row's integration, heading focused
-  await page.getByRole('button', { name: 'Open integration: Claude Code · Default profile' }).click();
+  await page.getByRole('button', { name: 'Claude Code · Default profile' }).click();
   const claudePane = page.getByRole('region', { name: 'Integration: Claude Code' });
   await expect(claudePane.getByRole('heading', { level: 2 })).toBeFocused();
   await expect(claudePane.getByRole('combobox', { name: 'Profile' })).toHaveCount(0); // never Codex's profiles
@@ -290,7 +290,7 @@ test('Integration diff dialog: Connect with retention, changed file, Disconnect,
   await modes(page).getByRole('button', { name: 'Agents' }).click();
   const dialog = page.getByRole('dialog');
   const open = async (agent: string, profile: RegExp) => {
-    await page.getByRole('button', { name: new RegExp(`^Open integration: ${agent} · ${profile.source}`) }).click();
+    await page.getByRole('button', { name: new RegExp(`^${agent} · ${profile.source}`) }).click();
     const pane = page.getByRole('region', { name: `Integration: ${agent}` });
     await expect(pane.getByRole('heading', { level: 2 })).toBeFocused();
     return pane;
@@ -501,7 +501,7 @@ test('Clear stale lock: offered for a crashed service lock, cleared through the 
   });
   await page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Agent Map' }).click();
   await modes(page).getByRole('button', { name: 'Agents' }).click();
-  await page.getByRole('button', { name: /^Open integration: Codex · .*codex-lock/ }).click();
+  await page.getByRole('button', { name: /^Codex · .*codex-lock/ }).click();
   const pane = page.getByRole('region', { name: 'Integration: Codex' });
   await expect(pane.getByRole('heading', { level: 2 })).toBeFocused();
   await pane.getByRole('button', { name: 'Connect', exact: true }).click();

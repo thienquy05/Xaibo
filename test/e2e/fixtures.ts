@@ -33,6 +33,10 @@ export interface LaunchOptions {
   unpackaged?: boolean;
   /** Denied attempts are not killed (the NetLog control needs the process to survive). */
   logOnly?: boolean;
+  /** XAIBO-PROD-709 (V1A-T05b; owner 2026-12-03): no sandbox-exec around the app, because any Seatbelt profile blocks the setuid /bin/ps
+   *  main needs to record an owned channel's identity (the start fails closed there). NetLog, process-death, repo and agent-store
+   *  audits still apply; every other spec keeps the kill-on-attempt profile. */
+  unaudited?: boolean;
   /** The test makes an attempt on purpose: teardown then requires that a detector fired. */
   expectAttempt?: boolean;
   serviceKills?: number;
@@ -134,7 +138,8 @@ export const test = base.extend<{ xaibo: Xaibo }>({
       home,
       async launch(o = {}) {
         const { dataDir, netlog, env, args } = prepare(o);
-        const app = await _electron.launch({ executablePath: WRAPPER, args, env, cwd: REPO, timeout: 30_000 });
+        const direct = o.unaudited ? { executablePath: o.unpackaged ? ELECTRON : PACKAGED, args: [...args, '-ApplePersistenceIgnoreState', 'YES', '-NSQuitAlwaysKeepsWindows', 'NO'] } : null;
+        const app = await _electron.launch({ executablePath: direct?.executablePath ?? WRAPPER, args: direct?.args ?? args, env, cwd: REPO, timeout: 30_000 });
         const r = track(app.process(), { app, dataDir, netlog, opts: o });
         await app.evaluate(({ app: a }, mark) => {
           const say = (type: string, reason: string, name: string) => process.stdout.write(`${mark}${JSON.stringify({ type, reason, name })}\n`);
@@ -216,6 +221,15 @@ export const test = base.extend<{ xaibo: Xaibo }>({
 /** P4-T04c: the full session list lives in the Session area; the app opens on the Dashboard (design §6.0). */
 export async function openSessions(page: Page): Promise<void> {
   await page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Session', exact: true }).click();
+}
+
+/** XAIBO-PROD-693 (design §6.4 DD5): a Session list mode: All sessions / Live / Archived in the segmented group, Trash and Suppressed
+ *  under the list's More actions. */
+export async function listMode(page: Page, name: 'All sessions' | 'Live' | 'Archived' | 'Trash' | 'Suppressed'): Promise<void> {
+  if (name === 'Trash' || name === 'Suppressed') {
+    await page.getByRole('button', { name: 'More list actions' }).click();
+    await page.getByRole('menu', { name: 'More list actions' }).getByRole('menuitemcheckbox', { name }).click();
+  } else await page.getByRole('group', { name: 'Session list mode' }).getByRole('button', { name }).click();
 }
 
 /** XAIBO_SHOT=<dir>: screenshots for the visual check (off by default). */

@@ -26,7 +26,7 @@ function base(on: (o: Observation, s: (id: string) => S, now: number) => void, n
     }
   };
   return {
-    ingest: (o) => on(o, get, nowOf()),
+    ingest: (o) => { if (o.source !== 'owned') on(o, get, nowOf()); }, // the naive baseline has no owned tier (V1A-T04)
     advance: tick,
     suspend: () => {}, resume: () => {},
     status: (_agent, _profile, id): SessionStatus | null => {

@@ -2,7 +2,7 @@
 // session, oldest onset first with unknown last, stable id tie-break; heuristic waits apart and labelled by group.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { attentionQueue, durationText, sinceText } from '../../../src/renderer/overview/queue.ts';
+import { attentionQueue, durationText, needsLabel, sinceText } from '../../../src/renderer/overview/queue.ts';
 import type { LiveStatus, SessionRow } from '../../../src/shared/ipc.ts';
 
 const live = (lifecycle: LiveStatus['lifecycle'], o: Partial<LiveStatus> = {}): LiveStatus =>
@@ -23,13 +23,33 @@ test('group order: confirmed (permission then input) > errors > unconfirmed > pr
   ];
   const q = attentionQueue(rows);
   assert.deepEqual(q.map((g) => [g.name, g.rows.map((x) => x.id)]), [
-    ['Confirmed requests', [5, 3]],
+    ['Requests', [5, 3]], // XAIBO-PROD-694 (design §6.2 DD5): confirmed evidence stays in the status text
     ['Errors', [4]],
     ['Unconfirmed requests', [6]],
     ['Probably waiting', [2]],
     ['Findings', [1]],
   ]);
   assert.equal(q.flatMap((g) => g.rows).length, new Set(q.flatMap((g) => g.rows.map((x) => x.id))).size, 'one record per session');
+});
+
+// XAIBO-PROD-694 (DD5-06): the view button drops a zero count; 0+ still says more are tracked
+test('needsLabel: no zero count; more, last known and unavailable kept', () => {
+  assert.equal(needsLabel(true, 0, false, null), 'Needs attention');
+  assert.equal(needsLabel(true, 2, false, null), 'Needs attention 2');
+  assert.equal(needsLabel(true, 0, true, null), 'Needs attention 0+');
+  assert.equal(needsLabel(true, 1, false, '10:00'), 'Needs attention 1 · last known 10:00');
+  assert.equal(needsLabel(false, 0, false, null), 'Needs attention · count unavailable');
+});
+
+// XAIBO-PROD-694 review M1: visible-text names can repeat, so each record's controls point at what tells it apart (the live
+// primary button at the full path, Session details at the title, the attention button at its Since) via aria-describedby
+test('records describe their controls: full path, title, Since', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = (f: string) => readFileSync(new URL(`../../../src/renderer/${f}`, import.meta.url), 'utf8');
+  assert.match(src('SessionList.tsx'), /export function RecordHead\(/);
+  assert.match(src('SessionList.tsx'), /aria-describedby=\{`record-path-\$\{row\.id\}`\}/);
+  assert.match(src('SessionList.tsx'), /aria-describedby=\{`record-title-\$\{row\.id\}`\}/);
+  assert.match(src('overview/Dashboard.tsx'), /aria-describedby=\{`queue-since-\$\{r\.id\}`\}/);
 });
 
 test('within a group: oldest onset first, unknown onset last, then id', () => {

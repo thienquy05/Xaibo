@@ -8,6 +8,10 @@ Design delta 1 (D-P4-04, 2026-11-14) is applied; DD1-07 ships only after its vis
 
 Design delta 3 rev 2 (Missions, v1-M) **approved by the owner 2026-11-25** and folded into §6.14; it applies from v1-M, after the MVP.
 
+Design delta 4 (v1-A) **approved by the owner 2026-12-01**; §6.15 and the marked v1-A amendments are approved design. Implementation and runtime qualification remain separate.
+
+Design delta 5 **Simplify rev 2 — approved by the owner 2026-12-01**. §1.3 and marked DD5 amendments replace earlier presentation prose; delta 4 follows DD5. The owner kept visible ownership words on every row: FR-23 is unchanged; no icon-only ownership. Review mock: `.handoff/ui-simplify-mock.html`.
+
 This document specifies the original Xaibo interface for implementation. The approved baseline is recorded in the Gate D record; later delta status is listed above. Binding sources: PRD v1.3 §§3.1, 4.1–4.3, 5.11–5.12, 6.1–6.5, 6.9 and 9.3; the implementation plan's Phase D and Phase 4; later owner-approved decisions where newer. **The newest owner approval wins.** Ordinarily the approved PRD overrides the brief/design; owner decision **D-PD-01 (2026-11-14)** explicitly supersedes the original screen list and its FR-49 navigation interpretation: exactly Dashboard, Session, Agent Map and Settings, with no separate usage/context/cost area. **D-PD-02 (2026-11-14)** makes Agent Map repository-first, with integrations in a separate Agents list on that screen; **D-PD-03 (2026-11-14)** names the Session sections Conversation, Timeline, Tools, Subagents, Files, Context and Cost. All other PRD and original-brief constraints remain binding. These amendments are owner changes, not Gate D approval. A further conflict returns to design review rather than becoming an implementation guess. The current `src/renderer/*.tsx` supplies data and evidence constraints, not a layout to preserve.
 
 Xaibo is a local macOS Electron observer with one window and a tray icon for Claude Code, Codex, Antigravity CLI (`agy`) and contract-reporting custom agents. It records session activity, lifecycle and evidence confidence, available usage and quota, context and estimated cost, and searchable local history; it connects through previewed reversible configuration and launches or resumes in an external terminal. It serves one owner on one machine. Passive collection uses zero network and zero tokens; the approved later opt-in usage broker is a separately disclosed exception, absent from MVP. Partial data is normal: unavailable, estimated, stale and unknown are explicit information, never disguised as zero.
@@ -47,6 +51,28 @@ The mark is owner-selected refined A / Field lens (§4.1): low fedora, paired ne
 
 The Gate D baseline was document-only. Delta 2 also updates existing renderer presentation and tests under the owner’s end-to-end brief. Its consumers are Phase 4's tokens, status presentation, virtual list, Dashboard and Session UI/tests; Phase 5's session-history/retention features and Dashboard monthly accounting; Phase 6's integration panel inside Agent Map; Phase 7's Session launch/ownership patterns. These are placements, not authorization to implement a later phase early. Delta 2 adds only a pure chart geometry/scaling module with unit tests and changes no data flow, IPC, service, existing pure logic, exports, application config or dependencies; Agent Map and later surfaces remain design-only. Phase 4 imports one bundled stylesheet; later surfaces reuse it. Exactly four areas exist now; a fifth requires a later owner decision and fits the same wrapping navigation pattern. Later notes introduce no hidden area.
 
+### 1.3 Simplify (design delta 5; approved by the owner 2026-12-01)
+
+Applies to every shipped surface (§6.0–6.11, §6.14) and proposed terminal/control surfaces (§6.15), including dialogs, menus, empty states and Details. Where older prose specifies repeated labels, outlined status, Apply for search or text universal actions, these marked DD5 rules replace that presentation **under the owner approval 2026-12-01**. Behavior, source authority, bounded fetching, privacy, validation and confirmations remain unchanged. No new service, configuration, export or product feature is proposed. Rev 2 uses the already installed, owner-approved lucide-react (D-A-04); no install is requested. Implementation reaches shared controls/tokens, their screen callers, synthetic fixtures and visual/accessibility tests; this authoring change reaches only this document and the review HTML.
+
+| Rule | Proposed shared contract |
+|---|---|
+| DD5-01 Exceptions, not defaults | Omit the printed suffix **confirmed** and normal row health **Connected**; retain their evidence glyph and full accessible confidence/health plus Details. Non-default **inferred**, **Probably waiting**, **Unknown**, **unavailable**, **Stale**, **~est**, **Waiting for permission**, **Controlled here**, and dimension-qualified **Detached** remain words beside the claim. Heuristic non-waits read `[state] · inferred` with a dashed evidence glyph and full `heuristic evidence` accessible text/Details; heuristic waits stay **Probably waiting**, never Waiting for permission. Missing evidence never inherits the hidden confirmed default. This changes presentation, never evidence tier or notification eligibility (US-1/US-2, M8, FR-04/55). Ownership retains visible words under FR-23 below. |
+| DD5-02 Icon button | Real Lucide §4 16 px SVG, shared 24-unit viewBox, stroke 2 (1.75 at 20 px); minimum 32×32 px hit area (36 px in normal toolbar flow), existing radius/control/focus tokens. Accessible name = former action label; add destination context only to disambiguate repeats. SVG aria-hidden. Tooltip has the same label, visible on **hover and keyboard focus**, associated by aria-describedby, dismissible with Escape, persistent while trigger/tooltip is hovered, not a title attribute alone. Use a small inverse bubble: ink background with surface text in light mode, explicit light `#F4F7FF` background with dark `#102443` text in dark mode (including terminal tooltips; ≥4.5:1 contrast); 12–13 px text, 4–6 px radius, a small pointer and no button border styling, placed above or below the control by default, flipping only when clipped; never cover neighbouring content in the mock. Show at most one tooltip per mock scene and label its caption `tooltip shown on hover/focus`. Focus never requires a mouse. Disabled action and its reason remain readable without hover; use an adjacent reason and a focusable labeled wrapper when native disabled prevents focus. No shrink by opacity. |
+| DD5-03 Action hierarchy | At most **one filled primary per active view**; none when no meaningful next action. Modal makes background inert and owns that primary. Segmented selections use ink/accent on tint, never a second filled primary (proposes replacing the selected-section fill under D-P4-06). Clickable card/row has one named primary link/button and a distinct sibling Details/More control; no nested interactive elements or repeated Open button. Whole-row hit region preserves text selection and separate actions. |
+| DD5-04 Details | Paths, IDs, origin, normal health, retention and complete provenance go in one **Details drawer**, not repeated row lines. A tooltip can expose a short path but never be the only way to read/copy it. Drawer is a named nonmodal complementary region, 320 px on wide layouts, in-flow below the invoker when narrow; Close/Escape returns focus to the invoker, preserving anchor. Long facts wrap and page within existing bounds. Opening focuses its heading; it never executes a command. Safety previews/request scope are exceptions: affected paths, writes/deletions, destination and consequences stay inspectable **before consent**, in the dialog itself. No unseen drawer may supply consent. |
+| DD5-05 Status and filters | Static lifecycle/status = soft semantic tinted pill + one leading Lucide status icon (12–14 px, status colour) + coloured word, no extra dot, border or button affordance. Pills hug content: inline-flex, width auto, no flex/grid stretch or fixed width; padding ~3×10 px, gap 6 px. Never use a text bullet as a dot. Ownership/reason labels remain inline glyph + words. Ownership icon is not an action. Outlined enclosing shapes denote actionable controls only. Filters use named segmented groups with existing manual arrow/Enter selection semantics; complex filters retain labeled fields and one explicit Apply. |
+| DD5-06 Less helper text | One short helper line per control/block; put extended explanation behind ⓘ/Details. At narrow widths/scaled text that sentence may wrap naturally. Errors, disabled reasons, uncertainty, escape help, destructive consequences and grant scope are never hidden to meet a line budget. No end-of-list sentence or free-floating footnote under lists; keep Missions cost qualification in its row (for example, `~$18.40 known subtotal` with an ⓘ tooltip `Total unavailable · 5/6 records priced`). No repeated read-only sentence, zero notification badges or zero progress columns. A valid measured zero in an expressly displayed quantity/table remains **0** (or **~$0.00**); absence remains **unavailable**. Optional zero counters disappear; counts/values required to interpret a metric do not. |
+| DD5-07 Plain words | Never print **ACP** in product copy. Use **Agent protocol** for the destination; disabled reason `No verified agent protocol support`. Technical prose/API identifiers may still use ACP. Replace primary **Coverage** with **Data completeness**, **Membership evidence** with **Why grouped**, and **Lifecycle receipt / Content coverage** with **Activity received / Conversation available**, preserving separate facts and exact states. Details may explain technical evidence, never conceal a gap. **Coverage gap** C26 remains an exception banner until separately approved; avoid jargon in all new primary copy. |
+
+Universal actions become icon-only: **Close**, **Back** (including Back to map/list/source), **More actions**, **Details** (including About ownership), **Search**, **Filters**, **Copy visible text**, **Refresh / Rescan**, **Go to first turn / Go to latest**, **Expand / Collapse**, **Hide terminal / Show terminal**, **Open in new view** (including Open in Session/Open in VS Code), and **Set path…**. Preserve the old specific label as accessible name and tooltip; do not rename every Details action identically if its former name distinguishes purpose. Search retains a persistent programmatic label; its icon is decorative inside the field, not an extra submit button. Domain verbs retain icon + one word: **Resume**, **Fork**, **Launch**, **Approve**, **Stop**, **End**. Precise old accessible names and scope remain, e.g. visible End → accessible **End terminal**. Protocol choices **Allow once**, **Deny**, and destructive confirmations **Quit Xaibo**, **Remove worktree**, **Purge** keep literal words; an ambiguous icon is not consent.
+
+Rev 2 replaces proposed hand-written icons with real Lucide paths from §4 (D-A-04). First/latest use chevrons-up/chevrons-down in round ghost buttons, never bar-ended arrows (upload/download). One icon per meaning across the app; only the existing logo uses hand-authored pixels. Semantic colour follows §2/§3/§5; wording and safety exceptions above are unchanged.
+
+**Owner disposition DD5-Q1 (2026-12-01; FR-23 unchanged).** Keep icon + visible Observed externally / Controlled here / Ownership: Detached on every session row, including the mock. Headers and Details retain full words. The owner kept visible ownership words; no icon-only ownership.
+
+**Honesty exceptions, not owner questions.** US-1 requires evidence confidence, not the literal suffix confirmed: keep evidence glyph + accessible tier on every state and visible inferred/Probably waiting for non-confirmed states. US-16/FR-46/47 require source/time on readings: keep compact source/time **beside each usage/context reading**, including C18, rather than moving all provenance to a drawer. PRD §5.12/US-18/FR-48 require **~**, Estimated cost accessible labeling, known subtotal and priced/eligible counts on partial totals; retain these visibly where the baseline requires them. FR-08/EC content gaps, C26, unavailable model/context/cost, source drift, health loss, partial worktree, missing verification and disabled reasons remain visible. FR-13 **Transcript only, not resumable**, FR-22 concurrency warning, FR-24 Quit warning, FR-25 grants, FR-26 complete write/removal preview and MIS authority/Stop disclosures survive intact. FR-52 expired-detail labels and measured zero values remain. Hiding a whole optional metric is allowed; showing its value without its required qualifications is not.
+
 ## 2. Tokens
 
 ### 2.1 Color and permitted compositions
@@ -68,8 +94,39 @@ All names below are CSS custom properties. Light/dark values are selected by OS 
 | `--x-line` | `#617896` | `#7188AD` |
 | `--x-divider` | `#D7E0ED` | `#293B56` |
 
+**Proposed DD5 rev 2 semantic pairs:** opaque sRGB literals, rounded once from 12% semantic colour over light surface and 22% over dark surface. Foregrounds alias the existing semantic literals; no alpha on text/icons.
 
-Aliases: focus→accent, chart→cyan, selected→tint, inset→canvas. Meaningful foregrounds appear on **canvas/surface/tint**, plus surface text on accent for filled primary buttons and the selected Session section tab (owner decision D-P4-06; pair in §8.2), plus opaque chart marks on the explicitly inventoried translucent-area composite. All text and status glyphs use ink/muted/accent/cyan/success/warning/danger; all meet 4.5:1 even where large text would permit 3:1. Meaningful boundaries/axes/empty-outline/arc tracks use line (≥3:1); focus uses accent and charts cyan. There are no semantic-color badge fills, white-on-accent text other than that D-P4-06 pair, opacity-dimmed disabled fields or overlapping data series. Selection uses ink/accent on tint. The decorative history area uses cyan at 12% fill opacity over surface; the line is opaque cyan at 2 px, and observation dots stay opaque. Both preserve every evidence gap. Labels remain on neutral backgrounds. In addition to neutral pairs, the opaque chart marks are checked against the composited area below. Opacity is permitted only for this non-informational area, never text, status, axes, tracks or data marks. Neutral gaps separate axes/track outlines from cyan data and control borders from focus; do not rely on cyan-vs-line contrast.
+| Token | Light | Dark |
+|---|---|---|
+| `--x-accent-tint` | `#E4EAF5` | `#2E4164` |
+| `--x-accent-fg` | `#204FA8` | `#93B8FF` |
+| `--x-cyan-tint` | `#E0EDEF` | `#234B62` |
+| `--x-cyan-fg` | `#006879` | `#63E6F5` |
+| `--x-success-tint` | `#E4ECEA` | `#2C4956` |
+| `--x-success-fg` | `#205E50` | `#8DDFC0` |
+| `--x-warning-tint` | `#EFEBE0` | `#454642` |
+| `--x-warning-fg` | `#775500` | `#FFD166` |
+| `--x-danger-tint` | `#F3E7E9` | `#453E54` |
+| `--x-danger-fg` | `#993744` | `#FFACB9` |
+
+
+**Terminal theme (DD4/DD5, approved by the owner 2026-12-01):** identical in both app themes. Deep navy derives from the dark canvas/ink family; light foregrounds and panel/tint/line reuse dark-theme literals. These closed terminal pairs are additional exceptions to the general neutral composition rule below.
+
+| Token | Light app | Dark app |
+|---|---|---|
+| `--x-terminal-bg` | `#0B1526` | `#0B1526` |
+| `--x-terminal-fg` | `#F4F7FF` | `#F4F7FF` |
+| `--x-terminal-muted` | `#B9C9E2` | `#B9C9E2` |
+| `--x-terminal-red` | `#FFACB9` | `#FFACB9` |
+| `--x-terminal-green` | `#8DDFC0` | `#8DDFC0` |
+| `--x-terminal-yellow` | `#FFD166` | `#FFD166` |
+| `--x-terminal-blue` | `#93B8FF` | `#93B8FF` |
+| `--x-terminal-cyan` | `#63E6F5` | `#63E6F5` |
+| `--x-terminal-panel` | `#1A2E4B` | `#1A2E4B` |
+| `--x-terminal-tint` | `#2E4164` | `#2E4164` |
+| `--x-terminal-line` | `#B9C9E2` | `#B9C9E2` |
+
+Aliases: focus→accent, chart→cyan, selected→tint, inset→canvas. Meaningful foregrounds appear on **canvas/surface/tint**, plus surface text on accent for filled primary buttons and the selected Session section tab (owner decision D-P4-06; pair in §8.2), plus opaque chart marks on the explicitly inventoried translucent-area composite. All text and status glyphs use ink/muted/accent/cyan/success/warning/danger; all meet 4.5:1 even where large text would permit 3:1. Meaningful boundaries/axes/empty-outline/arc tracks use line (≥3:1); focus uses accent and charts cyan. Baseline excludes semantic badge fills; proposed DD5 rev 2 adds only the five tint/foreground pairs and surface-on-success/danger filled actions inventoried in §8.2. No opacity-dimmed disabled fields or overlapping data series. Selection uses ink/accent on tint. The decorative history area uses cyan at 12% fill opacity over surface; the line is opaque cyan at 2 px, and observation dots stay opaque. Both preserve every evidence gap. Baseline labels remain on neutral backgrounds; DD5 rev 2 status words/icon chips may use their matching semantic tint/foreground. In addition to neutral pairs, the opaque chart marks are checked against the composited area below. Runtime opacity is permitted only for this non-informational area, never text, status, axes, tracks or data marks; semantic tints use opaque literals. Neutral gaps separate axes/track outlines from cyan data and control borders from focus; do not rely on cyan-vs-line contrast.
 
 `divider` is decorative only (panel separators/grid guides), not a control outline, chart scale, state indicator or the only boundary of a named region. It carries no information requiring a contrast threshold. Panel identity comes from headings/spacing; meaningful boundaries use line. Ink/cyan logo fills and negative space use the same neutral compositions; no accent touches ink. Original comparison A’s cutouts are surface. No new meaningful pair beyond this complete inventory (including chart/area-composite) is allowed without adding/checking it.
 
@@ -127,6 +184,8 @@ Text-spacing verification applies these overrides together: line height **1.5 ti
 
 ### 3.1 Lifecycle × confidence
 
+**Proposed DD5 presentation override:** §1.3 DD5-01 replaces only the printed confirmed/heuristic suffix rules below; evidence mappings, glyphs, accessible confidence and non-default honesty remain. Rev 2 additionally applies the tint map below and §4 Lucide replacements. Until approval the baseline table remains binding.
+
 The following 21 labels are exhaustive presentation mappings, not permission to synthesize unsupported states. Use the lifecycle icon in each row, plus the confidence icon in the column; both are 16 px. Accessible text equals the visible status string. Icons are hidden from assistive technology when text supplies the same meaning. All use the named semantic foreground on a neutral background, never a colored dot alone.
 
 | Lifecycle / icon / color | Confirmed (`evidence-solid`) | Inferred (`evidence-open`) | Heuristic (`evidence-dashed`) |
@@ -141,7 +200,11 @@ The following 21 labels are exhaustive presentation mappings, not permission to 
 
 For either heuristic wait, evidence details name the underlying lifecycle and reason; do not imply an observed permission prompt. Confidence is always spelled out, never reduced to a tooltip or glyph. Missing lifecycle/evidence renders `Unknown · heuristic`, with `No eligible state evidence`; it does not become Idle. Ended can be displayed only when supplied by eligible end/exit evidence, never an elapsed-time rule; the inferred/heuristic slots are defined for total presentation coverage and cannot authorize silence-based ending.
 
+**Proposed DD5 rev 2 status palette (supersedes baseline colour/shape prose after approval):** Busy / Mission awaiting approval → accent; Waiting for permission / Needs input / Probably waiting → warning; Error / Failed → danger; Ended / Passed → success. Idle / Unknown / unavailable / Stale → neutral muted on tint, with the distinct §4 glyph; Stale keeps its time and last-known qualification. Every lifecycle pill includes one leading Lucide status icon and word; inferred/heuristic adds circle-dashed with the existing visible inferred/Probably waiting wording. Accessible evidence tier always remains. Neutral ownership labels keep the FR-23 words under Q1. Health Stale is neutral in rev 2; collection Restarting/Paused remains warning because collection is an independent operational state. Colour never replaces evidence or words.
+
 ### 3.2 Health, ownership and reasons
+
+**Proposed DD5 presentation override:** §1.3 hides healthy row Connected text, retains abnormal states and applies the FR-23 Q1 visible-ownership fallback. Full facts remain accessible and in Details.
 
 | Dimension | Encoding and words | Placement / behavior |
 |---|---|---|
@@ -171,53 +234,78 @@ Badges are disclosure buttons named `Show evidence for R2 Repeated tool` (substi
 
 ## 4. Iconography
 
-Original hand-written inline SVG only. Shared viewBox `0 0 24 24`; 1.75-unit stroke, round caps/joins, no fill except the small confirmed evidence square; currentColor; standard rendering 16 px status, 20 px controls, 24 px empty block. Use 2–22 coordinate bounds with 2-unit optical inset; no vendor marks, imported paths, Unicode/emoji icon substitution or icon package. In the descriptions, `(x,y)` is a point; lines join listed points; rectangles specify left/top/width/height; circles specify center/radius. Every icon's accessible name is listed below. Paired text makes the SVG decorative; an icon-only button takes the action name in §5, not the geometry name. Brand mark exception: the detective below uses filled rects on the 16×16 grid with shape-rendering="crispEdges", ink and separated cyan on neutral, 32 px in the nav. Status icon geometry stays unchanged. Navigation dashboard uses four rounded 7×7 squares at (3,3), (14,3), (3,14), (14,14), radius 1.5, from the rev 3 mock; Session uses that mock’s document outline and two text strokes. All non-brand icons use round-stroke vectors. Tray adoption uses the same monochrome silhouette when separately implemented. Busy is a static double-crest stroke: no pause bars, closed stop shape or play triangle; it differs in monochrome from settle's horizontal strokes, branch's right-angle fork and the evidence squares.
+**DD5 rev 2 — approved by the owner 2026-12-01.** Replace earlier hand-written status/navigation/action vectors with Lucide only (lucide-react 1.85.0, owner-approved D-A-04). Real nodes come from `node_modules/lucide-react/dist/esm/icons/<name>.mjs` (follow local alias exports to their canonical module); never redraw or approximate paths. Shared viewBox `0 0 24 24`, fill none, stroke currentColor, round caps/joins; stroke-width 2 at 16 px and 1.75 at 20 px (24 px empty states retain 1.75). SVG is aria-hidden when text/control names supply meaning. Existing §4.1 pixel logo is the sole hand-authored icon exception; preserve its geometry. No other package, vendor marks or emoji icons.
 
-| ID | Exact geometry in the shared grid | Accessible name / meaning |
+One icon per meaning across screens; semantic reuse (conversation navigation/count, approval/success) is intentional. Never use target for ownership, a branch for Settings, or bar-ended arrows for conversation navigation. Domain verbs and destructive consent retain words. Historical approved icon meanings/evidence distinctions remain governed by §1.3/§3 until approval. §10 records attribution and license notices.
+
+| Action / state (legacy ID where applicable) | Lucide name | Why it reads correctly |
 |---|---|---|
-| mark | Refined A detective rect grid, exact SVG in §4.1; ink/cyan, crispEdges, 32 px | Xaibo detective |
-| idle | circle (12,12), radius 7 | Idle |
-| busy | open zigzag (3,15)-(7,9)-(12,15)-(17,9)-(21,15); no enclosure, arrowhead or fill | Busy |
-| permission | lines (6,20)-(6,10)-(9,10)-(9,5)-(12,5)-(12,11)-(15,8)-(18,11)-(18,17)-(15,20)-(6,20) | Waiting for permission |
-| input | rect (4,5,16,11); lines (8,16)-(8,20)-(12,16); (8,10)-(16,10) | Needs input |
-| error | lines (6,6)-(18,18); (18,6)-(6,18); circle (12,12), radius 10 | Error |
-| ended | rect (5,5,14,14); line (9,12)-(15,12) | Ended |
-| unknown | lines (9,4)-(4,4)-(4,20)-(9,20); (15,4)-(20,4)-(20,20)-(15,20); circle (12,12), radius 1 | Unknown |
-| evidence-solid | rect (7,7,10,10), solid | Confirmed evidence |
-| evidence-open | rect (7,7,10,10), unfilled | Inferred evidence |
-| evidence-dashed | rect (7,7,10,10), unfilled, dash 2 gap 2 | Heuristic evidence |
-| link | lines (3,8)-(9,8)-(9,16)-(3,16); (21,8)-(15,8)-(15,16)-(21,16); (9,12)-(15,12) | Connected |
-| unlink | link with central line replaced by (9,12)-(10,12) and (14,12)-(15,12); slash (10,18)-(14,6) | Detached |
-| clock-gap | open polyline (12,3)-(5,3)-(3,10)-(5,18)-(12,21)-(20,17)-(21,10); (12,7)-(12,12)-(16,12) | Stale |
-| external | rect (4,9,11,11); lines (10,14)-(20,4); (13,4)-(20,4)-(20,11) | Observed externally; external destination |
-| control | rect (4,4,16,16); circle (12,12), radius 3; (12,4)-(12,8) | Controlled here |
-| settle | lines (5,6)-(19,6); (5,12)-(15,12); (5,18)-(11,18) | Finishing… |
-| branch | lines (7,3)-(7,17)-(11,21); (7,11)-(17,11)-(17,5) | Background work; subagent branch |
-| save-pending | rect (5,4,14,16); lines (9,8)-(15,8); (9,15)-(12,18)-(16,12) | Pending durability |
-| finding | closed triangle (12,3)-(22,21)-(2,21)-(12,3); (12,9)-(12,14); circle (12,18), radius 0.5 | Finding; warning |
-| search | circle (10,10), radius 6; (15,15)-(21,21) | Search |
-| plus | (12,4)-(12,20); (4,12)-(20,12) | Add |
-| close | (6,6)-(18,18); (18,6)-(6,18), no enclosure | Close |
-| chevron | (9,5)-(16,12)-(9,19); rotate 90 degrees clockwise when expanded | Expand; Collapse when expanded |
-| back | (13,5)-(6,12)-(13,19); (6,12)-(21,12) | Back |
-| more | three circles centered (5,12), (12,12), (19,12), radius 1 | More actions |
-| check | (4,12)-(9,17)-(20,6) | Selected; succeeded |
-| minus | (5,12)-(19,12) | Removed; absent change |
-| folder | closed line (3,6)-(10,6)-(12,9)-(21,9)-(21,20)-(3,20)-(3,6) | Folder |
-| file | closed line (6,3)-(14,3)-(19,8)-(19,21)-(6,21)-(6,3); (14,3)-(14,8)-(19,8) | File |
-| pin | (7,4)-(17,4)-(15,11)-(19,15)-(5,15)-(9,11)-(7,4); (12,15)-(12,22) | Pin |
-| archive | rect (4,8,16,13); rect (3,3,18,5); (9,12)-(15,12) | Archive |
-| trash | (3,6)-(21,6); (8,6)-(8,3)-(16,3)-(16,6); (6,6)-(7,21)-(17,21)-(18,6); (10,10)-(10,17); (14,10)-(14,17) | Trash |
-| restore | (5,11)-(5,5)-(11,5); (5,5)-(17,5)-(20,9)-(20,17)-(16,20)-(7,20) | Restore; Undo |
-| history | circle (12,12), radius 9; (12,6)-(12,12)-(7,15) | History; duration |
-| settings | rect (4,4,16,16); lines (4,9)-(20,9); (9,4)-(9,9); (4,15)-(20,15); (15,15)-(15,20) | Settings |
-| information | circle (12,12), radius 9; (12,11)-(12,17); circle (12,7), radius 0.5 | Information; provenance |
-| launch | (5,19)-(19,5); (8,5)-(19,5)-(19,16); (5,5)-(5,19)-(19,19) | Launch; Resume as labeled |
-| compare | (5,18)-(5,9)-(9,9); (15,18)-(15,4)-(19,4); (3,21)-(21,21) | Monthly usage chart (not the later Compare screen) |
-| hourglass | (5,3)-(19,3)-(19,6)-(8,18)-(8,21); (5,21)-(19,21); (5,6)-(16,18)-(16,21) | Loading (static contexts) |
-| loading | arc from (12,4), radius 8, three quarters clockwise to (4,12); stroke 2.25 | In progress: Collection Starting/Restarting, Loading lines, Retrying (animated per §2.3, D-P4-10) |
-
-Reuse these geometries for actions with visible words (e.g. file for Reveal price override, restore for Re-import, branch for Fork); do not invent additional icons during implementation. A disabled icon-only action is avoided: its full text and reason must be visible.
+| Dashboard navigation | layout-dashboard | Distinct panel layout |
+| Session navigation | messages-square | Conversation workspace |
+| Agent Map navigation | network | Hierarchy, distinct from Fork |
+| Settings navigation | settings | Familiar configuration gear |
+| Missions navigation | target | Goal destination |
+| Busy (busy) | activity | Work activity, no pause/stop shape |
+| Waiting for permission (permission) | shield-alert | Explicit permission boundary |
+| Needs input (input) | message-circle-question-mark | An answer is requested |
+| Idle (idle) / mission Paused | circle-pause | Inactive/paused state, paired with exact state word |
+| Mission awaiting approval | clipboard-check | Accent; run approval, distinct from an agent permission request |
+| Pending task | hourglass | Waiting to start, without claiming a measured run |
+| Ended (ended) | circle-check | Completed lifecycle, distinct from Stop |
+| Error / Failed (error) | circle-x | Failure, distinct from Close |
+| Unknown / unavailable (unknown) | circle-help | Missing knowledge, never zero |
+| Stale (clock-gap) | clock-alert | Aging evidence with visible time |
+| Confirmed (evidence-solid) | dot | Evidence dot, accessible tier retained |
+| Inferred / heuristic (evidence-open/evidence-dashed) | circle-dashed | Uncertain evidence, explicit word/tier distinguishes them |
+| Passed / succeeded (check) | check | Successful result |
+| Connected (link) | link | Established connection |
+| Collection rail indicator | 8 px CSS dot | One line: green dot + Collecting; Paused/Restarting use warning, Stopped uses danger. Full words (e.g. Collection: Running) in tooltip and accessible name; no link icon |
+| Health / Ownership Detached (unlink) | unlink | Broken connection, dimension words remain |
+| Observed externally / open external view (external) | square-arrow-out-up-right | External destination, never Launch |
+| Controlled here (control) | shield-check | Verified local authority, never inferred |
+| Finishing (settle) | list-end | Settling at end of work |
+| Background work / subagent (branch) | git-branch | Branching work |
+| Pending durability (save-pending) | save | Pending storage, with words |
+| Finding / warning (finding) | triangle-alert | Caution with evidence access |
+| Close (close) | x | Universal dismissal |
+| Back (back) | arrow-left | Previous view |
+| More (more) | ellipsis | Overflow actions |
+| Details / information (information) | info | Explanation rather than mutation |
+| Search (search) | search | Familiar magnifier |
+| Filter | list-filter | Filter a list |
+| Copy | copy | Duplicated sheets |
+| Refresh / Rescan | rotate-cw | Repeat observation |
+| Go to first turn | chevrons-up | Conversation navigation, no upload bar |
+| Go to latest | chevrons-down | Conversation navigation, no download bar |
+| Expand / Collapse (chevron) | chevron-right / chevron-down | Disclosure direction |
+| Hide / Show terminal | panel-bottom-close / panel-bottom-open | Panel visibility, distinct from output navigation |
+| Accessible output | accessibility | Alternate accessible reading mode |
+| Enter terminal | terminal | Explicit input destination |
+| Launch (launch) | rocket | Start new process |
+| Resume | play | Continue existing work |
+| Fork | git-fork | Create distinct work branch |
+| Approve / Allow once | check | Affirm exactly the named scope |
+| Stop / End terminal | square | Stop a process; words remain |
+| Deny | ban | Refuse permission, distinct from dismissal |
+| Interrupt (owned turn) | circle-pause | Pause the running turn; the word remains (§6.15.4, mock D-A-14) |
+| Send prompt | play | Send the owner's prompt to an owned session (§6.15.4, mock D-A-14) |
+| Quit Xaibo | power | Exit application with confirmation |
+| New worktree | git-branch-plus | Create checkout branch |
+| Add (plus) | plus | Add an item |
+| Remove (minus) | minus | Remove an item |
+| Folder / Set path (folder) | folder | Choose directory |
+| File (file) | file | File, distinct from Session navigation |
+| Pin (pin) | pin | Keep an item pinned |
+| Archive (archive) | archive | Archive storage |
+| Trash (trash) | trash-2 | Deletion keeps explicit scope words |
+| Restore / Undo (restore) | undo-2 | Reverse named action |
+| History (history) | history | Prior events |
+| Monthly chart (compare) | chart-column | Usage bars, not a Compare screen |
+| Loading (hourglass/loading) | hourglass / loader-circle | Static wait / progress under existing motion rule |
+| Agents metric | bot | Agent count |
+| Sessions metric | messages-square | Same conversation meaning as navigation |
+| Tokens metric | coins | Measured consumption, label retained |
+| Cost metric | dollar-sign | Estimated currency, ~ and qualifiers retained |
 
 ### 4.1 Refined A / Field lens brand mark (DD2-05)
 
@@ -230,6 +318,11 @@ The only pixel element. Exact owner-approved 16×16 rect grid; negative space is
 ## 5. Components and interaction
 
 ### 5.1 Common state contract
+
+**Proposed DD5 rev 2 component override:** primary = surface on accent; **Approve / Allow once = surface on success**; destructive confirmation (**End terminal, Stop, Quit Xaibo, Remove worktree, Deny**) = surface on danger. Only the active next action is filled. Permission request therefore has green Allow once and danger-outline Deny; Deny opens a Cancel-default confirmation with the red filled action. Toolbar destruction uses danger ghost/outline and retains its confirmation. Secondary stays outline. Filled hover retains its colours and underlines the label; semantic ghost hover uses matching foreground/tint. Generic icon hover uses accent-fg/accent-tint. Focus always uses accent with a 2 px neutral offset; never ring directly against an unlisted semantic fill. Static lifecycle badges have no hover/border: tinted pill + dot/glyph + word. Ownership/reasons stay inline.
+
+Stat tiles: a 36 px rounded-square chip with a 20 px Lucide icon: agents bot/accent, sessions messages-square/cyan, tokens coins/warning, cost dollar-sign/success. Values/qualifiers stay outside on neutral. Directional delta badges require a measured comparison with its baseline/time; omit them in these specimens because no comparison is supplied. Navigation retains visible area names, distinct icons and a semantic active pill: Dashboard accent, Session cyan, Agent Map success, Settings neutral, Missions warning. Inactive icons may use the same semantic foreground on neutral; active words use its matching tint/foreground (Settings muted/tint). No shadows, new typography or dependencies.
+
 
 All components use §2. Enabled default: ink on surface, line boundary. Hover: tint, same text. Focus-visible: §2 ring, never removed by selection. Active/pressed: tint plus 2 px inset accent outline (no movement). Selected: tint, 2 px leading accent rule, check glyph and selected/current semantic attribute (the selected Session section tab is surface on accent instead, D-P4-06). Disabled: muted on tint, line border, visible reason; never reduced opacity. Where an element has no action (badge, heading, meter), hover/active/disabled/selected are **not applicable** and do not create false affordances; selection of text still works. Error: danger glyph + explanation, `aria-invalid` for fields; warning: warning glyph + text. Controls always retain focus outline in error and selected states. Native form widgets use explicit neutral surfaces and line outlines; default browser blue is not a new palette token.
 
@@ -295,6 +388,10 @@ First Tab reveals `Skip to main content`. Then: window navigation links → pers
 | Inline scope history / evidence / full title | No mutation | Close → its disclosure trigger; if removed, containing row or section heading. |
 | Open integration / close integration panel | Agents list Open integration selects that agent/profile; no mutation until an explicit action | Open → panel heading; Back to map/Close → originating Agents row/action with Agents mode and scroll restored; next/previous row then Agents heading if removed. Dashboard invocations restore prior Map mode/anchor on Back to map and their Dashboard invoker on Return to Dashboard (§6.5.1). Tree collapse first moves descendant focus to the surviving ancestor. |
 | Open session across areas / return | No mutation; preserve source and Session browser states independently | Open → conversation title; Return to Dashboard/Agent Map → exact source record/treeitem, then following/previous/ancestor/heading fallback. Session list paging never resets on return. |
+| v1-A Hide terminal (proposed DD4) | No termination, no confirmation; explicit End terminal is separate (§6.15.2) | Move focus to Show terminal in the retained heading row before hiding; restore terminal input only on explicit Enter terminal. |
+| v1-A End terminal / Quit (proposed DD4) | Named live processes and loss of unsaved work; Cancel default; Quit is one main-owned warning before any teardown | Cancel → exact invoker or prior window focus; End success → terminal heading; confirmed Quit exits only after coordinated teardown. |
+| v1-A protocol request (proposed DD4) | Exact request and scope; no automatic response or blanket approval | Keep focus on request outcome; dismissal returns its trigger; expired request keeps readable outcome with disabled responses. |
+| v1-A worktree create/remove (proposed DD4) | One current write preview and creation confirmation; removal separately confirmed; grant renewal separate | Cancel → New worktree/Remove worktree trigger; result → worktree result heading with explicit Launch/Review/Remove choices. |
 | Generic menu/dialog close | No mutation or Cancel; terminal failure/lost-result Close follows §5.1 and does not cancel the operation | Exact invoker; if deleted/disabled, nearest enabled sibling action, then containing heading. |
 
 Pin/Unpin, Archive/Unarchive and Keep are reversible toggles with `aria-pressed` and immediate polite success/failure; if a filter removes the record, use following/previous/list-heading fallback. If Undo restores an item that no longer qualifies for the current list/filter, focus that list heading and offer `Open restored session`; never force a filter change. Re-import asks confirmation that suppression will be removed and available native content may be read again; source absence keeps `Transcript only, not resumable` and unavailable reason. Success returns to the reimported row if available, otherwise the suppression list heading. Focus restoration uses stable record identity internally, never titles as selectors.
@@ -304,6 +401,8 @@ Native dialog focus return suffices for a surviving visible invoker. If it disap
 ## 6. Screens and surface states
 
 ### 6.0 Shared window frame
+
+**Proposed DD5 amendment — §1.3:** Keep the rail, five shipped destinations, system appearance and persistent collection band. Universal Review/Details/Close actions use §1.3 icons. Rev 2 uses §4 distinct nav icons and §5 semantic active pills. Collection dot: Running success, Paused/Restarting warning, Stopped danger; exact words remain. Collection: Running remains visible: collection health is an independent operational fact, not a session default. Running mission strips retain scoped Stop, expiry and uncertainty words; hide only optional zero badges. No global Launch or extra navigation.
 
 Standard native macOS title bar and traffic lights. At ≥1200 CSS px content width a 184 px leading surface rail contains the mark/name, vertical text links; the wrapping persistent collection band leads the content column. Rail padding 16 px; it scrolls with the document so text scaling never hides links. Main occupies the remaining width. Below 1200 use a surface navigation band, minimum 56 px: Xaibo mark/name at leading 24 px gutter; ordinary links in order **Dashboard**, **Session**, **Agent Map**, **Settings**. Session is the retained owner name, not a contextual fifth destination. In the top band use a wrapping flex list, 16 px gap, minimum 36 px link height, natural text widths, no equal-width four-column assumption. A later owner-approved fifth link appends in the same list and wraps without reducing text or target size; no fifth placeholder or empty slot is rendered now. Below 800 px the wordmark occupies the first line and navigation follows on as many lines as needed. At effective widths below 640 px the same text links continue wrapping. No icon-only rail, hamburger or horizontal scrolling. Mark/name is static; Launch is **inside Session**, not a global navigation action. Current area has aria-current=page, tint and leading accent/check selection treatment. Internal Session sections/history/Trash, Dashboard history/chart and Agent Map integration panel are never extra top-level areas.
 
@@ -319,6 +418,8 @@ The remaining main region has 24 px padding normal/wide, 16 px narrow, centered 
 | Settings | Existing retention/storage/prices/startup/threshold/notification settings |
 
 ### 6.1 Dashboard (A1, A2, A4 monthly chart)
+
+**Proposed DD5 amendment — §1.3:** Use §1.3 for all rows and quantities. Live session cards open through the card/title hit region; remove every repeated filled Open session. Details and More are sibling icons. Show title, agent/project, lifecycle, non-default confidence/health, model and last activity; path/origin/retention go to Details. Keep ownership words under Q1. No confirmed suffix, Coverage — or end-of-records text. Summary quantities retain names, denominator/partial warnings and source/time; measured zero is still zero. Segmented Live sessions / Needs attention / Usage and history uses tint selection. No primary is necessary here. Rev 2 adds §5 metric icon chips; no invented comparison deltas. Set path… uses a folder icon with its old accessible name; integration remains an explicit action.
 
 Dashboard order: h1 and wrapping local view controls **Live sessions**, **Needs attention [n]**, **Usage and history** → coverage notices → four shared fact tiles → active view. Live sessions starts selected. Only the active view mounts/fetches charts. Keep count, Last known/time, focus, bounded paging and restoration semantics. Four tiles use 4/2/1 columns at ≥1200 / 800–1199 / <800; system UI 28 px values, exact text and coverage. Slim categorical microbars describe the loaded deduplicated live set, never a time trend. Loading/error has no bars. Panels use tonal surfaces, 12 px radii, 24 px gaps, decorative 1 px dividers and no shadows. No greeting, performance score or inferred total.
 
@@ -376,11 +477,15 @@ The view controls form the programmatically named **Dashboard view** group (§5.
 
 ### 6.2 Attention queue (A2)
 
+**Proposed DD5 amendment — §1.3:** Use clickable records and icon Details under §1.3. Keep group order, evidence separation, since-time, uncertainty and notification restrictions. Visible group headings use Requests / Errors / Unconfirmed requests / Probably waiting / Findings; Confirmed requests becomes Requests with accessible confirmed evidence retained. No zero count or repeated Open session. Waiting for permission remains full words. Unknown/unavailable onset stays explicit; quiet defaults never imply resolved requests.
+
 Dashboard view titled **Needs attention**, with total from service if supplied (otherwise `Observed items`). It uses the same available-height main scrollport as Live sessions (§6.1), at every width; no fixed-height inner queue. Each record minimum 64 px, growing with wrapping. One session appears once, containing all its findings. Groups, in order: **Confirmed requests** (waiting-for-permission then needs-input), **Errors**, **Probably waiting** (heuristic waits), **Findings** (R1–R5). Inferred request states without confirmed request evidence go in a separate **Unconfirmed requests** subgroup after Errors and before Probably waiting. Within groups oldest unresolved since-time first, stable service identity tie-break; findings use first active finding time. Service-supplied onset missing means `Since Unknown`, sorted after known times. No fabricated age from last activity.
 
 Each record: agent, approved project label or Project, full state/confidence/health, `Since [time]` + elapsed duration, rule badges, Open session button. Heuristic waiting is in-app only. Errors/findings do not create OS notifications. The same session can remain indexed in Live sessions; queue inclusion is a different index, not another count added to live totals. On resolution remove from queue without moving keyboard focus unexpectedly: if the focused record resolves, retain it until focus leaves and label `Resolved`; then following/previous/heading restoration. Empty reads `Nothing needs attention. View Live sessions to continue monitoring.` with a Live sessions button that selects that view and focuses its list heading. On collector loss keep `Last known needs attention`, Stale time; do not clear unresolved waits on silence. Tab/roving list rules §5.2 apply; Open navigates to Session; Return to Dashboard restores the same queue anchor. Narrow retains every word and uses a vertical record.
 
 ### 6.3 Session: browser and read-only chat (A3, A4 history)
+
+**Proposed DD5 amendment — §1.3:** Use §1.3 across all seven sections. Header shows title, agent/project, model, status and full ownership; Resume/Fork are icon + word, About ownership and Details become icon controls with old names. Move Active; retention paused, Keep/purge dates, origin, raw IDs and cwd to Details; Keep remains available there and under More. Remove Read-only observation and end-of-records sentences. Retain role labels, content gaps, tool result evidence and message timestamps; subagent title/type replaces raw ID with ID in Details. First/latest controls become icons; selected section uses tint rather than filled accent. Transcript stays read-only. Context/Cost keep visible source/time, unavailable reasons, estimates and partial qualifications per §1.3.
 
 Session h1 and its primary **Launch** button (Phase 7) precede a two-region workspace: **Session list** (§6.4) and **Open session**. At 800–1199 px the list is 280 px wide; at ≥1200 px it is 320 px; gap 24 px; conversation takes remaining width, with no third column. Both regions have independent named scrollports: list at least 288 px high, conversation at least 288 px, each up to the remaining content viewport height after area heading/controls. Main scroll handles headers taller than the viewport rather than clipping either pane. At <800 px show one region at a time: list until selection, then conversation with **Back to session list**. List query/cursors/anchor and selected conversation state persist; hidden pane is inert and absent from Tab order/DOM virtualization. At effective widths <480 px controls and fields stack. There is no draggable split, hidden horizontal panel or fixed transcript width.
 
@@ -400,7 +505,7 @@ Only after its P4-T16 visual comparison, apply the §2.2 CSS cap of **65ch** and
 
 Within the causal conversation sequence, **Available reasoning** is an explicitly labeled collapsed disclosure; show no reasoning text or fetch its content until expanded. Tool cards are collapsed **Tool call — [name]** with approval/result state and duration metadata; expansion exposes plain-text input and its corresponding result/error, independently chunk-paged. Long output is never auto-expanded on completion. Subagent work appears as an inline **Subagent — [name/type]** summary with its own model · effort, lifecycle/confidence/health, ownership where it is a session, and expansion to its paged work; never substitute parent's model. Model/effort switch and compaction markers are separate inline ruled rows with timestamp/glyph; findings attach at their evidenced occurrence with evidence disclosure; Content incomplete is an inline gap, not only a header banner. Available records remain readable on either side of gaps. No prompt text is used as the control's accessible name.
 
-There is **no composer, text input for prompts, Send action or implicit control gesture**. At the end of the conversation pane, after transcript continuation/Go to first turn/Go to latest, place a normal 36 px-minimum utility row reading `Read-only observation`, with coverage/provenance action if present. This is the attachment boundary for a later S-20 terminal/input region: it can become an additional bottom layout row with a resizable body above it, without relocating list, header or section navigation. No empty fake input or reserved blank composer is rendered now; future input and control require their own approved design delta. Tool expansion/Find/Copy remain observation, not execution.
+There is **no composer, text input for prompts, Send action or implicit control gesture**. At the end of the conversation pane, after transcript continuation/Go to first turn/Go to latest, place a normal 36 px-minimum utility row reading `Read-only observation`, with coverage/provenance action if present. This is the attachment boundary for a later S-20 terminal/input region: it can become an additional bottom layout row with a resizable body above it, without relocating list, header or section navigation. No empty fake input or reserved blank composer is rendered now; future input and control require their own approved design delta. Tool expansion/Find/Copy remain observation, not execution. **Proposed DD4, v1-A:** §6.15 attaches the terminal and owned protocol controls below this utility row. The transcript remains read-only; the section index and observation actions stay in place.
 
 Local keyboard order after shared frame: Launch → list modes/search/filters/navigator/records/continuation (§6.4) → open-session Back/Return → header Keep/actions/evidence → section index → current body item/disclosure/actions → continuation/Go to first turn/Go to latest → read-only utility action. The title receives programmatic focus when a session opens; Tab proceeds from there into header actions. A conversation Trash/purge that removes it selects no unrelated conversation automatically: restore focus to following/previous list record, then list heading; narrow shows that list. Undo can reopen/focus the restored session when it was the invoked conversation, except an active filter exclusion uses §5.4 fallback.
 
@@ -447,6 +552,8 @@ Eligible agent-reported opaque totals may lack a token-component split: show the
 
 ### 6.4 Session list and history tools (A4 inside Session)
 
+**Proposed DD5 amendment — §1.3:** Replace the five-chip toolbar with labeled search and All / Live / Archived segmented control; Trash and Suppressed move under More actions. Search applies the settled query after 300 ms or Enter, without moving focus; invalidate older responses, bound requests/pages as before, and announce the settled result once. Clearing restores query anchor. Filters icon opens agent/project/worktree/cwd/date/state/model and Projects and folders controls in one collapsed region; complex changes still commit on Apply, with Reset. No separate initial Projects row or Apply next to search. Remove end-of-records and healthy retention text from rows; native absence/Trash timers and suppressed-state reasons remain visible where relevant. Full path, ID and normal retention live in Details. Search limitations move to its information disclosure; known incomplete search still shows Content incomplete.
+
 This is the browsing pane of **Session**, never a History navigation area. Order: Session list h2 → mode controls **All sessions**, **Live**, **Archived**, **Trash**, **Suppressed** → FTS search/Apply → Filters disclosure → Projects and folders disclosure → result records/continuation. All sessions includes live and past, including archived, but excludes Trash/suppressed; other modes restrict that scope. Live uses the same evidenced live membership as Dashboard. Pane width/stacking is §6.3; mode controls wrap, fieldsets always stack inside the 280/320 px pane. Result list has a named 288 px minimum scrollport; page main scroll handles form growth. Narrow initially uses full-width list, then opens chat as the sole visible pane. There is **no monthly chart here**; it lives only in Dashboard §6.1.1.
 
 Projects and folders uses a paged nested semantic list with disclosures (no new tree-editing abstraction). Repository-linked projects retain worktree labels from verified common git directory per FR-53; unsupported layout retains cwd grouping with `Repository grouping unavailable`, never a guessed repository. Manual project moves win; old rows are not silently regrouped. Filters: agent, project, worktree, cwd, date range, state and model when arriving from Dashboard month detail. Cwd input is labeled and wraps in summaries. Search submits bounded FTS snippets as text, maximum 200 characters initially, with explicit continuation. `Search covers retained indexed content; incomplete sources may have gaps` remains below results. Zero matches reads `No matches. Change filters or clear search.` Applying filters/search resets only this list's cursor and focuses its result heading with count if supplied; it does not clear an open conversation outside that query. Reset keeps focus on Reset and announces changed results. Selecting a project/folder applies that filter and keeps focus on its trigger; Tab enters results. Loading never requires the whole project inventory.
@@ -458,6 +565,8 @@ Mode controls use roving focus Left/Right, Home/End, Enter/Space to apply, aria-
 Mode controls form the programmatically named **Session list mode** group (§5.1), with `aria-controls` references only to mounted controlled-body containers with corresponding visible headings. Left/Right follows DOM order across wrapped lines; Up/Down scrolls normally; Tab/Shift+Tab exits through the existing page sequence. Arrows alone neither fetch a mode nor move focus into it; Enter/Space remains the manual activation.
 
 ### 6.5 Agent Map: hierarchy and integrations (A5, S-37)
+
+**Proposed DD5 amendment — §1.3:** Apply §1.3 to both modes and integration panes. Add agent is the one primary; Rescan, Back to map, Set path…, Close and selected-leaf Open in Session are icon actions with their prior names. Repository/worktree labels replace repeated cwd lines in nodes; Paths and Why grouped live in selected Details. Retain actual fallback/grouping-unavailable reasons and distinguish duplicate names by short project/parent label with full path available. Static session/live totals have no chips; omit known zero live counts only, never unknown counts. Session leaves remain agent/profile + title + status, with Q1 ownership words. Preserve one semantic tree, bounds, connectors and keyboard behavior. Agents rows are clickable rather than repeated Open integration; integration shows exact FR-06 state and separate Activity received / Conversation available facts. Safety configuration diffs, trust steps and disabled reasons stay explicit.
 
 Agent Map h1, Add agent and Rescan precede a leading pane with two wrapping local mode controls **Repositories** (initial) and **Agents**, beside the existing integration-detail pane. Repositories contains the original **node-and-connector semantic tree** (§6.5.1); Agents contains a separate agent/profile list, never tree roots. At ≥1200 px the tree pane takes 2fr and detail 1fr, gap 24 px, min-width:0 on both. At 800–1199 px tree and detail stack full width. Selected repository/worktree/cwd/override provenance uses this detail pane on wide screens, below the tree otherwise. Each pane has a named scrollport minimum 288 px high; outer main scroll handles tall headings/forms. At <800 px initially show the full-width leading pane in its saved mode; Open integration in Agents opens full-width integration detail with **Back to map**. Hidden pane/mode is inert and absent from Tab order/DOM virtualization. Integration detail has no separate top-level link, page or navigation area. Selecting a session always opens Session, not an embedded second chat in the map.
 
@@ -513,6 +622,8 @@ Integration, path, sign-in and Add agent fields follow §5.1 validation: visible
 
 ### 6.6 Settings (A6)
 
+**Proposed DD5 amendment — §1.3:** Use §1.3 throughout every existing section, including Autonomy §6.14.6. One short helper sentence per field/block, longer explanation behind an information icon; visible validation errors and consequential warnings remain. Reveal override, Reload and Details become named icons; Validate/Save retain words. Each section keeps independent Save; only the active edited section has the filled primary, others are secondary. No new global Save. Never hide unsaved state, active-policy tightening consequences, missing finite thresholds, overshoot or PR-only qualification. Appearance remains system-controlled, with no product theme toggle.
+
 Single column main scroll; heading, then grouped ruled form sections in order below. Labels above fields, explanations adjacent; content maximum 880 px. At ≥800 px labels/explanation use 240 px leading column and controls remaining width; narrow stack. Each independent section has Save and last-saved state; no global Save that silently applies unrelated settings. Validate through service settings schema; defaults are display of stored values, not inferred from missing data.
 
 | Section | Controls / exact behavior |
@@ -534,9 +645,11 @@ Settings validation follows §5.1: associate visible hints/current errors throug
 
 ### 6.7 Launch dialog (A7, Phase 7)
 
+**Proposed DD5 amendment — §1.3:** Apply §1.3 and §6.15.3: Close is an icon; Launch/Resume/Fork are icon + one word as the only primary. Keep the selected destination visible in its fieldset and exact accessible submission name (Launch in terminal / Launch embedded, with substituted verbs). Use Agent protocol, never ACP; keep disabled reason visible even if its tooltip repeats it. Project field shows project label; working directory, validated argv and environment grant key names remain visible in the command preview because consent requires them. No helper paragraph can replace that preview. New worktree is unchecked; it opens the full pre-consent write preview, not hidden background Details.
+
 Launch starts from Session's Launch button; Resume/Fork/Open in VS Code start from the open-session header or its Session-list action. Dashboard/Agent Map session actions first open that session in Session, then offer these actions; they do not introduce a second launch surface. Launch opens a form dialog, initial focus Agent. Vertical order: Agent select → Profile → Project → cwd → capability explanation → **Command preview** → Cancel / Launch in terminal. Cwd is explicit, defaults only from chosen evidenced project/profile and is editable; no guessed cwd from title/content. Validate executable/native IDs/cwd/grants before enabling action and again at execution. Preview is read-only wrapped monospace in a named text region: executable and each whole-argument token individually platform-quoted; show working directory separately. Never interpret pasted shell fragments, substitute a raw prompt/title or allow shell/interpreter command templates. Exact command comes from the validated launch layer, not renderer string assembly. Show environment grant key names only, no credential values.
 
-Disabled options remain visible with reasons: `agy interactive launch not verified`, `Gemini interactive launch not verified` (API-key/Vertex catalog eligibility still applies), `Custom resume unsupported` where applicable; only a recorded compatibility pass enables them. Headless mode is never an interactive fallback. Optional new worktree is v1-A S-39, note only; no controls/layout now.
+Disabled options remain visible with reasons: `agy interactive launch not verified`, `Gemini interactive launch not verified` (API-key/Vertex catalog eligibility still applies), `Custom resume unsupported` where applicable; only a recorded compatibility pass enables them. Headless mode is never an interactive fallback. For the approved baseline, optional new worktree is a later note. **Proposed DD4, v1-A:** §6.15.3 adds External terminal (default) / Embedded terminal and New worktree; §6.15.5 supplies its preview and confirmation.
 
 On accepted spawn close dialog, add `Starting…` provisional row to Session's list and open its status-only detail, focusing `Starting…` detail heading. Narrow exposes that detail pane; Back to session list reaches the provisional row. It is not a fabricated native session, chat response or Controlled here. Evidence binding replaces provisional identity/detail with the evidenced conversation without losing focus anchor; externally launched sessions are Observed externally. Dashboard may mirror the service-supplied provisional observation, but launch success never navigates away from Session. Failure leaves provisional error detail with Retry launch (prefilled dialog) and Remove provisional row; no retry loop. Removing it returns following/previous/list heading and exposes list on narrow. Unbound launch remains Starting… with elapsed time and `No session evidence yet`; never claim Ended from timeout. Cancel restores exact Session Launch/Resume/Fork trigger; window close before submission behaves as Cancel. Narrow uses standard viewport-bounded dialog, wrapped preview and scrollable body, footer visible.
 
@@ -544,17 +657,23 @@ Launch fields use §5.1 hint/error associations, displayed-state `aria-invalid`,
 
 ### 6.8 Concurrency warning (A8, Phase 7)
 
-From Session's Resume action, before any resume where live elsewhere or liveness uncertain, modal title `Resume may create concurrent work`. Text identifies agent/project (local UI may include title/path), last known state/confidence/health/time and `Silence does not prove the session is safe to resume.` Options in order: Cancel (initial focus), Open in VS Code, Fork instead, Resume anyway. Alternatives unavailable for that capability stay disabled with an adjacent reason; an unverified VS Code route never appears as a working escape hatch. Proceed rechecks native availability, grant and ownership immediately before launch. No checkbox to permanently suppress this warning.
+**Proposed DD5 amendment — §1.3:** Apply §1.3 without shortening the safety message. Keep Resume may create concurrent work and Silence does not prove the session is safe to resume. Cancel is initial focus; Open in VS Code becomes an external icon with that accessible name/tooltip; Fork and Resume retain words. Resume anyway remains the accessible confirmation name, with visible one-word Resume qualified by the warning. Already controlled here and each disabled reason remain adjacent. One primary at most, never an implicit default destructive action.
+
+From Session's Resume action, before any resume where live elsewhere or liveness uncertain, modal title `Resume may create concurrent work`. Text identifies agent/project (local UI may include title/path), last known state/confidence/health/time and `Silence does not prove the session is safe to resume.` Options in order: Cancel (initial focus), Open in VS Code, Fork instead, Resume anyway. Alternatives unavailable for that capability stay disabled with an adjacent reason; an unverified VS Code route never appears as a working escape hatch. Proceed rechecks native availability, grant and ownership immediately before launch. No checkbox to permanently suppress this warning. **Proposed DD4, v1-A:** a currently Controlled here session has a lock: Resume anyway is unavailable with `Already controlled here`; offer Open terminal for an existing PTY or Open owned controls for a protocol channel, without another spawn. Uncertain authority retains this warning and execution-time rechecks; it never bypasses a live reservation.
 
 Cancel/Escape restores Resume. Open in VS Code closes only after a successful supported handoff and returns focus to Resume when window returns; error stays inside dialog. Fork/Resume spawn use §6.7 provisional anchor. Narrow is the same dialog, buttons stack, never hide the explanation below an inaccessible footer. No cost or context estimate is implied by concurrency.
 
 ### 6.9 Ownership badge (A9)
 
-Use §3.2 on every session row (Dashboard/attention, Session list/chat, Agent Map leaves, Trash, search, subagent session links and provisional bound result) and header. 16 px icon + exact words; no hover/active state for the static badge. Explanation disclosure `About ownership` reads `Observation does not grant control. Sessions opened in an external terminal are observed externally, including launches from Xaibo.` Before evidence binds a provisional row use `Ownership unavailable — awaiting session evidence`; it is not yet a session. Unknown or stale authority disables control, not observation. Narrow wraps badge as a whole phrase; font never shrinks. Badge is static readable text, with the separate explanation in Tab order; Close explanation restores its trigger. Detached always includes the visible field label `Ownership: Detached`; the separate health field reads `Health: Detached`. Health Detached is never substituted for ownership without authoritative ownership evidence.
+**Proposed DD5 amendment — §1.3:** Apply §1.3 DD5-Q1: the owner kept exact visible ownership words on **every** session row (2026-12-01); FR-23 unchanged, no icon-only ownership. Headers and Details always show full words. About ownership becomes the information icon with the old accessible name and focus/hover tooltip. Health: Detached and Ownership: Detached remain visibly distinct; unavailable/stale ownership never becomes an external or controlled default. No ownership is inferred from hidden defaults, launch origin or an open terminal.
+
+Use §3.2 on every session row (Dashboard/attention, Session list/chat, Agent Map leaves, Trash, search, subagent session links and provisional bound result) and header. 16 px icon + exact words; no hover/active state for the static badge. Explanation disclosure `About ownership` reads `Observation does not grant control. Sessions opened in an external terminal are observed externally, including launches from Xaibo.` Before evidence binds a provisional row use `Ownership unavailable — awaiting session evidence`; it is not yet a session. Unknown or stale authority disables control, not observation. Narrow wraps badge as a whole phrase; font never shrinks. Badge is static readable text, with the separate explanation in Tab order; Close explanation restores its trigger. Detached always includes the visible field label `Ownership: Detached`; the separate health field reads `Health: Detached`. Health Detached is never substituted for ownership without authoritative ownership evidence. **Proposed DD4, v1-A:** §6.15.2 defines reliable PTY/channel binding, authority loss and separate child-exit presentation; an open terminal alone never earns Controlled here.
 
 ### 6.10 Tray and notification copy (A10)
 
-Tray uses original mark; OS renders menu, spacing, fonts, colors and focus. Items, order: **Open Xaibo**; disabled informational **Collection: Running / Starting / Restarting / Stopped / Paused (disk full)**; separator; **Quit Xaibo**. No session content or counts in tray. Opening returns the existing window; if newly created focus Dashboard h1, otherwise restore last focused valid control. Window Close hides without quitting or losing active section/anchor; Quit stops collection. MVP has no live PTY quit warning (embedded terminal is later).
+**Proposed DD5 amendment — §1.3:** §1.3 does not turn native menu items into unexplained icons. Keep Open Xaibo, Collection: [state] and Quit Xaibo exactly; they are OS menu verbs, not toolbar buttons. Notification content/privacy and confirmed-request eligibility remain unchanged. Proposed Quit warning uses §6.15.6; no extra tray counts or content.
+
+Tray uses original mark; OS renders menu, spacing, fonts, colors and focus. Items, order: **Open Xaibo**; disabled informational **Collection: Running / Starting / Restarting / Stopped / Paused (disk full)**; separator; **Quit Xaibo**. No session content or counts in tray. Opening returns the existing window; if newly created focus Dashboard h1, otherwise restore last focused valid control. Window Close hides without quitting or losing active section/anchor; Quit stops collection. The MVP has no live PTY quit warning. **Proposed DD4, v1-A:** Quit Xaibo from the tray, application menu or keyboard routes to the single main-owned live-terminal warning in §6.15.6 before anything stops. Window Close still hides; no new tray items or content are added.
 
 Notification title only: `[agent] · [approved project label or Project] · Waiting for permission` or `[agent] · [approved project label or Project] · Needs input`. Body empty. No prompt, title, cwd/path, native ID, tool content, model, cost or heuristic state. Generic Project is mandatory until a label is set/confirmed in Xaibo. The queue is the reliable in-app counterpart; unsigned-build limitation appears in Settings. Deliver only new confirmed requests according to service deduplication, not replays/expired waits. macOS supplies notification UI; no custom toast pretending to be an OS notification. No additional notification actions in MVP. Menu keyboard behavior is native; no DOM contrast claim for OS-rendered colors.
 
@@ -572,7 +691,8 @@ No layouts or MVP navigation entries for the following. Each requires a small Co
 |---|---|
 | Compare S-16 | Label `observed workload, not a quality benchmark`; reuse filters, numeric tables, coverage and chart; account quotas separate. |
 | Skills/MCP inspector S-17 | Configured / Loaded / Called / Unknown are evidence levels; text mentions do not establish activation; use evidence disclosures. |
-| Embedded terminal S-20 | Future input attaches below Conversation’s read-only utility row (§6.3); preserve the Conversation, Timeline, Tools, Subagents, Files, Context, Cost index. Later terminal panel; external launch is MVP. Requires separate terminal/quit/focus design delta. |
+| Embedded terminal S-20 / app-server S-22 / ACP S-30 | Proposed DD4 §6.15: attached terminal, owned protocol requests, authority/disconnect and Quit. External remains default; ACP requires verified per-operation capabilities. Awaiting owner approval. |
+| Worktrees S-39 / terminal status S-40 | Proposed DD4 §6.15.5/§6.15.7: write/copy/removal previews and inferred facet. Engine evidence does not qualify interactive copy or OSC reporting. Awaiting owner approval. |
 | MCP grant UI S-21 | Reuse scope fieldset and confirmation; disclosure that agent/provider may receive results and masking is best effort; no grant layout now. |
 | Usage broker S-41 | Off by default, per-profile/provider disclosure names host, credential source, data, interval and global off action. CRED applies; key entry one-shot broker channel and displayed only as a 4-character suffix; no key input layout now. |
 | Local diagnostics S-44 | Content-free local metrics, masked owner export only; reuse detail tables and error blocks. |
@@ -606,6 +726,8 @@ This table applies to **each** surface, in addition to its detailed content abov
 
 
 ### 6.14 Missions (v1-M; design delta 3 rev 2, approved by the owner 2026-11-25)
+
+**Proposed DD5 amendment — §1.3:** Apply §1.3 to list, page, run strip, approval, artifacts and Autonomy. List rows are clickable: name, borderless tinted state, nonzero Needs you, then known nonzero progress/spend only when started. No zero PR/blocked/worker columns; Not started appears once at page level before a run. Page before run: one summary sentence, no four empty tiles; Review approval is the one filled action, with exact accessible name. After start use one compact summary line with known progress/spend and visible partial/unavailable qualifiers; Details retains the full FR-70 report, including measured zeros. Pending tasks have no boilerplate Evidence unavailable before any attempt; attempted tasks without evidence still say Evidence unavailable. State words use §3 tinted pills. Stop is danger ghost/outline and danger filled in confirmation; Approve is success filled. Plan/PRD/Audit log remain compact labeled domain links or move together into More, retaining direct access and return anchors; no new tabs. Needs you keeps actual decisions and one explicit action each, using a single primary for the next decision and secondary actions for peers. Stop stays visible/scoped. Approve run is visible Approve with exact accessible name; What/Allowed/Limits, unsafe defaults, overshoot and preloaded Details remain on the sheet. Autonomy retains presets/Advanced, thresholds, visible unsaved/PR-only/overshoot warnings and tightening consequences.
 
 Post-MVP. Adds **Missions** as the fifth destination after Dashboard, Session, Agent Map and Settings (amends D-PD-01 for v1-M only; the MVP keeps four). Built only after S18 qualification, verified at Gate M (PRD v1.4 S-45, FR-60..FR-72). Section numbers below were §2–§8 of the delta; its proposal history and reviews are in git history (`docs/design/xaibo-design-delta-3.md`, folded 2026-11-25).
 
@@ -700,7 +822,7 @@ Per-mission **Limits** disclosure shows inherited ceilings beside overrides: onl
 
 Primary labels use at most three words; each block has at most one short helper sentence. Data titles and necessary uncertainty reasons remain complete; longer explanations belong in Details or Learn more.
 
-No new colors/pairs/fonts/shadows/icons. Reuse binding §2 literals, 14/22 px body, 13/20 metadata, existing 36 px controls, ≥32 px targets, 184 px rail, spacing/radii, 2 px focus ring/gap. Compact mission/task rows propose a 64 px minimum, growing with content, instead of the generic 104 px record minimum. No truncation of uncertainty, invisible evidence or tooltip-only reasons. Color supplements words; Stop is danger text on neutral. Reused contrast minima: text **5.21/6.86**, primary **7.65/8.25**, line **3.66/3.79**, focus **6.18/6.86** light/dark. No §8.2 addition.
+Approved DD3 baseline introduced no new colors/pairs/fonts/shadows/icons. Proposed DD5 rev 2 supersedes this presentation with §2 semantic tints, §4 Lucide icons and §5 button colours; no fonts/shadows are added. Reuse binding geometry and 14/22 px body, 13/20 metadata, existing 36 px controls, ≥32 px targets, 184 px rail, spacing/radii, 2 px focus ring/gap. Compact mission/task rows propose a 64 px minimum, growing with content, instead of the generic 104 px record minimum. No truncation of uncertainty, invisible evidence or tooltip-only reasons. Color supplements words; proposed DD5 Stop is danger ghost/outline with danger-filled confirmation. Baseline contrast minima: text **5.21/6.86**, primary **7.65/8.25**, line **3.66/3.79**, focus **6.18/6.86** light/dark. Proposed DD5 rev 2 pairs are added to §8.2.
 
 | Surface | Empty/loading/error | Stale/unavailable |
 |---|---|---|
@@ -748,6 +870,99 @@ Mock uses native [HTML disclosures](https://developer.chrome.com/docs/modern-web
 
 No permission, evidence, reporting or safety requirement needs weakening. Binding-design adoption must record the compact row height and two-control filter exception above. All approval/disclosure obligations remain on the sheet.
 
+### 6.15 Embedded terminal and owned control (v1-A; design delta 4)
+
+**Approved by the owner 2026-12-01.** Codex authors; Claude reviews; owner approves. Scope: FR-20..FR-26, FR-55; S-20/S-22/S-30/S-39/S-40; EC-68/69/88/111/112; plan V1A-T02..T07/T09..T11 and approved D-A-01/D-A-02. This delta changes no top-level navigation, collection guarantee or native transcript. Static mock: `.handoff/v1a-t02-mock.html`, synthetic data only, five scenes in each theme at the §2.4 initial outer-size baseline 960×640. Static controls illustrate states, not working agent operations.
+
+**Proposed DD5 presentation amendment — §1.3:** all delta-4 subsections below use the shared icon component, tint selectors, §3 tinted status pills, one primary and plain-language Agent protocol copy. Technical ACP references below name the transport only, never a product label. Ownership rows keep visible words under the owner’s 2026-12-01 approval; FR-23 unchanged.
+
+#### 6.15.1 Placement, size and terminal appearance
+
+In Conversation only, the terminal is a bottom row below the transcript utility actions; DD5 removes the `Read-only observation` sentence. Keep the seven-section index above the independently scrollable transcript body. Header, index and utility row remain reachable. Initial terminal output height is 160 px; a named horizontal separator `Resize terminal` sits between utility row and terminal heading, with a ≥32 px hit area containing a decorative 1 px divider. Pointer drag or focused Up/Down changes height by 16 px; Home minimizes to 80 px, End takes available room while preserving at least 80 px of transcript body. Clamp to available space; changes never move focus. These are layout measurements, not new tokens. If chrome/text leaves insufficient room, use natural document scrolling rather than clipping. At narrow widths controls and metadata wrap, terminal stays full width, and transcript/terminal remain stacked; only the terminal grid may scroll horizontally, never the page. Refit rows/columns after layout settles; no stretching glyphs.
+
+Heading order: `Terminal` → agent/profile/session title → ownership → terminal process state → icon buttons named `Enter terminal`, `Accessible output`, `Hide terminal`, then icon + **End** (accessible `End terminal`). Use launch, file, down-chevron and ended geometry respectively; collapsed Show terminal uses up-chevron. All have focus/hover tooltips. Command+Escape help remains visible. End still opens the existing Cancel-default confirmation. Wrapping is allowed. Input focus is opt-in, never taken by output, spawn or reopen. `Hide terminal` collapses the panel to its heading row with status and `Show terminal`, naming the live terminal. It never terminates, detaches or releases a live reservation. Switching Session sections hides the panel without stopping it; `Show terminal` remains in the utility row and returns to Conversation. Switching sessions never routes keys to a background PTY. Multiple PTYs are reached through their Session records, not another global tab strip.
+
+Use system monospace, body 14/22 px; terminal-bg background, terminal-fg default foreground and terminal-blue cursor with no blink in **both** app themes. Separate the block at a glance with a terminal-panel tinted header/gap (8 px inset), rounded 12 px panel / 8 px output corners, and a visible 1 px terminal-line border around the output. Keep it flat with no shadows. Header/help/buttons use terminal-fg/muted/red on terminal-panel; hover uses terminal-tint and focus uses terminal-blue. Terminal appearance remains dark when the page theme changes. xterm 6.0.0 DOM renderer, addon-fit and addon-unicode11 (Unicode 11 widths) per D-A-02; no WebGL. CJK and emoji use their measured cell widths, never UI icons. Production keeps external same-origin CSS and `default-src 'self'; connect-src 'self'`; only the approved xterm style requirement adds renderer `style-src 'self' 'unsafe-inline'`. No inline scripts, remote assets, font downloads or new dependency. Escape sequences cannot open URLs, run commands, access files or write clipboard; links remain inert text. Explicit owner Copy uses the existing clipboard action; pasted text targets only the focused, authorized PTY.
+
+ANSI uses the §2 terminal tokens only. Indices 0–7 and bright 8–15 respectively: **terminal-muted, terminal-red, terminal-green, terminal-yellow, terminal-blue, terminal-red, terminal-cyan, terminal-fg** on terminal-bg (both banks identical). Bold may use weight 600, never brighter untested colors; no dim opacity, blink or invisible text. Inverse is terminal-bg on terminal-fg, overriding foreground/background requests so selected menus remain visible. Every ANSI background, including arbitrary indexed/RGB, maps to terminal-tint with terminal-fg text; never combine an ANSI foreground with that background. Arbitrary indexed/RGB foregrounds normalize to terminal-fg. Selection uses terminal-fg on terminal-tint, including over inverse text; cursor uses terminal-blue on terminal-bg with terminal-bg glyph inside a block cursor. Underline/strike retain the approved foreground. This reduced palette sacrifices ANSI color fidelity for contrast; output words provide meaning. §8.2 inventories every resulting pair. T03 verifies permission/choice menu visibility under inverse and background highlighting.
+
+#### 6.15.2 Focus, bounded history and authority
+
+Visible help beside Enter terminal: **`Command+Escape leaves terminal input`**. This chord is intercepted before xterm in both normal and accessible input modes and focuses Enter terminal; the following Tab reaches Accessible output and the rest of the toolbar. Tab/Shift+Tab and plain Escape inside terminal input continue to reach the agent; the rest of Xaibo's shortcuts do not consume agent keystrokes there. Outside input, ordinary §5.3 navigation applies. Enter terminal moves focus to the named terminal input, described by this help and the destination identity; never auto-focus on an update. Hide terminal first restores Show terminal in the retained heading row; switching section/session focuses its existing destination. Reopen restores the saved non-input control, or terminal heading if absent, never starts a new process.
+
+`Accessible output` selects a read-only, bounded plain-text output view with terminal escapes removed and visible control escapes per §6.3. It has the same history/truncation and separate labeled `Terminal input` field plus explicit Send to terminal button; this sends bytes to the PTY, not a protocol prompt. It is disabled under the same authority rules. No keystroke echo is promised by the terminal program. Native text selection/reading and paging work; `Read latest output` advances explicitly. Do not announce the entire stream: a polite `New terminal output available` announces once until read, with Pause announcements available. Preserve reading anchor on updates. Native xterm screen-reader mode may supplement, not replace this alternative.
+
+Main retains at most 1 MiB replay per PTY, no disk persistence; renderer scrollback 5,000 lines. Reopen displays surviving live output in sequence without gaps/duplicates within that retained range. If anything was evicted show **`Earlier output truncated`** before the oldest retained text, including accessible output; terminal replay is not a durable transcript. Replaying is display-only: no new lifecycle evidence, probes, clipboard/host actions or protocol replies. Xaibo restart offers no claim of surviving terminal history/control.
+
+| Evidence / event | Visible state and permitted actions |
+|---|---|
+| Spawn accepted, no reliable native-session binding | `Starting…`; `Ownership unavailable — awaiting session evidence`; process fact `Terminal running` if known. No fabricated chat/session; PTY input and session protocol actions disabled until trustworthy binding. Hide/End remain process-scoped. End terminal opens a Cancel-default confirmation naming the agent/profile, terminal and cwd: `End this terminal and its child processes? Unsaved work may be lost.` Confirmed End uses main-owned verified teardown; it never purges retained session history. Failure remains visible, never reported as stopped. |
+| This-Xaibo process/channel is live, fresh, reliably bound to agent/profile/native session/current generation | `Controlled here`; Enter terminal or owned protocol actions enabled only for that matching transport. A protocol-only thread does not invent a PTY. |
+| Channel/service lost or authority stale | `Control unavailable — connection lost` or `Control unavailable — authority stale`, time and last-known facts; input, Send, permission responses, Interrupt and resume controls disabled. Read retained output; End terminal remains available only through main's verified process handle. Ownership: Detached only when supplied by authoritative ownership projection, otherwise Ownership unavailable. |
+| Native app-server thread notLoaded | `Ownership: Detached`; readable history and coverage reason; no attached-control claim. Explicit supported load/resume may be offered after current capability/concurrency/grant checks. |
+| Child exits | `Terminal exited · code [code]` or `Terminal exited · signal [signal]`; absent exit detail says unavailable. Input disabled. Session lifecycle/confidence remains separately evidenced; exit alone is not Ended. Retained output readable; fresh Resume/Fork uses launch checks. |
+
+Never reconnect/resume, resend a prompt or approve permission automatically. A newly bound generation requires fresh user action; invalidated requests stay invalid. Typing Ctrl-C is allowed only as owner input into the focused owned PTY: Xaibo does not synthesize an interrupt, and input sent proves neither interruption nor completion. App-server/ACP Interrupt is explicit, names the owned destination, and shows Requested until eligible acknowledgement/evidence; failure stays visible.
+
+#### 6.15.3 Launch, resume and fork
+
+Amends §6.7 only for v1-A. After cwd place a `Launch destination` fieldset: **External terminal** initially checked on every new Launch/Resume/Fork, **Embedded terminal** alongside, and a third radio **Agent protocol** disabled with adjacent `No verified agent protocol support` until individually verified; no persisted preference. Same validated command/args, cwd, capability checks, environment grant key names and separate grant renewal. Embedded uses structured argv without a shell; no plain-shell launcher. Final visible verb is icon + `Launch` (or `Resume`/`Fork`); its accessible name and tooltip name the selected destination: `Launch in terminal` for external, `Launch embedded` for embedded (Resume/Fork substitute their verbs). The selected destination remains visible above. A disabled destination states its exact reason, including terminal capacity reached; proposed maximum 8 live PTYs remains evidence-dependent, not a performance guarantee. Reserve the slot/control before async confirmation and recheck before spawn; no duplicate submission.
+
+Below destination, `New worktree` starts unchecked when cwd is inside a verified git repository; otherwise disabled with `cwd is not in a verified git repository`, `git unavailable`, or checkout-filter reason. Choosing it exposes branch, destination and base revision fields, then `Preview worktree`; never create on toggle. §6.15.5 replaces the ordinary final launch step until creation has a reconciled result. Command preview shows the new cwd. Cancel before mutation returns exact launch trigger; grant renewal never doubles as worktree creation consent. Launch failure preserves a created worktree result.
+
+Resume/Fork preserve native compatibility and §6.8 concurrency warning; a live owned reservation cannot be bypassed by Resume anyway. Reliable binding keeps the same provisional focus anchor. Removing a provisional row never releases or terminates live control; an unbound live PTY remains reachable from its launch result with Show terminal/End terminal, including on narrow views.
+
+#### 6.15.4 Owned protocol prompts and requests
+
+**DD5 presentation:** request dismiss/Details/next-view controls use §1.3 icons. Permission/input state, destination, exact tool/action and paths/arguments remain visible before response; long content scrolls in bounded pages, never tooltip-only. Allow once/Deny/Send answer keep literal protocol scope words. Allow once is success filled; Deny is danger outline until a Cancel-default confirmation owns danger-filled Deny. A displayed request says Waiting for permission when that lifecycle is evidenced. Response sent/expired/disconnected/outcome unavailable stay explicit. Prompt and answer actions are domain actions with words; pending requests never collapse into a status icon.
+
+For Xaibo-owned Codex app-server threads or qualified ACP sessions, show one named **Owned controls** region below the utility row (below terminal if both exist), never inside transcript content. Destination identity is always visible: agent, profile and session title (native identity in a local Details disclosure). `Prompt` textarea → `Send prompt`; preserve draft on error/disconnect, disable submission without current authority or while submission outcome is unknown. No automatic retry; acceptance displays `Prompt sent`, not turn completed. New prompts do not implicitly answer pending permission/user-input requests. Codex shows `Codex Desktop / VS Code visibility not verified for this thread` unless current compatibility evidence supplies the precise known limit; native-picker visibility never promises approval routing.
+
+Pending request card: heading `Permission requested` or `Input requested`; destination identity; exact requested action/tool, cwd/paths/arguments and requested scope/duration when present; request/channel provenance and expiry if known. No raw protocol JSON editor. Long action content uses bounded text continuation with an explicit gap if incomplete; missing/invalid action detail disables approval with reason. Treat all agent questions, options, paths and tool content as untrusted plain text with visible escapes, no markdown/active links/HTML. Request text never becomes instructions for Xaibo.
+
+Permission offers `Deny` and `Allow once` only when those exact protocol choices exist; other offered scopes use literal explicit labels (never silently broaden once to a session grant). No preselected approval; no Enter-to-approve from request body; action needs the owner. User-input request uses labeled fields/choices from the validated request, no guessed/default answer; `Send answer` requires complete valid input. Follow protocol-designated secret masking where supplied, with no content logging/export. Disabled choices carry their reason.
+
+Main/service bind response to the current request ID, agent/profile/session and channel generation; disable actions during Sending and prevent duplicate submission. Successful acknowledgement → `Response sent`; rejected/expired → `Request expired — response not sent`; generation/disconnect → `Request disconnected — response not sent`; a late/duplicate response → `Response rejected — request no longer current`. Unknown delivery → `Response outcome unavailable`, no retry until reconciliation. Resolved cards stay readable with outcomes, then owner can dismiss; never report success from an unknown reply. No focus theft when a request arrives; announce destination and request kind once, not untrusted content. After responding keep focus at the outcome; Next request is explicit.
+
+ACP is a Launch destination (§6.15.3); ACP Load/Resume belong beside the session’s Resume/Fork actions (§6.8), never among launch fields. ACP Start/Load/Resume and permission choices enable only for declared, individually verified agent/version capabilities. Otherwise disabled with `No verified agent protocol support` or `Agent protocol load unsupported`/specific verification reason. Initialize-only advertisements and fake-agent tests do not enable real actions. Never claim attachment to an externally running session or auto-install registry distributions. Protocol controls have no alternate route around launch grants, concurrency locks or stale authority.
+
+#### 6.15.5 Worktree preview, copy and removal
+
+**DD5 presentation:** icon Close/Back/Expand/Collapse/Details; retain Create worktree and Remove worktree words for the exact mutations; git-branch-plus marks creation, Remove is danger outline in the toolbar and danger filled in confirmation. This preview is a consent surface: repository/base/destination/branch, every write category, selected copy/link policy, measurement gaps, shared-content warnings and Branch retained remain inspectable in the dialog. Do not apply the ordinary hide-paths rule here.
+
+One viewport-bounded preview dialog, not a wizard. Order: repository/base/destination/branch → **Writes** → **Ignored files** → **Setup script** → validation/outcome → Cancel / `Create worktree`. The write list explicitly names worktree directory and checkout files (bounded manifest pages with totals or unavailable), new branch and ref, shared git worktree metadata entry, Xaibo pending/ownership manifest, and every selected copied/linked path. Summaries may collapse path pages, never omit a write category; incomplete write preview cannot authorize creation. Bind confirmation to canonical repo identity, base commit, branch, destination and selections/policies. Revalidate before mutation; change invalidates consent and requires a fresh preview/confirmation. Hooks disabled, prompts off, network transports disallowed; checkout filters/external checkout commands refuse creation. Existing branch/path refuses with a reason.
+
+Ignored-file candidates are bounded paged checkboxes, **all initially unchecked**. For each candidate display path, recursively measured logical bytes and entry count, measurement state and selected policy. Never follow symlinks while measuring. Summary displays selected bytes/entries, cap, omitted/skipped reasons and **`may be partial`** whenever enumeration is incomplete. Incomplete selected measurement blocks creation/copy; an acknowledged incomplete candidate inventory may proceed with fully measured selected paths only, without implying all candidates were listed. Proposed cap **2 GiB / 50,000 entries**, enforced during copy too; T10 volume evidence must justify it before shipping, a changed cap returns to owner.
+
+Default policy `Clone if supported; otherwise copy` is explicitly selected and previewed; owner may instead choose `Clone only`, `Copy`, `Hard link` or `Symbolic link` where validated/supported. Hard link warning: `Shared contents: edits affect the source`; symbolic link: `Depends on the source path`. Show fallback explicitly; never silently switch to links. Refuse traversal, reserved git metadata, ancestry/collision/case/Unicode aliases, unsupported types or links escaping approved roots. Setup script path and complete bounded text are inspectable under `Setup script — shown only, never run`; Xaibo offers no Run action. Unreadable script says unavailable rather than displaying guessed content.
+
+During creation show `Creating worktree…`, lock resubmission; Close after dispatch does not cancel/rollback. Reconciled success shows branch/cwd and `Launch embedded` or external equivalent as an explicit next action, rechecking grants. Failure/cancellation/crash retains `Worktree may be partial` with created/failed/skipped/unknown paths and reasons; `Review worktree`, explicit `Launch…` only after safe reconciliation, and `Preview removal`. No automatic launch, cleanup or assumed rollback. Unknown outcome uses §5.1 and blocks launch/removal until reconciled.
+
+Removal uses a fresh per-worktree preview and `Remove worktree` confirmation, Cancel default. Disclose directory and all checkout/ignored/copied files that would be deleted (including ignored files git would otherwise silently delete), bytes/entries when measured, links removed and whether targets remain, shared metadata removal and **`Branch retained`** with ref. Refuse while any owned launch uses it, with `Worktree in use by an owned launch`; do not enable merely because its provisional row was removed. Refuse uncommitted changes, changed copied files, foreign additions, unowned/uncertain paths or incomplete removal inventory. No force; link targets and retained branch are never removed. Stale preview needs re-confirmation. Success focuses result heading; Cancel restores exact Remove trigger, or surviving worktree result heading.
+
+#### 6.15.6 Quit before teardown
+
+**DD5 presentation:** icon Close (accessible Close, Escape = Cancel), visible Cancel and Quit Xaibo; no abbreviated or icon-only destructive consent. Retain full consequence sentence and all live destinations/cwds/process states in the scrollable dialog, one danger-filled primary Quit Xaibo with power icon. No duplicate filled background action.
+
+Application menu, tray and keyboard Quit share **one main-owned** warning when any PTY is live, including hidden, unbound or disconnected ones. Repeated Quit focuses the existing warning; it never creates another dialog. Title **`Quit with live terminals?`**. Text: `Quitting ends these terminals and their child processes. Unsaved work may be lost.` List every live terminal by agent/profile/session or `Awaiting session evidence`, cwd and process state, with bounded paging if needed; no prompt/output excerpts. Footer **Cancel** (default/initial focus; Escape/window close = Cancel) and **Quit Xaibo**. Body scrolls, title/footer stay reachable at narrow/scaled sizes. The warning must precede mission shutdown, service stop or any terminal signal; mission shutdown obligations remain coordinated, never bypassed by this dialog.
+
+Cancel restores normal admission and the prior valid focus/window state, with no child stopped or pending request invalidated. Confirm stops new admission, invalidates pending controls, then tears down verified current PTY processes/descendants with HUP and KILL after the initial 2 s grace per D-A-02, coordinated with mission shutdown before service stop. A teardown failure is visible with a fixed safe reason and unresolved terminal names; never claim a confirmed stop or normal exit without evidence. No warning solely for an already exited PTY's retained output. No added tray content; main can show the warning even when the renderer/window was closed.
+
+#### 6.15.7 Terminal evidence, states and verification
+
+Below session lifecycle show a separate evidence facet **`Terminal report · inferred`**, reported state and observed time, only from eligible OSC 7501 ingress for the bound PTY generation. Never confirmed and never authoritative protocol evidence; any program/descendant can write it. Any hook/report/native-file evidence makes this facet-only, including after reopen. With none, it may provide inferred lifecycle at heuristic tier; delayed reports never override newer evidence. Reset/exit clears its current claim; unsupported state is Unknown. S15 must qualify the exact probe response/version first; replay never reprobes or re-ingests. No external-terminal facet.
+
+| Surface | Empty / loading / failure | Stale / unavailable / estimates |
+|---|---|---|
+| Terminal | No panel before request; Starting/Connecting process fact; spawn failure gives safe code + explicit Retry via launch dialog | Retained output readable, controls locked on stale authority; terminal exited separate; truncated text explicit; no estimated lifecycle/cost |
+| Protocol controls/requests | No pending requests only after successful read; Sending locks duplicates; failed response retains request/draft and safe reason | Disconnect/late/expired outcomes above; missing capability disabled; unknown delivery never success |
+| Worktree | Nothing selected; Measuring/Creating local to preview; failure preserves result and manifest facts | Stale preview invalidates confirmation; missing git/filter/cap/measurement disables; bytes/entries measured or unavailable, never guessed |
+| Quit | No live PTY means ordinary coordinated Quit; repeated requests coalesce | Unknown process state listed as unknown and reconciled; teardown failure visible, no silence-based stop |
+
+Authoring checks: local HTML parser assertions confirm ten frames/two themes, required scenes/labels, and no scripts, remote assets or resource URLs; token contrast calculations and `git diff --check` pass. Claude rendered the mock in Playwright MCP Chromium via `page.setContent` (file: URLs are blocked there) at 1440 px, both themes and all five scenes, with 0 console errors/warnings; screenshots reviewed. Keyboard and screen-reader behaviour remain unverified because this is a static mock.
+
+Implementation acceptance: §2.4 both themes/all baseline sizes, 200% text, 320 CSS px and combined text spacing; terminal Tab capture and Command+Escape exit; separator keyboard resizing; show/hide/section/session/window focus restoration; accessible output reading without stream flooding; CJK/emoji widths; selection; authority loss/disconnect/late/duplicate requests; slot/resume races; child exit vs lifecycle; truncation and display-only replay; one Cancel-default warning before teardown, repeated Quit and descendant cleanup; complete write/copy/removal previews and refused/partial cases. EC-68/69/88/111/112 and app egress canaries remain implementation checks, not mock evidence. Resource metrics with one PTY do not certify eight. Claude diff-only review then owner approval precede implementation/baselines; this authoring task does not run app, agents, sudo or network.
+
 ## 7. Formats and fixed labels
 
 ### 7.1 Formatting contract (D1, D3)
@@ -772,9 +987,9 @@ UI language is English. Numeric formatting uses `en-US` grouping/decimal punctua
 
 Live relative/countdown text updates do not announce every second; source/state transitions announce through one batched polite region. Suspend/resume recomputes local countdown and service freshness, never requests quota. `~est` is the visible suffix/prefix for estimated token/context values; do not use it for cost (which already uses ~$ and Estimated cost). Exact measurements are not relabeled estimated because they are old; they become stale.
 
-### 7.2 Fixed-label placement and accessible copy (C1–C34)
+### 7.2 Fixed-label placement and accessible copy (C1–C34; proposed DD4/DD5 labels)
 
-All labels below are literal, case and ellipsis included. `[value]`, `[model]`, `[effort]`, `[time]` and `[date]` are substitutions, not on-screen brackets. Every named component follows §5 states; all use semantic foreground on a neutral background. Static text is its own accessible text unless an expansion is given. No additional tooltip is required to discover it.
+All labels below are literal, case and ellipsis included. `[value]`, `[model]`, `[effort]`, `[time]` and `[date]` are substitutions, not on-screen brackets. Proposed DD5 icon and label dispositions at the end of this subsection supersede older visible placement instructions after approval. Every named component follows §5 states; baseline uses semantic foreground on neutral; proposed DD5 rev 2 status pills use matching §2 tint/foreground. Static text is its own accessible text unless an expansion is given. No additional tooltip is required to discover it.
 
 | ID | Literal label / pattern | Component, position, style | Accessible text |
 |---|---|---|---|
@@ -813,16 +1028,53 @@ All labels below are literal, case and ellipsis included. `[value]`, `[model]`, 
 | C33 | Messages/residual ~est; Unattributed used | Reserved later Context ledger labels §6.3.1; no MVP values | Estimated residual messages; Unattributed used context; later quantity/coverage |
 | C34 | Project | OS notification project slot and attention approved-label slot until confirmation; ink | Project (never derive notification label from path/title) |
 
+Proposed DD4 additions (v1-A only); exact visible wording is also the accessible text, with destination identity included in control names where needed:
+
+| Label / pattern | Placement and semantics |
+|---|---|
+| Ownership unavailable — awaiting session evidence | Provisional result and terminal header, muted; no session/control claim |
+| Control unavailable — connection lost / Control unavailable — authority stale | Disabled-control reason, warning; retain last-known time |
+| Terminal running / Terminal exited · code [code] / Terminal exited · signal [signal] | Process fact next to ownership, not lifecycle; absent details unavailable |
+| Earlier output truncated | Oldest retained output boundary in both output modes, warning |
+| Terminal report · inferred | Separate facet with state/time and untrusted-source explanation |
+| Command+Escape leaves terminal input | Visible help and input description; chord reserved locally |
+| Permission requested / Input requested / Response sent | Owned request heading/outcome, destination always visible |
+| Request expired — response not sent / Request disconnected — response not sent / Response rejected — request no longer current / Response outcome unavailable | Request outcome, no automatic retry or success claim |
+| External terminal / Embedded terminal / Agent protocol / New worktree | Launch fieldsets; external default, Agent protocol disabled with visible reason until verified, new worktree unchecked; proposed DD5 wording |
+| Load / Resume (Agent protocol) | Session actions beside Resume/Fork (§6.8), in labeled Agent protocol group, disabled with adjacent capability reason; proposed DD5 wording |
+| Enter terminal / Accessible output / Hide terminal / End terminal / Show terminal | Four terminal toolbar actions; Hide retains heading/status and Show terminal; utility-row Show terminal remains when the section is switched |
+| No verified agent protocol support / Agent protocol load unsupported | Disabled capability's adjacent reason; proposed DD5 wording |
+| may be partial / Worktree may be partial / Branch retained | Candidate inventory/result/removal preview; qualify exact affected paths |
+| Quit with live terminals? / Cancel / Quit Xaibo | Main-owned warning, Cancel default |
+
+**Proposed DD5 label disposition — §1.3 overrides older placement prose under the owner approval 2026-12-01.** Literal honesty/safety words below stay exact; “moved” never means removed from accessibility or unavailable before consent.
+
+| Disposition | Labels / destination |
+|---|---|
+| Removed from default primary UI | confirmed suffix (accessible tier/Details retained); normal row Connected (integration state Connected retained); Origin CLI; Coverage —; Active; retention paused; Read-only observation; End of available records; Needs you 0; 0 PR ready; zero blocked/live/worker counters; default pending-task Evidence unavailable before an attempt. No valid measured quantity is reclassified missing. |
+| Moved to Details | Full cwd/path, native ID, origin, normal retention/purge policy, full provenance and grouping evidence; healthy row receipt/completeness facts. Keep and policy controls remain available. Abnormal gaps/unknowns and required reading source/time stay adjacent to claims. |
+| Moved to More/filter disclosure | Trash, Suppressed; Projects and folders under Filters; Plan/PRD/Audit log may share More on tight mission headers. Search Apply removed; complex-filter Apply/Reset retained. |
+| Moved from visible button text to accessible name + tooltip | Close; Back / Back to map / Back to session list / Return to Dashboard; More actions; Details / Session details / About ownership; Search; Filters; Copy visible text; Refresh/Rescan; Go to first turn; Go to latest; Expand/Collapse; Hide terminal/Show terminal; Open in new view / Open in Session / Open in VS Code; Set path…. No title-only tooltips. |
+| Short visible domain verbs, exact names retained | Launch in terminal / Launch embedded → Launch; Fork instead → Fork; Resume anyway → Resume; Approve run → Approve; End terminal → End. Resume, Fork, Stop remain words. Destination/consequence/scope stays visible nearby. |
+| Plain-language replacements | ACP (agent protocol) → Agent protocol; no verified ACP agent → No verified agent protocol support; ACP Load / ACP Resume → Load / Resume in an Agent protocol context; ACP Load unsupported → Agent protocol load unsupported; Coverage → Data completeness except literal C26; Membership evidence → Why grouped; Lifecycle receipt / Content coverage → Activity received / Conversation available. Data model names unchanged. |
+| Kept C1–C17 | Probably waiting; Finishing…; Background work; Unknown; Model unavailable; Context unavailable; model · effort; ~$; Estimated cost; known subtotal; ~$ unavailable; Owner-set fallback; ~est; Content incomplete; Transcript only, not resumable; native deleted/archived; Account scope unverified; Unavailable from passive sources. C11 can be in price Details, but applied fallback remains qualified. |
+| Kept C18–C34 | Source time unknown; observed …; Reset passed; awaiting observation; Stale · [time]; Awaiting next usage; month to date; some details expired; details expired, totals only; Source format drift detected; Coverage gap; all C27 ownership words under Q1; R1–R5 findings and expected-work alternatives; Untitled; Prices as of …; observed workload, not a quality benchmark; Starting…; Messages/residual ~est; Unattributed used; Project. Findings keep evidence access. |
+| Kept DD4 safety/authority | Ownership unavailable — awaiting session evidence; Control unavailable — connection lost / authority stale; Terminal running/exited; Earlier output truncated; Terminal report · inferred; Command+Escape leaves terminal input; Permission requested / Input requested; Response sent and all expired/disconnected/rejected/unknown outcomes; may be partial; Worktree may be partial; Branch retained; Quit with live terminals?; Cancel; Quit Xaibo. |
+| Kept other consent/operational labels | Collection: [state]; Health: Detached / Ownership: Detached; Waiting for permission; Controlled here; unavailable; Applying changes…; Outcome unavailable and closing consequence; disabled-with-reason text; Allow once / Deny / Send answer; Create worktree / Remove worktree; Purge; concurrency title and silence warning; Stop/Stop failed/Stop result unavailable. |
+
 ## 8. Accessibility and pair inventory
 
 ### 8.1 Applied screen requirements
+
+**Proposed DD5 additions — §1.3:** every universal icon button keeps its former action name and associated focus/hover tooltip; 16 px SVG, ≥32 px target, unclipped 2 px focus/gap. One exposed tooltip per scene/theme demonstrates its local icon action, including Close, Details and Go to latest. Escape dismisses real tooltips without executing actions; production behavior must be verified. Ownership keeps Q1 visible words as approved by the owner 2026-12-01, so no new keyboard stop is needed on every static row; no icon-only ownership. Cards use one primary link plus sibling actions; Enter opens, Space activates buttons, no nested control. Search updates keep typing focus, discard stale replies and announce once; segmented groups retain manual keyboard activation. Details opens at its heading, Close/Escape restores its exact trigger. Modal bodies retain all consent facts, Cancel default and prior transaction semantics. No text shrinks or clips to meet 1280×800; production retains 320 px reflow/200%/text spacing. Selected section uses approved tint pair already in §8.2. Rev 2 pairs are explicitly added and computed in §8.2. This static authoring task does not certify real keyboard, screen reader, renderer, authority or baseline behavior.
+
 
 | Surface | Semantic structure / names (F1–F4) | Focus and reflow verification (F5–F6) |
 |---|---|---|
 | Four-area frame | Named refined A Xaibo detective SVG and plain system-UI text wordmark; nav links Dashboard, Session, Agent Map, Settings as their areas ship; aria-current; collection band stays in frame. | §5.3/§6.0 destination focus; natural-width links wrap with a fifth fixture link without adding a real fifth area. Verify the ≥1200 leading rail and smaller wrapping top band; no focus ring clipped by wrapped nav. |
 | Dashboard + attention + scope history | Main h1, one four-tile definition summary (4/2/1 columns) with exact categorical microbar alternatives, scoped observed-history line/area and arc, then current-state/Agents/monthly regions in DOM order and local Live sessions/Needs attention/Usage and history controls; full status/confidence/health words; named scope history day controls; separate live regions. | §6.1–6.2 single main scrollport, compact two-line/full narrow rows and Session details disclosure; local view/source anchors restored on Return from Session/Map; scope Close/day/page targets; live regions unaffected by chart fetch. Narrow preserves all fields. |
 | Dashboard monthly ledger | Chart title/description, visible number every bar/point, exact semantic table; distinct quota peaks; no chart in Session list. | §6.1.1 metric/filter/page/month/detail order; retained-session link goes to Session query then Return to Dashboard month; narrow 3-month subdivision/reflow. |
-| Session chat/open detail | Session h1 and selected title h2; Conversation role labels Owner prompt/Agent response; collapsed Available reasoning/tool result controls; no composer/Send; each message's provenance/model. | §6.3 source/list returns, 7 wrapping controls (Conversation, Timeline, Tools, Subagents, Files, Context, Cost); live latest/ended first initial anchor, explicit Go to first turn/latest and stable tool/result disclosure anchor; hidden narrow pane never receives focus; deletion/Undo reveals proper pane. |
+| Session chat/open detail | Session h1 and selected title h2; Conversation role labels Owner prompt/Agent response; collapsed Available reasoning/tool result controls; no transcript composer/Send (proposed v1-A owned input is a separate region §6.15); each message's provenance/model. | §6.3 source/list returns, 7 wrapping controls (Conversation, Timeline, Tools, Subagents, Files, Context, Cost); live latest/ended first initial anchor, explicit Go to first turn/latest and stable tool/result disclosure anchor; hidden narrow pane never receives focus; deletion/Undo reveals proper pane. |
 | Session list/history tools | Labeled search/filters/modes; semantic project/folder lists and results; Trash/purge/Re-import scope explicit. | §6.4 Apply/result, mode/record/paging, chat selection/title; Back list query/anchor and §5.4 mutation targets; narrow list/chat swap, stacked filters. |
 | Agent Map hierarchy | One repository → worktree → sessions ARIA tree with root cwd/Project override groups; level/expanded/selected semantics, roving treeitems; session agent/profile text and service worktree session/live/agent summaries; bounded aria-hidden decorative connectors only on wide layouts; one semantic tree, no inaccessible canvas or duplicated graph. | §6.5.1 bounded root/branch/leaf pages, arrow/Home/End/typeahead, focused ancestor on collapse, Return from Session restores Repositories mode/path; narrow indent cap/wrapped cwd. |
 | Agent Map integration/Add agent | Separate Agents list, one row per agent/profile with FR-06 state, Lifecycle receipt, Content coverage and Open integration; named scoped panel; distinct lifecycle/content facts; wizard step headings; diff checkbox/caption/conflicts; native trust instructions. | §6.5.2 panel/wizard/modal restoration, scoped Profile select, Back to map restores Agents row/action or prior Map mode for Dashboard invocations; narrow panel instead of leading pane, wrapped unified diff. |
@@ -843,15 +1095,20 @@ Dashboard view, Session section, Session list mode and Agent Map mode are progra
 
 Apply §2.4's four text-spacing test overrides together in both themes, including 320 CSS px and 200% text. All content/actions remain available without overlap or clipping; navigation, dialog footer, records and virtual text remeasure and preserve focus/anchor. Use the existing same-origin stylesheet/CSSOM route; these overrides never become default tokens.
 
+Proposed DD4 accessibility additions: named terminal region/input and keyboard separator; visible escape help; plain-text accessible output with opt-in bounded announcements; labeled protocol fields and untrusted action region; native main-owned Quit modal with Cancel default; worktree checkboxes/measurement descriptions and dialog restoration as §5.4/§6.15. No color-only ownership/process/request state. Preserve request and reading anchors on updates; no auto-focus into input. Production screen-reader and keyboard behavior require implemented-app verification.
+
 ### 8.2 Closed pair inventory (F7)
 
-WCAG sRGB channels normalized to 0–1, linearization threshold 0.04045, luminance weights 0.2126/0.7152/0.0722, (lighter+.05)/(darker+.05). Test the unrounded result before rounding to 2 decimals. **64/64 checks pass: 22 text pairs + 9 neutral UI/focus/chart pairs + 1 chart/area-composite pair per theme.**
+Dark inverse tooltip (including terminal tooltips): foreground `#102443` on background `#F4F7FF`, **14.46:1** (minimum 4.5:1, Pass). The pointer uses the same `#F4F7FF` background; radius and pointer geometry are unchanged.
+
+WCAG sRGB channels normalized to 0–1, linearization threshold 0.04045, luminance weights 0.2126/0.7152/0.0722, (lighter+.05)/(darker+.05). Test the unrounded result before rounding to 2 decimals. **Baseline 66/66 checks pass: 23 general text pairs + 9 neutral UI/focus/chart pairs + 1 chart/area-composite pair per theme. Proposed rev 2 adds 14 passing checks (7 pairs × 2 themes): 80/80 general checks. The separate terminal inventory below adds 20 pairs per app theme (40/40 passing checks); 120/120 total.**
 
 | Foreground | Background | Minimum | Light | Dark | Result |
 |---|---|---:|---:|---:|---|
 | `ink` | `canvas` | 4.5:1 | 13.89:1 | 17.80:1 | Pass / Pass |
 | `ink` | `surface` | 4.5:1 | 15.49:1 | 15.35:1 | Pass / Pass |
 | `ink` | `tint` | 4.5:1 | 12.52:1 | 12.75:1 | Pass / Pass |
+| `surface` | `ink` | 4.5:1 | 15.49:1 | 15.35:1 | Pass / Pass |
 | `muted` | `canvas` | 4.5:1 | 6.61:1 | 11.37:1 | Pass / Pass |
 | `muted` | `surface` | 4.5:1 | 7.37:1 | 9.80:1 | Pass / Pass |
 | `muted` | `tint` | 4.5:1 | 5.96:1 | 8.15:1 | Pass / Pass |
@@ -882,16 +1139,55 @@ WCAG sRGB channels normalized to 0–1, linearization threshold 0.04045, luminan
 | `chart` | `tint` | 3:1 | 5.21:1 | 9.22:1 | Pass / Pass |
 | `chart` | `area-composite` | 3:1 | 5.38:1 | 8.32:1 | Pass / Pass |
 
+**Proposed DD5 rev 2 additions:** semantic foreground aliases retain the existing foreground-on-neutral checks; only matching semantic foreground/tint pairs are permitted. Chip/badge edges are decorative; words/dots/icons supply meaning. Success/danger filled boundaries also exceed 3:1 on canvas/surface/tint via the existing semantic-on-neutral rows. Focus uses a neutral offset, never an unlisted ring-on-fill pair.
+
+| Foreground | Background | Minimum | Light | Dark | Result |
+|---|---|---|---:|---:|---|
+| `accent-fg` | `accent-tint` | 4.5:1 text (also ≥3:1 UI dot/icon) | 6.33:1 | 5.13:1 | Pass / Pass |
+| `cyan-fg` | `cyan-tint` | 4.5:1 text (also ≥3:1 UI dot/icon) | 5.38:1 | 6.28:1 | Pass / Pass |
+| `success-fg` | `success-tint` | 4.5:1 text (also ≥3:1 UI dot/icon) | 6.29:1 | 6.13:1 | Pass / Pass |
+| `warning-fg` | `warning-tint` | 4.5:1 text (also ≥3:1 UI dot/icon) | 5.72:1 | 6.60:1 | Pass / Pass |
+| `danger-fg` | `danger-tint` | 4.5:1 text (also ≥3:1 UI dot/icon) | 5.84:1 | 5.73:1 | Pass / Pass |
+| `surface` | `success` | 4.5:1 filled-action text (also ≥3:1 boundary) | 7.56:1 | 10.53:1 | Pass / Pass |
+| `surface` | `danger` | 4.5:1 filled-action text (also ≥3:1 boundary) | 7.04:1 | 9.28:1 | Pass / Pass |
+
 Derived backgrounds (not new CSS tokens): 12% cyan over surface is approximately `#E0EDEF` light and `#1B374F` dark. Ratios use the unrounded composited channels. This area has no independent information/contrast requirement; only the opaque cyan data marks on it do.
 
-Minima: light text cyan/tint **5.21:1**; dark text accent/tint **6.86:1**. Light UI line/tint **3.66:1**; dark UI line/tint **3.79:1**. These are token calculations, not runtime accessibility certification or native-control contrast measurements.
+Minima including rev 2: light text cyan/tint **5.21:1**; dark text accent-fg/accent-tint **5.13:1** (baseline dark neutral minimum 6.86:1). Light UI line/tint **3.66:1**; dark UI line/tint **3.79:1**. These are token calculations, not runtime accessibility certification or native-control contrast measurements.
 
 
 Meaningful line/track boundaries and opaque chart data retain neutral gaps. Decorative dividers and the 12% history area carry no independent information. Focus retains 2 px neutral offset. Native OS contrast remains outside these CSS calculations. Verify both-theme logo, rail/top-band switch, 4/2/1 tiles, chart gaps/exact alternatives, focus clearance, text spacing, 200% text and 320 px reflow in the rendered app.
 
+Terminal pair inventory (approved by the owner 2026-12-01): both ANSI banks use the same seven foregrounds below. All ratios are identical in light and dark app themes. Text pairs must reach 4.5:1; the border also exceeds 4.5:1.
+
+| Terminal foreground | Background | Use | Light | Dark |
+|---|---|---|---|---|
+| `muted` `#B9C9E2` | `bg` `#0B1526` | ANSI both banks / default | 10.89:1 | 10.89:1 |
+| `red` `#FFACB9` | `bg` `#0B1526` | ANSI both banks / default | 10.31:1 | 10.31:1 |
+| `green` `#8DDFC0` | `bg` `#0B1526` | ANSI both banks / default | 11.70:1 | 11.70:1 |
+| `yellow` `#FFD166` | `bg` `#0B1526` | ANSI both banks / default | 12.67:1 | 12.67:1 |
+| `blue` `#93B8FF` | `bg` `#0B1526` | ANSI both banks / cursor / focus | 9.17:1 | 9.17:1 |
+| `cyan` `#63E6F5` | `bg` `#0B1526` | ANSI both banks / default | 12.33:1 | 12.33:1 |
+| `fg` `#F4F7FF` | `bg` `#0B1526` | ANSI both banks / default | 17.05:1 | 17.05:1 |
+| `bg` `#0B1526` | `fg` `#F4F7FF` | Inverse | 17.05:1 | 17.05:1 |
+| `fg` `#F4F7FF` | `tint` `#2E4164` | ANSI backgrounds / selection / hover text | 9.53:1 | 9.53:1 |
+| `bg` `#0B1526` | `blue` `#93B8FF` | Block cursor glyph | 9.17:1 | 9.17:1 |
+| `fg` `#F4F7FF` | `panel` `#1A2E4B` | Header/help/controls | 12.75:1 | 12.75:1 |
+| `muted` `#B9C9E2` | `panel` `#1A2E4B` | Header/help/controls | 8.15:1 | 8.15:1 |
+| `red` `#FFACB9` | `panel` `#1A2E4B` | Header/help/controls | 7.72:1 | 7.72:1 |
+| `blue` `#93B8FF` | `panel` `#1A2E4B` | Header/help/controls | 6.86:1 | 6.86:1 |
+| `muted` `#B9C9E2` | `tint` `#2E4164` | Hover controls / focus | 6.09:1 | 6.09:1 |
+| `red` `#FFACB9` | `tint` `#2E4164` | Hover controls / focus | 5.76:1 | 5.76:1 |
+| `blue` `#93B8FF` | `tint` `#2E4164` | Hover controls / focus | 5.13:1 | 5.13:1 |
+| `line` `#B9C9E2` | `bg` `#0B1526` | 1 px boundary | 10.89:1 | 10.89:1 |
+| `line` `#B9C9E2` | `panel` `#1A2E4B` | 1 px boundary | 8.15:1 | 8.15:1 |
+| `line` `#B9C9E2` | `tint` `#2E4164` | 1 px boundary | 6.09:1 | 6.09:1 |
+
+Only the listed terminal pairs are permitted; all backgrounds normalize to tint, inverse overrides ANSI, and selection overrides inverse. No dim/blink or arbitrary RGB pairs. ANSI meaning also appears in output text. Calculations close the palette; runtime xterm/menu qualification remains required.
+
 ### 8.3 Implementation verification boundary
 
-Phase 4 must parse the literal token values and test every pair in both themes, all 21 lifecycle/confidence mappings and keyboard/focus logic before TSX per plan. Playwright verifies roles/names, exact integer accessible values, no unqualified live on collection loss, all restoration targets, each narrow layout and rendered focus clearance. Synthetic long-content and 50-session runs measure performance; virtualization is a design constraint, not proof of M5/M12/M13/M14. Browser/console/visual checks and owner baseline approval happen on implemented screens, not on this Markdown. No new axe, font, chart, icon or styling dependency is implied.
+Phase 4 must parse the literal token values and test every pair in both themes, all 21 lifecycle/confidence mappings and keyboard/focus logic before TSX per plan. Playwright verifies roles/names, exact integer accessible values, no unqualified live on collection loss, all restoration targets, each narrow layout and rendered focus clearance. Synthetic long-content and 50-session runs measure performance; virtualization is a design constraint, not proof of M5/M12/M13/M14. Browser/console/visual checks and owner baseline approval happen on implemented screens, not on this Markdown. No new axe, font, chart or styling dependency is implied; proposed DD5 rev 2 uses only the already approved Lucide installation (D-A-04).
 
 Verification also covers §5.1 fallback composition (quantity named once, visible Estimated cost and retained reasons); native dialog focus/announcements and terminal failure/lost-result Close without duplicate mutation; field validation timing/associations; mounted selector relationships and wrapped keyboard order; and §2.4 text-spacing overrides in both themes, including 320 CSS px and 200% text. DD1-07's 65ch CSS reading measure is assessed in Phase 4 P4-T05/P4-T09 with P4-T16 visual baselines and ships only after its visual comparison; preserve outer geometry, plain-text/chunk bounds and anchors. Repeat shared interaction and spacing cases for Phase 5–7 consumers as introduced, without moving work across phase boundaries.
 
@@ -912,7 +1208,7 @@ Each original brief ID and each amendment requirement has an explicit destinatio
 | A9 | §6.9 Ownership, §3.2 encoding |
 | A10 | §6.10 Tray / OS copy |
 | A11 | §5.3–5.4, §6.0, §6.11 global patterns |
-| A12 | §6.12 later notes only |
+| A12 | §6.12 later notes; proposed DD4 v1-A surfaces specified in §6.15 |
 | B1 | §6.13 Empty column; §5.1 block |
 | B2 | §6.13 Loading column; §5.2 independent fetches |
 | B3 | §6.13 Error column; §5.4 transactions; §6.11 recovery |
@@ -960,14 +1256,14 @@ Each original brief ID and each amendment requirement has an explicit destinatio
 | D5 | §2.3 ring, §5.1 states, §8.2 alias pairs |
 | D6 | §2.3 no live animations / reduced motion |
 | D7 | §2.1 and §6.6 OS theme, no preference |
-| D8 | §4 original inline SVG set |
+| D8 | §4 baseline inline SVG set; proposed DD5 rev 2 real Lucide replacements (D-A-04) |
 | D9 | §5.1 meter, §6.3.1 context, §6.1.1 hand-written SVG chart |
 | D10 | §2.4 baseline window sizes/themes |
 | E1 | §2.2 system fonts, §4 SVG, §5.2 React/virtual primitive |
 | E2 | §2.1 one bundled stylesheet, §5.2 CSP-safe dynamic geometry |
 | E3 | §1.1, §5.2 text/visible escape contract |
 | E4 | §5.2 page/slice/DOM bounds; §6.1 live list/month summaries; §6.4 list; §6.5.1 bounded tree |
-| E5 | §1.2, §4, §8.3 no new dependency; only already approved Phase 4 virtual package |
+| E5 | §1.2, §4, §8.3 no new install; already approved virtual package and Lucide (D-A-04) |
 | F1 | §5.1–5.4, §6 per-screen order, §8.1 |
 | F2 | §2.3, §5.1, §8.2 |
 | F3 | §4 names, §5.1 controls, §8.1 repeated-action names |
@@ -1004,13 +1300,85 @@ Each original brief ID and each amendment requirement has an explicit destinatio
 | DD2-07 | Rev 3, owner approved 2026-11-14, applied: §2.3, §6.0, §10.1; Remove checker trim, bevels, stepped corners, pixel icons, block charts and hard/offset/drop shadows. No replacement ornament. Logo pixels alone remain. All affected surfaces after approval. |
 
 
+DD4 traceability (approved by the owner 2026-12-01):
+
+| ID / scope | Design section / required evidence |
+|---|---|
+| DD4-01 S-20, FR-24, EC-69 | §6.15.1–.2/.6: terminal, widths, replay, focus/accessibility and Quit; S2 accepted, product E2E still required |
+| DD4-02 FR-20..25, EC-20/76/84/85 | §6.15.2–.3, §6.7–.9: embedded launch/resume/fork, external default, grants, provisional/authority locks |
+| DD4-03 S-22/S-30, EC-68/88 | §6.15.4: owned prompts, permission/input, late/disconnected outcomes, visibility limit and qualification |
+| DD4-04 S-39, FR-26, EC-111 interactive/copy | §6.15.5: creation/copy/removal, measured candidates/policies/cap, partial outcomes; no claim from engine-only pass |
+| DD4-05 S-40, FR-55, EC-112 | §6.15.7: inferred facet, evidence precedence/reset/replay, S15 prerequisite |
+| DD4-06 labels, A11Y, pair inventory | §5.4, §7.2, §8.1–.2; all §2.4 implementation baselines and privacy/egress checks pending |
+
+DD5 traceability (approved by the owner 2026-12-01):
+
+| ID / requirement | Design / mock coverage |
+|---|---|
+| DD5-01 US-1/2, M8, FR-04/08/55 | §1.3, §3 presentation override, §6.1–.4/.15, §7.2; non-default confidence/gaps/unknowns visible, defaults accessible; Dashboard/Session/request specimens |
+| DD5-02 A11Y, FR-50 | §1.3/§4/§8.1; real Lucide 16 px vectors, ≥32 px targets, former names/focus tooltips; one exposed specimen per scene/theme |
+| DD5-03 D-P4-06 proposed selector amendment | §1.3, §6.0–.10/.14/.15; one primary, tint selectors, clickable records; all nine scenes in light/dark |
+| DD5-04 FR-08/13/23/25/26, EC-76/111 | §1.3 Q1 and honesty exceptions, §6.5/.7/.9/.15.4–.6; Details versus explicit pre-consent paths; Map/Launch/request/Quit specimens |
+| DD5-05 FR-46..48/52, US-16/18 | §1.3, §6.1/.3/.14, §7.2; partial subtotal/priced counts, source/time, unavailable/estimate labels survive; Dashboard/Session/mission specimens |
+| DD5-06 FR-60..72, MIS1..7, EC-133/134 | §6.14 amendment; no-run summary, genuine Needs you, complete report/approval/policy preserved; Missions list/page/Autonomy specimens |
+| DD5-07 FR-20..26/55, EC-68/69/88/111/112 | §6.15 approved by the owner 2026-12-01; terminal toolbar/destination/requests/worktree/Quit; Session/Launch/request/Quit specimens |
+| DD5-R2 D-A-04 | §2/§3/§4/§5/§6/§8.2/§10; Lucide map, five semantic tint pairs, success/danger filled actions, measured-only delta badges; nine scenes × both themes |
+| DD5-Q1 FR-23 | §1.3, §6.9, §7.2, §10.3; owner kept visible ownership words 2026-12-01; FR-23 unchanged; no icon-only ownership |
+
 ## 10. Originality and open points
 
 ### 10.1 Originality statement (G1)
 
-This is an original Xaibo design authored from requirements. References provide capabilities only: agent-flow informs observation/integration capability; harp and deer-flow inform the need to navigate session work; Claude Code's context view motivates readable categories; the owner's delta-2 images supply layout rhythms (four factual tiles, work panels, leading navigation and branching map) and detective theme only. Their colors, fonts, artwork, branding and icon paths are not adopted. Xaibo's chosen form is the navy/white modern observation desk, original rect-grid detective, extensible four-area text navigation (Dashboard, Session, Agent Map, Settings), read-only chat, repository-first evidence outline, separate Agents list and plain Session section index (Conversation, Timeline, Tools, Subagents, Files, Context, Cost), separate evidence margin, horizontal used/unoccupied context meter and single-series numbered monthly bars. In particular there is no colored-square context grid/category legend reproduction, vendor color identity, reference header/tab arrangement or copied icon path.
+This is an original Xaibo design authored from requirements. References provide capabilities only: agent-flow informs observation/integration capability; harp and deer-flow inform the need to navigate session work; Claude Code's context view motivates readable categories; the owner's delta-2 images supply layout rhythms (four factual tiles, work panels, leading navigation and branching map) and detective theme only. Their colors, fonts, artwork, branding and icon paths are not adopted. Xaibo's chosen form is the navy/white modern observation desk, original rect-grid detective, extensible four-area text navigation (Dashboard, Session, Agent Map, Settings), read-only chat, repository-first evidence outline, separate Agents list and plain Session section index (Conversation, Timeline, Tools, Subagents, Files, Context, Cost), separate evidence margin, horizontal used/unoccupied context meter and single-series numbered monthly bars. In particular there is no colored-square context grid/category legend reproduction, vendor color identity, reference header/tab arrangement or copied reference-product icon path. Proposed DD5 rev 2 adopts attributed open-source Lucide paths under §4 as the explicit icon-source exception.
 
 Originality is a design claim for review, not proof of a completed side-by-side comparison. The four delta-2 reference images were viewed locally before this restyle. Historical baseline reference checks remain recorded at Gate D; Claude and the owner review this new delta separately. If a visual collision is found, revise the affected design choice before approval; do not silently waive FR-50.
+
+### 10.1.1 DD5 rev 2 icon source and attribution
+
+Lucide Icons and Contributors, lucide-react 1.85.0, https://github.com/lucide-icons/lucide. Owner-approved install D-A-04; retain the PRD Appendix C approval note unchanged. This delta edits no PRD or manifest and authorizes no further install. Paths are read locally from installed ESM modules; no network reference fetch or 21st.dev code import. The supplied 21st.dev references (pulled 2026-12-01) are diceui “Status” (id 25393) and shadcn-style “Stats Card” (id 8321). Adapt their pill/dot, metric icon/header and measured-only trend concepts in plain Xaibo CSS; omit the reference status border under DD5’s no-border rule. Keep 36 px chips under §5.1, five semantic colours, tinted active navigation and focus/hover tooltips; count badges appear only above zero. The brief's described soft badges, tinted metric chips and ghost-hover treatment inspire plain Xaibo CSS only; no Tailwind/shadcn dependency or live 21st.dev comparison is claimed.
+
+The installed license is ISC with MIT notices for Feather-derived icons (including arrow-left, check, chevrons-up/down, info, search, target and x). Preserve both notices when redistributing paths. The self-contained mock embeds the complete installed LICENSE in an HTML comment. Notices from that installed file:
+
+```text
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ### 10.2 Public-document privacy (H1)
 
@@ -1020,7 +1388,15 @@ All examples are synthetic: example-app, home-relative `~/projects/example-app`,
 
 | Point / explicit gap | Proposed default / boundary |
 |---|---|
-| Delta-2 references viewed locally | Layout/theme inspiration only; original SVG and palette authored locally. New rendered comparison and owner review do not certify later map/tray implementations. |
+| DD5 proposal / review | Simplify rev 2 approved by the owner 2026-12-01. Only design prose and self-contained synthetic mock change; no implementation/baseline update. |
+| DD5-Q1 ownership words | Owner kept visible ownership words on every row 2026-12-01; FR-23 unchanged; no icon-only ownership. Headers and Details retain full words. |
+| DD5 verification | Static HTML structure/token/resource checks and whitespace checks pass; 18 fixed 1280×800 specimens (9 scenes × 2 themes), one exposed tooltip each, real Lucide nodes matched against installed modules, and all seven new contrast pairs recomputed in both themes. An offline file-only Playwright visual check was blocked before execution because the tool requires approval and session policy forbids approval. No app, live agent, sudo or network was run. Rendered fit, keyboard/screen-reader/reflow and implementation acceptance remain unverified. |
+| DD5 design tools | UI UX Pro Max local accessibility/interaction lens only. Navy/white base and system fonts override generic generated palettes, fonts and marketing layouts; only the explicit rev 2 semantic tints are added. No Hallmark or modern-web-guidance. |
+| DD4 proposal / review | §6.15 and marked amendments approved by the owner 2026-12-01; static mock is review evidence only. No product/baseline or live-agent check claimed. |
+| DD4 original design / tools | Existing navy/white base, flat panels and system fonts; proposed DD5 rev 2 replaces hand-written UI icons with Lucide, preserving the pixel logo. UI UX Pro Max local lens used for focus, keyboard and semantic forms; its generic marketing, font and palette recommendations discarded in favor of binding §2. No Hallmark or modern-web-guidance used. |
+| DD4 capacity and copy cap | 8 PTYs and 2 GiB / 50,000 entries remain setup proposals subject to T03/T10 evidence and owner disposition, not settled performance facts. |
+| DD4 qualification and palette tradeoff | ACP actions stay disabled until verified per operation; S15 gates probe replies. Owner approval includes the reduced ANSI palette and Command+Escape convention; no unresolved layout choice delegated to implementation. |
+| Delta-2 references viewed locally | Layout/theme inspiration only; original logo and base palette authored locally; DD5 rev 2 UI icons are attributed Lucide. New rendered comparison and owner review do not certify later map/tray implementations. |
 | Historical baseline reference review | Gate D baseline is approved; delta 2 rev 3 is owner approved; implementation still requires Claude review. No remote assets or copied artwork. |
 | Visual geometry/type not yet rendered | Implement these exact tokens/sizes first; test all §2.4 sizes and keyboard flows. Any material design change returns for Codex delta/Claude review/owner approval; no claim that this Markdown is a browser test. |
 | Native platform minimum/title-bar difference | Set the specified outer sizes, assert recorded content viewport uses intended breakpoint; preserve all required fields through wrapping. If OS chrome reduces room, scroll rather than clip. |

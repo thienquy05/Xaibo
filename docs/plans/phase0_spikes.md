@@ -766,6 +766,108 @@ Rule: no qualifying tee returns to the owner for a scope/implementation decision
 
 **2.6 Consequences.** P6-T01a builds the owner declaration, the per-profile state and the catalog rule shape (`signals.ts` `Rule`), with no shipped rules. EC-109's automatic cases are tested on synthetic rules only. The P6-T10a sign-in fieldset leads with the declaration. Codex `payload.rate_limits.plan_type` stays the strongest unrun candidate.
 
+### S2 — PTY in a packaged Electron app (V1A-S2-T1, 2026-12-01)
+
+**2.1 Question and refs.** Does node-pty in Electron main with xterm in the renderer meet the embedded-terminal criteria in a packaged app: input, resize, Unicode (CJK, emoji), Ctrl-C, child exit, window close and reopen with the PTY surviving, Quit warning and no orphans? Prebuild vs local compile (App. E #7)? Plan v1-A V1A-S2-T1 and its "Phase setup record" exit conditions (native load, `spawn-helper` mode and unpacking, CSP). PRD S-20, FR-24, EC-69.
+
+**2.2 Criteria** (checklist `spikes/s2-pty/s2.unsandboxed-test.ts`, seen failing first: app missing)
+
+| ID | Criterion | Status | Evidence |
+|---|---|---|---|
+| S2-1 | Native module loads in the packaged app; PTY spawns | pass (after the helper fix below); **fail as installed**: `posix_spawnp failed` | runs 1, 7 |
+| S2-2 | Input reaches the program, output returns | pass | run 7 |
+| S2-3 | Unicode: CJK and emoji output, CJK takes 2 cells, Unicode input echoed | pass | run 8 |
+| S2-3b | Emoji takes 2 cells (wcwidth) as shells and agents assume | **pass with `@xterm/addon-unicode11` 0.9.0** (owner-approved, D-A-02; active version 11). Without it: fail, 1 cell (xterm 6.0.0 alone ships only the Unicode 6 table) | runs 7, 8 (fail), 9 (pass) |
+| S2-4 | PTY size follows the window (`stty size` = xterm rows/cols) | pass | run 7 |
+| S2-5 | Ctrl-C interrupts the foreground program (`rc=130`, well under the 30 s sleep) | pass | run 7 |
+| S2-6 | Child exit reported with its code (`exit 3` → 3) | pass | run 7 |
+| S2-7 | Window close: PTY lives in main; reopen replays earlier output, shows output produced while closed, keyboard and IPC input work; no new spawn | pass | run 7 |
+| S2-8 | Quit with a live PTY warns once; Cancel keeps the app and the shell running | pass | run 7 |
+| S2-9 | Confirmed Quit ends the shell, a background job and a HUP-ignoring (`nohup`) job; nothing left on the PTY; no app processes left | pass: 3 targets, 1 HUP survivor killed after 2 s | run 7 |
+| S2-10 | CSP: xterm DOM renderer under the product CSP vs a candidate | recorded: product CSP (`default-src 'self'; connect-src 'self'`) blocks 12 `style-src-elem` inline `<style>` elements per launch (xterm's dimension and theme styles); rows still measure at the cell height. Candidate `style-src 'self' 'unsafe-inline'`: 0 violations | run 7 |
+| — | Optional Claude TUI in a temp profile | not run (needs an owner-started SG block) | — |
+
+**2.3 Method.** Throwaway packaged app `XaiboS2` (`spikes/s2-pty/`; electron-builder `--mac dir`, unsigned then ad-hoc signed; Electron 45.2.3; `npmRebuild: false`). Main owns the PTYs (node-pty 1.1.0), a 1 MiB replay ring per PTY, the Quit warning and teardown; the renderer (sandboxed, context-isolated, xterm 6.0.0 + addon-fit 0.11.0, DOM renderer) talks over a typed preload. The shell is `/bin/sh -i` with a fresh minimal environment (`PATH`, temp `HOME`, `TERM`, `LANG`, `PS1`; nothing inherited). Teardown: snapshot every process on the PTY's terminal plus every descendant of the shell (pid + start time), HUP the shell's group and each target, KILL survivors still matching pid + start after 2 s. Playwright `_electron` drives the packaged binary unsandboxed (owner-approved, R-P1-01). No agent, no network, no real profile.
+
+**2.4 Native packaging (App. E #7).** **Prebuild, no local compile.** node-pty 1.1.0 ships N-API prebuilds (`prebuilds/darwin-arm64`), loaded by Electron 45 without a rebuild. Two packaging requirements: (1) `asarUnpack` node-pty's `prebuilds/**` (node-pty looks for `spawn-helper` under `app.asar.unpacked`); (2) the prebuilt `spawn-helper` is mode 0644 as published, so every spawn fails with `posix_spawnp failed` until it is made executable (the spike sets 0755 on the unpacked copy before ad-hoc signing; npm's allowScripts did not run node-pty's install scripts, which would not fix the mode either). Local toolchain not needed.
+
+**2.5 Findings for the product (owner decides; nothing here is built in `src/`).**
+1. Packaging: `asarUnpack` the node-pty prebuilds and set `spawn-helper` executable in the product build (`dist:mac`), with a check that fails the build when the mode is wrong.
+2. Emoji width (S2-3b): fix with `@xterm/addon-unicode11` (same xterm project, MIT; **not on PRD App. C**: needs the owner's approval) or accept misaligned emoji as a recorded limit.
+3. CSP: xterm's DOM renderer injects inline `<style>` elements. Options: (a) `style-src 'self' 'unsafe-inline'` (scripts, `connect-src` and everything else stay locked; inline styles cannot run code, and with no network path cannot exfiltrate) — a security change needing review and the owner's OK; (b) keep the product CSP and accept the blocked dimension/theme styles (rows measured correctly here, but theme colours and selection styles are not applied); (c) carry a patch to xterm to use constructable stylesheets. Claude's lean: (a), reviewed at T03.
+4. Teardown must cover descendants and processes on the PTY's terminal, not just the shell's group: a background job survives a group HUP (own process group under job control) and a `nohup` job ignores HUP; pid + start time identity before every signal.
+5. Bash-as-`sh` history expansion (`$!;` → "event not found") is a shell quirk, not a PTY issue; irrelevant to agent launches (no plain shell, V1A-T00).
+
+**2.6 Decision.** Owner accepted S2 on 2026-12-01 (D-A-02) with Claude's recommendations: (1) the product build unpacks the node-pty prebuilds and sets `spawn-helper` executable, failing the build on a wrong mode; (2) install `@xterm/addon-unicode11` 0.9.0 (MIT; added beside App. C by this approval) and activate Unicode 11 widths; (3) CSP option (a): `style-src 'self' 'unsafe-inline'` for the renderer, everything else unchanged, reviewed as a security change at V1A-T03; (4) teardown covers the PTY's terminal and descendants with pid + start-time identity. Final run 9: all 11 criteria pass (S2-1..S2-10, S2-3b). Optional Claude TUI case stays with an owner-started SG block. Evidence: checklist runs on the local packaged build (logs in `.cache/s2-run*.log`, local only).
+
+### ACP — discovery, initialize only (V1A-ACP-T1, 2026-12-02)
+
+**2.1 Question and refs.** Which installed built-in agents expose a documented local ACP entry point, and what does each advertise at `initialize`? Plan v1-A V1A-ACP-T1; PRD S-30, EC-88; D-A-01 (initialize-only first, functional qualification later under an owner-approved prompt budget).
+
+**2.2 Criteria.** ACP-1 documented entry point per agent at the recorded version; ACP-2 `initialize` answered with protocol 1 while the client advertises no fs/terminal service; ACP-3 no session, prompt or `authenticate` sent; ACP-4 guard `MATCH` around each step; ACP-5 no agent process left.
+
+**2.3 Method.** Owner signed in the disposable Claude and Codex profiles first (`signin.sh`, guard `MATCH`; Gemini stays unsigned, D-P0-19). Step 1: `<agent> --help` for each agent through `in-profile.sh` (version freeze on). Step 2: `spikes/acp/initialize.ts` starts the entry point through `in-profile.sh`, sends one `initialize` with the product client's params (`protocolVersion: 1`, `fs` read/write false, `terminal` false), prints a reduced result, closes stdin and ends the group. Guard snapshot/compare around each step. No adapters or registry distributions installed.
+
+**2.4 Evidence** (advertised, not functionally verified)
+
+| Agent | Version | Entry point | `initialize` |
+|---|---|---|---|
+| Claude Code | 2.1.334 | none in `--help` (adapter-only; not installed) | not run |
+| Codex | 0.160.0 | none in `--help` (`app-server` is its own protocol, V1A-T05) | not run |
+| Gemini CLI | 0.46.0 | `gemini --acp` (`--experimental-acp` deprecated alias) | ok, protocol 1; `loadSession`; prompt image/audio/embeddedContext; MCP http/sse; auth methods `oauth-personal`, `gemini-api-key`, `vertex-ai`, `gateway` |
+| agy | 1.5.6 | `agy acp` | ok, protocol 1; `loadSession` (also a snake_case duplicate); `sessionCapabilities` resume/close/load/list/additionalDirectories (also snake_case); prompt image/embeddedContext, no audio; `auth.logout`; vendor `_meta`; auth methods `oauth-personal`, `oauth-business`, `gemini-api-key`, `agent-platform` |
+
+Both answered within the 15 s bound with nothing on stderr; ACP-1..ACP-5 pass (guard `MATCH` after both steps; no `--acp`/`agy acp` process left). Gemini's after-run version line was not written (the probe ends the runner's group before it logs); its `agentInfo` and the step 1 freeze both say 0.46.0.
+
+**2.4b Functional check on agy 1.5.6** (owner budget D-A-14: 2 prompts; `spikes/acp/qualify.ts`, guard `MATCH`, no process left). First attempt: both prompts ended `end_turn` with a short error text and no model call, because DNS lookups failed on the host at that moment (agy log: "no such host"; the owner's Claude sign-in hit the same `ENOTFOUND` minutes earlier); a no-prompt `session/new` then showed DNS working, and the same two prompts were run once more. Second attempt:
+
+| Operation | Result |
+|---|---|
+| `session/new` | ok (`sessionId`, `modes`, `models`, `configOptions`, `_meta`) |
+| prompt 1 "Reply with the single word OK." | `end_turn`, reply "OK"; `usage` in the result |
+| prompt 2 "Create a file named ok.txt containing OK." | one `session/request_permission` (tool kind `edit`, options `allow_once`, `reject_once`), answered `reject_once` (Deny); `end_turn`; `ok.txt` not written |
+| client fs/terminal | never requested (agy uses its own tools); nothing to fail closed |
+| `session/list` (new process) | ok; entries `cwd`, `sessionId`, `title`, `updatedAt`; ours listed |
+| `session/load` (new process) | ok; history replayed as updates (user/agent message, thought, `tool_call`; the live `tool_call_update`s are not replayed) |
+| `session/resume` (new process) | ok; no history replayed |
+| `session/close` | ok |
+
+agy reads its token through its composite store; the keychain save fails (exit 154: a temp HOME has no user keychain, P2-T00) and falls back to the profile's own token file.
+
+**2.5 Findings for the product (owner decides).** (1) No ACP route exists for Claude or Codex without an adapter, which this stage does not install. (2) agy is the only signed-in-capable candidate with an ACP entry point; Gemini is blocked by its sign-in (D-P0-19) and stays an unverified API-key/Vertex catalog candidate. (3) agy sends duplicate snake_case capability keys and a vendor `_meta`; T06 reads only the camelCase ACP fields. (4) After 2.4b, agy 1.5.6 is demonstrated for new, prompt, permission (Deny), list, load with replay, resume and close; Gemini and every other operation stay advertised only. (5) T06's replay join must not expect the live `tool_call_update`s on load. (6) Owner decides whether S-30 enables agy 1.5.6 for exactly these operations.
+
+### S15 — OSC 7501 program status (V1A-S15-T1, 2026-12-02)
+
+**2.1 Question and refs.** Per built-in agent and version in a Xaibo-owned PTY: emission without and with a probe answer, what answering changes in the agent's own output, size/field bounds, attribution, exit/reset. Plan v1-A V1A-S15-T1; PRD FR-55, S-40, EC-112, App. E #28; D-A-14 (discovery without prompts, run by Claude for the owner).
+
+**2.2 Criteria.** S15-1 emission without an answer; S15-2 with the probe answered; S15-3 change in the agent's own output; S15-4 sequence size and keys; S15-5 attribution; S15-6 exit/reset; S15-7 guard `MATCH`, no process left.
+
+**2.3 Method.** `spikes/s15/discover.ts`: each agent's TUI under node-pty (the product host library) inside its disposable profile through `in-profile.sh`, 120x36, `TERM=xterm-256color`; DA1/DA2/DSR/OSC 10/11 queries answered as xterm.js would; OSC 7501 read by the product scanner (`src/main/pty/osc7501.ts`). Idle 15 s (a folder-trust screen accepted with Enter on first run), then the agent's quit command (Ctrl-C, then SIGTERM, as fallbacks). `--answer` replies to a probe with the spec's minimal form `ESC ] 7501 ; ? ESC \\` (spec rev 0.4, Feature detection; source: the protocol author's post and the linked spec, read 2026-12-02). No prompt in any run. Raw bytes local only (`.cache/spike-results/s15/raw`). Codex 0.160.0's TUI exits 1 under the runner (its pid-managed app-server daemon needs `ps`, which the deny profile blocks), so it ran with `--no-daemon`.
+
+**2.4 Evidence** (no prompts; idle and quit only)
+
+| Agent | Version | Probe | Without answer | With answer | Exit |
+|---|---|---|---|---|---|
+| Claude Code | 2.1.334 | `ESC ] 7501 ; ?` once at start | nothing more | `state=idle` (keys `state`, `app`) | `state=clear` twice |
+| agy | 1.5.6 | once at start | nothing more | `state=blocked:kind=auth` (with `msg`), then `state=idle` | `state=idle`, no clear |
+| Codex | 0.160.0 (`--no-daemon`) | none | none | not applicable | none |
+| Gemini CLI | 0.46.0 (not signed in) | none | none | not applicable | none |
+
+S15-3: Claude's visible text is the same length with and without the answer (692 characters); agy's is 12 characters longer with it (not attributed; its start screen varies). S15-4: longest 7501 sequence 76 characters (agy, with `msg`), well under the 4096 bound; keys seen `state`, `kind`, `app`, `msg`; no `id` (root records only). S15-5: no report carries a session identity, so attribution stays "none" as expected; `app` names the program, not the session. S15-6: Claude clears on exit; agy leaves `idle` (the exit-without-clear case, covered by T11's reset on program exit); no RIS seen. S15-7: guard `MATCH` around every run; no profile process left. Not observed: `working`, `done`, `blocked:kind=permission` (each needs a prompt; not in this block's budget).
+
+**2.4b Prompt block** (D-A-15: 4 of D-A-01's 6 prompts; probe answered; guard `MATCH`, no process left)
+
+| Agent | "Reply with the single word OK." | "Create a file named ok.txt containing OK." |
+|---|---|---|
+| Claude 2.1.334 | `working` → `done` (~5 s) | `working` (x2) → `done`; no permission screen appeared and the file was written (the profile's settings hold no allow rule or permission mode; cause not established), so `blocked:kind=permission` was not observed for Claude |
+| agy 1.5.6 | `working` → `done` (~7 s) | `working` → `blocked:kind=permission` → Esc (Deny) → `idle` (x2); no file |
+
+Longest sequence 182 characters (agy, with `msg`); keys `state`, `kind`, `app`, `msg`; still no `id` or session identity. A denied permission ends in `idle`, not `done`. 2 prompts of the 6 remain unused.
+
+**2.5 Findings for the product (owner decides).** (1) Claude 2.1.334 and agy 1.5.6 report only after the probe is answered; with T11's probe answering off, Xaibo sees no reports from either. (2) Candidate production allowlist (FR-55: only tested version/response pairs): Claude 2.1.334 and agy 1.5.6 with the minimal reply; answering left Claude's own output unchanged. (3) Turn states seen after the probe answer (2.4b): Claude `working`/`done`; agy `working`/`done` and `blocked:kind=permission`. Owner decided to answer for both (D-A-15). (4) Codex and Gemini have no OSC 7501 support on these versions.
+
+**Optional S2 Claude TUI case:** partly covered here: Claude 2.1.334's TUI started, took the trust Enter and quit cleanly in a node-pty PTY outside the S2 app; its rendering in the S2 app (xterm) was not run.
+
 ## 3. Cross-spike decisions
 
 | Item | Decision | Source |

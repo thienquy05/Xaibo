@@ -2,7 +2,8 @@
 // and cost thresholds, then a collapsed Advanced holding every policy field as structured inputs (no JSON, no shell text), then Save. Saving
 // sends one full policy to the service (parsePolicy decides) and never starts a run; the consequence of lower limits is shown before Save.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AGENTS, draftOf, MAX_ROWS, NUMBERS, parseAutonomy, pickPreset, PRESET_NAMES, presetLine, problemsToErrors, toPolicy,
+import { saveClass } from '../model.ts';
+import { AGENTS, autonomyDirty, draftOf, MAX_ROWS, NUMBERS, parseAutonomy, pickPreset, PRESET_NAMES, presetLine, problemsToErrors, toPolicy,
   type Draft, type PresetName, type Presets } from './autonomy-view.ts';
 
 type Errors = Record<string, string>;
@@ -37,6 +38,8 @@ function Group(p: { id: string; legend: string; hint?: string; errors: Errors; c
 
 /** The form (server-rendered in tests); AutonomySection owns loading and saving. */
 export function AutonomyForm(p: { draft: Draft; presets: Presets; errors: Errors; section: string | null; busy: boolean; note: string; readOnly: boolean; configured?: boolean;
+  /** XAIBO-PROD-695 (design §6.6 DD5): Save is filled only while the form differs from what was saved (unknown: filled). */
+  dirty?: boolean;
   onChange(d: Draft): void; onPreset(name: PresetName): void; onSave(): void }) {
   const d = p.draft, set = (o: Partial<Draft>) => p.onChange({ ...d, ...o });
   const focusLater = (id: string) => requestAnimationFrame(() => document.getElementById(id)?.focus());
@@ -113,7 +116,7 @@ export function AutonomyForm(p: { draft: Draft; presets: Presets; errors: Errors
         </fieldset>
         <p className="x-hint">Lower limits apply to running missions at once; higher limits apply to future runs only.</p>
         <div className="x-save-row">
-          <button type="button" className="x-btn x-btn-primary" disabled={p.readOnly} aria-disabled={p.busy || undefined} aria-busy={p.busy || undefined} onClick={p.onSave}>Save</button>
+          <button type="button" className={saveClass(p.dirty ?? true)} disabled={p.readOnly} aria-disabled={p.busy || undefined} aria-busy={p.busy || undefined} onClick={p.onSave}>Save</button>
           {/* code review 2: a section error is announced in the same polite region */}
           <span aria-live="polite" className={p.section && !p.busy ? 'x-error' : undefined}>{p.busy ? 'Saving…' : p.note || p.section}</span>
         </div>
@@ -139,6 +142,7 @@ const focusError = (id: string) => requestAnimationFrame(() => {
 export function AutonomySection({ call, readOnly }: { call: (r: unknown) => Promise<unknown>; readOnly: boolean }) {
   const [loaded, setLoaded] = useState<'loading' | 'failed' | { presets: Presets; configured: boolean }>('loading');
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [saved, setSaved] = useState(''); // XAIBO-PROD-695: the draft as last loaded or saved
   const [errors, setErrors] = useState<Errors>({});
   const [section, setSection] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -154,7 +158,9 @@ export function AutonomySection({ call, readOnly }: { call: (r: unknown) => Prom
       const a = parseAutonomy(r);
       if (!a) { setLoaded('failed'); return; }
       setLoaded({ presets: a.presets, configured: a.policy !== null });
-      setDraft(draftOf(a.policy, a.presets));
+      const d = draftOf(a.policy, a.presets);
+      setDraft(d);
+      setSaved(JSON.stringify(d)); // D-A-09: filled only while edited, also before the first save (the Not saved yet line says so)
     }, () => { if (live.current) setLoaded('failed'); });
   }, [call]);
   useEffect(() => { live.current = true; load(); return () => { live.current = false; }; }, [load]);
@@ -174,7 +180,7 @@ export function AutonomySection({ call, readOnly }: { call: (r: unknown) => Prom
       if (!live.current) return;
       setBusy(false);
       const o = x as { status?: unknown; problems?: unknown } | null;
-      if (o?.status === 'ok') { setNote('Saved.'); setLoaded({ ...loaded, configured: true }); return; }
+      if (o?.status === 'ok') { setNote('Saved.'); setLoaded({ ...loaded, configured: true }); setSaved(JSON.stringify(draft)); return; }
       if (o?.status === 'invalid' && Array.isArray(o.problems)) {
         const m = problemsToErrors((o.problems as { code?: unknown; at?: unknown }[]).filter((q) => typeof q?.code === 'string')
           .map((q) => ({ code: q.code as string, ...(typeof q.at === 'string' ? { at: q.at } : {}) })));
@@ -187,7 +193,7 @@ export function AutonomySection({ call, readOnly }: { call: (r: unknown) => Prom
     });
   };
   // code review 6: adding or removing a row re-indexes the rows, so row errors are cleared rather than shown on the wrong row
-  return <AutonomyForm draft={draft} presets={loaded.presets} errors={errors} section={section} busy={busy} note={note} readOnly={readOnly} configured={loaded.configured}
+  return <AutonomyForm draft={draft} dirty={autonomyDirty(draft, saved)} presets={loaded.presets} errors={errors} section={section} busy={busy} note={note} readOnly={readOnly} configured={loaded.configured}
     onChange={(d) => { if (d.checks.length !== draft.checks.length || d.routing.length !== draft.routing.length) setErrors({}); setDraft(d); setNote(''); }}
     onPreset={(n) => { setDraft(pickPreset(draft, n, loaded.presets)); setNote(''); }} onSave={save} />;
 }
