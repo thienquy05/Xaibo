@@ -13,6 +13,7 @@ import { isObj } from '../../shared/ipc.ts';
 import { pluginEvidence } from '../adapters/claude/setup.ts';
 import type { Profile } from '../catalog/detect.ts';
 import { lockState } from '../config/lock.ts';
+import { parse as parseToml } from 'smol-toml';
 import { BACKUP_NAME, ConfigError, readFile, readManifest, segments, type ManifestEntry, type Route } from '../config/transaction.ts';
 
 export type ReconcileState = 'connected' | 'disconnected-externally' | 'drifted' | 'pending-recovery' | 'unreadable';
@@ -39,6 +40,7 @@ const INDEX = /^(0|[1-9]\d*)$/;
 const AGENT: Record<Route, string> = {
   'claude-plugin': 'claude', 'claude-settings-fallback': 'claude', 'claude-retention': 'claude', 'claude-tee': 'claude', 'codex-hooks': 'codex', 'agy-hooks': 'agy',
   'report-setup': 'report', // XAIBO-PROD-589: set ops only, so no hook-array matching (no shim is named 'report')
+  'claude-otel': 'claude', 'codex-otel': 'codex', // XAIBO-PROD-730: set values only
 };
 const exists = (p: string) => { try { lstatSync(p); return true; } catch { return false; } };
 const at = (doc: unknown, segs: string[]): unknown => segs.reduce<unknown>((v, k) => (Array.isArray(v) || isObj(v) ? (v as Record<string, unknown>)[k] : undefined), doc);
@@ -50,7 +52,9 @@ function values(e: ManifestEntry): ReconcileState {
   const cur = readFile(e.target);
   if (!cur) return 'disconnected-externally';
   let doc: unknown;
-  try { doc = JSON.parse(cur.bytes.toString('utf8')); } catch { throw new ConfigError('invalid-json'); }
+  // XAIBO-PROD-730: codex-otel's owned values are read from the parsed config.toml (cloned: smol-toml returns null-prototype objects)
+  if (e.route === 'codex-otel') { try { doc = structuredClone(parseToml(cur.bytes.toString('utf8'))); } catch { throw new ConfigError('invalid-toml'); } }
+  else { try { doc = JSON.parse(cur.bytes.toString('utf8')); } catch { throw new ConfigError('invalid-json'); } }
   const shim = XAIBO_SHIM(AGENT[e.route]);
   const seen = e.owned.map((o) => {
     const segs = segments(o.pointer), last = segs.at(-1)!, parent = at(doc, segs.slice(0, -1));

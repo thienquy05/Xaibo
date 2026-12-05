@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { createLogger } from '../../../src/shared/log.ts';
 import { addRegistration, openRegistry, type Registration } from '../../../src/service/receivers/registrations.ts';
 import { createScheduler } from '../../../src/service/receivers/socket.ts';
-import { startOtlpReceiver } from '../../../src/service/receivers/otlp.ts';
+import { createOtlp, startOtlpReceiver } from '../../../src/service/receivers/otlp.ts';
 
 // TCP bind on 127.0.0.1 is denied inside the Claude sandbox; these cases skip there and run under the host npm test.
 const probe = await new Promise<string>((resolve) => {
@@ -90,6 +90,32 @@ test('EC-77: each check answers its fixed status; a valid request is 200 and rea
     const s = r.stats();
     assert.ok(s.accepted.logs >= 3 && s.rejected.origin === 2 && s.rejected.token >= 4 && s.rejected.host >= 3);
   } finally { await r.close(); }
+});
+
+// XAIBO-PROD-730 (V1B-T04a, design r1 #4): the boot sweep (revoking otlp registrations without an applied otel entry) runs
+// before every listen decision, so a registration an interrupted apply left is never admitted. No bind: no otlp registration.
+test('createOtlp runs its sweep before each listen decision', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'xo-')));
+  let n = 0;
+  const o = createOtlp({ dataDir: dir, onPayload: () => undefined, sweep: () => { n++; return true; } });
+  try {
+    await o.sync();
+    await o.sync();
+    assert.equal(n, 2);
+    assert.equal(o.receiver(), null, 'nothing to listen for');
+  } finally { await o.close(); }
+});
+
+// Code review H1: a sweep that could not run (lock held, a stale lock after a crash, an unreadable manifest) keeps the receiver
+// closed even with an otlp registration (fail closed); no bind is attempted.
+test('createOtlp stays closed while its sweep cannot run', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'xo-')));
+  addRegistration(dir, { agent: 'claude', profileKey: 'p1', channel: 'otlp' });
+  const o = createOtlp({ dataDir: dir, onPayload: () => undefined, candidates: [1], retryMs: 60_000, sweep: () => false });
+  try {
+    await o.sync();
+    assert.equal(o.receiver(), null);
+  } finally { await o.close(); }
 });
 
 test('a kept-alive connection has every request checked again', { skip }, async () => {

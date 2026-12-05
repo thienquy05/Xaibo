@@ -8,7 +8,7 @@
 // Xaibo created; otherwise only still-unchanged owned values are removed (foreign values they replaced come back),
 // changed ones are conflicts and stay. Confinement to `bounds.root` and the real-root denylist are enforced here, so
 // every caller gets them. Errors carry fixed codes, never file content.
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import {
   closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, unlinkSync,
 } from 'node:fs';
@@ -16,10 +16,15 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isObj } from '../../shared/ipc.ts';
 import { atomicWrite, fsyncDir, privateDir, writeExclusive } from '../fs-private.ts';
+import { codexOtelRevert, type CodexOtelEdit } from './toml-otel.ts';
+import { removeRegistration } from '../receivers/registrations.ts';
 
 // XAIBO-PROD-589 (P6-T09a slice B, D-P6-18): report-setup, one fixed route for every report-v1 agent's declared reportSetup
-const ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-tee', 'codex-hooks', 'agy-hooks', 'claude-retention', 'report-setup'] as const;
+// XAIBO-PROD-730 (V1B-T04a): claude-otel (settings.json env keys) and codex-otel (config.toml text block, toml-otel.ts)
+const ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-tee', 'codex-hooks', 'agy-hooks', 'claude-retention', 'report-setup', 'claude-otel', 'codex-otel'] as const;
 export type Route = (typeof ROUTES)[number];
+/** The OTel routes: each entry names the otlp registration it provisioned, and its file holds a token (written owner-only). */
+export const OTEL_ROUTES: ReadonlySet<Route> = new Set<Route>(['claude-otel', 'codex-otel']);
 /** P6-T02 (EC-73, FR-33): the retention offer's target value. */
 export const RETENTION_DAYS = 45;
 export type Op = { op: 'set' | 'append'; pointer: string; value: unknown };
@@ -41,7 +46,10 @@ export type Code =
   // XAIBO-PROD-612: lock-unknown, Xaibo can't verify the holder (never taken over, never clearable).
   | 'busy' | 'stale-lock' | 'lock-unknown'
   // P6-T03 part 2b: the claude executable or its interpreter is not the detected one, or cannot be resolved.
-  | 'unverified';
+  | 'unverified'
+  // XAIBO-PROD-730 (V1B-T04a): a config.toml smol-toml cannot parse (message never echoed); an existing exporter the owner did not
+  // explicitly choose to replace (EC-30)
+  | 'invalid-toml' | 'existing';
 export class ConfigError extends Error {
   readonly code: Code;
   constructor(code: Code) {
@@ -50,11 +58,15 @@ export class ConfigError extends Error {
   }
 }
 
-interface Owned { pointer: string; value: unknown; old?: unknown }
+export interface Owned { pointer: string; value: unknown; old?: unknown }
+/** codex-otel: Xaibo's marker block, the owner's lines it commented out, and what it added before the block. */
+export interface TextOwned { block: string; kept: string[]; prefix: string }
 export interface DiffLine { pointer: string; new: unknown; replaced?: { type: string; sha256: string } }
 export interface Plan {
   target: string; route: Route; existed: boolean; preHash: string | null; dev: number | null; ino: number | null;
   mode: number; base: object; after: string; diff: DiffLine[]; owned: Owned[]; created: string[];
+  /** XAIBO-PROD-730: codex-otel's text edit; the mode written when it differs from `mode` (otel routes: owner-only). */
+  text?: TextOwned; writeMode?: number;
 }
 export interface ManifestEntry {
   id: string; target: string; route: Route; state: 'pending' | 'applied'; existed: boolean; preHash: string | null;
@@ -70,6 +82,9 @@ export interface ManifestEntry {
   /** claude-plugin (part 2c): the profile key the plugin copy was written for, and settings.json's mode before install. */
   profileKey?: string;
   preMode?: number;
+  /** XAIBO-PROD-730 (otel routes): the otlp registration this entry provisioned; codex-otel's text edit. */
+  registration?: string;
+  text?: TextOwned;
 }
 export interface RevertResult { result: 'restored' | 'removed' | 'structural' | 'unchanged'; conflicts: Array<{ pointer: string }> }
 
@@ -80,6 +95,16 @@ const FORBIDDEN_HOOK_TYPES = new Set(['prompt', 'agent']);
 const SYNC_CLAUDE_EVENTS = new Set(['Stop']); // S3 decision: Stop synchronous, every other event async
 export const BACKUP_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.bak$/;
 const INDEX = /^(0|[1-9]\d*)$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Design r1 (file mode): a file holding a token is written without group/other bits; the owner bits stay. */
+const tight = (mode: number) => mode & ~0o077;
+/** Review L4: an otel route's replaced value may be the owner's exporter credential, so its tag is keyed per process (stable across
+ *  previews, never checkable offline); other routes keep the plain hash. */
+const DIFF_KEY = randomBytes(32);
+const replacedOf = (old: unknown, keyed = false) => {
+  const s = JSON.stringify(old) ?? 'undefined';
+  return { type: Array.isArray(old) ? 'array' : old === null ? 'null' : typeof old, sha256: (keyed ? createHmac('sha256', DIFF_KEY).update(s).digest('hex') : sha256(s)).slice(0, 12) };
+};
 
 const fail = (code: Code): never => { throw new ConfigError(code); };
 const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
@@ -287,7 +312,7 @@ export function plan(target: string, route: Route, ops: Op[], bounds: Bounds): P
       const old = parent[key];
       parent[key] = structuredClone(value);
       owned.push({ pointer, value, ...(had ? { old } : {}) });
-      diff.push({ pointer, new: value, ...(had ? { replaced: { type: Array.isArray(old) ? 'array' : old === null ? 'null' : typeof old, sha256: sha256(JSON.stringify(old)).slice(0, 12) } } : {}) });
+      diff.push({ pointer, new: value, ...(had ? { replaced: replacedOf(old, OTEL_ROUTES.has(route)) } : {}) });
       continue;
     }
     if (!Object.hasOwn(parent, key)) { parent[key] = []; created.push(pointer); }
@@ -301,7 +326,25 @@ export function plan(target: string, route: Route, ops: Op[], bounds: Bounds): P
   if (Buffer.byteLength(after) > MAX_BYTES) fail('too-large');
   return {
     target: file, route, existed: !!cur, preHash: cur ? sha256(cur.bytes) : null, dev: cur?.dev ?? null, ino: cur?.ino ?? null,
-    mode: cur?.mode ?? NEW_FILE_MODE, base, after, diff, owned, created,
+    mode: cur?.mode ?? NEW_FILE_MODE, base, after, diff, owned, created, ...(OTEL_ROUTES.has(route) ? { writeMode: tight(cur?.mode ?? NEW_FILE_MODE) } : {}),
+  };
+}
+
+/** XAIBO-PROD-730 (V1B-T04a): the codex-otel text route. \`edit\` gets the current text (null: absent) and returns the new text, the
+ *  marker block and the kept lines (toml-otel.ts refuses unsupported layouts); the semantic owned list drives the diff (replaced
+ *  values as type and hash only, never the owner's exporter credentials), reconcile and the revert checks. Not UTF-8: \`layout\`. */
+export function planText(target: string, route: 'codex-otel', edit: (text: string | null) => CodexOtelEdit, bounds: Bounds): Plan {
+  const file = resolveTarget(target, bounds);
+  const cur = readFile(file);
+  const text = cur ? cur.bytes.toString('utf8') : null;
+  if (cur && !Buffer.from(text!, 'utf8').equals(cur.bytes)) fail('layout');
+  const e = edit(text);
+  if (Buffer.byteLength(e.after) > MAX_BYTES) fail('too-large');
+  const mode = cur?.mode ?? NEW_FILE_MODE;
+  return {
+    target: file, route, existed: !!cur, preHash: cur ? sha256(cur.bytes) : null, dev: cur?.dev ?? null, ino: cur?.ino ?? null, mode, writeMode: tight(mode),
+    base: {}, after: e.after, diff: e.owned.map((o) => ({ pointer: o.pointer, new: o.value, ...('old' in o ? { replaced: replacedOf(o.old, true) } : {}) })),
+    owned: e.owned, created: [], text: { block: e.block, kept: e.kept, prefix: e.prefix },
   };
 }
 
@@ -360,6 +403,7 @@ function selfCheck(file: string, p: Plan): boolean {
   try {
     const cur = readFile(file);
     if (!cur) return false;
+    if (p.text) return cur.bytes.toString('utf8') === p.after; // codex-otel: the inverse was proven at plan time
     const stripped = strip(decode(cur.bytes).doc, p.owned, p.created, p.route === 'codex-hooks');
     return !stripped.conflicts.length && isDeepStrictEqual(stripped.doc, p.base);
   } catch {
@@ -367,7 +411,7 @@ function selfCheck(file: string, p: Plan): boolean {
   }
 }
 
-export interface ApplyOptions { dataDir: string; bounds: Bounds; afterRename?: (file: string) => void }
+export interface ApplyOptions { dataDir: string; bounds: Bounds; afterRename?: (file: string) => void; /** otel routes: recorded in the pending entry */ registration?: string }
 
 export function apply(p: Plan, o: ApplyOptions): ManifestEntry {
   if (resolveTarget(p.target, o.bounds) !== p.target) fail('changed');
@@ -385,6 +429,8 @@ export function apply(p: Plan, o: ApplyOptions): ManifestEntry {
   const entry: ManifestEntry = {
     id: randomUUID(), target: p.target, route: p.route, state: 'pending', existed: p.existed, preHash: p.preHash,
     postHash: sha256(p.after), owned: p.owned, created: p.created, backup, at: new Date().toISOString(),
+    ...(o.registration ? { registration: o.registration } : {}), ...(p.text ? { text: p.text } : {}),
+    ...(p.existed && p.writeMode !== undefined && p.writeMode !== p.mode ? { preMode: p.mode } : {}),
   };
   try {
     writeManifest(o.dataDir, [...others, entry]); // pending first: a crash after the rename still leaves a revertable entry
@@ -399,7 +445,7 @@ export function apply(p: Plan, o: ApplyOptions): ManifestEntry {
   try {
     // ponytail: an agent write between this recheck and the rename is lost; one rename cannot close that window.
     // A lock file serializes Xaibo's own writers once the service owns writes (Phase 6).
-    atomicWrite(p.target, p.after, p.mode, () => { if (!sameFile(p, readFile(p.target))) fail('changed'); });
+    atomicWrite(p.target, p.after, p.writeMode ?? p.mode, () => { if (!sameFile(p, readFile(p.target))) fail('changed'); });
   } catch (e) {
     drop();
     throw e;
@@ -421,6 +467,11 @@ export function apply(p: Plan, o: ApplyOptions): ManifestEntry {
 function checkEntry(e: ManifestEntry) {
   if (!(ROUTES as readonly string[]).includes(e.route)) fail('manifest'); // P6-T02 design review L1: revert branches on the route
   if (e.backup !== null && !BACKUP_NAME.test(e.backup)) fail('manifest');
+  if (e.registration !== undefined && (typeof e.registration !== 'string' || !UUID_RE.test(e.registration))) fail('manifest');
+  const t = e.text as unknown;
+  if (e.route === 'codex-otel' && !(isObj(t) && typeof t['block'] === 'string' && typeof t['prefix'] === 'string' && Array.isArray(t['kept']) && t['kept'].every((s) => typeof s === 'string'))) fail('manifest');
+  if (e.route !== 'codex-otel' && t !== undefined) fail('manifest');
+  if (e.route === 'codex-otel' && !e.owned.every((x) => /^\/otel\/(log_user_prompt|exporter|metrics_exporter)$/.test(x.pointer))) fail('manifest');
   [...e.owned.map((x) => x.pointer), ...e.created].forEach(segments);
 }
 
@@ -440,6 +491,9 @@ export function restoreFile(target: string, bytes: Buffer | null, expect: string
 export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bounds }): RevertResult {
   if (entry.route === 'claude-plugin') fail('route'); // uninstalls through `claude plugin`
   checkEntry(entry);
+  // XAIBO-PROD-730 (review M1): an otel entry's access is revoked first, for every caller (removal, Disconnect, Uninstall, the dev
+  // CLI), whatever happens to its config below; revoking is always safe (the receiver answers 401)
+  if (OTEL_ROUTES.has(entry.route) && entry.registration) removeRegistration(o.dataDir, entry.registration);
   if (resolveTarget(entry.target, o.bounds) !== entry.target) fail('outside-root');
   const dirs = privateDirs(o.dataDir);
   const others = readManifest(o.dataDir).filter((e) => e.id !== entry.id);
@@ -460,9 +514,22 @@ export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bound
     if (!entry.existed) { removeFile(entry.target); return done('removed'); }
     const b = backupFile ? readFile(backupFile) : null;
     if (!b || sha256(b.bytes) !== entry.preHash) fail('backup');
-    atomicWrite(entry.target, b!.bytes, cur.mode, unchangedSince);
+    // XAIBO-PROD-730: an otel route's tightened mode goes back only while it is still the one Xaibo set (an owner chmod wins)
+    const mode = entry.preMode !== undefined && cur.mode === tight(entry.preMode) ? entry.preMode : cur.mode;
+    atomicWrite(entry.target, b!.bytes, mode, unchangedSince);
     fsyncDir(path.dirname(entry.target));
     return done('restored');
+  }
+  if (entry.text) { // codex-otel: the text inverse, or a conflict that writes nothing
+    const out = codexOtelRevert(cur.bytes.toString('utf8'), { ...entry.text, owned: entry.owned });
+    if (out === null) {
+      if (!entry.partial) writeManifest(o.dataDir, upsert(readManifest(o.dataDir), { ...entry, partial: true }));
+      return { result: 'structural', conflicts: entry.owned.map((x) => ({ pointer: x.pointer })) };
+    }
+    if (!entry.existed && out === '') { unchangedSince(); removeFile(entry.target); return done('removed'); }
+    atomicWrite(entry.target, out, cur.mode, unchangedSince);
+    fsyncDir(path.dirname(entry.target));
+    return done('structural');
   }
   const { doc, style } = decode(cur.bytes);
   const { doc: stripped, conflicts } = strip(doc, entry.owned, entry.created, entry.route === 'codex-hooks', true);

@@ -136,13 +136,20 @@ export async function startOtlpReceiver(o: {
 
 /** The receiver's lifetime (design review r1 #5): listening only while an OTLP-channel registration exists. sync() is
  *  called at boot and after a registration change (T04's commit); a failed start is logged by code and retried. */
-export function createOtlp(o: { dataDir: string; onPayload: OnPayload; candidates?: readonly number[]; log?: Logger; retryMs?: number }) {
+/** XAIBO-PROD-730 (V1B-T04a, design r1 #4; code review H1): \`sweep\` (boot: sweepOtlp under the service lock) runs before every
+ *  listen decision and returns whether it ran; one that did not (lock held, a stale lock after a crash, an unreadable manifest)
+ *  keeps the receiver closed (fail closed) and retries. */
+export function createOtlp(o: { dataDir: string; onPayload: OnPayload; candidates?: readonly number[]; log?: Logger; retryMs?: number; sweep?: () => boolean }) {
   const registry = openRegistry(o.dataDir);
   let current: OtlpReceiver | null = null, pending: Promise<void> | null = null, retry: NodeJS.Timeout | undefined, closed = false, down = false;
   const wanted = () => registry.all().some((r) => r.channel === 'otlp');
   const step = async () => {
     if (closed) return;
-    if (wanted() && !current) {
+    let swept = true;
+    try { swept = o.sweep ? o.sweep() : true; } catch (e) { swept = false; o.log?.log('otlp_sweep_failed', { error: errorCode(e) }); }
+    if (!swept) { clearTimeout(retry); retry = setTimeout(() => { void sync(); }, o.retryMs ?? RETRY_MS).unref(); }
+    const want = swept && wanted();
+    if (want && !current) {
       try {
         const r = await startOtlpReceiver({ registry, onPayload: o.onPayload, ...(o.candidates ? { candidates: o.candidates } : {}), ...(o.log ? { log: o.log } : {}) });
         if (closed) { await r.close(); return; }
@@ -155,7 +162,7 @@ export function createOtlp(o: { dataDir: string; onPayload: OnPayload; candidate
         clearTimeout(retry);
         retry = setTimeout(() => { void sync(); }, o.retryMs ?? RETRY_MS).unref();
       }
-    } else if (!wanted() && current) {
+    } else if (!want && current) {
       const r = current;
       current = null;
       await r.close();

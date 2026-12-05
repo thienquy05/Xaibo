@@ -104,13 +104,17 @@ function stored(dataDir: string): Registration[] {
   return regs;
 }
 
-/** Adds a registration; the token is returned once and only its hash is kept. ponytail: one writer (the dev CLI). */
-export function addRegistration(dataDir: string, o: { agent: string; profileKey: string; channel?: Channel }, now: () => number = Date.now): { registration: Registration; token: string } {
-  if (!AGENT.test(o.agent) || !isProfileKey(o.profileKey) || (o.channel !== undefined && !CHANNELS.includes(o.channel))) throw new RegistrationError('invalid');
+/** Adds a registration; the token is returned once and only its hash is kept. XAIBO-PROD-730 (V1B-T04a): an OTel transaction
+ *  passes the id and token it chose before writing (a fresh 32-byte base64url token, a new UUID). Writers: the dev CLI and the
+ *  otel routes, both under the operation lock. */
+export function addRegistration(dataDir: string, o: { agent: string; profileKey: string; channel?: Channel; id?: string; token?: string }, now: () => number = Date.now): { registration: Registration; token: string } {
+  if (!AGENT.test(o.agent) || !isProfileKey(o.profileKey) || (o.channel !== undefined && !CHANNELS.includes(o.channel))
+    || (o.id !== undefined && !UUID.test(o.id)) || (o.token !== undefined && !/^[A-Za-z0-9_-]{43}$/.test(o.token))) throw new RegistrationError('invalid');
   const regs = stored(dataDir);
   if (regs.length >= MAX_REGISTRATIONS) throw new RegistrationError('full');
-  const token = randomBytes(32).toString('base64url');
-  const registration: Registration = { id: randomUUID(), agent: o.agent, profile_key: o.profileKey, token_sha256: sha256(token).toString('hex'), created_at: now(), channel: o.channel ?? 'report' };
+  if (o.id !== undefined && regs.some((r) => r.id === o.id)) throw new RegistrationError('invalid');
+  const token = o.token ?? randomBytes(32).toString('base64url');
+  const registration: Registration = { id: o.id ?? randomUUID(), agent: o.agent, profile_key: o.profileKey, token_sha256: sha256(token).toString('hex'), created_at: now(), channel: o.channel ?? 'report' };
   save(dataDir, [...regs, registration]);
   return { registration, token };
 }

@@ -43,6 +43,8 @@ import { retainMissions } from './missions/report.ts';
 import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
 import { createOtlp } from './receivers/otlp.ts';
+import { sweepOtlp } from './integrations/otel.ts';
+import { tryLock } from './config/lock.ts';
 import { Writer, type Batch } from './store/writer.ts';
 import type { Stage } from './metrics/store.ts';
 import { METRIC_CAP } from '../shared/metrics.ts';
@@ -554,7 +556,10 @@ export async function boot(o: BootOptions): Promise<Service> {
       },
     });
     if (stopped) { void hooks.close(); return; }
-    otlp = createOtlp({ dataDir: o.dataDir, onPayload: () => undefined, ...(o.log ? { log: o.log } : {}) });
+    // XAIBO-PROD-730 (V1B-T04a): an otlp registration no applied otel entry names (an interrupted apply) is revoked before any
+    // listen decision, under the service lock; a held lock or an unreadable manifest keeps the receiver closed (review H1)
+    const sweep = () => { const lock = tryLock(o.dataDir, 'service'); if (!lock) return false; try { return sweepOtlp(o.dataDir) !== null; } finally { lock.release(); } };
+    otlp = createOtlp({ dataDir: o.dataDir, onPayload: () => undefined, sweep, ...(o.log ? { log: o.log } : {}) });
     void otlp.sync();
     // P5-T07 (review H3): row and file work a purge committed but did not finish (a crash, a stop, a busy backup) is
     // redone off readiness (review M: ingest never waits for its row batches); G5a-2: again shortly after each UTC
