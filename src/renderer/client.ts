@@ -82,6 +82,11 @@ export function createClient(port: PortLike, push: Pushes) {
       const { v: _v, type: _t, id: _i, ...r } = await ask({ type: 'compare', filter }, 'compare');
       return r;
     },
+    /** XAIBO-PROD-725 (V1B-T08b): one session's estimated category composition (failed = busy, timeout or the store). */
+    async categories(session: number) {
+      const { v: _v, type: _t, id: _i, ...r } = await ask({ type: 'categories', session }, 'categories');
+      return r;
+    },
     /** P5-T16: Clear usage history (after the owner's confirmation). */
     async clearUsage() { return (await ask({ type: 'clearUsage' }, 'clearUsage')).result; },
     /** XAIBO-PROD-590 (P6-T08 slice A): rescan agents and profiles without a restart. */

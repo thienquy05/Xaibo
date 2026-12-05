@@ -1,13 +1,14 @@
 // XAIBO-PROD-414 (P4-T06a; PRD FR-47, US-17; design §6.3.1, §7.1 D1): the Current context view from one reading.
 // Abbreviations show, exact integers are spoken; unavailable is never 0; compaction without a new reading never keeps
-// an old meter; out-of-range readings keep their numbers without a meter; the category ledger stays unavailable (v1-B).
+// an old meter; out-of-range readings keep their numbers without a meter. XAIBO-PROD-725 (V1B-T08b): the category ledger
+// from the T08a composition reply (design §6.3.1 DD6, §6.16.2).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CATEGORY_ROWS, contextView, percentText, percentWords } from '../../../src/renderer/workspace/context/format.ts';
+import { categoryRows, compositionBars, compositionStatus, contextView, mismatchView, percentText, percentWords, replyFits, usedTableShown, type CategoryReply } from '../../../src/renderer/workspace/context/format.ts';
 import { formatTime } from '../../../src/renderer/model.ts';
-import type { ContextReading } from '../../../src/shared/ipc.ts';
+import { CATEGORY_IDS, type CategoryReason, type ContextReading } from '../../../src/shared/ipc.ts';
 
 const T = Date.parse('2026-01-02T10:00:00.000Z');
 const read = (o: Partial<ContextReading> = {}): ContextReading => ({ generation: 0, used: 40000, window: 200000, basis: 'reported', source: 'statusline',
@@ -111,19 +112,93 @@ test('freshness: measured time or source time unknown; Stale only while live and
   assert.equal(contextView('claude', false, read(), T + 86_400_000).stale, null);
 });
 
-test('category ledger: 12 rows in design order, all unavailable with the v1-B or buffer reason, never usable before compaction', () => {
-  assert.deepEqual(CATEGORY_ROWS.map((r) => r.name), ['Messages', 'System prompt', 'Memory files', 'Skills', 'MCP server instructions',
+test('XAIBO-PROD-725: no reply (agy, no reading): 12 rows in design order and groups, specific reasons, no future-feature note', () => {
+  const rows = categoryRows(null);
+  assert.deepEqual(rows.map((r) => r.name), ['Messages', 'System prompt', 'Memory files', 'Skills', 'MCP server instructions',
     'System tool definitions', 'MCP tool definitions', 'Custom agents', 'Compaction buffer', 'Free space', 'Deferred MCP tool definitions',
     'Deferred system tool definitions']);
-  assert.deepEqual([...new Set(CATEGORY_ROWS.map((r) => r.group))], ['Used context', 'Outside used context', 'Deferred definitions']);
-  for (const r of CATEGORY_ROWS) {
-    assert.equal(r.value, 'Unavailable');
-    assert.match(r.label, r.name === 'Free space' ? /^Unavailable — compaction buffer unavailable$/ : /v1-B/);
-    assert.doesNotMatch(r.label, /usable before compaction/i);
+  assert.deepEqual([...new Set(rows.map((r) => r.group))], ['Used context', 'Outside used context', 'Deferred definitions']);
+  assert.equal(rows[1]!.label, 'Unavailable — unknown generation');
+  assert.equal(rows.find((r) => r.name === 'Compaction buffer')!.label, 'Unavailable — buffer inputs not observed');
+  assert.equal(rows.find((r) => r.name === 'Free space')!.label, 'Unavailable — compaction buffer unavailable');
+  for (const r of rows) {
+    assert.equal(r.value, r.label, 'unavailable rows show their reason');
+    assert.doesNotMatch(r.label, /v1-B|usable before compaction/i);
+    assert.ok(!r.label.startsWith(r.name), `${r.name}: ${r.label}`); // XAIBO-PROD-435: the row header already says the name
   }
 });
 
-// XAIBO-PROD-435 (P4-T14b; design C20): Stale is spoken with what the time is; category rows do not repeat their name.
+const REASON: Record<string, CategoryReason> = { systemPrompt: 'system-incomplete', memoryFiles: 'memory-incomplete', skills: 'skills-incomplete',
+  mcpInstructions: 'instructions-not-observed', systemTools: 'system-defs-incomplete', mcpTools: 'tool-defs-not-observed', customAgents: 'agents-incomplete',
+  compactionBuffer: 'buffer-not-observed', freeSpace: 'buffer-unavailable', deferredMcpTools: 'deferred-incomplete', deferredSystemTools: 'deferred-incomplete' };
+const reply = (o: Partial<CategoryReply> & { sizes?: Partial<Record<string, number>> } = {}): CategoryReply => {
+  const { sizes = {}, ...rest } = o;
+  return { session: 1, generation: 0, used: 10_000, state: 'ok', remainder: { kind: 'unattributed', tokens: 10_000 - Object.values(sizes).reduce<number>((a, b) => a + (b ?? 0), 0), estimated: Object.keys(sizes).length > 0 },
+    rows: CATEGORY_IDS.map((id) => (id === 'messages' ? { id, tokens: null, reason: null } : sizes[id] !== undefined ? { id, tokens: sizes[id]!, reason: null } : { id, tokens: null, reason: REASON[id]! })),
+    ...rest };
+};
+
+test('XAIBO-PROD-725: a valid partial composition: ~est sizes, Unattributed used ~est, specific reasons, one bar per known row plus the remainder', () => {
+  const r = reply({ sizes: { systemPrompt: 1000 } });
+  const rows = categoryRows(r);
+  assert.deepEqual(rows[1], { group: 'Used context', name: 'System prompt', value: '~est 1k', label: 'Estimated tokens, approximately 1,000' });
+  assert.deepEqual(rows[0], { group: 'Used context', name: 'Messages', value: 'Unattributed used ~est 9k', label: 'Unattributed used, estimated tokens, approximately 9,000' });
+  assert.equal(rows[3]!.label, 'Unavailable — loaded skill text incomplete');
+  assert.equal(rows[6]!.label, 'Unavailable — tool definitions not observed');
+  assert.deepEqual(compositionBars(r), [
+    { name: 'System prompt', value: '~est 1k', share: 10 },
+    { name: 'Unattributed used', value: '~est 9k', share: 90 },
+  ]);
+  assert.equal(usedTableShown(r), true);
+  assert.equal(mismatchView(r), null);
+});
+
+test('XAIBO-PROD-725: nothing known: Unattributed used is the exact reported total and there is no graphic; residual reads Messages/residual ~est', () => {
+  const exact = reply({ remainder: { kind: 'unattributed', tokens: 40_000, estimated: false }, used: 40_000 });
+  assert.deepEqual(categoryRows(exact)[0], { group: 'Used context', name: 'Messages', value: 'Unattributed used 40k', label: 'Unattributed used, 40,000 tokens' });
+  assert.equal(compositionBars(exact), null);
+  const residual = reply({ sizes: { systemPrompt: 1000 }, remainder: { kind: 'residual', tokens: 9000, estimated: true } });
+  residual.rows[0] = { id: 'messages', tokens: 9000, reason: null };
+  assert.equal(categoryRows(residual)[0]!.value, 'Messages/residual ~est 9k');
+  assert.equal(compositionBars(residual)!.at(-1)!.name, 'Messages/residual');
+  assert.equal(categoryRows(reply({ rows: reply().rows.map((x) => (x.id === 'systemPrompt' ? { ...x, reason: 'version-untested' } : x)) }))[1]!.label,
+    'Unavailable — evidence not tested for this agent version');
+});
+
+test('XAIBO-PROD-725: mismatch: no graphic, no remainder, used rows only as diagnostic source estimates against the reported total', () => {
+  const r = reply({ used: 500, state: 'mismatch', remainder: null, sizes: { systemPrompt: 1000, memoryFiles: 200 } });
+  r.rows[0] = { id: 'messages', tokens: null, reason: 'incompatible-total' };
+  assert.equal(compositionBars(r), null);
+  assert.equal(usedTableShown(r), false);
+  assert.deepEqual(mismatchView(r), { title: 'Composition mismatch — estimates exceed reported used', note: 'Composition and residual omitted. Reported total retained. No rescaling.',
+    sources: 'System prompt ~est 1k; Memory files ~est 200; sum ~est 1.2k exceeds reported 500.' });
+  assert.equal(categoryRows(r)[0]!.label, 'Unavailable — incompatible total');
+});
+
+test('XAIBO-PROD-725: never mix generations: a reply fits only the reading of its generation and used total (compaction: no total)', () => {
+  const r = reply();
+  assert.equal(replyFits(read({ used: 10_000 }), r, 1), true);
+  assert.equal(replyFits(read({ used: 10_000 }), r, 2), false, 'another session');
+  assert.equal(replyFits(read({ used: 10_001 }), r, 1), false);
+  assert.equal(replyFits(read({ used: 10_000, generation: 1 }), r, 1), false);
+  assert.equal(replyFits(null, r, 1), false);
+  assert.equal(replyFits(read({ generation: 1, source: 'compaction', used: 3000 }), reply({ generation: 1, used: null, state: 'no-total', remainder: null }), 1), true);
+});
+
+test('XAIBO-PROD-725 review: composition status: nothing to ask, loading until the answer for this reading, failed only for this reading, never a stale reply', () => {
+  const now = read({ used: 10_000 }), k = '1:0:10000:statusline';
+  assert.equal(compositionStatus(null, null, null, 1), 'none');
+  assert.equal(compositionStatus(k, null, now, 1), 'loading', 'before the first answer: loading, never a failure flash');
+  assert.equal(compositionStatus(k, { key: k, reply: reply(), failed: false }, now, 1), 'ready');
+  assert.equal(compositionStatus(k, { key: k, reply: null, failed: true }, now, 1), 'failed');
+  assert.equal(compositionStatus(k, { key: 'old', reply: null, failed: true }, now, 1), 'loading', 'a failure for an earlier reading is not this one');
+  assert.equal(compositionStatus(k, { key: k, reply: reply({ used: 12_000 }), failed: false }, now, 1), 'loading', 'a newer reply waits for the detail');
+  assert.equal(compositionStatus('1:1:10000:statusline', { key: k, reply: reply(), failed: false }, read({ used: 10_000, generation: 1 }), 1), 'loading', 'another generation is never shown');
+  assert.equal(categoryRows(null, 'composition not loaded')[1]!.label, 'Unavailable — composition not loaded');
+  assert.equal(categoryRows(null, 'composition not loaded')[8]!.label, 'Unavailable — buffer inputs not observed');
+});
+
+// XAIBO-PROD-435 (P4-T14b; design C20): Stale is spoken with what the time is.
 test('Stale accessible text (C20): last measurement when the source time is known, else last observation', () => {
   const late = T + 16 * 60_000;
   assert.equal(contextView('claude', true, read(), late).staleLabel, `Stale, last measurement ${formatTime(T)}`);
@@ -132,8 +207,3 @@ test('Stale accessible text (C20): last measurement when the source time is know
   assert.equal(contextView('claude', false, read(), late).staleLabel, null);
 });
 
-test('category rows: spoken value text does not repeat the row name (the row header already says it)', () => {
-  for (const r of CATEGORY_ROWS) assert.ok(!r.label.startsWith(r.name), `${r.name}: ${r.label}`);
-  assert.equal(CATEGORY_ROWS.find((r) => r.name === 'Free space')!.label, 'Unavailable — compaction buffer unavailable');
-  assert.equal(CATEGORY_ROWS[0]!.label, 'Unavailable — composition estimates arrive in v1-B');
-});

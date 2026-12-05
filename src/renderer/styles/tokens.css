@@ -661,6 +661,13 @@ summary:hover { background: var(--x-tint); }
 .x-context-meta span { display: inline-flex; align-items: center; gap: 6px; }
 .x-context .x-gap { margin: 0; }
 .x-context-table { margin: 0; }
+/* XAIBO-PROD-725 (design §6.16.2): Estimated composition, one cyan bar per disjoint category on the reported-used scale */
+.x-context h4 { margin: var(--x-space-2) 0 0; font-size: var(--x-text-body); }
+.x-composition { display: block; width: 100%; max-width: 480px; height: auto; overflow: visible; }
+.x-composition text { fill: var(--x-ink); font-size: 12px; font-variant-numeric: tabular-nums; }
+.x-composition rect { fill: var(--x-chart); }
+.x-composition .x-chart-axis { stroke-width: 1; }
+.x-context details summary { cursor: pointer; }
 .x-context-table caption { text-align: left; font-weight: var(--x-weight-strong); padding: var(--x-space-2) 0; }
 .x-context-table th { width: 50%; color: var(--x-ink); white-space: normal; }
 /* P4-T07b Cost section (design §6.3.2): four-column component tables and the Price provenance list. */

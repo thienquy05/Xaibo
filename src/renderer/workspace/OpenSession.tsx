@@ -393,7 +393,7 @@ export function OpenSession({ row, changed, api, lastKnown, listShown, onShowLis
                 : section === 'files' ? <div className="x-scroll"><Files files={files} tools={tools.items} /></div>
                   // ponytail: Stale is evaluated at render (detail reloads on activity); a quiet live session shows it
                   // only on its next render. Add a minute tick if a quiet session must flip to Stale on its own.
-                  : section === 'context' ? <div className="x-scroll"><ContextPane row={row} detail={detail} failed={detailFailed} retry={detailRt} onRetry={() => { detailRtDo({ type: 'start' }); setDetailRetry((n) => n + 1); }} now={Date.now()} /></div>
+                  : section === 'context' ? <div className="x-scroll"><ContextPane row={row} api={api} detail={detail} failed={detailFailed} retry={detailRt} onRetry={() => { detailRtDo({ type: 'start' }); setDetailRetry((n) => n + 1); }} now={Date.now()} /></div>
                     : <div className="x-scroll"><CostPane cost={cost} failed={costFailed} retry={costRt} onRetry={() => { costRtDo({ type: 'start' }); setCostRetry((n) => n + 1); }} /></div>}
         {/* review M4: a live region present from the start, so the notice is announced; review L6: only while more follows */}
         <p className="x-sr-only" aria-live="polite">{notice ? 'New activity available' : ''}</p>
