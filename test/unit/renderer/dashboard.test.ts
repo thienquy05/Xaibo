@@ -59,3 +59,21 @@ test('XAIBO-PROD-524 (design §6.1.1): the monthly ledger sits in the Usage and 
   const body = html.indexOf('id="view-usage"'), monthly = html.indexOf('id="monthly-heading"'), lower = html.indexOf('x-dashboard-lower');
   assert.ok(body >= 0 && monthly > body && monthly < lower, 'inside the view body, before the lower column');
 });
+
+// XAIBO-PROD-723 (V1B-T07b; design §6.16.1): Compare is the fourth Dashboard view, after Usage and history; its body has the
+// heading, the fixed sentence, the Compare filters fieldset with Apply and Reset, and the Observed quota history link.
+test('XAIBO-PROD-723: Compare view: fourth in the view group; heading, sentence, filters, Apply/Reset, quota link', () => {
+  const html = renderToStaticMarkup(createElement(Dashboard, { live: { rows: [], more: false, loaded: true }, liveFailed: false, lastKnown: null,
+    onRetryLive() {}, agents: [], banners: [], api: { async usage() { return { scopes: [], profiles: [] }; }, async history() { return { records: [], next: null }; },
+      async compare() { return { asOf: 0, rows: [] }; } }, tick: 0, onSetPath() {}, view: 'compare', onView() {}, focusId: null }));
+  const at = (s: string) => html.indexOf(s);
+  assert.ok(at('>Usage and history<') > 0 && at('>Compare</button>') > at('>Usage and history<'), 'after Usage and history');
+  assert.match(html, /<button[^>]*aria-pressed="true"[^>]*>Compare<\/button>/);
+  assert.match(html, /<h2 id="view-compare-heading"[^>]*>Compare<\/h2>/);
+  assert.match(html, /observed workload, not a quality benchmark/);
+  assert.match(html, /<legend>Compare filters<\/legend>/);
+  assert.match(html, />Apply<\/button>/);
+  assert.match(html, />Reset<\/button>/);
+  assert.match(html, />Observed quota history<\/button>/);
+  assert.match(html, /Account history uses its own scope and range/);
+});

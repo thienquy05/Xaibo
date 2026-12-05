@@ -23,6 +23,8 @@ import { retryIdle, retryStep } from './retry.ts';
 import { firstUsablePage, LONG_FRAME, watchLongFrames } from './perf-marks.ts';
 import { parseReveal } from './settings/prices-view.ts';
 import { Settings, type SettingsApi } from './settings/Settings.tsx';
+import type { CompareSnap } from './compare/Compare.tsx';
+import { keyOf, nodeText, ROOT_PAGE as MAP_ROOT_PAGE } from './agent-map/tree.ts';
 import type { BrowseApi } from './history/SessionBrowser.tsx';
 import { AgentMap, type MapSnapshot } from './agent-map/AgentMap.tsx';
 import { Workspace } from './workspace/Workspace.tsx';
@@ -275,7 +277,14 @@ function App() {
     usage: () => client.current?.usageAll() ?? Promise.reject(new Error('no service')), // XAIBO-PROD-587: scopes and profiles
     history: (scope, stream, from, to, cursor) => client.current?.usageHistory(scope, stream, from, to, cursor, PAGE) ?? Promise.reject(new Error('no service')),
     monthly: (filter, end, limit) => client.current?.monthly(filter, end, limit) ?? Promise.reject(new Error('no service')),
+    // XAIBO-PROD-723 (V1B-T07b): Compare rows; its Project options are the Agent Map root groups (first page) with their labels
+    compare: (filter) => client.current?.compare(filter) ?? Promise.reject(new Error('no service')),
+    projects: async () => {
+      const page = await (client.current?.mapGroups(null, null, MAP_ROOT_PAGE) ?? Promise.reject(new Error('no service')));
+      return page.groups.map((n) => ({ key: keyOf(n.group), label: nodeText(n, (a) => a).label, group: n.group }));
+    },
   }), []);
+  const compareSaved = useRef<CompareSnap | null>(null); // XAIBO-PROD-723: Compare state across view and area switches
   // review L5: with no service connection nothing is sent, so the outcome is known: not cleared
   const settingsApi = useMemo<SettingsApi>(() => {
     const none = () => Promise.reject(new Error('no service connection'));
@@ -444,7 +453,7 @@ function App() {
           : area === 'map' ? <AgentMap api={mapApi} importResult={catalogImport} onImport={() => window.xaibo?.importCatalog?.()} agents={agents ?? []} lastKnown={lastKnown} tick={tick} onOpen={openFromMap}
             saved={mapSaved.current} restoreId={mapReturn} onSave={(m) => { mapSaved.current = m; }} open={openIntegration} onReturnDashboard={integrationReturn ? returnFromIntegration : undefined} />
           : area === 'dashboard'
-          ? <Dashboard live={liveSet} liveFailed={liveFailed} liveRetry={liveRetry} onRetryLive={retryLive} lastKnown={lastKnown} agents={agents} banners={banners} api={api} tick={tick}
+          ? <Dashboard compareSnap={compareSaved.current} onCompareSnap={(s) => { compareSaved.current = s; }} live={liveSet} liveFailed={liveFailed} liveRetry={liveRetry} onRetryLive={retryLive} lastKnown={lastKnown} agents={agents} banners={banners} api={api} tick={tick}
             onSetPath={(agent) => window.xaibo?.setAgentPath(agent)} onOpen={openSession} view={dashView} onView={(v) => { setLedgerRestore(null); setDashView(v); }} focusId={focusId}
             onMonthSessions={openMonth} ledgerRestore={ledgerRestore} onOpenIntegration={(key, invoker) => toIntegration(key, invoker)}
             missions={window.xaibo?.mission ? { items: missionItems, stale: missionStale, more: missionMore } : undefined} onOpenMission={openMissionNeeds} />

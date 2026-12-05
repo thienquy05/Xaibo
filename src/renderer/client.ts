@@ -2,7 +2,7 @@
 // pushed deltas and agent status go to their handlers; every message is validated (src/shared/ipc.ts) and invalid ones
 // are counted; an invalid reply rejects its request, so the caller can recover. A service restart brings a new port
 // and a new client; replies owed on the old one never arrive.
-import { type CatalogImportResult, type ProvisionalRow, accept, IPC_VERSION, isObj, parsePortMessage } from '../shared/ipc.ts';
+import { type CatalogImportResult, type CompareFilter, type ProvisionalRow, accept, IPC_VERSION, isObj, parsePortMessage } from '../shared/ipc.ts';
 import type { SignInCommand } from './usage/sign-in-view.ts';
 import type { CleanupReply, ConnectReply, LockClearPreviewReply, IntegrationDetailResult, IntegrationKey, IntegrationPageResult, PriceOp, RemovalReply, RetentionSetting, RevokeResult, RevokeTarget, SearchKey, SuppressedCursor } from '../shared/ipc.ts';
 import type { AgentStatus, Banner, CostDetail, Cursor, FileItem, HistoryCursor, HistoryFilter, HistoryKey, HistoryRow, LedgerFilter, MapGroup, MapNode, MCursor, ModelMarker, Named, OverlayOp, OverlayResult, Page, PortMessage, PortRequest, SessionDetail, SessionRow, SubagentItem, TCursor, ToolItem, TranscriptAt, TranscriptItem, UsageRecord } from '../shared/ipc.ts';
@@ -76,6 +76,11 @@ export function createClient(port: PortLike, push: Pushes) {
     async monthly(filter: LedgerFilter, end: string | null, limit: number) {
       const { v: _v, type: _t, id: _i, ...page } = await ask({ type: 'monthly', filter, end, limit }, 'monthly');
       return page;
+    },
+    /** XAIBO-PROD-723 (V1B-T07a/b): Compare rows for one filter (failed = busy, timeout or the store). */
+    async compare(filter: CompareFilter) {
+      const { v: _v, type: _t, id: _i, ...r } = await ask({ type: 'compare', filter }, 'compare');
+      return r;
     },
     /** P5-T16: Clear usage history (after the owner's confirmation). */
     async clearUsage() { return (await ask({ type: 'clearUsage' }, 'clearUsage')).result; },

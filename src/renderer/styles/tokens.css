@@ -1023,3 +1023,32 @@ button.x-agent-main:hover .x-agent-name { text-decoration: underline; }
   .x-diag tbody th, .x-diag tbody td { border-top: 0; padding: 2px 0; }
   .x-diag tbody td::before { content: attr(data-label) ": "; color: var(--x-muted); }
 }
+
+/* XAIBO-PROD-723 (V1B-T07b; design §6.16.1): Dashboard > Compare. Filters wrap in one fieldset; the metric panel holds the
+   chart and the tables; below 800 px the filter fields stack and table rows read as records. */
+.x-link { padding: 0; border: 0; background: none; color: var(--x-accent); font: inherit; text-decoration: underline; cursor: pointer; }
+.x-compare-filters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--x-space-3); margin: 0 0 var(--x-space-2); padding: 0; border: 0; min-width: 0; }
+.x-compare-filters legend { padding: 0; margin-bottom: var(--x-space-1); font-size: var(--x-text-small); color: var(--x-muted); }
+.x-compare-filters .x-error { flex-basis: 100%; margin: 0; }
+.x-compare-filters label, .x-compare-head label { display: grid; gap: var(--x-space-1); font-size: var(--x-text-small); }
+.x-compare-filters select, .x-compare-filters input, .x-compare-head select { min-height: 36px; }
+.x-compare-panel { display: grid; gap: var(--x-space-3); min-width: 0; }
+.x-compare-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: var(--x-space-3); }
+.x-compare-head h3 { margin: 0; }
+.x-compare-table { width: 100%; border-collapse: collapse; font-size: var(--x-text-small); line-height: var(--x-leading-small); }
+.x-compare-table caption { text-align: left; font-weight: var(--x-weight-strong); padding-bottom: var(--x-space-2); }
+.x-compare-table th, .x-compare-table td { text-align: left; vertical-align: top; padding: 8px var(--x-space-3) 8px 0; border-top: 1px solid var(--x-divider); overflow-wrap: break-word; }
+.x-compare-table thead th { border-top: 0; color: var(--x-muted); }
+.x-compare-table td { font-variant-numeric: tabular-nums; }
+.x-compare-cov { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2); color: var(--x-muted); }
+.x-compare-all summary { cursor: pointer; color: var(--x-accent); }
+.x-compare-all .x-compare-table { margin-top: var(--x-space-2); }
+@media (max-width: 799px) {
+  .x-compare-filters { display: grid; align-items: stretch; }
+  .x-compare-table thead { display: none; }
+  .x-compare-table tbody tr, .x-compare-table tbody th, .x-compare-table tbody td { display: block; }
+  .x-compare-table tbody tr { border-top: 1px solid var(--x-divider); padding: 6px 0; }
+  .x-compare-table tbody th, .x-compare-table tbody td { border-top: 0; padding: 2px 0; }
+  .x-compare-table tbody td::before { content: attr(data-label) ": "; color: var(--x-muted); }
+}
+.x-compare-mark { font-size: 11px; fill: var(--x-muted); }
