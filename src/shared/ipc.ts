@@ -857,6 +857,24 @@ export interface CategoryRow { id: CategoryId; tokens: number | null; reason: Ca
 export interface CategoryRemainder { kind: 'residual' | 'unattributed'; tokens: number; estimated: boolean }
 export const CATEGORY_STATES = ['ok', 'mismatch', 'no-total'] as const;
 export type CategoryState = (typeof CATEGORY_STATES)[number];
+/** XAIBO-PROD-726 (V1B-T09a; S-17, FR-35, design §6.16.3): the Tools and skills inspector. Each facet is observed (fixed
+ *  source, profile scope, time) or unknown (fixed reason); names are config keys or manifest names shown as data; gaps name
+ *  a source that could not be read. Enums and bounded names only, never a config value. */
+export const INSPECTOR_KINDS = ['skill', 'server'] as const;
+export const INSPECTOR_SOURCES = ['user-config', 'skill-manifest', 'tool-call'] as const;
+export const INSPECTOR_REASONS = ['runtime-unverified', 'no-runtime-status', 'no-invocation-mapping', 'no-inventory', 'no-runtime-inventory', 'gemini-deferred',
+  'no-validated-mapping'] as const;
+export const INSPECTOR_GAP_SOURCES = ['claude-user-config', 'claude-skills', 'codex-config'] as const;
+export const INSPECTOR_GAP_REASONS = ['too-large', 'unreadable', 'location-unverified'] as const;
+export const INSPECTOR_ITEMS = 200, INSPECTOR_NAME_MAX = 128;
+export type InspectorReason = (typeof INSPECTOR_REASONS)[number];
+export type InspectorFacet = { state: 'observed'; source: (typeof INSPECTOR_SOURCES)[number]; scope: 'profile'; at: number } | { state: 'unknown'; reason: InspectorReason };
+export interface InspectorItem { kind: (typeof INSPECTOR_KINDS)[number]; name: string; configured: InspectorFacet; loaded: InspectorFacet; called: InspectorFacet }
+export interface InspectorGap { source: (typeof INSPECTOR_GAP_SOURCES)[number]; reason: (typeof INSPECTOR_GAP_REASONS)[number] }
+export interface InspectorPlaceholder { configured: InspectorReason; loaded: InspectorReason; called: InspectorReason }
+/** A shown name: 1..128 characters, no control, format (bidi, zero-width, tag), line/paragraph separator or lone surrogate. */
+export const inspectorName = (x: unknown): x is string => typeof x === 'string' && x.length >= 1 && x.length <= INSPECTOR_NAME_MAX
+  && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}]/u.test(x); // security reviews: invisible look-alikes too
 /** P5-T16: cleared; read-only = the store refused writes; failed = the transaction did not commit (nothing changed). */
 export const CLEAR_USAGE_RESULTS = ['cleared', 'read-only', 'failed'] as const;
 /** XAIBO-PROD-595: a catalog import's outcome, broadcast to the windows: the agent id, or fixed codes and pointers only. */
@@ -911,6 +929,8 @@ export type PortRequest = { v: 1; type: 'listSessions'; id: number; cursor: Curs
   | { v: 1; type: 'compare'; id: number; filter: CompareFilter }
   /** XAIBO-PROD-724 (V1B-T08a): the estimated category composition of one session (store id). */
   | { v: 1; type: 'categories'; id: number; session: number }
+  /** XAIBO-PROD-726 (V1B-T09a): the Tools and skills inspector of one profile. */
+  | { v: 1; type: 'inspector'; id: number; profile: string }
   /** P5-T16: Clear usage history (Settings, after the owner's confirmation). */
   | { v: 1; type: 'clearUsage'; id: number }
   /** XAIBO-PROD-590: rescan agents and profiles without a restart; no argument (the service decides what is scanned). */
@@ -978,6 +998,7 @@ export type PortMessage =
   | { v: 1; type: 'compare'; id: number; asOf: number; rows: CompareRow[]; failed?: true }
   /** XAIBO-PROD-724: generation/used identify the reading the rows belong to; failed = no answer (rows empty, Retry). */
   | { v: 1; type: 'categories'; id: number; session: number; generation: number | null; used: number | null; state: CategoryState; rows: CategoryRow[]; remainder: CategoryRemainder | null; failed?: true }
+  | { v: 1; type: 'inspector'; id: number; profile: string; agent: string | null; readAt: number | null; items: InspectorItem[]; gaps: InspectorGap[]; placeholder: InspectorPlaceholder | null; truncated: boolean; failed?: true }
   | { v: 1; type: 'clearUsage'; id: number; result: ClearUsageResult }
   | { v: 1; type: 'agentRescan'; id: number; result: RescanResult }
   | { v: 1; type: 'grantRevoke'; id: number; result: RevokeResult }
@@ -1202,6 +1223,23 @@ export function parseContext(x: unknown): ContextReading | undefined {
 
 // XAIBO-PROD-417: cost breakdown reply; exact key sets at every level, fixed names, finite non-negative numbers.
 export const exactKeys = (x: unknown, keys: string[]): x is Msg => isObj(x) && Object.keys(x).length === keys.length && keys.every((k) => Object.hasOwn(x, k));
+/** XAIBO-PROD-726: one inspector facet, item, gap or placeholder. */
+function parseFacet(x: unknown): InspectorFacet | null {
+  if (exactKeys(x, ['state', 'source', 'scope', 'at']) && x.state === 'observed' && oneOf(INSPECTOR_SOURCES, x.source) && x.scope === 'profile' && count(x.at)) {
+    return { state: 'observed', source: x.source, scope: 'profile', at: x.at };
+  }
+  return exactKeys(x, ['state', 'reason']) && x.state === 'unknown' && oneOf(INSPECTOR_REASONS, x.reason) ? { state: 'unknown', reason: x.reason } : null;
+}
+function parseInspectorItem(x: unknown): InspectorItem | null {
+  if (!exactKeys(x, ['kind', 'name', 'configured', 'loaded', 'called']) || !oneOf(INSPECTOR_KINDS, x.kind) || !inspectorName(x.name)) return null;
+  const configured = parseFacet(x.configured), loaded = parseFacet(x.loaded), called = parseFacet(x.called);
+  return configured && loaded && called ? { kind: x.kind, name: x.name, configured, loaded, called } : null;
+}
+const parseInspectorGap = (x: unknown): InspectorGap | null =>
+  (exactKeys(x, ['source', 'reason']) && oneOf(INSPECTOR_GAP_SOURCES, x.source) && oneOf(INSPECTOR_GAP_REASONS, x.reason) ? { source: x.source, reason: x.reason } : null);
+const parsePlaceholder = (x: unknown): InspectorPlaceholder | null =>
+  (exactKeys(x, ['configured', 'loaded', 'called']) && oneOf(INSPECTOR_REASONS, x.configured) && oneOf(INSPECTOR_REASONS, x.loaded) && oneOf(INSPECTOR_REASONS, x.called)
+    ? { configured: x.configured, loaded: x.loaded, called: x.called } : null);
 /** XAIBO-PROD-724: one category row at its fixed position. */
 function parseCategoryRow(r: unknown, id: CategoryId): CategoryRow | null {
   if (!exactKeys(r, ['id', 'tokens', 'reason']) || r.id !== id || !(r.tokens === null || count(r.tokens)) || !(r.reason === null || oneOf(CATEGORY_REASONS, r.reason))) return null;
@@ -1613,6 +1651,7 @@ export function parsePortRequest(x: unknown): PortRequest | null {
       ? { v: 1, type: 'integrationPage', id: m.id, cursor, direction: m.direction, limit: m.limit as number } : null;
   }
   if (m?.type === 'categories') return exactKeys(m, ['v', 'type', 'id', 'session']) && count(m.id) && count(m.session) ? { v: 1, type: 'categories', id: m.id, session: m.session } : null;
+  if (m?.type === 'inspector') return exactKeys(m, ['v', 'type', 'id', 'profile']) && count(m.id) && uuid(m.profile) ? { v: 1, type: 'inspector', id: m.id, profile: m.profile } : null;
   if (m?.type === 'compare') {
     const filter = parseCompareFilter(m.filter);
     return exactKeys(m, ['v', 'type', 'id', 'filter']) && count(m.id) && filter ? { v: 1, type: 'compare', id: m.id, filter } : null;
@@ -1769,6 +1808,18 @@ export function parsePortMessage(x: unknown): PortMessage | null {
   if (m.type === 'storage') {
     const report = parseStorage(m.report), failed = failedOf(true); // a failed refresh still carries the last report
     return count(m.id) && report !== undefined && failed ? { v: 1, type: 'storage', id: m.id, report, ...failed } : null;
+  }
+  if (m.type === 'inspector') { // XAIBO-PROD-726: a failed reply carries no evidence at all
+    const failed = m.failed === true;
+    const keys = ['v', 'type', 'id', 'profile', 'agent', 'readAt', 'items', 'gaps', 'placeholder', 'truncated'];
+    if (!(exactKeys(m, keys) || (failed && exactKeys(m, [...keys, 'failed'])))) return null;
+    const items = all(m.items, INSPECTOR_ITEMS, parseInspectorItem), gaps = all(m.gaps, INSPECTOR_GAP_SOURCES.length, parseInspectorGap);
+    const placeholder = m.placeholder === null ? null : parsePlaceholder(m.placeholder);
+    if (!count(m.id) || !uuid(m.profile) || !items || !gaps || (m.placeholder !== null && !placeholder) || typeof m.truncated !== 'boolean') return null;
+    const ok = failed ? m.agent === null && m.readAt === null && !items.length && !gaps.length && placeholder === null && !m.truncated
+      : typeof m.agent === 'string' && AGENT_ID.test(m.agent) && count(m.readAt);
+    return ok ? { v: 1, type: 'inspector', id: m.id, profile: m.profile, agent: m.agent as string | null, readAt: m.readAt as number | null, items, gaps, placeholder,
+      truncated: m.truncated, ...(failed ? { failed: true as const } : {}) } : null;
   }
   if (m.type === 'categories') {
     const failed = m.failed === true, n = failed ? 0 : CATEGORY_IDS.length;

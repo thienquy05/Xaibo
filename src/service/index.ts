@@ -18,6 +18,7 @@ import { traceableIds } from './trace-ids.ts';
 import { answerMonthly, MonthlyCache } from './usage/ledger.ts';
 import { answerCompare } from './compare.ts';
 import { answerCategories } from './usage/categories.ts';
+import { answerInspector } from './inspector.ts';
 import { priceView } from './usage/prices.ts';
 import { answerHistoryRow, answerSearch, retentionState, suppressedPage } from './history/tools.ts';
 import { StorageMeter } from './storage/meter.ts';
@@ -205,6 +206,7 @@ const request = accept(parsePortRequest, (req, port: MessagePortMain) => {
       // XAIBO-PROD-722 (V1B-T07a): Compare rows in a read-only worker; failures log fixed codes only
       case 'compare': void answerCompare(path.join(dataDir!, 'xaibo.db'), req, (code) => serviceLog?.log(code)).then((m) => port.postMessage(m)); break;
       case 'categories': void answerCategories(path.join(dataDir!, 'xaibo.db'), req, (code) => serviceLog?.log(code)).then((m) => port.postMessage(m)); break;
+      case 'inspector': void answerInspector(path.join(dataDir!, 'xaibo.db'), req, (code) => serviceLog?.log(code)).then((m) => port.postMessage(m)); break;
       // XAIBO-PROD-527 (P5-T18 part 1): history tools and retention/storage settings
       case 'search': reply('search', { hits: [], next: null, failed: true }, () => answerSearch(db, req, s.kinds(), s.models(), live)); break;
       // design review M6: the ledger and open windows refresh once the session is hidden (boot's onRemoved, phase a)

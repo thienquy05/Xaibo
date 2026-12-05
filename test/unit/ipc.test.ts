@@ -1,6 +1,7 @@
 // XAIBO-PROD-104 (P1-T06): versioned IPC messages with hand-written validation; invalid messages dropped and counted.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { accept, applyRefusal, CATEGORY_IDS, COMPARE_METRICS, healthText, METRICS_PAGE, parseHealth, parseMetricsReply, parseMetricsRequest, parsePortMessage, parsePortRequest, parseServiceCommand, parseServiceEvent, READ_ONLY_BANNER, SERVICE_METRICS, validateSample as validateSampleIpc } from '../../src/shared/ipc.ts';
 import { validateSample as validateSampleMetrics } from '../../src/shared/metrics.ts';
 
@@ -598,6 +599,36 @@ test('V1B-T08a: categories reply: exactly the 12 rows in order, integers, fixed 
     { rows: rows.map((r, i) => (i === 2 ? { ...r, tokens: 1.5 } : r)) }, { rows: rows.map((r, i) => (i === 2 ? { ...r, text: 'secret' } : r)) },
     { state: 'other' }, { remainder: { kind: 'other', tokens: 1, estimated: true } }, { remainder: { kind: 'residual', tokens: 1, estimated: 'yes' } },
     { generation: -1 }, { used: 'x' }, { extra: 1 }, { failed: false }, { failed: true }, { remainder: null }, { state: 'mismatch' },
+  ];
+  for (const bad of bads) assert.equal(parsePortMessage({ ...ok, ...bad }), null, JSON.stringify(bad));
+});
+
+test('V1B-T09a: inspector request: exact keys, a uuid profile id', () => {
+  const profile = randomUUID();
+  assert.deepEqual(parsePortRequest({ v: 1, type: 'inspector', id: 5, profile }), { v: 1, type: 'inspector', id: 5, profile });
+  for (const bad of [{ profile: 'p1' }, { profile: null }, { profile: 7 }, { extra: 1 }, { session: 3 }]) {
+    assert.equal(parsePortRequest({ v: 1, type: 'inspector', id: 5, profile, ...bad }), null, JSON.stringify(bad));
+  }
+});
+
+test('V1B-T09a: inspector reply: bounded items, fixed facet enums, gaps and placeholder; failed form', () => {
+  const profile = randomUUID();
+  const item = { kind: 'server', name: 'docs', configured: { state: 'observed', source: 'user-config', scope: 'profile', at: 10 },
+    loaded: { state: 'unknown', reason: 'runtime-unverified' }, called: { state: 'unknown', reason: 'no-invocation-mapping' } };
+  const ok = { v: 1, type: 'inspector', id: 4, profile, agent: 'claude', readAt: 10, items: [item], gaps: [{ source: 'claude-skills', reason: 'unreadable' }], placeholder: null, truncated: false };
+  assert.deepEqual(parsePortMessage(ok), ok);
+  const agy = { ...ok, agent: 'agy', items: [], gaps: [], placeholder: { configured: 'no-inventory', loaded: 'no-runtime-inventory', called: 'no-invocation-mapping' } };
+  assert.deepEqual(parsePortMessage(agy), agy);
+  const failed = { v: 1, type: 'inspector', id: 4, profile, agent: null, readAt: null, items: [], gaps: [], placeholder: null, truncated: false, failed: true };
+  assert.deepEqual(parsePortMessage(failed), failed);
+  const bads: object[] = [
+    { items: [{ ...item, kind: 'plugin' }] }, { items: [{ ...item, name: '' }] }, { items: [{ ...item, name: 'n'.repeat(129) }] }, { items: [{ ...item, name: 'a\x00b' }] },
+    { items: [{ ...item, configured: { state: 'observed', source: 'prompt', scope: 'profile', at: 1 } }] }, { items: [{ ...item, configured: { state: 'observed', source: 'user-config', scope: 'session', at: 1 } }] },
+    { items: [{ ...item, configured: { state: 'observed', source: 'user-config', scope: 'profile', at: -1 } }] }, { items: [{ ...item, loaded: { state: 'unknown', reason: 'other' } }] },
+    { items: [{ ...item, loaded: { state: 'unknown', reason: 'runtime-unverified', text: 'x' } }] }, { items: [{ ...item, extra: 1 }] },
+    { items: Array.from({ length: 201 }, () => item) }, { gaps: [{ source: 'other', reason: 'unreadable' }] }, { gaps: [{ source: 'claude-skills', reason: 'other' }] },
+    { placeholder: { configured: 'other', loaded: 'no-inventory', called: 'no-inventory' } }, { agent: 'Bad Agent!' }, { readAt: 'x' }, { truncated: 'no' },
+    { extra: 1 }, { failed: false }, { failed: true }, { profile: 'p1' },
   ];
   for (const bad of bads) assert.equal(parsePortMessage({ ...ok, ...bad }), null, JSON.stringify(bad));
 });
