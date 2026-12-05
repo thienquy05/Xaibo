@@ -1,7 +1,7 @@
 // XAIBO-PROD-104 (P1-T06): versioned IPC messages with hand-written validation; invalid messages dropped and counted.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { accept, applyRefusal, healthText, parseHealth, parsePortMessage, parsePortRequest, parseServiceCommand, parseServiceEvent, READ_ONLY_BANNER } from '../../src/shared/ipc.ts';
+import { accept, applyRefusal, healthText, parseHealth, parsePortMessage, parsePortRequest, parseServiceCommand, parseServiceEvent, READ_ONLY_BANNER, SERVICE_METRICS } from '../../src/shared/ipc.ts';
 
 test('service commands: known types pass, extra fields are stripped', () => {
   for (const type of ['quit', 'wake', 'port', 'reloadPrices'] as const) assert.deepEqual(parseServiceCommand({ v: 1, type, extra: 'x' }), { v: 1, type });
@@ -351,9 +351,9 @@ test('P4-T10c1: the resync push carries nothing; extra fields are stripped', () 
 });
 
 test('P4-T10c2: metrics carry every known key as a safe non-negative integer; anything else is stripped or rejected', () => {
-  const metrics = { writerQueueAgeMs: 0, parseLagMs: 1500, walBytes: 1 << 20, watchHandles: 200, statusSessions: 500, deltaResyncs: 7, diskFull: 1 };
+  const metrics = { writerQueueAgeMs: 0, parseLagMs: 1500, walBytes: 1 << 20, watchHandles: 200, statusSessions: 500, deltaResyncs: 7, diskFull: 1, metricsPaused: 0 };
   assert.deepEqual(parseServiceEvent({ v: 1, type: 'metrics', metrics: { ...metrics, path: '/tmp/x' }, extra: 'x' }), { v: 1, type: 'metrics', metrics });
-  for (const bad of [{ walBytes: -1 }, { walBytes: 1.5 }, { walBytes: '1' }, { walBytes: 2 ** 53 }, { diskFull: null }, { parseLagMs: undefined }]) {
+  for (const bad of [{ walBytes: -1 }, { walBytes: 1.5 }, { walBytes: '1' }, { walBytes: 2 ** 53 }, { diskFull: null }, { parseLagMs: undefined }, { metricsPaused: undefined }, { metricsPaused: -1 }]) {
     assert.equal(parseServiceEvent({ v: 1, type: 'metrics', metrics: { ...metrics, ...bad } }), null, JSON.stringify(bad));
   }
   for (const bad of [null, [], 'x']) assert.equal(parseServiceEvent({ v: 1, type: 'metrics', metrics: bad }), null);
@@ -499,4 +499,22 @@ test('lockClearPreview and the lock-clear apply kind parse strictly', () => {
   assert.deepEqual(parsePortMessage({ v: 1, type: 'lockClearPreview', id: 3, result: { status: 'refused', code: 'lock-manual' } }), { v: 1, type: 'lockClearPreview', id: 3, result: { status: 'refused', code: 'lock-manual' } });
   assert.equal(parsePortMessage({ v: 1, type: 'lockClearPreview', id: 3, result: { status: 'cleared' } }), null, 'a preview request never answers an outcome');
   assert.deepEqual(applyRefusal('lock-changed'), { status: 'refused', code: 'lock-changed' });
+});
+
+// V1B-T12a (review r1 #9): the metrics-store paused flag is its own key, separate from the SQLite diskFull.
+test('V1B-T12a: SERVICE_METRICS carries metricsPaused (0/1) beside diskFull', () => {
+  assert.deepEqual([...SERVICE_METRICS], ['writerQueueAgeMs', 'parseLagMs', 'walBytes', 'watchHandles', 'statusSessions', 'deltaResyncs', 'diskFull', 'metricsPaused']);
+  const metrics = { writerQueueAgeMs: 0, parseLagMs: 0, walBytes: 0, watchHandles: 0, statusSessions: 0, deltaResyncs: 0, diskFull: 0, metricsPaused: 1 };
+  assert.deepEqual(parseServiceEvent({ v: 1, type: 'metrics', metrics }), { v: 1, type: 'metrics', metrics });
+});
+
+// V1B-T12a (review r1 #1): main forwards the renderer's paint-stage summary to the service; exact keys, numbers only.
+test('V1B-T12a: paintStats main -> service command: exact keys, finite >= 0, integer n, maxMs <= sumMs', () => {
+  const ok = { v: 1, type: 'paintStats', n: 2, sumMs: 30.5, maxMs: 20 } as const;
+  assert.deepEqual(parseServiceCommand(ok), ok);
+  assert.deepEqual(parseServiceCommand({ ...ok, n: 0, sumMs: 0, maxMs: 0 }), { ...ok, n: 0, sumMs: 0, maxMs: 0 });
+  for (const bad of [{ n: 1.5 }, { n: -1 }, { n: '2' }, { sumMs: -1 }, { maxMs: NaN }, { sumMs: Infinity }, { maxMs: 40 }, { path: '/tmp/x' }, { v: 2 }]) {
+    assert.equal(parseServiceCommand({ ...ok, ...bad }), null, JSON.stringify(bad));
+  }
+  assert.equal(parseServiceCommand({ v: 1, type: 'paintStats', n: 2, sumMs: 30.5 }), null, 'missing key');
 });

@@ -68,6 +68,7 @@ export function measure(dataDir: string): StorageReport {
   const files = {
     database: fileSize(file, null), wal: fileSize(`${file}-wal`, 0),
     contentChunks: dirSize(path.join(dataDir, 'content-chunks')), spool: dirSize(path.join(dataDir, 'spool')), backups: dirSize(path.join(dataDir, 'backups')),
+    metrics: dirSize(path.join(dataDir, 'metrics')), // V1B-T12a (XAIBO-PROD-720): the local metrics day files
   };
   const parts = Object.values(files);
   return {

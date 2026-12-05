@@ -20,6 +20,7 @@ import { priceView } from './usage/prices.ts';
 import { answerHistoryRow, answerSearch, retentionState, suppressedPage } from './history/tools.ts';
 import { StorageMeter } from './storage/meter.ts';
 import { takePerf } from './perf-counters.ts';
+import { createMetricsStore, type Stage } from './metrics/store.ts';
 import { afterDispatch, answerApply, answerIntegrations, connectContext, type Connect } from './integrations-ipc.ts';
 import { answerIntegrationDetail, answerIntegrationPage, pageEvidence } from './integrations/state.ts';
 import { createConnect } from './integrations/connect.ts';
@@ -67,6 +68,15 @@ const stamp = (line: object) => { if (trace) appendQuiet(trace, `${JSON.stringif
 // query and message. ponytail: a fixed bound; raise it if the P4-T11 T2 run shows resyncs under normal load.
 const DELTA_KEYS_MAX = 200;
 let resyncs = 0; // P4-T10c2 metric: delta windows replaced by a resync since start
+// V1B-T12a (XAIBO-PROD-720): the local metrics store (<dataDir>/metrics), fed by the 5 s metrics tick below; the renderer's
+// paint stage (main forwards paintStats) and the service log's error codes (logger onError) since the previous tick.
+const startedAt = Date.now();
+let metricsStore: ReturnType<typeof createMetricsStore> | null = null;
+let paint: Stage = { n: 0, sumMs: 0, maxMs: 0 };
+const noErrors = (): Record<string, number> => Object.create(null) as Record<string, number>; // no inherited keys ('constructor')
+let errors = noErrors();
+// ponytail: at most 32 distinct codes per 5 s tick, the rest count as OTHER; the store folds them to its allowlist anyway
+const countError = (code: string) => { const k = code in errors || Object.keys(errors).length < 32 ? code : 'OTHER'; errors[k] = (errors[k] ?? 0) + 1; };
 const broadcast = (m: PortMessage) => hub.broadcast(m);
 const changed = coalesce((keys) => {
   if (!keys) { // review L1: a trace tells an overflow (no paint ack for that window's ids) from a lost delta
@@ -324,6 +334,7 @@ const command = accept(parseServiceCommand, (m, transferred: MessagePortMain[]) 
   else if (m.type === 'importCatalog') { const { path: picked } = m; void booted.then((s) => broadcast({ v: IPC_VERSION, type: 'catalogImport', result: s.importCatalog(picked) })); }
   else if (m.type === 'suspend') { const { at } = m; void booted.then((s) => s.suspend(at)); }
   else if (m.type === 'reloadPrices') void booted.then((s) => s.reloadPrices());
+  else if (m.type === 'paintStats') { paint.n += m.n; paint.sumMs += m.sumMs; paint.maxMs = Math.max(paint.maxMs, m.maxMs); } // V1B-T12a
   else if (m.type === 'port') transferred.forEach(connect);
   else if (m.type === 'setPath') { const { agent, path: file } = m; void booted.then((s) => s.setPath(agent, file)); }
   // XAIBO-PROD-597 (P6-T08a slice B; review M5): main's grant offer and confirm; the reply goes to main only, never a port
@@ -421,13 +432,20 @@ async function main(dataDir: string, log: Logger) {
   setInterval(() => void reportTick.tick(), REPORT_TICK_MS);
   setInterval(() => { for (const k of svc?.ticking() ?? []) changed(k); }, TICK_MS);
   setInterval(coverage, COVERAGE_MS);
+  metricsStore = createMetricsStore({ dir: path.join(dataDir, 'metrics'), startedAt, onLog: (code) => log.log(code) }); // V1B-T12a: never throws
   // P4-T10c2: content-free metrics for main's diagnostics bundle, at the coverage cadence (peaks cover the interval).
   setInterval(() => { // a failing metric is logged, never an uncaught exception (the crash policy would restart us; review L5)
     try {
-      const metrics = { ...svc!.metrics(), deltaResyncs: resyncs };
+      const base = svc!.metrics();
+      // V1B-T12a (review r1 #10): the local metrics tick reuses this tick's queue-age peak (no second take or reset)
+      const st = svc!.stages(), mem = process.memoryUsage(), cpu = process.cpuUsage();
+      metricsStore?.tick({ at: Date.now(), hook: st.hook, file: st.file, paint, queueAgeMs: base.writerQueueAgeMs, backlog: st.backlog, rssBytes: mem.rss,
+        heapUsedBytes: mem.heapUsed, cpuUserUs: cpu.user, cpuSystemUs: cpu.system, accepted: st.accepted, committed: st.committed, errors });
+      paint = { n: 0, sumMs: 0, maxMs: 0 }; errors = noErrors();
+      const metrics = { ...base, deltaResyncs: resyncs, metricsPaused: metricsStore?.paused() ? 1 : 0 };
       stamp({ ev: 'metrics', ...metrics }); // P4-T11: the live-load run reads queue age and resyncs from the perf trace
       // XAIBO-PROD-552 (D-P5-20/22): content-free counters and the service's memory, perf trace only
-      if (trace) { const m = process.memoryUsage(); stamp({ ev: 'perf', ...takePerf(), rss: m.rss, heapUsed: m.heapUsed, heapTotal: m.heapTotal, external: m.external, arrayBuffers: m.arrayBuffers }); }
+      if (trace) stamp({ ev: 'perf', ...takePerf(), rss: mem.rss, heapUsed: mem.heapUsed, heapTotal: mem.heapTotal, external: mem.external, arrayBuffers: mem.arrayBuffers });
       parent.postMessage({ v: IPC_VERSION, type: 'metrics', metrics } satisfies ServiceEvent);
     }
     catch (e) { log.log('metrics_failed', { error: errorCode(e) }); }
@@ -441,7 +459,7 @@ async function main(dataDir: string, log: Logger) {
 const dataDir = process.env.XAIBO_DATA_DIR;
 if (!dataDir || !path.isAbsolute(dataDir)) process.exit(1);
 else {
-  const log = createLogger({ dir: path.join(dataDir, 'logs', 'service'), secret: loadInstallSecret(dataDir) });
+  const log = createLogger({ dir: path.join(dataDir, 'logs', 'service'), secret: loadInstallSecret(dataDir), onError: countError }); // V1B-T12a: err_<CODE>
   if (process.env.XAIBO_PERF_TRACE === '1') trace = path.join(dataDir, 'logs', 'perf-trace-service.jsonl');
   installCrashPolicy(process, log, { exitOnUncaught: () => process.exit(1) }); // P1-T13; the supervisor restarts us
   main(dataDir, log).catch((e: unknown) => { log.log('boot_failed', { error: errorCode(e) }); process.exit(1); });

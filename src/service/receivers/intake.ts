@@ -29,9 +29,13 @@ export interface IntakeOptions {
   now?: () => number;
   /** Live projection (P3-T08): durable false before the commit, true after it. */
   publish?: (e: Envelope, durable: boolean) => void;
+  /** V1B-T12a (XAIBO-PROD-720): a hook or report delivery was accepted and committed; hookMs = hook emitted (the forwarder's
+   *  received_ts) to commit, clamped at 0, for live hook deliveries only (null for spool replays and reports). */
+  onAccepted?: (hookMs: number | null) => void;
 }
 export interface Intake {
-  deliver(e: Envelope): Promise<IntakeResult>;
+  /** live: from the socket (V1B-T12a: only these feed the hook stage), not a spool replay. */
+  deliver(e: Envelope, live?: boolean): Promise<IntakeResult>;
   /** Writes the disk-full gaps held in memory; called once the store accepts writes again. */
   recovered(): void;
 }
@@ -128,7 +132,7 @@ export function createIntake(o: IntakeOptions): Intake {
     return { status: 'accepted', code: 'ok' };
   };
 
-  const deliver = async (e: Envelope): Promise<IntakeResult> => {
+  const deliver = async (e: Envelope, live = false): Promise<IntakeResult> => {
     // P5-T07 (FR-11, review H1): a purged session is refused before it is published (status engine) or stored; accepted,
     // so the forwarder does not spool it and the replay drops it. The writer's filter is the backstop.
     // P5-T08 (EC-21/22, review L3): judged at the time the writer will see (the sender's clock, never later than now): a
@@ -174,6 +178,7 @@ export function createIntake(o: IntakeOptions): Intake {
     // ponytail: outside the delivery's transaction; a failed delete leaves this delivery counted missing
     try { dropGap.run(`disk-full:${e.delivery_id}`); } catch { /* the gap row stays */ }
     o.publish?.(e, true);
+    o.onAccepted?.(live ? Math.max(0, now() - e.received_ts) : null);
     return { status: 'accepted', code: 'ok' };
   };
 
@@ -242,7 +247,8 @@ export async function startHooks(o: HooksOptions): Promise<Hooks> {
   };
   open();
   const reports: NonNullable<SocketOptions['reports']> = { registry: openRegistry(o.dataDir), intake: {
-    deliver: (reg, frame, receivedTs) => open()?.deliver(reg, frame, receivedTs) ?? Promise.resolve({ status: 'rejected', code: 'store' }),
+    deliver: (reg, frame, receivedTs) => (open()?.deliver(reg, frame, receivedTs) ?? Promise.resolve({ status: 'rejected', code: 'store' } as IntakeResult))
+      .then((r) => { if (r.status === 'accepted' && (r.code === 'ok' || r.code === 'incomplete')) o.onAccepted?.(null); return r; }), // V1B-T12a: committed ones only
     rejected: (reg, code) => { open()?.rejected(reg, code); },
   } };
   let socket: SocketServer | null = null;
@@ -297,7 +303,7 @@ export async function startHooks(o: HooksOptions): Promise<Hooks> {
   const replayNow = () => { if (stopped) return; if (running) { again = true; return; } soon(); };
   const listen = async (): Promise<boolean> => {
     try {
-      const s = await startSocketServer({ dataDir: o.dataDir, onEnvelope: intake.deliver, ...(o.log ? { log: o.log } : {}), reports });
+      const s = await startSocketServer({ dataDir: o.dataDir, onEnvelope: (e) => intake.deliver(e, true), ...(o.log ? { log: o.log } : {}), reports });
       if (stopped) { await s.close(); return false; } // closed while it was starting
       socket = s;
       if (down) { down = false; o.log?.log('hook_socket_listening'); }

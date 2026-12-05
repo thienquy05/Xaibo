@@ -164,7 +164,7 @@ test('P4-T10c2: metrics events go to onMetrics, extra keys stripped; an invalid 
   const got: unknown[] = [];
   const h = harness(undefined, (m) => got.push(m));
   h.sup.start();
-  const metrics = { writerQueueAgeMs: 12, parseLagMs: 40, walBytes: 4096, watchHandles: 3, statusSessions: 2, deltaResyncs: 0, diskFull: 0 };
+  const metrics = { writerQueueAgeMs: 12, parseLagMs: 40, walBytes: 4096, watchHandles: 3, statusSessions: 2, deltaResyncs: 0, diskFull: 0, metricsPaused: 0 };
   h.last().emit('message', { v: 1, type: 'metrics', metrics: { ...metrics, cwd: 1 } });
   h.last().emit('message', { v: 1, type: 'metrics', metrics: { ...metrics, walBytes: -1 } });
   assert.deepEqual(got, [{ v: 1, type: 'metrics', metrics }]);

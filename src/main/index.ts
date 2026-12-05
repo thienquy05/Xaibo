@@ -20,6 +20,7 @@ import { applyFlow } from './apply-confirm.ts';
 import { appendQuiet, createLogger, loadInstallSecret } from '../shared/log.ts';
 import { initDataDir, serviceEnv, trustedEnv } from './app-paths.ts';
 import { buildBundle, foldMetrics, readLogTail, writeBundle } from './diagnostics.ts';
+import { PAGE_MAX, parsePaintStats, readMetrics } from '../shared/metrics.ts';
 import { notificationText, showNotification } from './notifications.ts';
 import { forwardPower } from './power.ts';
 import { fromOurWindow, revealOverride } from './reveal.ts';
@@ -501,6 +502,7 @@ function start(dataDir: string) {
       counters: { requestsBlocked: blocked, ipcDropped: supervisor.dropped, ...termCounters() }, // XAIBO-PROD-704 code review L-5: counts only
       serviceMetrics,
       logTail: readLogTail(app.getPath('logs'), { lines: 200, bytes: 256 * 1024 }),
+      localMetrics: readMetrics(path.join(dataDir, 'metrics'), { now: Date.now(), limit: PAGE_MAX }), // V1B-T12a: last 24 h, numbers only
     }));
     log.log('diagnostics_saved');
   };
@@ -511,6 +513,12 @@ function start(dataDir: string) {
     const t = process.hrtime.bigint();
     if (!trace || !win || e.sender !== win.webContents || !Number.isSafeInteger(delta) || (delta as number) <= 0) return;
     appendQuiet(trace, `${JSON.stringify({ ev: 'paint', delta, t: t.toString() })}\n`); // XAIBO-PROD-430: never throws
+  });
+  // V1B-T12a (XAIBO-PROD-720, review r1 #1): the renderer's 5 s paint-stage summary; our window's main frame only, exact keys and
+  // finite numbers (parsePaintStats), forwarded to the service as a typed command.
+  ipcMain.on('paint-stats', (e, stats: unknown) => {
+    const p = win && fromOurWindow(e, win) ? parsePaintStats(stats) : null;
+    if (p) supervisor.send({ v: IPC_VERSION, type: 'paintStats', ...p });
   });
   // "Set path…" (P1-T08/T12): only from our window, only an agent id; the user picks the file, the service validates it.
   // XAIBO-PROD-595 (P6-T08 slice E part 2; D-P6-19 1a): Import catalog entry. Only from our window, no argument; the user picks a

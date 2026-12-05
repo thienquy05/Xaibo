@@ -43,6 +43,8 @@ import { retainMissions } from './missions/report.ts';
 import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
 import { Writer, type Batch } from './store/writer.ts';
+import type { Stage } from './metrics/store.ts';
+import { METRIC_CAP } from '../shared/metrics.ts';
 import { loadScopeSalt } from './usage/snapshots.ts';
 import { answerSignIn, mutationGate } from './usage/sign-in-state.ts';
 import type { SignInReplyCode, SignInRequest, SignInView } from '../shared/ipc.ts';
@@ -124,7 +126,11 @@ export interface Service {
   /** Current coverage banners (hook-only gaps, disk full, hooks blocked, awaiting trust). */
   coverage(): Banner[];
   /** P4-T10c2: content-free metrics; the `*Ms` peaks reset on each call (the service entry adds deltaResyncs). */
-  metrics(): Omit<ServiceMetrics, 'deltaResyncs'>;
+  metrics(): Omit<ServiceMetrics, 'deltaResyncs' | 'metricsPaused'>; // V1B-T12a: the service entry adds metricsPaused
+  /** V1B-T12a (XAIBO-PROD-720): the local metrics stages since the previous call (reset on each call): hook emitted -> commit
+   *  (live deliveries), file mtime -> commit (parseLagOf rules), the writer's backlog peak; accepted deliveries and committed
+   *  records are cumulative since start. Read in the same 5 s tick as metrics(). */
+  stages(): { hook: Stage; file: Stage; backlog: number; accepted: number; committed: number };
   /** Validates and stores a manual executable path, then re-detects that agent; false if refused. */
   setPath(agent: string, file: string): Promise<boolean>;
   /** XAIBO-PROD-590 (P6-T08 slice A; EC-79, FR-01): re-detects agents and re-syncs profiles without a restart. */
@@ -358,11 +364,18 @@ export async function boot(o: BootOptions): Promise<Service> {
   // P4-T10c2: the peak parse lag (parseLagOf) over committed batches that carry records; the writer's queue age uses its
   // own monotonic clock (review L2).
   let parseLag = 0;
+  // V1B-T12a: O(1) per delivery or batch (two adds and a max), never any I/O on the dispatch path (EC-100)
+  const stage0 = (): Stage => ({ n: 0, sumMs: 0, maxMs: 0 });
+  // V1B-T12a (XAIBO-PROD-720, review): a duration past the max cap (a bad timestamp: received_ts may be 0) is dropped, not summed; the hook and file
+  // stages share this path and the same cap.
+  const observe = (s: Stage, ms: number) => { if (ms > METRIC_CAP.hookMaxMs) return; s.n++; s.sumMs += ms; s.maxMs = Math.max(s.maxMs, ms); };
+  let hookStage = stage0(), fileStage = stage0(), accepted = 0, committedRecords = 0;
   let missionRef: MissionStore | undefined; // code review L10: the mission store, once created (onDiskFull may fire only after)
   const writer = new Writer(db, {
     onCommit: (b) => {
       const lag = b.file && b.events.length ? parseLagOf(clock(), b.file.mtime) : null;
-      if (lag !== null) parseLag = Math.max(parseLag, lag);
+      if (lag !== null) { parseLag = Math.max(parseLag, lag); observe(fileStage, lag); }
+      committedRecords += b.events.length;
       price(); feed(b); o.onCommit?.(b);
     },
     // PROD-549: on recovery the remembered gaps are written and the spool is replayed now, not at the backed-off interval
@@ -522,6 +535,7 @@ export async function boot(o: BootOptions): Promise<Service> {
     synced = true;
     hooks = await startHooks({
       dataDir: o.dataDir, db, writer, ...(o.log ? { log: o.log } : {}),
+      onAccepted: (ms) => { accepted++; if (ms !== null) observe(hookStage, ms); }, // V1B-T12a
       publish: (e, durable) => {
         // only attributed deliveries (a synced profile of the same agent) drive status (security review L1)
         if (!durable || !engine || e.session_id === null || !profiles.some((p) => p.id === e.profile_key && p.agent === e.agent)) return;
@@ -679,6 +693,11 @@ export async function boot(o: BootOptions): Promise<Service> {
       try { walBytes = statSync(path.join(o.dataDir, 'xaibo.db-wal')).size; } catch { /* no WAL yet */ }
       return { writerQueueAgeMs: writer.takeQueueAgeMs(), parseLagMs, walBytes, watchHandles: adapters.reduce((n, a) => n + a.watched(), 0),
         statusSessions: engine?.cached() ?? 0, diskFull: writer.diskFull ? 1 : 0 };
+    },
+    stages: () => {
+      const out = { hook: hookStage, file: fileStage, backlog: writer.takeBacklogMax(), accepted, committed: committedRecords };
+      hookStage = stage0(); fileStage = stage0();
+      return out;
     },
     async setPath(agent, file) {
       await Promise.race([detection, done.catch(() => undefined)]); // detection, not the whole backfill

@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('xaibo', {
   setAgentPath: (agent: string) => ipcRenderer.send('set-agent-path', String(agent)),
   importCatalog: () => ipcRenderer.send('import-catalog'), // XAIBO-PROD-595: no argument; main opens the native dialog
   paintAck: (delta: number) => ipcRenderer.send('paint-ack', Number(delta)),
+  paintStats: (stats: unknown) => ipcRenderer.send('paint-stats', stats), // V1B-T12a (XAIBO-PROD-720): numbers only; parsed in main
   revealPriceOverride: () => ipcRenderer.invoke('reveal-price-override') as Promise<unknown>,
   startup: (request: unknown) => ipcRenderer.invoke('startup', request) as Promise<unknown>,
   grant: (request: unknown) => ipcRenderer.invoke('grant', request) as Promise<unknown>, // XAIBO-PROD-597: ids only; main parses and confirms natively

@@ -50,13 +50,16 @@ export type ServiceCommand = { v: 1; type: 'quit' | 'wake' | 'port' | 'reloadPri
   | { v: 1; type: 'owned'; agent: 'codex'; profile: string; session: string; gen: string; seq: number; ts: number; evs: OwnedEv[] }
   | { v: 1; type: 'control'; agent: 'codex'; profile: string; session: string; gen: string; live: boolean; /** live false only (review L-4): false = released (End), absent or true = lost */ lost?: boolean }
   /** XAIBO-PROD-702 (V1A-T09): one interactive worktree ask from main's worktree flow (parent channel only); ask.id is main's command id. */
-  | { v: 1; type: 'worktree'; id: number; ask: { id: string; op: string } & Record<string, unknown> };
+  | { v: 1; type: 'worktree'; id: number; ask: { id: string; op: string } & Record<string, unknown> }
+  /** V1B-T12a (XAIBO-PROD-720, review r1 #1): the renderer's paint-stage summary of one 5 s window, checked and forwarded by main. */
+  | { v: 1; type: 'paintStats'; n: number; sumMs: number; maxMs: number };
 /** service -> main; notify (P3-T11, EC-59) carries only the agent display name, the approved project label (null until
  *  one exists, FR-10) and the wait state. */
 export type NotifyState = 'waiting-for-permission' | 'needs-input';
 /** P4-T10c2 (PRD §7.4): content-free service metrics, numbers only. `*Ms` peaks cover the interval since the previous
- *  report; deltaResyncs counts since service start; diskFull is 0 or 1. */
-export const SERVICE_METRICS = ['writerQueueAgeMs', 'parseLagMs', 'walBytes', 'watchHandles', 'statusSessions', 'deltaResyncs', 'diskFull'] as const;
+ *  report; deltaResyncs counts since service start; diskFull is 0 or 1; V1B-T12a: metricsPaused (0/1) is the local metrics
+ *  store's own paused flag, separate from the SQLite diskFull. */
+export const SERVICE_METRICS = ['writerQueueAgeMs', 'parseLagMs', 'walBytes', 'watchHandles', 'statusSessions', 'deltaResyncs', 'diskFull', 'metricsPaused'] as const;
 export type ServiceMetrics = Record<(typeof SERVICE_METRICS)[number], number>;
 export type ServiceEvent =
   | { v: 1; type: 'ready'; readOnly: ReadOnlyReason | null }
@@ -446,11 +449,24 @@ function ownedEv(e: unknown, gen: unknown): e is OwnedEv {
   }
 }
 
+/** V1B-T12a (XAIBO-PROD-720): a paint-stage summary: exact keys, finite >= 0, n an integer <= 1e6, maxMs <= sumMs when n > 0. */
+export function parsePaintStats(x: unknown): { n: number; sumMs: number; maxMs: number } | null {
+  if (!exactKeys(x, ['n', 'sumMs', 'maxMs'])) return null;
+  const { n, sumMs, maxMs } = x;
+  const ok = (y: unknown): y is number => typeof y === 'number' && Number.isFinite(y) && y >= 0;
+  return Number.isInteger(n) && ok(n) && n <= 1e6 && ok(sumMs) && ok(maxMs) && (n === 0 || maxMs <= sumMs) ? { n, sumMs, maxMs } : null;
+}
+
 export function parseServiceCommand(x: unknown): ServiceCommand | null {
   const m = envelope(x);
   if (!m) return null;
   if (oneOf(['quit', 'wake', 'port', 'reloadPrices'] as const, m.type)) return { v: 1, type: m.type };
   if (m.type === 'suspend') return Number.isFinite(m.at) && (m.at as number) > 0 ? { v: 1, type: 'suspend', at: m.at as number } : null;
+  if (m.type === 'paintStats') { // V1B-T12a: exact keys, numbers only
+    const { v: _v, type: _t, ...rest } = m;
+    const p = exactKeys(m, ['v', 'type', 'n', 'sumMs', 'maxMs']) ? parsePaintStats(rest) : null;
+    return p ? { v: 1, type: 'paintStats', ...p } : null;
+  }
   if (m.type === 'grantOffer') {
     const request = parseGrantRequest(m.request);
     return exactKeys(m, ['v', 'type', 'id', 'request']) && count(m.id) && request ? { v: 1, type: 'grantOffer', id: m.id, request } : null;
@@ -792,7 +808,7 @@ export type StorageCategory = (typeof STORAGE_CATEGORIES)[number];
 export interface StorageReport {
   measuredAt: number;
   /** Bytes on disk per part; null = unavailable. */
-  files: { database: number | null; wal: number | null; contentChunks: number | null; spool: number | null; backups: number | null };
+  files: { database: number | null; wal: number | null; contentChunks: number | null; spool: number | null; backups: number | null; /** V1B-T12a */ metrics: number | null };
   total: number | null;
   /** page_count x page_size and its DBSTAT breakdown (tables with their indexes); null = unavailable. */
   database: { bytes: number; categories: Record<StorageCategory, number> } | null;
@@ -1302,7 +1318,7 @@ function parseStorage(x: unknown): StorageReport | null | undefined {
   if (x === null) return null;
   if (!exactKeys(x, ['measuredAt', 'files', 'total', 'database']) || !finite(x.measuredAt) || !bytesOrNull(x.total)) return undefined;
   const f = x.files;
-  if (!exactKeys(f, ['database', 'wal', 'contentChunks', 'spool', 'backups']) || !Object.values(f).every(bytesOrNull)) return undefined;
+  if (!exactKeys(f, ['database', 'wal', 'contentChunks', 'spool', 'backups', 'metrics']) || !Object.values(f).every(bytesOrNull)) return undefined;
   const d = x.database;
   if (d !== null && !(exactKeys(d, ['bytes', 'categories']) && count(d.bytes) && exactKeys(d.categories, [...STORAGE_CATEGORIES])
     && Object.values(d.categories).every(count))) return undefined;

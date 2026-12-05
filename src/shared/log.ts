@@ -7,7 +7,10 @@ import { sanitize } from './sanitize.ts';
 
 export type LogFields = Record<string, string | number | boolean | undefined>;
 export interface Logger { log(event: string, fields?: LogFields): void }
-export interface LoggerOptions { dir: string; secret: Buffer; maxBytes?: number; maxFiles?: number; now?: () => number }
+export interface LoggerOptions { dir: string; secret: Buffer; maxBytes?: number; maxFiles?: number; now?: () => number;
+  /** V1B-T12a (XAIBO-PROD-720, review r1 #8): once per entry with a string error field: its code, or 'OTHER' when it is not
+   *  code-shaped (never content); the service counts err_<CODE> metrics here. */
+  onError?: (code: string) => void }
 
 const CODE = /^[A-Za-z0-9_.:-]{1,64}$/; // event names and error codes: never free text
 const KEY = /^[A-Za-z][A-Za-z0-9]{0,31}$/;
@@ -39,7 +42,7 @@ export function appendQuiet(file: string, text: string, mode?: number): void {
 }
 
 export function createLogger(o: LoggerOptions): Logger {
-  const { dir, secret, maxBytes = 1 << 20, maxFiles = 3, now = Date.now } = o;
+  const { dir, secret, maxBytes = 1 << 20, maxFiles = 3, now = Date.now, onError } = o;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
   const file = path.join(dir, 'xaibo.log');
@@ -58,6 +61,7 @@ export function createLogger(o: LoggerOptions): Logger {
         else if (typeof v === 'string' && STRING_KEYS.has(k)) {
           const s = sanitize(v);
           if (CODE.test(s)) entry[k] = s; // an error code, or nothing
+          try { onError?.(CODE.test(s) ? s : 'OTHER'); } catch { /* a metric hook never breaks logging */ }
         }
       }
       const line = `${JSON.stringify(entry)}\n`;

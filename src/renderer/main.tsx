@@ -13,6 +13,7 @@ import { createClient, parseVisible, type Client, type PortLike } from './client
 import { HealthStatus } from './Health.tsx';
 import { Icon } from './status/StatusBadge.tsx';
 import { createCoalescer } from './data/coalesce.ts';
+import { createPaintStats } from './paint-stats.ts';
 import { createHolds, reloadWindow, singleFlight } from './data/pages.ts';
 import { applyDelta, applyLiveDelta, applyPage, bandText, collectorStep, restoreFocus, emptyCollector, emptyList, emptyLiveSet, lastKnownLabel, liveSetNeedsRefill, PAGE, type ListState, type LiveSetState } from './model.ts';
 import { Dashboard, type UsageApi, type View } from './overview/Dashboard.tsx';
@@ -35,7 +36,7 @@ import { Missions, RunStrip } from './missions/Missions.tsx';
 import { isLive, parseList, STOPPING, stopText, stripRuns, type MissionItem } from './missions/model.ts';
 import './styles/tokens.css';
 
-declare global { interface Window { xaibo?: { setAgentPath(agent: string): void; importCatalog?(): void; paintAck(delta: number): void; revealPriceOverride?(): Promise<unknown>; startup?(request: StartupRequest): Promise<unknown>; grant?(request: unknown): Promise<unknown>; confirmApply?(request: unknown): Promise<unknown>; launch?(request: unknown): Promise<unknown>; worktree?(request: unknown): Promise<unknown>; mission?(request: unknown): Promise<unknown>; pty?(request: unknown): Promise<unknown>; onPty?(fn: (m: unknown) => void): () => void;
+declare global { interface Window { xaibo?: { setAgentPath(agent: string): void; importCatalog?(): void; paintAck(delta: number): void; /** V1B-T12a */ paintStats?(stats: { n: number; sumMs: number; maxMs: number }): void; revealPriceOverride?(): Promise<unknown>; startup?(request: StartupRequest): Promise<unknown>; grant?(request: unknown): Promise<unknown>; confirmApply?(request: unknown): Promise<unknown>; launch?(request: unknown): Promise<unknown>; worktree?(request: unknown): Promise<unknown>; mission?(request: unknown): Promise<unknown>; pty?(request: unknown): Promise<unknown>; onPty?(fn: (m: unknown) => void): () => void;
   /** XAIBO-PROD-709 */ owned?(request: unknown): Promise<unknown>; onOwned?(fn: (m: unknown) => void): () => void;
   /** XAIBO-PROD-710 */ acp?(request: unknown): Promise<unknown>; onAcp?(fn: (m: unknown) => void): () => void } } }
 
@@ -158,24 +159,34 @@ function App() {
     const resync = singleFlight(() => reload(client.current));
     // P4-T02: deltas are coalesced per session and committed once per frame. P3-T10 perf trace: delta ids arrive only
     // under XAIBO_PERF_TRACE=1 and are acked after rAF plus one frame, so the ack follows the paint that shows them.
+    // V1B-T12a (XAIBO-PROD-720, review r1 #1): first push of a frame -> the paint after flush (the same double rAF), summed and
+    // sent every 5 s while the document is visible; counts only, no per-delta tagging.
+    // V1B-T12a (XAIBO-PROD-720, review): recorded and sent only while main says shown and the page is visible (page visibility does not follow
+    // hide() on macOS, and hidden time would count as paint time); a resync or visibility change cancels the pending push.
+    // Window visibility comes from main; shown at start.
+    let shown = true;
+    const visibleNow = () => shown && document.visibilityState === 'visible';
+    const paint = createPaintStats();
+    const onPageVisibility = () => paint.cancel();
+    document.addEventListener('visibilitychange', onPageVisibility);
     const deltas = createCoalescer<SessionRow>({
-      max: DELTA_MAX, schedule: (cb) => requestAnimationFrame(cb), resync,
+      max: DELTA_MAX, schedule: (cb) => requestAnimationFrame(cb), resync: () => { paint.cancel(); resync(); }, // the dropped batch never paints
       flush: (rows, tags) => {
         holds.push(rows);
         flushSync(() => {
           setList((s) => applyDelta(s, rows)); setLiveSet((s) => applyLiveDelta(s, rows)); setTick((t) => t + 1);
           setChanges((c) => ({ ...c, rows, n: c.n + 1 })); // XAIBO-PROD-424: the open conversation follows these
         });
-        if (tags.length) requestAnimationFrame(() => requestAnimationFrame(() => { for (const t of tags) window.xaibo?.paintAck(t); }));
+        requestAnimationFrame(() => requestAnimationFrame(() => { paint.painted(performance.now()); for (const t of tags) window.xaibo?.paintAck(t); }));
       },
     });
-    const sessions = (rows: SessionRow[], delta?: number) => rows.forEach((r, i) => deltas.push(r.id, r, i === 0 ? delta : undefined));
-    // Window visibility comes from main (page visibility does not follow hide() on macOS); shown at start.
-    let shown = true;
+    const sessions = (rows: SessionRow[], delta?: number) => { if (rows.length && visibleNow()) paint.pushed(performance.now()); rows.forEach((r, i) => deltas.push(r.id, r, i === 0 ? delta : undefined)); };
+    const paintTimer = setInterval(() => { if (!visibleNow()) return; const s = paint.take(); if (s.n) window.xaibo?.paintStats?.(s); }, 5000);
     const visible = () => shown;
     const onVisible = (on: boolean) => {
       if (on === shown) return;
       shown = on;
+      paint.cancel();
       const c = client.current;
       if (!c) return;
       c.setLive(on);
@@ -199,7 +210,7 @@ function App() {
       if (h) setHealth(h);
     };
     window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+    return () => { window.removeEventListener('message', onMessage); document.removeEventListener('visibilitychange', onPageVisibility); clearInterval(paintTimer); };
   }, []);
 
   useEffect(() => { onListCommit(list.rows.length); }, [list.rows.length]);

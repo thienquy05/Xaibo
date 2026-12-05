@@ -3,6 +3,7 @@
 import { chmodSync, closeSync, fstatSync, openSync, readSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Health, ServiceMetrics } from '../shared/ipc.ts';
+import type { readMetrics } from '../shared/metrics.ts';
 import { sanitize } from '../shared/sanitize.ts';
 
 export interface BundleInput {
@@ -13,6 +14,8 @@ export interface BundleInput {
   /** P4-T10c2: the service's latest content-free metrics (validated numbers); null before its first report. */
   serviceMetrics?: ServiceMetrics | null;
   logTail: string[];
+  /** V1B-T12a (XAIBO-PROD-720): the last 24 h of local metrics samples (readMetrics, limit 288; invalid lines skipped). */
+  localMetrics?: ReturnType<typeof readMetrics>;
 }
 
 function sanitizeDeep(v: unknown): unknown {

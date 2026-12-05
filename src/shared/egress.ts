@@ -8,5 +8,6 @@ export const EGRESS = [
   { id: 'test-artifacts', what: 'text written under test-results/, through sanitize(); no screenshots, videos or traces', test: 'test/unit/diagnostics.test.ts' },
   { id: 'mission-artifacts', what: 'V1M-T02: the five consented mission docs in the target repo; secrets and private identifiers rejected, not masked', test: 'test/integration/missions-artifacts.test.ts' },
   { id: 'mission-report', what: 'GM-2 (V1M-T14): report.md checkpoints in the target repo and the private copy: journal facts only, free text through field() (secret-shaped values withheld)', test: 'test/integration/missions-report.test.ts' },
+  { id: 'local-metrics', what: 'V1B-T12a: the diagnostics bundle\'s localMetrics section from <data>/metrics day files (private store): allowlisted numbers only, invalid lines skipped by readMetrics, 30 d / 16 MiB, through sanitize()', test: 'test/unit/metrics.test.ts' },
   { id: 'usage-account', what: 'usage, context and cost snapshots (P3-T15): no account identifiers, emails or credentials; the Codex marker is a salted HMAC', test: 'test/integration/usage-account-canary.test.ts' },
 ] as const;
