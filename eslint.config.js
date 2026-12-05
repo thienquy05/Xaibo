@@ -11,6 +11,9 @@ const NET = ['http', 'https', 'http2', 'net', 'tls', 'dgram', 'dns', 'dns/promis
 // The statusLine tee (P3-T14, Q3-7) is a single-file SEA: it runs the owner's own original command (child_process) and
 // sends its capture over the same private Unix socket (net). Nothing else in it may use either.
 const TEE_MODULE = 'src/forwarder/statusline-tee.ts';
+// V1B-T03 (v1-B setup record "Listener / P2 lint"; D-B-08): the loopback OTLP receiver may import only node:http's server
+// API, by name; HTTP client use (request, get, Agent, fetch) and every other network module stay forbidden there.
+const OTLP_MODULE = 'src/service/receivers/otlp.ts';
 const netMsg = 'No network modules in src/ (PRD P2: zero non-loopback connections).';
 const spawnMsg = `child_process only in ${SPAWN_MODULE}.`;
 
@@ -59,6 +62,16 @@ export default defineConfig([
     files: SOCKET_MODULES,
     rules: {
       'no-restricted-imports': ['error', { paths: [...netPaths.filter((p) => p.name !== 'net' && p.name !== 'node:net'), ...spawnPaths], patterns: [spikePattern] }],
+    },
+  },
+  {
+    files: [OTLP_MODULE],
+    rules: {
+      'no-restricted-imports': ['error', { paths: [
+        ...netPaths.filter((p) => p.name !== 'node:http'),
+        { name: 'node:http', allowImportNames: ['createServer', 'IncomingMessage', 'ServerResponse', 'Server'], message: 'OTLP receiver: only the node:http server API (P2).' },
+        ...spawnPaths,
+      ], patterns: [spikePattern] }],
     },
   },
   {

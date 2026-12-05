@@ -42,6 +42,7 @@ import { createLaunchWorktreeStore, type LaunchWorktreeStore } from './worktrees
 import { retainMissions } from './missions/report.ts';
 import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
+import { createOtlp } from './receivers/otlp.ts';
 import { Writer, type Batch } from './store/writer.ts';
 import type { Stage } from './metrics/store.ts';
 import { METRIC_CAP } from '../shared/metrics.ts';
@@ -262,6 +263,9 @@ export async function boot(o: BootOptions): Promise<Service> {
     priceFrom(from, notify);
   };
   let hooks: Hooks | undefined;
+  // XAIBO-PROD-728 (V1B-T03): the loopback OTLP receiver, listening only while an OTLP-channel registration exists. T03
+  // stores nothing (T05 maps and stores per P1, D-B-08); T04 calls otlp.sync() after its consented commit.
+  let otlp: ReturnType<typeof createOtlp> | undefined;
   // P3-T10: the status engine (P3-T08/T09) over durable hook deliveries and live-window file records.
   const clock = o.now ?? Date.now;
   // P3-T11: the approved project label (FR-10, D-P3-10): the session's overlay project name (XAIBO-PROD-504), else null.
@@ -550,6 +554,8 @@ export async function boot(o: BootOptions): Promise<Service> {
       },
     });
     if (stopped) { void hooks.close(); return; }
+    otlp = createOtlp({ dataDir: o.dataDir, onPayload: () => undefined, ...(o.log ? { log: o.log } : {}) });
+    void otlp.sync();
     // P5-T07 (review H3): row and file work a purge committed but did not finish (a crash, a stop, a busy backup) is
     // redone off readiness (review M: ingest never waits for its row batches); G5a-2: again shortly after each UTC
     // midnight (today's spool file a purge still owes)
@@ -759,6 +765,7 @@ export async function boot(o: BootOptions): Promise<Service> {
       scheduler.stop();
       clearTimeout(nightly);
       void hooks?.close();
+      void otlp?.close();
       for (const a of adapters) a.stop();
       engine?.close();
       writer.flush();

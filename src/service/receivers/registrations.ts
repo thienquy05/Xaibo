@@ -4,16 +4,23 @@
 // and anything malformed counts as no registrations for the socket. The registry re-reads it only when its identity
 // changes (inode, size, mtime), so a bad hello costs one open and fstat; an unknown id is compared against a dummy hash,
 // so it takes the same path and code as a bad token. Written only by the dev CLI (register/revoke).
+// XAIBO-PROD-728 (V1B-T03, design review r1 #6): each registration has a channel: 'report' (the hook socket's report hello,
+// verify) or 'otlp' (the OTLP receiver's token header, verifyToken); a token never authenticates the other channel. A stored
+// record from before channels (5 keys) reads as 'report'; an unknown channel makes the file invalid.
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import { AGENT, isProfileKey, PROFILE, UUID } from '../../shared/hook-protocol.ts';
 import { atomicWrite, fsyncDir } from '../fs-private.ts';
 
-export interface Registration { id: string; agent: string; profile_key: string; token_sha256: string; created_at: number }
+export const CHANNELS = ['report', 'otlp'] as const;
+export type Channel = (typeof CHANNELS)[number];
+export interface Registration { id: string; agent: string; profile_key: string; token_sha256: string; created_at: number; channel: Channel }
 export interface Registry {
   /** The registration whose token this is, or null (unknown id or wrong token alike). */
   verify(id: string, token: string): Registration | null;
+  /** XAIBO-PROD-728: the OTLP-channel registration whose token this is, or null; every stored token is compared (constant time). */
+  verifyToken(token: string): Registration | null;
   /** The registration as currently stored (null once revoked). */
   current(id: string): Registration | null;
   /** Every registration as currently stored (P5-T07: the ones of a purged session's agent and profile). */
@@ -32,15 +39,22 @@ const MAX_BYTES = 1 << 20;
 const MAX_REGISTRATIONS = 64;
 const HEX64 = /^[0-9a-f]{64}$/;
 const KEYS = ['id', 'agent', 'profile_key', 'token_sha256', 'created_at'];
+const KEYS6 = [...KEYS, 'channel'];
 const DUMMY = Buffer.alloc(32);
 const sha256 = (s: string) => createHash('sha256').update(s).digest();
 const uid = () => process.getuid?.();
 const stampOf = (st: Stats) => `${st.ino}:${st.size}:${st.mtimeMs}`;
 
-function valid(x: unknown): x is Registration {
-  if (typeof x !== 'object' || x === null || Array.isArray(x)) return false;
+/** A stored record as a Registration (a 5-key record from before channels is a report one), or null. */
+function parse(x: unknown): Registration | null {
+  if (typeof x !== 'object' || x === null || Array.isArray(x)) return null;
   const r = x as Record<string, unknown>;
-  return Object.keys(r).length === KEYS.length && KEYS.every((k) => Object.hasOwn(r, k))
+  const keys = Object.keys(r).length === KEYS6.length ? KEYS6 : KEYS;
+  if (keys === KEYS6 && !CHANNELS.includes(r['channel'] as Channel)) return null;
+  return valid(r, keys) ? { ...(r as Omit<Registration, 'channel'>), channel: keys === KEYS6 ? r['channel'] as Channel : 'report' } : null;
+}
+function valid(r: Record<string, unknown>, keys: string[]): boolean {
+  return Object.keys(r).length === keys.length && keys.every((k) => Object.hasOwn(r, k))
     && typeof r['id'] === 'string' && UUID.test(r['id']) && typeof r['agent'] === 'string' && AGENT.test(r['agent'])
     && typeof r['profile_key'] === 'string' && PROFILE.test(r['profile_key'])
     && typeof r['token_sha256'] === 'string' && HEX64.test(r['token_sha256']) && Number.isSafeInteger(r['created_at']);
@@ -68,7 +82,8 @@ function load(dataDir: string): { regs: Registration[] | null; stamp: string } {
     for (let n = 0; n < buf.length;) { const got = readSync(fd, buf, n, buf.length - n, null); if (!got) break; n += got; }
     try {
       const x: unknown = JSON.parse(buf.toString('utf8'));
-      return { regs: Array.isArray(x) && x.length <= MAX_REGISTRATIONS && x.every(valid) ? x : null, stamp: stampOf(st) };
+      const regs = Array.isArray(x) && x.length <= MAX_REGISTRATIONS ? x.map(parse) : null;
+      return { regs: regs && regs.every((r) => r !== null) ? regs as Registration[] : null, stamp: stampOf(st) };
     } catch { return { regs: null, stamp: stampOf(st) }; }
   } finally { closeSync(f.fd); }
 }
@@ -90,12 +105,12 @@ function stored(dataDir: string): Registration[] {
 }
 
 /** Adds a registration; the token is returned once and only its hash is kept. ponytail: one writer (the dev CLI). */
-export function addRegistration(dataDir: string, o: { agent: string; profileKey: string }, now: () => number = Date.now): { registration: Registration; token: string } {
-  if (!AGENT.test(o.agent) || !isProfileKey(o.profileKey)) throw new RegistrationError('invalid');
+export function addRegistration(dataDir: string, o: { agent: string; profileKey: string; channel?: Channel }, now: () => number = Date.now): { registration: Registration; token: string } {
+  if (!AGENT.test(o.agent) || !isProfileKey(o.profileKey) || (o.channel !== undefined && !CHANNELS.includes(o.channel))) throw new RegistrationError('invalid');
   const regs = stored(dataDir);
   if (regs.length >= MAX_REGISTRATIONS) throw new RegistrationError('full');
   const token = randomBytes(32).toString('base64url');
-  const registration: Registration = { id: randomUUID(), agent: o.agent, profile_key: o.profileKey, token_sha256: sha256(token).toString('hex'), created_at: now() };
+  const registration: Registration = { id: randomUUID(), agent: o.agent, profile_key: o.profileKey, token_sha256: sha256(token).toString('hex'), created_at: now(), channel: o.channel ?? 'report' };
   save(dataDir, [...regs, registration]);
   return { registration, token };
 }
@@ -119,9 +134,16 @@ export function openRegistry(dataDir: string): Registry {
   };
   return {
     verify(id, token) {
-      const r = list().find((x) => x.id === id) ?? null;
+      const r = list().find((x) => x.id === id && x.channel === 'report') ?? null;
       const ok = timingSafeEqual(sha256(token), r ? Buffer.from(r.token_sha256, 'hex') : DUMMY);
       return ok && r ? r : null;
+    },
+    verifyToken(token) { // every OTLP token compared, no early exit; none stored: the dummy, so a miss costs the same
+      const h = sha256(token), regs = list().filter((x) => x.channel === 'otlp');
+      let hit: Registration | null = null;
+      for (const r of regs) if (timingSafeEqual(h, Buffer.from(r.token_sha256, 'hex')) && !hit) hit = r;
+      if (!regs.length) timingSafeEqual(h, DUMMY);
+      return hit;
     },
     current: (id) => list().find((x) => x.id === id) ?? null,
     all: () => [...list()],
