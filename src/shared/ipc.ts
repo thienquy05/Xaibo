@@ -828,6 +828,20 @@ export interface LedgerQuota { month: string; scope: number; label: string | nul
 /** older/newer: the `end` month of the previous/next page, null at either end. */
 export interface LedgerPage { months: LedgerMonth[]; quota: LedgerQuota[]; older: string | null; newer: string | null; agents: string[]; models: string[] }
 export interface LedgerFilter { agent: string | null; model: string | null }
+
+/** XAIBO-PROD-722 (V1B-T07a; design §6.16.1, PRD §6.5, US-10): Compare. One row per agent; each metric carries its own value
+ *  (wall/active time in seconds, cost in USD), covered/eligible counts on its basis, Observed subtotal and Aggregate coverage
+ *  uncertain flags, and a fixed reason when unavailable (null value, never 0). */
+export const COMPARE_METRICS = ['sessions', 'turns', 'wallTime', 'activeTime', 'input', 'cacheRead', 'cacheWrite', 'output', 'cost', 'toolCalls',
+  'toolErrors', 'failedTurns', 'permissionRequests', 'permissionDenials', 'interventions', 'findings'] as const;
+export type CompareMetricId = (typeof COMPARE_METRICS)[number];
+export const COMPARE_REASONS = ['no-eligible', 'none-covered', 'not-recorded', 'unsupported', 'not-attributable', 'opaque-excluded', 'priced-none'] as const;
+export type CompareReason = (typeof COMPARE_REASONS)[number];
+export const COMPARE_BASES = ['sessions', 'turns', 'requests', 'calls'] as const;
+export interface CompareMetric { value: number | null; covered: number | null; eligible: number | null; basis: (typeof COMPARE_BASES)[number]; subtotal: boolean; uncertain: boolean; reason: CompareReason | null }
+export interface CompareFilter { agent: string | null; model: string | null; group: MapGroup | null; from: number; to: number }
+export interface CompareRow { agent: string; metrics: Record<CompareMetricId, CompareMetric> }
+export const COMPARE_ROWS = 16, COMPARE_RANGE_MS = 400 * 86_400_000;
 /** P5-T16: cleared; read-only = the store refused writes; failed = the transaction did not commit (nothing changed). */
 export const CLEAR_USAGE_RESULTS = ['cleared', 'read-only', 'failed'] as const;
 /** XAIBO-PROD-595: a catalog import's outcome, broadcast to the windows: the agent id, or fixed codes and pointers only. */
@@ -878,6 +892,8 @@ export type LockClearReply = { status: 'cleared' } | ConnectRefused;
 export type PortRequest = { v: 1; type: 'listSessions'; id: number; cursor: Cursor | null; limit: number }
   /** P5-T17a: the ledger page of at most `limit` (1..12) observed months ending at `end` (null = the latest). */
   | { v: 1; type: 'monthly'; id: number; filter: LedgerFilter; end: string | null; limit: number }
+  /** XAIBO-PROD-722 (V1B-T07a): the Compare rows for one filter (design §6.16.1). */
+  | { v: 1; type: 'compare'; id: number; filter: CompareFilter }
   /** P5-T16: Clear usage history (Settings, after the owner's confirmation). */
   | { v: 1; type: 'clearUsage'; id: number }
   /** XAIBO-PROD-590: rescan agents and profiles without a restart; no argument (the service decides what is scanned). */
@@ -941,6 +957,8 @@ export type PortMessage =
   | { v: 1; type: 'lockClearPreview'; id: number; result: LockClearPreviewReply }
   // P5-T17a: failed = the store could not answer (the renderer offers Retry), never an empty ledger
   | ({ v: 1; type: 'monthly'; id: number; failed?: true } & LedgerPage)
+  /** XAIBO-PROD-722: failed = no answer (busy, timeout or the store): rows empty, the renderer offers Retry. */
+  | { v: 1; type: 'compare'; id: number; asOf: number; rows: CompareRow[]; failed?: true }
   | { v: 1; type: 'clearUsage'; id: number; result: ClearUsageResult }
   | { v: 1; type: 'agentRescan'; id: number; result: RescanResult }
   | { v: 1; type: 'grantRevoke'; id: number; result: RevokeResult }
@@ -1335,6 +1353,26 @@ const modelOk = (x: unknown): x is string => text(x, MAX_MODEL);
 function parseLedgerFilter(x: unknown): LedgerFilter | null {
   return exactKeys(x, ['agent', 'model']) && (x.agent === null || agentOk(x.agent)) && (x.model === null || modelOk(x.model)) ? { agent: x.agent, model: x.model } : null;
 }
+function parseCompareFilter(x: unknown): CompareFilter | null {
+  if (!exactKeys(x, ['agent', 'model', 'group', 'from', 'to']) || !(x.agent === null || agentOk(x.agent)) || !(x.model === null || modelOk(x.model))) return null;
+  const group = groupOrNull(x.group), { from, to } = x;
+  return group !== undefined && Number.isSafeInteger(from) && Number.isSafeInteger(to) && (from as number) > 0 && (from as number) < (to as number)
+    && (to as number) - (from as number) <= COMPARE_RANGE_MS ? { agent: x.agent, model: x.model, group, from: from as number, to: to as number } : null;
+}
+const nonNeg = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0;
+function parseCompareMetric(x: unknown): CompareMetric | null {
+  if (!exactKeys(x, ['value', 'covered', 'eligible', 'basis', 'subtotal', 'uncertain', 'reason'])) return null;
+  const { value, covered, eligible, basis, subtotal, uncertain, reason } = x;
+  return (value === null || nonNeg(value)) && (covered === null || count(covered)) && (eligible === null || count(eligible)) && oneOf(COMPARE_BASES, basis)
+    && typeof subtotal === 'boolean' && typeof uncertain === 'boolean' && (reason === null || oneOf(COMPARE_REASONS, reason))
+    ? { value, covered, eligible, basis, subtotal, uncertain, reason } : null;
+}
+function parseCompareRow(x: unknown): CompareRow | null {
+  if (!exactKeys(x, ['agent', 'metrics']) || !agentOk(x.agent) || !exactKeys(x.metrics, [...COMPARE_METRICS])) return null;
+  const metrics = {} as Record<CompareMetricId, CompareMetric>;
+  for (const k of COMPARE_METRICS) { const m = parseCompareMetric((x.metrics as Msg)[k]); if (!m) return null; metrics[k] = m; }
+  return { agent: x.agent, metrics };
+}
 function parseLedgerMonth(x: unknown): LedgerMonth | null {
   if (!exactKeys(x, ['month', 'monthToDate', 'detail', 'observed', 'sessions', 'turns', 'tokens', 'cost', 'priceRevisions'])) return null;
   if (!monthOk(x.month) || typeof x.monthToDate !== 'boolean' || !oneOf(LEDGER_DETAIL, x.detail) || typeof x.observed !== 'boolean') return null;
@@ -1550,6 +1588,10 @@ export function parsePortRequest(x: unknown): PortRequest | null {
       && Number.isSafeInteger(m.limit) && (m.limit as number) >= 1 && (m.limit as number) <= INTEGRATION_PAGE_MAX
       ? { v: 1, type: 'integrationPage', id: m.id, cursor, direction: m.direction, limit: m.limit as number } : null;
   }
+  if (m?.type === 'compare') {
+    const filter = parseCompareFilter(m.filter);
+    return exactKeys(m, ['v', 'type', 'id', 'filter']) && count(m.id) && filter ? { v: 1, type: 'compare', id: m.id, filter } : null;
+  }
   if (m?.type === 'monthly') {
     const filter = parseLedgerFilter(m.filter);
     return count(m.id) && filter && monthOrNull(m.end) && Number.isSafeInteger(m.limit) && (m.limit as number) >= 1 && (m.limit as number) <= LEDGER_MONTHS
@@ -1702,6 +1744,11 @@ export function parsePortMessage(x: unknown): PortMessage | null {
   if (m.type === 'storage') {
     const report = parseStorage(m.report), failed = failedOf(true); // a failed refresh still carries the last report
     return count(m.id) && report !== undefined && failed ? { v: 1, type: 'storage', id: m.id, report, ...failed } : null;
+  }
+  if (m.type === 'compare') {
+    const rows = all(m.rows, COMPARE_ROWS, parseCompareRow), failed = m.failed === true; // a failed reply carries no rows
+    const keysOk = exactKeys(m, ['v', 'type', 'id', 'asOf', 'rows']) || (failed && rows?.length === 0 && exactKeys(m, ['v', 'type', 'id', 'asOf', 'rows', 'failed']));
+    return keysOk && count(m.id) && count(m.asOf) && rows ? { v: 1, type: 'compare', id: m.id, asOf: m.asOf, rows, ...(failed ? { failed: true as const } : {}) } : null;
   }
   if (m.type === 'monthly') {
     const months = all(m.months, LEDGER_MONTHS, parseLedgerMonth), quota = all(m.quota, MAX_LEDGER_QUOTA, parseLedgerQuota);

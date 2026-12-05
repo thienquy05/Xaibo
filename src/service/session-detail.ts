@@ -29,11 +29,15 @@ export function claudeMessagePartsOf(msg: unknown): { text: string | null; reaso
   return { text: text.join('\n') || null, reasoning: reasoning.join('\n') || null };
 }
 
-/** A Claude result record's `is_error` for one call as reported; null when absent, not boolean or unparsable. */
-export function claudeCallError(raw: string, callId: string): boolean | null {
+/** A Claude result record's `is_error` for one call as reported; null when absent, not boolean or unparsable. XAIBO-PROD-722:
+ *  with `rejected`, a result whose text matches it (a user rejection) reads false (Compare: not a tool error). */
+export function claudeCallError(raw: string, callId: string, rejected?: RegExp): boolean | null {
   const content = message(raw)?.content;
   const b: unknown = Array.isArray(content) ? content.find((x) => isObj(x) && x.type === 'tool_result' && x.tool_use_id === callId) : undefined;
-  return isObj(b) && typeof b.is_error === 'boolean' ? b.is_error : null;
+  if (!isObj(b) || typeof b.is_error !== 'boolean') return null;
+  if (!b.is_error || !rejected) return b.is_error;
+  const t = b.content, first: unknown = Array.isArray(t) ? t[0] : undefined;
+  return !rejected.test(typeof t === 'string' ? t : isObj(first) && typeof first.text === 'string' ? first.text : '');
 }
 
 export interface Stamp { ts: number | null; source: string }

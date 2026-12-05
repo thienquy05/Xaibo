@@ -8,7 +8,7 @@ import { sigField } from '../../status/rules.ts';
 import { INJECTED_PREFIXES } from './parse.ts';
 
 // The S7 rejection text starts the result; a marker anywhere else is ordinary tool output (security review).
-const REJECTED = /^The user doesn't want to proceed with this tool use/;
+export const REJECTED = /^The user doesn't want to proceed with this tool use/; // XAIBO-PROD-722: also Compare (a rejection is not a tool error)
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
 /** A string field of at most 256 characters (ids, names); anything longer is dropped, not truncated. */
 const str = (p: Record<string, unknown>, k: string) => (typeof p[k] === 'string' && (p[k] as string).length <= 256 ? p[k] as string : null);

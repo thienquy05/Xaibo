@@ -1,7 +1,7 @@
 // XAIBO-PROD-104 (P1-T06): versioned IPC messages with hand-written validation; invalid messages dropped and counted.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { accept, applyRefusal, healthText, METRICS_PAGE, parseHealth, parseMetricsReply, parseMetricsRequest, parsePortMessage, parsePortRequest, parseServiceCommand, parseServiceEvent, READ_ONLY_BANNER, SERVICE_METRICS, validateSample as validateSampleIpc } from '../../src/shared/ipc.ts';
+import { accept, applyRefusal, COMPARE_METRICS, healthText, METRICS_PAGE, parseHealth, parseMetricsReply, parseMetricsRequest, parsePortMessage, parsePortRequest, parseServiceCommand, parseServiceEvent, READ_ONLY_BANNER, SERVICE_METRICS, validateSample as validateSampleIpc } from '../../src/shared/ipc.ts';
 import { validateSample as validateSampleMetrics } from '../../src/shared/metrics.ts';
 
 test('service commands: known types pass, extra fields are stripped', () => {
@@ -547,4 +547,33 @@ test('V1B-T12b: parseMetricsReply: a page of valid samples or a fixed status; an
   }
   assert.equal(parseMetricsReply({ status: 'saved', path: '/tmp/x' }), null);
   assert.equal(parseMetricsReply(null), null);
+});
+
+// XAIBO-PROD-722 (V1B-T07a): the Compare port request and reply: exact keys, a MapGroup or null, a bounded range; the reply
+// carries at most 16 agent rows, each with exactly the 16 metrics of fixed shape (numbers >= 0 or null, fixed enums).
+test('V1B-T07a: compare request: filter exact keys, safe-integer range 0 < from < to within 400 days, MapGroup or null', () => {
+  const filter = { agent: 'claude', model: null, group: { project: null, at: { repo: 'repo-a', worktree: null } }, from: 1_000, to: 2_000 };
+  assert.deepEqual(parsePortRequest({ v: 1, type: 'compare', id: 3, filter }), { v: 1, type: 'compare', id: 3, filter });
+  assert.deepEqual(parsePortRequest({ v: 1, type: 'compare', id: 3, filter: { ...filter, group: null, agent: null, model: 'm' } }), { v: 1, type: 'compare', id: 3, filter: { ...filter, group: null, agent: null, model: 'm' } });
+  for (const bad of [{ from: 2_000 }, { from: 0 }, { to: 1.5 }, { to: 1_000 + 401 * 86_400_000 }, { agent: 'Not An Id!' }, { model: 5 }, { group: { project: 'x', at: null } }, { extra: 1 }]) {
+    assert.equal(parsePortRequest({ v: 1, type: 'compare', id: 3, filter: { ...filter, ...bad } }), null, JSON.stringify(bad));
+  }
+  assert.equal(parsePortRequest({ v: 1, type: 'compare', id: 3 }), null);
+});
+
+test('V1B-T07a: compare reply: at most 16 rows, all 16 metrics, metric shape and enums; failed form', () => {
+  const metric = { value: 2, covered: 1, eligible: 2, basis: 'sessions', subtotal: true, uncertain: false, reason: null };
+  const metrics = Object.fromEntries(COMPARE_METRICS.map((k) => [k, metric]));
+  const ok = { v: 1, type: 'compare', id: 4, asOf: 5_000, rows: [{ agent: 'claude', metrics }] };
+  assert.deepEqual(parsePortMessage(ok), ok);
+  assert.deepEqual(parsePortMessage({ v: 1, type: 'compare', id: 4, asOf: 5_000, rows: [], failed: true }), { v: 1, type: 'compare', id: 4, asOf: 5_000, rows: [], failed: true });
+  const unavailable = { value: null, covered: null, eligible: null, basis: 'sessions', subtotal: false, uncertain: false, reason: 'not-recorded' };
+  assert.ok(parsePortMessage({ ...ok, rows: [{ agent: 'codex', metrics: { ...metrics, findings: unavailable } }] }));
+  const { findings: _f, ...missing } = metrics;
+  for (const rows of [Array(17).fill(ok.rows[0]), [{ agent: 'claude', metrics: missing }], [{ agent: 'claude', metrics: { ...metrics, extra: metric } }],
+    [{ agent: 'claude', metrics: { ...metrics, turns: { ...metric, value: -1 } } }], [{ agent: 'claude', metrics: { ...metrics, turns: { ...metric, basis: 'days' } } }],
+    [{ agent: 'claude', metrics: { ...metrics, turns: { ...metric, reason: 'guess' } } }], [{ agent: 'claude', metrics: { ...metrics, turns: { ...metric, note: 'x' } } }],
+    [{ agent: 'claude', metrics: { ...metrics, cost: { ...metric, value: Infinity } } }]]) {
+    assert.equal(parsePortMessage({ ...ok, rows }), null);
+  }
 });
