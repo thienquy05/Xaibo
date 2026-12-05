@@ -254,6 +254,7 @@ function App() {
     const gone = () => Promise.reject(new Error('no service connection')), notSent = { status: 'refused', code: 'unavailable' } as const;
     return { ...browseApi, integrationPage: (cursor: IntegrationKey | null, limit: number) => client.current?.integrationPage(cursor, limit) ?? gone(),
       integrationDetail: (key: IntegrationKey) => client.current?.integrationDetail(key) ?? gone(),
+      inspector: (profile: string) => client.current?.inspector(profile) ?? gone(), // XAIBO-PROD-727
       connectPreview: (profileId: string, retention: boolean) => client.current?.connectPreview(profileId, retention) ?? gone(),
       // XAIBO-PROD-601: a real profile's apply answered needs-confirmation goes to main's native confirmation (ids only)
       connectApply: (previewId: string) => (client.current ? confirmedApply('connect', previewId, () => client.current!.connectApply(previewId), window.xaibo?.confirmApply) : Promise.resolve(notSent)),

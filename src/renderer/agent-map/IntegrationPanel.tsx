@@ -5,6 +5,7 @@
 // XAIBO-PROD-579 (unit 5): Connection actions (Connect, Disconnect, Full Uninstall, Clean up; only where they apply and the
 // service is live), each through the diff dialog (IntegrationDiffDialog.tsx); after an apply the evidence is read again before
 // another action and the Agents list refreshes. Tee stays status only until unit 6. Every service string goes through visible().
+// XAIBO-PROD-727 (V1B-T09b, design §6.16.3): the Tools and skills disclosure after the facts, before Configuration (ToolsAndSkills.tsx).
 import { useEffect, useRef, useState } from 'react';
 import { uuid, type DETAIL_REFUSALS, type IntegrationDetail, type IntegrationDetailResult, type IntegrationKey } from '../../shared/ipc.ts';
 import { formatTime } from '../model.ts';
@@ -17,6 +18,7 @@ import { IntegrationDiffDialog, type Done, type WriteApi } from './IntegrationDi
 import { SignInFieldset, type SignInApi } from '../usage/SignInFieldset.tsx';
 import { GrantsFieldset, type GrantApi } from './GrantsFieldset.tsx';
 import type { PageFetch } from './AgentsList.tsx';
+import { ToolsAndSkills, type InspectorFetch } from './ToolsAndSkills.tsx';
 import { agentRow, allRows, entryText, notifyText, pollTest, startTest, teeText, testable, testText, TEST_POLL_MS, TEST_TIMEOUT_MS, type ReceiptTest } from './integration-panel.ts';
 
 export type DetailFetch = (key: IntegrationKey) => Promise<IntegrationDetailResult>;
@@ -25,8 +27,8 @@ const REFUSED: Record<(typeof DETAIL_REFUSALS)[number], string> = {
 };
 const ACTION: Record<PanelAction, string> = { connect: 'Connect', disconnect: 'Disconnect', uninstall: 'Full Uninstall', cleanup: 'Clean up' };
 
-export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants, target, lastKnown, onBack, onReturn, onProfile, onChanged }: {
-  fetchDetail: DetailFetch; fetchPage: PageFetch; write: WriteApi; signIn: SignInApi; grants: GrantApi; target: IntegrationKey; lastKnown: string | null; onBack: () => void;
+export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants, inspector, target, lastKnown, onBack, onReturn, onProfile, onChanged }: {
+  fetchDetail: DetailFetch; fetchPage: PageFetch; write: WriteApi; signIn: SignInApi; grants: GrantApi; inspector: InspectorFetch; target: IntegrationKey; lastKnown: string | null; onBack: () => void;
   /** XAIBO-PROD-610 (design §6.5.2): set only on a panel opened from the Dashboard. */
   onReturn?: (() => void) | undefined; onProfile: (profileId: string | null) => void;
   /** An apply was sent: evidence elsewhere (the Agents list) may have changed. */
@@ -140,6 +142,7 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
                 <div><dt>Content coverage</dt><dd>{visible(contentText(d.row.content).replace(/^Content coverage: /, ''))}</dd></div>
                 <div><dt>Evidence checked</dt><dd>{formatTime(ready.observedAt)}</dd></div>
               </dl>
+              {uuid(pid) ? <ToolsAndSkills key={pid} profile={pid} fetch={inspector} /> : null}
               {d.entries.length ? <><h3>Configuration</h3><ul className="x-integration-list">{d.entries.map((e) => <li key={e.entry}>{entryText(e)}</li>)}</ul></> : null}
               {actions.length ? <div className="x-receipt-test"><h3>Connection</h3><div className="x-integration-actions">{actions.map((k) => (
                 <button key={k} type="button" className={`x-btn ${k === 'connect' || k === 'cleanup' ? 'x-btn-secondary' : 'x-btn-danger'}`} /* XAIBO-PROD-695: Add agent is the one primary */ aria-disabled={refreshing || undefined}
