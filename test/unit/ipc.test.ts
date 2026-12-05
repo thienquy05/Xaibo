@@ -1,7 +1,7 @@
 // XAIBO-PROD-104 (P1-T06): versioned IPC messages with hand-written validation; invalid messages dropped and counted.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { accept, applyRefusal, COMPARE_METRICS, healthText, METRICS_PAGE, parseHealth, parseMetricsReply, parseMetricsRequest, parsePortMessage, parsePortRequest, parseServiceCommand, parseServiceEvent, READ_ONLY_BANNER, SERVICE_METRICS, validateSample as validateSampleIpc } from '../../src/shared/ipc.ts';
+import { accept, applyRefusal, CATEGORY_IDS, COMPARE_METRICS, healthText, METRICS_PAGE, parseHealth, parseMetricsReply, parseMetricsRequest, parsePortMessage, parsePortRequest, parseServiceCommand, parseServiceEvent, READ_ONLY_BANNER, SERVICE_METRICS, validateSample as validateSampleIpc } from '../../src/shared/ipc.ts';
 import { validateSample as validateSampleMetrics } from '../../src/shared/metrics.ts';
 
 test('service commands: known types pass, extra fields are stripped', () => {
@@ -576,4 +576,28 @@ test('V1B-T07a: compare reply: at most 16 rows, all 16 metrics, metric shape and
     [{ agent: 'claude', metrics: { ...metrics, cost: { ...metric, value: Infinity } } }]]) {
     assert.equal(parsePortMessage({ ...ok, rows }), null);
   }
+});
+
+test('V1B-T08a: categories request: exact keys, store session id', () => {
+  assert.deepEqual(parsePortRequest({ v: 1, type: 'categories', id: 5, session: 7 }), { v: 1, type: 'categories', id: 5, session: 7 });
+  for (const bad of [{ session: -1 }, { session: 1.5 }, { session: '7' }, { session: null }, { extra: 1 }]) {
+    assert.equal(parsePortRequest({ v: 1, type: 'categories', id: 5, session: 7, ...bad }), null, JSON.stringify(bad));
+  }
+  assert.equal(parsePortRequest({ v: 1, type: 'categories', id: 5 }), null);
+});
+
+test('V1B-T08a: categories reply: exactly the 12 rows in order, integers, fixed enums; failed form; no strings beyond enums', () => {
+  const rows = CATEGORY_IDS.map((id) => ({ id, tokens: id === 'systemPrompt' ? 1000 : null, reason: id === 'systemPrompt' || id === 'messages' ? null : 'skills-incomplete' }));
+  const ok = { v: 1, type: 'categories', id: 4, session: 9, generation: 2, used: 10_000, state: 'ok', rows, remainder: { kind: 'unattributed', tokens: 9000, estimated: true } };
+  assert.deepEqual(parsePortMessage(ok), ok);
+  const failed = { v: 1, type: 'categories', id: 4, session: 9, generation: null, used: null, state: 'no-total', rows: [], remainder: null, failed: true };
+  assert.deepEqual(parsePortMessage(failed), failed);
+  const bads: object[] = [
+    { rows: rows.slice(1) }, { rows: [rows[1], rows[0], ...rows.slice(2)] }, { rows: [] },
+    { rows: rows.map((r, i) => (i === 2 ? { ...r, reason: 'other' } : r)) }, { rows: rows.map((r, i) => (i === 2 ? { ...r, tokens: -1 } : r)) },
+    { rows: rows.map((r, i) => (i === 2 ? { ...r, tokens: 1.5 } : r)) }, { rows: rows.map((r, i) => (i === 2 ? { ...r, text: 'secret' } : r)) },
+    { state: 'other' }, { remainder: { kind: 'other', tokens: 1, estimated: true } }, { remainder: { kind: 'residual', tokens: 1, estimated: 'yes' } },
+    { generation: -1 }, { used: 'x' }, { extra: 1 }, { failed: false }, { failed: true }, { remainder: null }, { state: 'mismatch' },
+  ];
+  for (const bad of bads) assert.equal(parsePortMessage({ ...ok, ...bad }), null, JSON.stringify(bad));
 });

@@ -842,6 +842,21 @@ export interface CompareMetric { value: number | null; covered: number | null; e
 export interface CompareFilter { agent: string | null; model: string | null; group: MapGroup | null; from: number; to: number }
 export interface CompareRow { agent: string; metrics: Record<CompareMetricId, CompareMetric> }
 export const COMPARE_ROWS = 16, COMPARE_RANGE_MS = 400 * 86_400_000;
+/** XAIBO-PROD-724 (V1B-T08a; PRD §5.11 categories, design §6.3.1): the 12 category rows in design order, the fixed reasons a
+ *  row is unavailable, and the estimated composition of one session's current context generation. Numbers and enums only. */
+export const CATEGORY_IDS = ['messages', 'systemPrompt', 'memoryFiles', 'skills', 'mcpInstructions', 'systemTools', 'mcpTools', 'customAgents',
+  'compactionBuffer', 'freeSpace', 'deferredMcpTools', 'deferredSystemTools'] as const;
+export type CategoryId = (typeof CATEGORY_IDS)[number];
+export const CATEGORY_REASONS = ['incompatible-total', 'unknown-generation', 'system-incomplete', 'version-untested', 'memory-incomplete', 'skills-incomplete',
+  'instructions-not-observed', 'system-defs-incomplete', 'tool-defs-not-observed', 'agents-incomplete', 'buffer-not-observed', 'buffer-unavailable',
+  'deferred-incomplete'] as const;
+export type CategoryReason = (typeof CATEGORY_REASONS)[number];
+/** tokens: ~est (UTF-8 bytes / 4), null = unavailable with reason; messages carries the residual, or null with no reason when
+ *  row 1 shows the Unattributed remainder. */
+export interface CategoryRow { id: CategoryId; tokens: number | null; reason: CategoryReason | null }
+export interface CategoryRemainder { kind: 'residual' | 'unattributed'; tokens: number; estimated: boolean }
+export const CATEGORY_STATES = ['ok', 'mismatch', 'no-total'] as const;
+export type CategoryState = (typeof CATEGORY_STATES)[number];
 /** P5-T16: cleared; read-only = the store refused writes; failed = the transaction did not commit (nothing changed). */
 export const CLEAR_USAGE_RESULTS = ['cleared', 'read-only', 'failed'] as const;
 /** XAIBO-PROD-595: a catalog import's outcome, broadcast to the windows: the agent id, or fixed codes and pointers only. */
@@ -894,6 +909,8 @@ export type PortRequest = { v: 1; type: 'listSessions'; id: number; cursor: Curs
   | { v: 1; type: 'monthly'; id: number; filter: LedgerFilter; end: string | null; limit: number }
   /** XAIBO-PROD-722 (V1B-T07a): the Compare rows for one filter (design §6.16.1). */
   | { v: 1; type: 'compare'; id: number; filter: CompareFilter }
+  /** XAIBO-PROD-724 (V1B-T08a): the estimated category composition of one session (store id). */
+  | { v: 1; type: 'categories'; id: number; session: number }
   /** P5-T16: Clear usage history (Settings, after the owner's confirmation). */
   | { v: 1; type: 'clearUsage'; id: number }
   /** XAIBO-PROD-590: rescan agents and profiles without a restart; no argument (the service decides what is scanned). */
@@ -959,6 +976,8 @@ export type PortMessage =
   | ({ v: 1; type: 'monthly'; id: number; failed?: true } & LedgerPage)
   /** XAIBO-PROD-722: failed = no answer (busy, timeout or the store): rows empty, the renderer offers Retry. */
   | { v: 1; type: 'compare'; id: number; asOf: number; rows: CompareRow[]; failed?: true }
+  /** XAIBO-PROD-724: generation/used identify the reading the rows belong to; failed = no answer (rows empty, Retry). */
+  | { v: 1; type: 'categories'; id: number; session: number; generation: number | null; used: number | null; state: CategoryState; rows: CategoryRow[]; remainder: CategoryRemainder | null; failed?: true }
   | { v: 1; type: 'clearUsage'; id: number; result: ClearUsageResult }
   | { v: 1; type: 'agentRescan'; id: number; result: RescanResult }
   | { v: 1; type: 'grantRevoke'; id: number; result: RevokeResult }
@@ -1183,6 +1202,11 @@ export function parseContext(x: unknown): ContextReading | undefined {
 
 // XAIBO-PROD-417: cost breakdown reply; exact key sets at every level, fixed names, finite non-negative numbers.
 export const exactKeys = (x: unknown, keys: string[]): x is Msg => isObj(x) && Object.keys(x).length === keys.length && keys.every((k) => Object.hasOwn(x, k));
+/** XAIBO-PROD-724: one category row at its fixed position. */
+function parseCategoryRow(r: unknown, id: CategoryId): CategoryRow | null {
+  if (!exactKeys(r, ['id', 'tokens', 'reason']) || r.id !== id || !(r.tokens === null || count(r.tokens)) || !(r.reason === null || oneOf(CATEGORY_REASONS, r.reason))) return null;
+  return { id, tokens: r.tokens, reason: r.reason };
+}
 const usd = (x: unknown): x is number | null => x === null || (typeof x === 'number' && Number.isFinite(x) && x >= 0);
 export const COST_CODE = /^[a-z0-9_-]{1,48}$/;
 const code = (x: unknown) => (typeof x === 'string' && COST_CODE.test(x) ? x : null);
@@ -1588,6 +1612,7 @@ export function parsePortRequest(x: unknown): PortRequest | null {
       && Number.isSafeInteger(m.limit) && (m.limit as number) >= 1 && (m.limit as number) <= INTEGRATION_PAGE_MAX
       ? { v: 1, type: 'integrationPage', id: m.id, cursor, direction: m.direction, limit: m.limit as number } : null;
   }
+  if (m?.type === 'categories') return exactKeys(m, ['v', 'type', 'id', 'session']) && count(m.id) && count(m.session) ? { v: 1, type: 'categories', id: m.id, session: m.session } : null;
   if (m?.type === 'compare') {
     const filter = parseCompareFilter(m.filter);
     return exactKeys(m, ['v', 'type', 'id', 'filter']) && count(m.id) && filter ? { v: 1, type: 'compare', id: m.id, filter } : null;
@@ -1744,6 +1769,18 @@ export function parsePortMessage(x: unknown): PortMessage | null {
   if (m.type === 'storage') {
     const report = parseStorage(m.report), failed = failedOf(true); // a failed refresh still carries the last report
     return count(m.id) && report !== undefined && failed ? { v: 1, type: 'storage', id: m.id, report, ...failed } : null;
+  }
+  if (m.type === 'categories') {
+    const failed = m.failed === true, n = failed ? 0 : CATEGORY_IDS.length;
+    const rows = Array.isArray(m.rows) && m.rows.length === n ? m.rows.map((r: unknown, i) => parseCategoryRow(r, CATEGORY_IDS[i]!)) : null;
+    const rem = m.remainder;
+    const remOk = rem === null || (exactKeys(rem, ['kind', 'tokens', 'estimated']) && (rem.kind === 'residual' || rem.kind === 'unattributed') && count(rem.tokens) && typeof rem.estimated === 'boolean');
+    const keys = ['v', 'type', 'id', 'session', 'generation', 'used', 'state', 'rows', 'remainder'];
+    if (!(exactKeys(m, keys) || (failed && exactKeys(m, [...keys, 'failed']))) || !rows || rows.some((r) => r === null) || !remOk) return null;
+    if (!count(m.id) || !count(m.session) || !(m.generation === null || count(m.generation)) || !(m.used === null || count(m.used)) || !oneOf(CATEGORY_STATES, m.state)) return null;
+    if (!failed && (m.state === 'ok') !== (rem !== null)) return null; // review: a remainder exists exactly for a valid composition
+    return { v: 1, type: 'categories', id: m.id, session: m.session, generation: m.generation, used: m.used, state: m.state, rows: rows as CategoryRow[],
+      remainder: rem === null ? null : { kind: rem.kind as CategoryRemainder['kind'], tokens: rem.tokens as number, estimated: rem.estimated as boolean }, ...(failed ? { failed: true as const } : {}) };
   }
   if (m.type === 'compare') {
     const rows = all(m.rows, COMPARE_ROWS, parseCompareRow), failed = m.failed === true; // a failed reply carries no rows
