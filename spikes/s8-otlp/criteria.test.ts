@@ -122,10 +122,11 @@ test('failure modes and exporter preservation are observations per signal, never
   assert.equal(row(f, 'failure', 'down')?.obs, 'delivered-after-recovery+not-completed');
   assert.deepEqual(rr(set([...happy().starts, start({ mode: 'fail503' })]), 'failure', 'fail503'), ['negative', 'not-observed', 'no-attempt-observed+completed']);
   const e = (consoleSinks: ('logs' | 'metrics')[], reqs: Req[], sig: 'logs' | 'metrics') => row(set([...happy().starts, start({ mode: 'exporter', consoleSinks, reqs })]), 'exporter', sig);
-  assert.deepEqual([e(['logs'], [ok(2_000, 'logs', logs(['a.b']))], 'logs')?.result, e(['logs'], [ok(2_000, 'logs', logs(['a.b']))], 'logs')?.obs], ['verified', 'coexist']);
-  assert.equal(e(['logs'], [ok(2_000, 'logs', logs(['a.b']))], 'metrics')?.obs, 'neither', 'one signal never verifies another');
-  assert.equal(e([], [ok(2_000, 'logs', logs(['a.b']))], 'logs')?.obs, 'console-missing');
-  assert.equal(e(['metrics'], [], 'metrics')?.obs, 'otlp-missing');
+  assert.deepEqual([e(['logs'], [ok(2_000, 'logs', logs(['a.b']))], 'logs')?.result, e(['logs'], [ok(2_000, 'logs', logs(['a.b']))], 'logs')?.obs], ['verified', 'coexist+console-text-none']);
+  assert.equal(e(['logs'], [ok(2_000, 'logs', logs(['a.b']))], 'metrics')?.obs, 'neither+console-text-none', 'one signal never verifies another');
+  assert.equal(e([], [ok(2_000, 'logs', logs(['a.b']))], 'logs')?.obs, 'console-missing+console-text-none');
+  assert.equal(e(['metrics'], [], 'metrics')?.obs, 'otlp-missing+console-text-none');
+  assert.equal(row(set([...happy().starts, start({ mode: 'exporter', consoleHint: 'names-unstructured', reqs: [ok(2_000, 'logs', logs(['a.b']))] })]), 'exporter', 'logs')?.obs, 'console-missing+console-text-names-unstructured');
 });
 
 test('content off: a canary, a real value under a content key, or an opaque log body is never verified', () => {
@@ -137,6 +138,8 @@ test('content off: a canary, a real value under a content key, or an opaque log 
   assert.deepEqual(one([attr('prompt', '<REDACTED>')]), ['verified', 'observed']);
   assert.deepEqual(one([{ key: 'tool_input', value: { arrayValue: { values: [{ intValue: 7 }, { boolValue: true }] } } }]), ['negative', 'content-detected'], 'r3-3: numbers and booleans are content');
   assert.deepEqual(one([{ key: 'tool_result', value: { intValue: '42' } }]), ['negative', 'content-detected']);
+  const diag = row(set([start({ mode: 'quick', reqs: [ok(2_000, 'logs', logs(['claude_code.tool_result'], [attr('arguments', 'cat x'), attr('prompt', '<REDACTED>')]))] })]), 'content-off', 'tool');
+  assert.deepEqual(diag?.names, ['arguments'], 'diagnostics name the content keys with real values, never their values');
   assert.deepEqual(rr(set([start({ mode: 'quick', reqs: [ok(2_000, 'logs', logs(['claude_code.api_request']))] })]), 'content-off', 'tool').slice(0, 2), ['not-run', 'not-observed'], 'r3-3: no tool event, no tool claim');
   assert.deepEqual(one([], ['ExampleAccount']), ['negative', 'unsupported-shape']);
   assert.deepEqual(one([{ key: 'tool_input', value: { kvlistValue: { values: [attr('cmd', 'cat x')] } } }]), ['negative', 'content-detected'], 'r2-D4: nested values');

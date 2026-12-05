@@ -168,6 +168,7 @@ export function loadStart(agentRaw: string, agent: Agent, label: string, portInd
     // r1-12: the S6 probe exits 0 even when its turn did not complete; its printed fact decides
     exitCode: surface === 'codex-app-server' && exitCode === 0 && !/"turnCompleted":\s*true/.test(log.text ?? '') ? 1 : exitCode,
     down: down ? { closed: down.closed === true, rebound: down.rebound === true } : null,
+    consoleHint: CONSOLE_SINK.logs(log.text ?? '') || CONSOLE_SINK.metrics(log.text ?? '') ? 'structured' : /claude_code\.[a-z_]+/.test(log.text ?? '') ? 'names-unstructured' : 'none',
     configError: CONFIG_ERROR.test(log.text ?? ''), consoleSinks: (['logs', 'metrics'] as Signal[]).filter((s) => CONSOLE_SINK[s as 'logs' | 'metrics'](log.text ?? '')),
     truncated: reqFile.truncated || log.truncated || existsSync(join(d, 'truncated')), malformed, receiverFailed: existsSync(join(d, 'receiver-failed')),
     portIndex, reqs,

@@ -27,6 +27,8 @@ export interface Start {
   marks: { start?: number; exit?: number; end?: number }; exitCode: number | null; failMs: number;
   /** down mode: the receiver recorded closing and rebinding its port */
   down: { closed: boolean; rebound: boolean } | null;
+  /** exporter diagnostics from agent.log (booleans only): Claude metric/event names present at all, and in a structured record */
+  consoleHint?: 'none' | 'names-unstructured' | 'structured';
   configError: boolean; consoleSinks: Signal[]; truncated: boolean; malformed: boolean; receiverFailed: boolean; portIndex: number | null; reqs: Req[];
 }
 /** canaries: synthetic content (prompts, the README text) that must never appear in a payload; traces: a traces exporter was configured. */
@@ -211,8 +213,9 @@ function surfaceRows(surface: Surface, starts: Start[], set: CaptureSet): { rows
     if (!isRows(ex)) { add('exporter', sig, ex[0], ex[1]); continue; }
     if (ex.some((s) => s.configError)) { add('exporter', sig, 'negative', 'config-rejected'); continue; }
     const otlp = okReqs(ex).some((r) => r.signal === sig), sink = ex.some((s) => s.consoleSinks.includes(sig));
-    const obs = otlp && sink ? 'coexist' : sink ? 'otlp-missing' : otlp ? 'console-missing' : 'neither';
-    add('exporter', sig, obs === 'coexist' ? 'verified' : 'negative', obs === 'coexist' ? 'observed' : 'mismatch', obs);
+    const hint = ex.map((s) => s.consoleHint ?? 'none').sort().at(-1); // diagnostics: why a console sink was not recognized
+    const obs = (otlp && sink ? 'coexist' : sink ? 'otlp-missing' : otlp ? 'console-missing' : 'neither') + '+console-text-' + hint;
+    add('exporter', sig, obs.startsWith('coexist') ? 'verified' : 'negative', obs.startsWith('coexist') ? 'observed' : 'mismatch', obs);
   }
   const restored = set.restored[agent];
   restored === undefined ? add('restore', null, 'not-run', 'not-observed') : restored ? add('restore', null, 'verified', 'observed') : add('restore', null, 'negative', 'mismatch');
@@ -226,14 +229,17 @@ function surfaceRows(surface: Surface, starts: Start[], set: CaptureSet): { rows
   const real = (v: unknown): boolean => Array.isArray(v) ? v.some(real) : isObj(v) ? Object.entries(v).some(([k, x]) =>
     (/^(bytes|int|double|bool)Value$/.test(k) && x !== null && x !== undefined) || (k === 'stringValue' && typeof x === 'string' && !REDACTED.test(x)) || (typeof x === 'object' && real(x))) : false;
   const holders = (b: unknown, s: Signal): Obj[] => [...resources(b, s), ...records(b, s), ...(s === 'metrics' ? records(b, s).flatMap(metricPoints) : [])];
-  const leaked = all3.some((b) => strings(b).some((t) => needles.some((n) => t.includes(n))))
-    || SIGNALS.some((s) => bodies(s).some((b) => holders(b, s).some((o) => attrs(o).some((a) => typeof a.key === 'string' && CONTENT_KEYS.test(a.key) && real(a.value)))));
+  const canary = all3.some((b) => strings(b).some((t) => needles.some((n) => t.includes(n))));
+  // diagnostics (names only): which content keys carried a real value
+  const contentKeys = uniq(SIGNALS.flatMap((s) => bodies(s).flatMap((b) => holders(b, s).flatMap((o) => attrs(o).filter((a) => typeof a.key === 'string' && CONTENT_KEYS.test(a.key) && real(a.value)).map((a) => a.key as string)))).filter(nameOk));
+  const leaked = canary || contentKeys.length > 0;
+  const leakNames = [...contentKeys, ...(canary ? ['canary-text'] : [])];
   // a log body that is not a dotted event name is an opaque string: not understood, so content-off cannot be verified
   const opaque = logRecs.some((r) => r.body !== undefined && !dotted(strValue(r.body)));
   // r3-3: each path verified only when an event of that path was exercised (by its observed event name) and understood
   const PATH: Record<string, RegExp> = { prompt: /prompt/, response: /api_request|response|completion/, tool: /tool/ };
   for (const p of ['prompt', 'response', 'tool']) {
-    leaked ? add('content-off', p, 'negative', 'content-detected') : opaque ? add('content-off', p, 'negative', 'unsupported-shape')
+    leaked ? add('content-off', p, 'negative', 'content-detected', null, leakNames) : opaque ? add('content-off', p, 'negative', 'unsupported-shape')
       : events.some((e) => PATH[p]!.test(e)) ? add('content-off', p, 'verified', 'observed') : add('content-off', p, 'not-run', 'not-observed');
   }
   const idx = valid.map((s) => s.portIndex);
