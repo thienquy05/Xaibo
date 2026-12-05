@@ -57,7 +57,7 @@ export type ServiceCommand = { v: 1; type: 'quit' | 'wake' | 'port' | 'reloadPri
  *  one exists, FR-10) and the wait state. */
 export type NotifyState = 'waiting-for-permission' | 'needs-input';
 /** P4-T10c2 (PRD §7.4): content-free service metrics, numbers only. `*Ms` peaks cover the interval since the previous
- *  report; deltaResyncs counts since service start; diskFull is 0 or 1; V1B-T12a: metricsPaused (0/1) is the local metrics
+ *  report; deltaResyncs counts since service start; diskFull is 0 or 1; V1B-T12a: metricsPaused (0/1; XAIBO-PROD-721: 2 = paused, disk full) is the local metrics
  *  store's own paused flag, separate from the SQLite diskFull. */
 export const SERVICE_METRICS = ['writerQueueAgeMs', 'parseLagMs', 'walBytes', 'watchHandles', 'statusSessions', 'deltaResyncs', 'diskFull', 'metricsPaused'] as const;
 export type ServiceMetrics = Record<(typeof SERVICE_METRICS)[number], number>;
@@ -2105,4 +2105,60 @@ function parseGrants(g: unknown): GrantState | 'unavailable' | null | undefined 
   if (!ok) return undefined;
   const v = g as unknown as GrantState;
   return { roots: v.roots.map((r) => ({ ...r })), probes: v.probes.map((p) => ({ ...p })), setup: v.setup && { ...v.setup } };
+}
+
+// V1B-T12a (XAIBO-PROD-720) local metrics schema; XAIBO-PROD-721 (V1B-T12b review #14): moved here from shared/metrics.ts
+// (which re-exports it) so the renderer can re-validate main's Diagnostics replies without node imports.
+export const METRIC_KEYS = ['hookN', 'hookSumMs', 'hookMaxMs', 'fileN', 'fileSumMs', 'fileMaxMs', 'paintN', 'paintSumMs', 'paintMaxMs',
+  'queueAgeMaxMs', 'backlogMax', 'rssBytes', 'heapUsedBytes', 'cpuUserUs', 'cpuSystemUs', 'accepted', 'committed',
+  'err_ENOSPC', 'err_EDQUOT', 'err_EACCES', 'err_EPERM', 'err_ENOENT', 'err_EMFILE', 'err_SQLITE_BUSY', 'err_OTHER'] as const;
+export type MetricKey = (typeof METRIC_KEYS)[number];
+const MS = 86_400_000, SUM_MS = 1e12, BYTES = 2 ** 40, COUNT = 1e9, CPU_US = 1e12;
+/** Upper bound per key: the store clamps to it, the validator rejects above it. */
+export const METRIC_CAP: Record<MetricKey, number> = Object.fromEntries(METRIC_KEYS.map((k) => [k,
+  k.endsWith('SumMs') ? SUM_MS : k.endsWith('Ms') ? MS : k.endsWith('Bytes') ? BYTES : k.endsWith('Us') ? CPU_US : COUNT])) as Record<MetricKey, number>;
+export const METRIC_GAP_REASONS = ['restart', 'disk-full', 'interrupted'] as const;
+export type MetricGapReason = (typeof METRIC_GAP_REASONS)[number];
+export type MetricSample = { v: 1; t0: number; t1: number; m: Partial<Record<MetricKey, number>>; gap?: { from: number; to: number; reason: MetricGapReason } };
+
+const METRIC_KEY_SET = new Set<string>(METRIC_KEYS);
+/** The whole sample, or null on any wrong key, type, value or shape (never a partial sample). */
+export function validateSample(x: unknown): MetricSample | null {
+  if (!isObj(x) || !(exactKeys(x, ['v', 't0', 't1', 'm']) || exactKeys(x, ['v', 't0', 't1', 'm', 'gap']))) return null;
+  const { t0, t1, m, gap } = x;
+  if (x.v !== 1 || !safeInt(t0) || !safeInt(t1) || t0 >= t1 || !isObj(m)) return null;
+  const out: MetricSample = { v: 1, t0, t1, m: {} };
+  for (const [k, n] of Object.entries(m)) {
+    if (!METRIC_KEY_SET.has(k) || typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n > METRIC_CAP[k as MetricKey]) return null;
+    out.m[k as MetricKey] = n;
+  }
+  if (gap !== undefined) {
+    if (!isObj(gap) || !exactKeys(gap, ['from', 'to', 'reason']) || !safeInt(gap.from) || !safeInt(gap.to) || gap.from >= gap.to || gap.to > t0
+      || !(METRIC_GAP_REASONS as readonly unknown[]).includes(gap.reason)) return null;
+    out.gap = { from: gap.from, to: gap.to, reason: gap.reason as MetricGapReason };
+  }
+  return out;
+}
+
+/** XAIBO-PROD-721 (V1B-T12b; design §6.16.5, §5.2): the Diagnostics query channel renderer -> main. Main fixes the page size. */
+export const METRICS_PAGE = 50;
+export type MetricsRequest = { op: 'page'; before?: number } | { op: 'export' };
+/** paused: the metrics store's reason from the latest service report (0 recording, 1 paused, 2 paused: disk full); null before one. */
+export type MetricsPage = { status: 'ok'; now: number; samples: MetricSample[]; more: boolean; skipped: number; bytes: number | null; oldest: number | null; paused: 0 | 1 | 2 | null };
+export type MetricsReply = MetricsPage | { status: 'saved' | 'canceled' | 'failed' | 'invalid' };
+export function parseMetricsRequest(x: unknown): MetricsRequest | null {
+  if (exactKeys(x, ['op']) && (x.op === 'page' || x.op === 'export')) return { op: x.op };
+  // review r2 #5, security review L3: at most the last ms of year 9999, so the reader's YYYY-MM-DD day cut-off holds
+  return exactKeys(x, ['op', 'before']) && x.op === 'page' && Number.isSafeInteger(x.before) && (x.before as number) > 0 && (x.before as number) <= 253_402_300_799_999
+    ? { op: 'page', before: x.before as number } : null;
+}
+export function parseMetricsReply(x: unknown): MetricsReply | null {
+  if (exactKeys(x, ['status'])) return oneOf(['saved', 'canceled', 'failed', 'invalid'] as const, x.status) ? { status: x.status } : null;
+  if (!exactKeys(x, ['status', 'now', 'samples', 'more', 'skipped', 'bytes', 'oldest', 'paused']) || x.status !== 'ok') return null;
+  const { now, samples, more, skipped, bytes, oldest, paused } = x;
+  const count = (y: unknown): y is number => Number.isSafeInteger(y) && (y as number) >= 0;
+  if (!count(now) || !Array.isArray(samples) || samples.length > METRICS_PAGE || typeof more !== 'boolean' || !count(skipped)
+    || !(bytes === null || count(bytes)) || !(oldest === null || count(oldest)) || !(paused === null || paused === 0 || paused === 1 || paused === 2)) return null;
+  const valid = samples.map(validateSample);
+  return valid.every((s): s is MetricSample => s !== null) ? { status: 'ok', now, samples: valid, more, skipped, bytes, oldest, paused } : null;
 }

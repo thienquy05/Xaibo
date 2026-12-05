@@ -442,7 +442,7 @@ async function main(dataDir: string, log: Logger) {
       metricsStore?.tick({ at: Date.now(), hook: st.hook, file: st.file, paint, queueAgeMs: base.writerQueueAgeMs, backlog: st.backlog, rssBytes: mem.rss,
         heapUsedBytes: mem.heapUsed, cpuUserUs: cpu.user, cpuSystemUs: cpu.system, accepted: st.accepted, committed: st.committed, errors });
       paint = { n: 0, sumMs: 0, maxMs: 0 }; errors = noErrors();
-      const metrics = { ...base, deltaResyncs: resyncs, metricsPaused: metricsStore?.paused() ? 1 : 0 };
+      const metrics = { ...base, deltaResyncs: resyncs, metricsPaused: metricsStore?.paused() ?? 0 }; // XAIBO-PROD-721: 2 = disk full
       stamp({ ev: 'metrics', ...metrics }); // P4-T11: the live-load run reads queue age and resyncs from the perf trace
       // XAIBO-PROD-552 (D-P5-20/22): content-free counters and the service's memory, perf trace only
       if (trace) stamp({ ev: 'perf', ...takePerf(), rss: mem.rss, heapUsed: mem.heapUsed, heapTotal: mem.heapTotal, external: mem.external, arrayBuffers: mem.arrayBuffers });

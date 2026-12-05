@@ -1,7 +1,8 @@
 // XAIBO-PROD-104 (P1-T06): versioned IPC messages with hand-written validation; invalid messages dropped and counted.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { accept, applyRefusal, healthText, parseHealth, parsePortMessage, parsePortRequest, parseServiceCommand, parseServiceEvent, READ_ONLY_BANNER, SERVICE_METRICS } from '../../src/shared/ipc.ts';
+import { accept, applyRefusal, healthText, METRICS_PAGE, parseHealth, parseMetricsReply, parseMetricsRequest, parsePortMessage, parsePortRequest, parseServiceCommand, parseServiceEvent, READ_ONLY_BANNER, SERVICE_METRICS, validateSample as validateSampleIpc } from '../../src/shared/ipc.ts';
+import { validateSample as validateSampleMetrics } from '../../src/shared/metrics.ts';
 
 test('service commands: known types pass, extra fields are stripped', () => {
   for (const type of ['quit', 'wake', 'port', 'reloadPrices'] as const) assert.deepEqual(parseServiceCommand({ v: 1, type, extra: 'x' }), { v: 1, type });
@@ -517,4 +518,33 @@ test('V1B-T12a: paintStats main -> service command: exact keys, finite >= 0, int
     assert.equal(parseServiceCommand({ ...ok, ...bad }), null, JSON.stringify(bad));
   }
   assert.equal(parseServiceCommand({ v: 1, type: 'paintStats', n: 2, sumMs: 30.5 }), null, 'missing key');
+});
+
+// XAIBO-PROD-721 (V1B-T12b): the Diagnostics query channel renderer -> main: two exact request shapes (main fixes the page
+// size); main's reply is re-validated in the renderer (validateSample per sample, at most METRICS_PAGE samples).
+test('V1B-T12b: parseMetricsRequest: page (optional positive integer before) or export; exact keys', () => {
+  assert.equal(METRICS_PAGE, 50);
+  assert.deepEqual(parseMetricsRequest({ op: 'page' }), { op: 'page' });
+  assert.deepEqual(parseMetricsRequest({ op: 'page', before: 5 }), { op: 'page', before: 5 });
+  assert.deepEqual(parseMetricsRequest({ op: 'export' }), { op: 'export' });
+  assert.deepEqual(parseMetricsRequest({ op: 'page', before: 253_402_300_799_999 }), { op: 'page', before: 253_402_300_799_999 }); // the last ms of year 9999
+  for (const bad of [{ op: 'page', before: 0 }, { op: 'page', before: -1 }, { op: 'page', before: 253_402_300_800_000 }, { op: 'page', before: 8.64e15 + 1 }, { op: 'page', before: 1.5 }, { op: 'page', before: '5' }, { op: 'page', before: NaN },
+    { op: 'page', limit: 10 }, { op: 'export', path: '/tmp/x' }, { op: 'delete' }, {}, null, [], 'page']) {
+    assert.equal(parseMetricsRequest(bad), null, JSON.stringify(bad));
+  }
+});
+
+test('V1B-T12b: parseMetricsReply: a page of valid samples or a fixed status; anything else is null', () => {
+  assert.equal(validateSampleIpc, validateSampleMetrics, 'one validator, re-exported by shared/metrics.ts');
+  const s = { v: 1, t0: 1_000, t1: 301_000, m: { hookN: 1, hookSumMs: 2, hookMaxMs: 2 } };
+  const page = { status: 'ok', now: 400_000, samples: [s], more: false, skipped: 0, bytes: 4_096, oldest: 1_000, paused: 0 };
+  assert.deepEqual(parseMetricsReply(page), page);
+  assert.deepEqual(parseMetricsReply({ ...page, bytes: null, oldest: null, paused: null, samples: [] }), { ...page, bytes: null, oldest: null, paused: null, samples: [] });
+  for (const status of ['saved', 'canceled', 'failed', 'invalid']) assert.deepEqual(parseMetricsReply({ status }), { status });
+  for (const bad of [{ samples: [{ ...s, m: { hookN: 'x' } }] }, { samples: [{ ...s, note: 'x' }] }, { samples: Array(51).fill(s) }, { extra: 1 },
+    { paused: 3 }, { bytes: -1 }, { more: 'no' }, { now: 1.5 }, { skipped: -1 }, { status: 'done' }]) {
+    assert.equal(parseMetricsReply({ ...page, ...bad }), null, JSON.stringify(bad));
+  }
+  assert.equal(parseMetricsReply({ status: 'saved', path: '/tmp/x' }), null);
+  assert.equal(parseMetricsReply(null), null);
 });

@@ -3,7 +3,7 @@
 import { StrictMode, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { type CatalogImportResult, parseHealth, parseStartupReply } from '../shared/ipc.ts';
+import { type CatalogImportResult, parseHealth, parseMetricsReply, parseStartupReply, type MetricsRequest } from '../shared/ipc.ts';
 import type { AgentStatus, Banner, GrantAsk, Health, IntegrationKey, LedgerFilter, ProvisionalRow, RevokeTarget, SessionRow, StartupRequest } from '../shared/ipc.ts';
 import { askGrant } from './agent-map/grants-view.ts';
 import { askLockClear, confirmedApply } from './agent-map/integration-dialog.ts';
@@ -36,7 +36,7 @@ import { Missions, RunStrip } from './missions/Missions.tsx';
 import { isLive, parseList, STOPPING, stopText, stripRuns, type MissionItem } from './missions/model.ts';
 import './styles/tokens.css';
 
-declare global { interface Window { xaibo?: { setAgentPath(agent: string): void; importCatalog?(): void; paintAck(delta: number): void; /** V1B-T12a */ paintStats?(stats: { n: number; sumMs: number; maxMs: number }): void; revealPriceOverride?(): Promise<unknown>; startup?(request: StartupRequest): Promise<unknown>; grant?(request: unknown): Promise<unknown>; confirmApply?(request: unknown): Promise<unknown>; launch?(request: unknown): Promise<unknown>; worktree?(request: unknown): Promise<unknown>; mission?(request: unknown): Promise<unknown>; pty?(request: unknown): Promise<unknown>; onPty?(fn: (m: unknown) => void): () => void;
+declare global { interface Window { xaibo?: { setAgentPath(agent: string): void; importCatalog?(): void; paintAck(delta: number): void; /** V1B-T12a */ paintStats?(stats: { n: number; sumMs: number; maxMs: number }): void; revealPriceOverride?(): Promise<unknown>; startup?(request: StartupRequest): Promise<unknown>; /** XAIBO-PROD-721 */ metrics?(request: MetricsRequest): Promise<unknown>; grant?(request: unknown): Promise<unknown>; confirmApply?(request: unknown): Promise<unknown>; launch?(request: unknown): Promise<unknown>; worktree?(request: unknown): Promise<unknown>; mission?(request: unknown): Promise<unknown>; pty?(request: unknown): Promise<unknown>; onPty?(fn: (m: unknown) => void): () => void;
   /** XAIBO-PROD-709 */ owned?(request: unknown): Promise<unknown>; onOwned?(fn: (m: unknown) => void): () => void;
   /** XAIBO-PROD-710 */ acp?(request: unknown): Promise<unknown>; onAcp?(fn: (m: unknown) => void): () => void } } }
 
@@ -290,6 +290,8 @@ function App() {
       reveal: async () => parseReveal(await (window.xaibo?.revealPriceOverride?.() ?? 'failed')),
       // XAIBO-PROD-569: main's answer is parsed here too; anything malformed or no bridge is unavailable (null)
       startup: async (request) => parseStartupReply(await (window.xaibo?.startup?.(request) ?? null)),
+      // XAIBO-PROD-721 (V1B-T12b): Diagnostics reads go to main (no service hop); main's reply is re-validated here
+      metrics: async (request) => parseMetricsReply(await (window.xaibo?.metrics?.(request) ?? null)),
     };
   }, []);
   // P4-T05d: the Session workspace's page requests go to the current client (a restart brings a new one).

@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildBundle, foldMetrics, readLogTail, writeBundle } from '../../src/main/diagnostics.ts';
+import { answerMetrics, buildBundle, foldMetrics, readLogTail, writeBundle } from '../../src/main/diagnostics.ts';
 import { errorCode, installCrashPolicy } from '../../src/shared/crash.ts';
 import { createLogger } from '../../src/shared/log.ts';
 import { sanitizeTree, saveArtifact } from '../e2e/artifacts.ts';
@@ -102,3 +102,38 @@ test('P4-T10c2 review M1: foldMetrics keeps the max of the *Ms peaks and the lat
   assert.deepEqual(foldMetrics(null, a), a);
   assert.deepEqual(foldMetrics(a, b), { ...b, writerQueueAgeMs: 900, parseLagMs: 70_000 });
 });
+
+// XAIBO-PROD-721 (V1B-T12b): main's answer to the Diagnostics query channel (no Electron): an invalid request reads nothing;
+// a page reads METRICS_PAGE samples before the given t1; a read error is failed; export maps the save outcome; the paused
+// reason comes from the latest service metrics.
+test('V1B-T12b: answerMetrics: invalid, page (before, limit 50, more), read failure, paused, export outcomes', async () => {
+  const s = { v: 1 as const, t0: 1_000, t1: 301_000, m: { hookN: 0 } };
+  const reads: [number | undefined, number][] = [];
+  const logs: string[] = [];
+  let saves = 0;
+  const deps = (o: { n?: number; throws?: boolean; save?: () => Promise<'saved' | 'canceled'>; paused?: 0 | 1 | 2 | null } = {}) => ({
+    read: (before: number | undefined, limit: number) => { reads.push([before, limit]); if (o.throws) throw new Error('EACCES'); return { samples: Array(o.n ?? 1).fill(s), skipped: 2, bytes: 4_096, oldest: 1_000 }; },
+    save: o.save ?? (() => { saves++; return Promise.resolve('saved' as const); }),
+    paused: () => (o.paused === undefined ? 0 : o.paused),
+    now: () => 500_000,
+    log: (code: string) => { logs.push(code); },
+  });
+  assert.deepEqual(await answerMetrics({ op: 'page', limit: 999 }, deps()), { status: 'invalid' });
+  assert.deepEqual(await answerMetrics('export', deps()), { status: 'invalid' });
+  assert.deepEqual(reads, []);
+  assert.equal(saves, 0);
+  assert.deepEqual(await answerMetrics({ op: 'page' }, deps()), { status: 'ok', now: 500_000, samples: [s], more: false, skipped: 2, bytes: 4_096, oldest: 1_000, paused: 0 });
+  assert.deepEqual(reads.pop(), [undefined, 50]);
+  const full = await answerMetrics({ op: 'page', before: 123 }, deps({ n: 50, paused: 2 }));
+  assert.deepEqual(reads.pop(), [123, 50]);
+  assert.equal(full.status === 'ok' && full.more, true);
+  assert.equal(full.status === 'ok' && full.paused, 2);
+  assert.deepEqual(await answerMetrics({ op: 'page' }, deps({ throws: true })), { status: 'failed' });
+  assert.deepEqual(await answerMetrics({ op: 'export' }, deps()), { status: 'saved' });
+  assert.equal(saves, 1);
+  assert.deepEqual(await answerMetrics({ op: 'export' }, deps({ save: () => Promise.resolve('canceled') })), { status: 'canceled' });
+  assert.deepEqual(await answerMetrics({ op: 'export' }, deps({ save: () => Promise.reject(new Error('EACCES')) })), { status: 'failed' });
+  // security review L4: failures are logged as fixed codes only, never the error text
+  assert.deepEqual(logs, ['metrics_read_failed', 'diagnostics_failed']);
+});
+

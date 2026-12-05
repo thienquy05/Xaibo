@@ -996,3 +996,30 @@ button.x-agent-main:hover .x-agent-name { text-decoration: underline; }
 .x-owned-q, .x-owned-outcome { display: flex; flex-direction: column; gap: var(--x-space-1); }
 .x-owned .x-owned-allow { color: var(--x-surface); background: var(--x-success); border-color: var(--x-success); }
 .x-owned .x-owned-allow[aria-disabled="true"] { color: var(--x-muted); border-color: var(--x-line); background: var(--x-tint); }
+
+/* XAIBO-PROD-721 (V1B-T12b; design §6.16.5, §6.16.6): the Settings Diagnostics detail. A five-column table at full width; under
+   760 px each row becomes a labeled record (single column, full wording, no horizontal scroll at 320 CSS px; the column header
+   row is dropped there, each cell carries its visible label). */
+.x-diag h2 { margin: 0 0 var(--x-space-2); font-size: var(--x-text-section); line-height: var(--x-leading-section); font-weight: var(--x-weight-strong); }
+.x-diag p { margin: 0; }
+.x-diag-status { display: grid; gap: var(--x-space-2); }
+.x-diag-head, .x-diag-row, .x-diag-retention { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--x-space-3); }
+.x-diag-row { justify-content: flex-start; }
+.x-diag-head .x-back { margin-bottom: 0; }
+.x-diag-notices { display: grid; gap: var(--x-space-2); margin: 0; padding: 0; list-style: none; }
+.x-diag-notices li { padding: var(--x-space-2) var(--x-space-3); border-radius: 8px; background: var(--x-warning-tint); color: var(--x-warning-fg); overflow-wrap: anywhere; }
+.x-diag table { width: 100%; border-collapse: collapse; font-size: var(--x-text-small); line-height: var(--x-leading-small); }
+.x-diag caption { text-align: left; font-weight: var(--x-weight-strong); padding-bottom: var(--x-space-2); }
+.x-diag th, .x-diag td { text-align: left; vertical-align: top; padding: 8px var(--x-space-3) 8px 0; border-top: 1px solid var(--x-divider); overflow-wrap: break-word; }
+.x-diag thead th { border-top: 0; color: var(--x-muted); }
+.x-diag td { font-variant-numeric: tabular-nums; }
+.x-diag td.x-un { color: var(--x-muted); }
+.x-diag-details ul { margin: var(--x-space-2) 0 0; padding-left: var(--x-space-4); display: grid; gap: var(--x-space-1); font-size: var(--x-text-small); line-height: var(--x-leading-small); }
+.x-diag-details summary { cursor: pointer; color: var(--x-accent); }
+@media (max-width: 759px) {
+  .x-diag thead { display: none; }
+  .x-diag tbody tr, .x-diag tbody th, .x-diag tbody td { display: block; }
+  .x-diag tbody tr { border-top: 1px solid var(--x-divider); padding: 6px 0; }
+  .x-diag tbody th, .x-diag tbody td { border-top: 0; padding: 2px 0; }
+  .x-diag tbody td::before { content: attr(data-label) ": "; color: var(--x-muted); }
+}

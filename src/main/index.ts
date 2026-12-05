@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { release, tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { installCrashPolicy } from '../shared/crash.ts';
-import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, parseWorktreeAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type ServiceCommand, type StartupReply } from '../shared/ipc.ts';
+import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, parseWorktreeAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type ServiceCommand, type StartupReply, type MetricsReply } from '../shared/ipc.ts';
 import { launchFlow, type NativeThread } from './launch/flow.ts';
 import { worktreeFlow } from './launch/worktree.ts';
 import { launchEmbedded } from './launch/embed.ts';
@@ -19,7 +19,7 @@ import { grantFlow } from './grants.ts';
 import { applyFlow } from './apply-confirm.ts';
 import { appendQuiet, createLogger, loadInstallSecret } from '../shared/log.ts';
 import { initDataDir, serviceEnv, trustedEnv } from './app-paths.ts';
-import { buildBundle, foldMetrics, readLogTail, writeBundle } from './diagnostics.ts';
+import { answerMetrics, buildBundle, foldMetrics, readLogTail, writeBundle } from './diagnostics.ts';
 import { PAGE_MAX, parsePaintStats, readMetrics } from '../shared/metrics.ts';
 import { notificationText, showNotification } from './notifications.ts';
 import { forwardPower } from './power.ts';
@@ -491,10 +491,21 @@ function start(dataDir: string) {
   powerMonitor.on('shutdown', () => quitFlow.request(false));
   // "Save diagnostics…" (P1-T13): sanitized bundle, 0600, to the file the user picks.
   const termCounters = () => { const c = term.counters(); return { osc7501Reports: c.osc7501Reports, osc7501ProbesUnanswered: c.osc7501ProbesUnanswered, ...Object.fromEntries(Object.entries(c.osc7501Dropped).map(([k, v]) => [`osc7501Dropped_${k}`, v])) }; };
-  const saveDiagnostics = async () => {
+  // XAIBO-PROD-721 (V1B-T12b): returns its outcome (the Diagnostics view's Export masked bundle). One save at a time (review #12):
+  // while a save dialog is open (tray, menu or view) another request is answered canceled (review r2 #8), never a failure.
+  let saving = false;
+  // XAIBO-PROD-721 (security review M2): Export from the view needs a real mouse or key press in our window within the last
+  // 2 s, so the page cannot open the save dialog on its own; the tray and menu items are native clicks.
+  let lastInput = 0;
+  const saveDiagnostics = async (): Promise<'saved' | 'canceled'> => {
+    if (saving) return 'canceled';
+    saving = true;
+    try { return await saveBundle(); } finally { saving = false; }
+  };
+  const saveBundle = async (): Promise<'saved' | 'canceled'> => {
     const opts = { title: 'Save diagnostics', defaultPath: 'xaibo-diagnostics.json' };
     const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
-    if (r.canceled || !r.filePath) return;
+    if (r.canceled || !r.filePath) return 'canceled';
     writeBundle(r.filePath, buildBundle({
       app: { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
       os: { platform: process.platform, release: release(), arch: process.arch },
@@ -505,7 +516,18 @@ function start(dataDir: string) {
       localMetrics: readMetrics(path.join(dataDir, 'metrics'), { now: Date.now(), limit: PAGE_MAX }), // V1B-T12a: last 24 h, numbers only
     }));
     log.log('diagnostics_saved');
+    return 'saved';
   };
+  // XAIBO-PROD-721 (V1B-T12b; design §6.16.5): the Diagnostics view's query channel. Our window's main frame only; the request
+  // is parsed in answerMetrics (page before a t1, or export); pages of METRICS_PAGE samples from the private day files; the
+  // paused reason comes from the latest service report (null before one).
+  ipcMain.handle('metrics', (e, request: unknown): Promise<MetricsReply> => (!win || win.isDestroyed() || !fromOurWindow(e, win) ? Promise.resolve({ status: 'invalid' }) : answerMetrics(request, {
+    read: (before, limit) => readMetrics(path.join(dataDir, 'metrics'), { now: Date.now(), limit, ...(before === undefined ? {} : { before }) }),
+    save: () => (Date.now() - lastInput < 2_000 ? saveDiagnostics() : Promise.reject(new Error('no user input'))),
+    paused: () => (serviceMetrics ? Math.min(2, serviceMetrics.metricsPaused) as 0 | 1 | 2 : null),
+    now: () => Date.now(),
+    log: (code) => log.log(code),
+  })));
   // Perf trace (P3-T10, XAIBO_PERF_TRACE=1 only): the renderer acks a painted delta id; stamped first, so the time is an
   // upper bound that includes this one IPC hop. Only from our window, only a positive integer, IDs only.
   const trace = trusted.XAIBO_PERF_TRACE === '1' ? path.join(app.getPath('logs'), 'perf-trace-main.jsonl') : null;
@@ -717,6 +739,7 @@ function start(dataDir: string) {
     win.once('ready-to-show', show);
     win.on('close', (e) => { if (!quitting) { e.preventDefault(); hideWindow(win); } });
     win.webContents.on('did-start-loading', () => { pageReady = false; });
+    win.webContents.on('input-event', (_e, ev) => { if (ev.type === 'mouseDown' || ev.type === 'keyDown' || ev.type === 'rawKeyDown') lastInput = Date.now(); }); // XAIBO-PROD-721
     win.webContents.on('did-finish-load', () => { pageReady = true; win?.webContents.send('health', supervisor.health); sendPort(); if (win) acp.window(win.webContents.id); }); // XAIBO-PROD-701: a page load reissues tokens
     void win.loadURL(dev ? `${dev}/` : `${APP_ORIGIN}/index.html`);
     // XAIBO-PROD-689 (E2E only; T03b review L7): the test terminal route, honoured only under the XAIBO_E2E marker with an explicit data

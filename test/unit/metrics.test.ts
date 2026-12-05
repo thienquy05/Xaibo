@@ -288,14 +288,14 @@ test('store: an append error pauses recording without throwing; the next sample 
     const logs: string[] = [];
     const s = store(dir, { onLog: (c) => logs.push(c), write: (fd, text) => { if (fail) throw Object.assign(new Error('write failed'), { code }); return writeSync(fd, text); } });
     try {
-      assert.equal(s.paused(), false);
+      assert.equal(s.paused(), 0);
       assert.doesNotThrow(() => run(s, S + 5_000, S + 20_000));
-      assert.equal(s.paused(), true, code);
+      assert.equal(s.paused(), reason === 'disk-full' ? 2 : 1, code); // XAIBO-PROD-721 (T12b review #3): the paused reason
       assert.ok(logs.length >= 1, 'the failure is logged');
       for (const c of logs) assert.match(c, /^[A-Za-z0-9_.:-]{1,64}$/, 'log codes only');
       fail = false;
       run(s, S + 25_000, S + 40_000);
-      assert.equal(s.paused(), false, 'resumed after a successful append');
+      assert.equal(s.paused(), 0, 'resumed after a successful append');
       const [newest] = readMetrics(dir, { now: S + MIN }).samples;
       assert.ok(newest);
       assert.equal(newest.t1, S + 40_000);
@@ -314,11 +314,11 @@ test('store: a short write pauses recording; the next sample carries a disk-full
   const s = store(dir, { onLog: (c) => logs.push(c), write: (fd, text) => writeSync(fd, short ? text.slice(0, 5) : text) });
   try {
     run(s, S + 5_000, S + 20_000);
-    assert.equal(s.paused(), true);
+    assert.equal(s.paused(), 2);
     assert.deepEqual(logs, ['metrics_disk_full']);
     short = false;
     run(s, S + 25_000, S + 40_000);
-    assert.equal(s.paused(), false);
+    assert.equal(s.paused(), 0);
     const [newest] = readMetrics(dir, { now: S + MIN }).samples;
     assert.ok(newest);
     assert.deepEqual(newest.gap, { from: S, to: S + 20_000, reason: 'disk-full' });
@@ -499,4 +499,33 @@ test('canary: local-metrics', () => {
   });
   assert.deepEqual(hits(json, c), []);
   assert.deepEqual((JSON.parse(json) as { localMetrics: unknown }).localMetrics, localMetrics, 'numbers pass sanitize unchanged');
+});
+
+// XAIBO-PROD-721 (V1B-T12b review #8): a page before a time never reads day files after that time's UTC day.
+test('readMetrics with before skips day files after the UTC day of before (their lines are not read or counted)', () => {
+  const dir = join(tempDir('xmetrics-'), 'metrics');
+  mkdirSync(dir, { recursive: true });
+  const d1 = Date.UTC(2026, 10, 18, 12), d2 = Date.UTC(2026, 10, 19, 12);
+  const line = (t1: number) => `${JSON.stringify({ v: 1, t0: t1 - 300_000, t1, m: { hookN: 1 } })}\n`;
+  writeFileSync(join(dir, '2026-11-18.jsonl'), line(d1));
+  writeFileSync(join(dir, '2026-11-19.jsonl'), `not json\n${line(d2)}`);
+  const now = d2 + 60_000;
+  assert.equal(readMetrics(dir, { now }).skipped, 1);
+  const page = readMetrics(dir, { now, before: d1 + 1 });
+  assert.deepEqual(page.samples.map((s) => s.t1), [d1]);
+  assert.equal(page.skipped, 0);
+  assert.equal(page.oldest, null, 'security review M1: oldest is computed for the first page only');
+  assert.equal(readMetrics(dir, { now }).oldest, d1 - 300_000);
+});
+
+// XAIBO-PROD-721 (security review M1): a page never reads day files past the 30-day line, whatever before says.
+test('readMetrics stops at day files older than the retention line', () => {
+  const dir = join(tempDir('xmetrics-'), 'metrics');
+  mkdirSync(dir, { recursive: true });
+  const now = Date.UTC(2026, 11, 20, 12), recent = Date.UTC(2026, 11, 10, 12);
+  writeFileSync(join(dir, '2026-10-01.jsonl'), 'not json\n'); // expired, not yet pruned
+  writeFileSync(join(dir, '2026-12-10.jsonl'), `${JSON.stringify({ v: 1, t0: recent - 300_000, t1: recent, m: { hookN: 1 } })}\n`);
+  const page = readMetrics(dir, { now, before: recent - 1 });
+  assert.deepEqual(page.samples, []);
+  assert.equal(page.skipped, 0, 'the expired file is not read');
 });

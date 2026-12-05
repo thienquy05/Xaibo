@@ -64,3 +64,17 @@ test('outcome words', () => {
   assert.equal(clearStatusText('failed'), 'Usage history was not cleared. Nothing was changed.');
   assert.equal(clearStatusText('unavailable'), 'The result is unavailable. Closing this dialog does not cancel the operation.');
 });
+
+// XAIBO-PROD-721 (V1B-T12b; design §6.16.5): Diagnostics is a ruled read-only section directly after Storage, with the
+// retention line and a View diagnostics control; nothing is exported or loaded into a table on render.
+test('V1B-T12b: Diagnostics section after Storage: heading, retention line, loading summary, View diagnostics', () => {
+  const html = renderToStaticMarkup(createElement(Settings, { api, readOnly: false }));
+  const at = (id: string) => html.indexOf(`id="${id}"`);
+  assert.ok(at('storage-heading') > 0 && at('diagnostics-heading') > at('storage-heading') && at('prices-heading') > at('diagnostics-heading'), 'Storage, Diagnostics, Local prices');
+  assert.match(html, /<h2[^>]*id="diagnostics-heading"[^>]*>Diagnostics<\/h2>/);
+  const t = text(html);
+  assert.match(t, /Local metrics · up to 30 days · 16 MiB maximum/);
+  assert.match(t, /Loading metrics…/);
+  assert.match(html, /<button[^>]*type="button"[^>]*>View diagnostics<\/button>/);
+  assert.doesNotMatch(t, /Export masked bundle/, 'export lives in the detail view only');
+});

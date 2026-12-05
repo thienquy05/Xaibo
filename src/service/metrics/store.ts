@@ -49,12 +49,13 @@ export function createMetricsStore(o: {
   dir: string; startedAt: number; intervalMs?: number; tickMs?: number; onLog?: (code: string) => void;
   /** Test seam (ENOSPC and short-write injection): returns the bytes written, as writeSync. */
   write?: (fd: number, s: string) => number;
-}): { tick(t: Tick): void; paused(): boolean; close(): void } {
+}): { tick(t: Tick): void; paused(): 0 | 1 | 2; close(): void } {
   const { dir, startedAt, intervalMs = 300_000, tickMs = 5_000, onLog = () => {}, write = (fd: number, s: string) => writeSync(fd, s) } = o;
   let prevT1: number | undefined, firstT1: number | undefined; // V1B-T12a (XAIBO-PROD-720, review): the oldest kept sample's t1, kept after each prune
   try { privateDir(dir); firstT1 = prune(dir, startedAt); prevT1 = readMetrics(dir, { now: startedAt, limit: 1 }).samples[0]?.t1; } catch { onLog('metrics_start_failed'); }
   const fresh = (): Partial<Record<MetricKey, number>> => Object.fromEntries(METRIC_KEYS.filter((k) => k !== 'rssBytes' && k !== 'heapUsedBytes').map((k) => [k, 0]));
-  let t0 = startedAt, m = fresh(), last: number | undefined, paused = false, closed = false, lastDay: string | undefined;
+  // XAIBO-PROD-721 (V1B-T12b review #3): paused carries its reason: 0 recording, 1 paused (another error), 2 paused: disk full
+  let t0 = startedAt, m = fresh(), last: number | undefined, paused: 0 | 1 | 2 = 0, closed = false, lastDay: string | undefined;
   let gap: MetricSample['gap'] = prevT1 !== undefined && startedAt - prevT1 > tickMs ? { from: prevT1, to: startedAt, reason: 'restart' } : undefined;
   const base: Record<(typeof CUMULATIVE)[number], number> = { cpuUserUs: 0, cpuSystemUs: 0, accepted: 0, committed: 0 };
 
@@ -80,10 +81,10 @@ export function createMetricsStore(o: {
     try { append(path.join(dir, `${day(t1)}.jsonl`), line(s)); } catch (e) {
       const full = ['ENOSPC', 'EDQUOT'].includes((e as NodeJS.ErrnoException).code ?? '');
       onLog(full ? 'metrics_disk_full' : 'metrics_append_failed');
-      paused = true; lost(full ? 'disk-full' : 'interrupted');
+      paused = full ? 2 : 1; lost(full ? 'disk-full' : 'interrupted');
       return;
     }
-    paused = false; gap = undefined;
+    paused = 0; gap = undefined;
     firstT1 ??= t1;
     // V1B-T12a (XAIBO-PROD-720, review): also prune once the oldest kept sample expires (O(1) check otherwise), so expired data never waits for the day change
     if ((lastDay !== undefined && lastDay !== day(t1)) || firstT1 < t1 - RETAIN_MS) try { firstT1 = prune(dir, t1) ?? t1; } catch { onLog('metrics_prune_failed'); }
