@@ -6,7 +6,10 @@ import tseslint from 'typescript-eslint';
 const SPAWN_MODULE = 'src/service/spawn.ts';
 // The hook socket server (P3-T02) needs node:net for a Unix socket in a private 0700 dir; nothing else in src/ may.
 // No TCP: the M6 audit still checks every run for non-loopback connections.
-const SOCKET_MODULES = ['src/service/receivers/socket.ts', 'src/forwarder/forwarder.ts']; // + the hook forwarder (P3-T03)
+const SOCKET_MODULES = ['src/service/receivers/socket.ts'];
+// The hook forwarder (P3-T03) sends over that socket too. XAIBO-PROD-737 (V1B-T06b, v1-B setup record "Notify runtime"): its notify
+// mode runs the owner's original notifier (manifest argv, no shell), so it may import spawn from node:child_process and nothing else.
+const FORWARDER = 'src/forwarder/forwarder.ts';
 const NET = ['http', 'https', 'http2', 'net', 'tls', 'dgram', 'dns', 'dns/promises'];
 // The statusLine tee (P3-T14, Q3-7) is a single-file SEA: it runs the owner's own original command (child_process) and
 // sends its capture over the same private Unix socket (net). Nothing else in it may use either.
@@ -62,6 +65,16 @@ export default defineConfig([
     files: SOCKET_MODULES,
     rules: {
       'no-restricted-imports': ['error', { paths: [...netPaths.filter((p) => p.name !== 'net' && p.name !== 'node:net'), ...spawnPaths], patterns: [spikePattern] }],
+    },
+  },
+  {
+    files: [FORWARDER],
+    rules: {
+      'no-restricted-imports': ['error', { paths: [
+        ...netPaths.filter((p) => p.name !== 'net' && p.name !== 'node:net'),
+        { name: 'node:child_process', allowImportNames: ['spawn'], message: 'Forwarder: only spawn, for the notify original (V1B-T06b).' },
+        { name: 'child_process', message: spawnMsg },
+      ], patterns: [spikePattern] }],
     },
   },
   {

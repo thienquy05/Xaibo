@@ -161,6 +161,10 @@ test('deployShim: shim and forwarder in a private bin dir, not group/other writa
   assert.notEqual(statSync(join(bin, 'xaibo-forwarder')).ino, ino);
   assert.match(readFileSync(join(bin, 'xaibo-forwarder'), 'utf8'), /v2/);
   assert.deepEqual(readdirSync(bin).sort(), ['xaibo-forwarder', 'xaibo-hook', 'xaibo-report'], 'no temp files left (the report shim ships beside the hook shim, P3-T13c)');
+  // XAIBO-PROD-737 (V1B-T06b): the notify shim only when given (Connect passes it for a notify setup), 0755 like the others
+  deployShim(s.dataDir, { hook: join(REPO, 'src', 'forwarder', 'xaibo-hook'), forwarder: s.fwd, notify: join(REPO, 'src', 'forwarder', 'xaibo-notify') });
+  assert.deepEqual(readdirSync(bin).sort(), ['xaibo-forwarder', 'xaibo-hook', 'xaibo-notify', 'xaibo-report']);
+  assert.equal(statSync(join(bin, 'xaibo-notify')).mode & 0o777, 0o755);
 });
 
 test('dev CLI: claude-plugin apply deploys the shim and installs; status lists it; revert uninstalls', () => {

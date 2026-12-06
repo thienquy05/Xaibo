@@ -41,3 +41,10 @@ test('rollout rows: task_started/task_complete, tool calls, messages, token_coun
   for (const [t, p] of [['session_meta', {}], ['turn_context', { turn_id: 'u1' }], ['compacted', {}], ['future_record', {}]] as const) assert.deepEqual(roll(t, p), [], t);
   assert.deepEqual(codexEvidence({ ...fileObs('codex', {}), line: 'not json' }), []);
 });
+
+test('notify rows (XAIBO-PROD-737, V1B-T06b; PRD §6.3): agent-turn-complete is a turn end; other or missing types carry nothing', () => {
+  assert.deepEqual(hook('notify', { type: 'agent-turn-complete', turn_id: 't1' }), [{ k: 'turn.end' }]);
+  assert.deepEqual(hook('Stop'), hook('notify', { type: 'agent-turn-complete' }), 'the same evidence as Stop: a second turn end only moves the stop time');
+  assert.deepEqual(hook('notify', { type: 'approval-requested' }), []);
+  assert.deepEqual(hook('notify'), []);
+});

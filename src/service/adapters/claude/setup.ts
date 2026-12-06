@@ -95,7 +95,7 @@ export function writePlugin(dataDir: string, profileKey: string, shim: string): 
 
 /** Copies the shim and forwarder (and the statusLine tee when given, P3-T14) into <dataDir>/integrations/bin (0700), each
  *  by temp file and rename, so a running helper is never half-overwritten (upgrade, EC-46); returns the shim path. */
-export function deployShim(dataDir: string, from: { hook: string; forwarder: string; statusline?: string }): string {
+export function deployShim(dataDir: string, from: { hook: string; forwarder: string; statusline?: string; notify?: string }): string {
   privateDirs(dataDir);
   const bin = path.join(dataDir, 'integrations', 'bin');
   privateDir(bin);
@@ -103,6 +103,7 @@ export function deployShim(dataDir: string, from: { hook: string; forwarder: str
   const report = path.join(path.dirname(from.hook), 'xaibo-report');
   const files: [string, string][] = [['xaibo-forwarder', from.forwarder], ['xaibo-hook', from.hook], ['xaibo-report', report]];
   if (from.statusline) files.push([STATUSLINE_BIN, from.statusline]);
+  if (from.notify) files.push(['xaibo-notify', from.notify]); // XAIBO-PROD-737 (V1B-T06b): the Codex notify shim, for a notify setup
   for (const [name, src] of files) {
     const tmp = path.join(bin, `.${name}.${randomUUID()}.tmp`);
     // P6-T03 part 1b review M4: an APFS clone (instant) where possible, else a copy. ponytail: other volumes copy the SEA

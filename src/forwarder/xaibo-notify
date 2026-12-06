@@ -1,0 +1,16 @@
+#!/bin/sh
+# Codex notify shim (XAIBO-PROD-737, V1B-T06b; EC-29; plan v1-B setup record "Notify runtime"; design review r1 #2). Installed at
+# <appdata>/integrations/bin/xaibo-notify and named in a Codex profile's config.toml as notify = ["<this path>", "<profile key>"];
+# Codex appends the notification JSON. It runs only a sibling xaibo-forwarder that is a regular file of our own that nobody else can
+# modify (the xaibo-hook checks, security review 379), with system tools by absolute path, and the data dir from this file's physical
+# location. Unlike xaibo-hook it changes nothing the original notifier inherits: PATH is not set, no output is redirected, nothing is
+# unset (the forwarder SEA ignores NODE_OPTIONS: execArgvExtension none), and the forwarder replaces this shell, so the original's
+# output, exit code and signal reach Codex unchanged. A forwarder that fails the checks runs nothing and exits 0.
+dir=$(cd -P -- "$(/usr/bin/dirname -- "$0")" 2>/dev/null && pwd -P) || exit 0
+fwd=$dir/xaibo-forwarder
+[ -f "$fwd" ] && [ ! -L "$fwd" ] && [ -x "$fwd" ] && [ -O "$fwd" ] && [ -O "$dir" ] || exit 0
+writable=$(/usr/bin/find "$fwd" "$dir" -prune \( -perm -0020 -o -perm -0002 \) -print 2>/dev/null) || exit 0
+[ -z "$writable" ] || exit 0
+XAIBO_DATA_DIR=$(/usr/bin/dirname -- "$(/usr/bin/dirname -- "$dir")") || exit 0
+export XAIBO_DATA_DIR
+exec "$fwd" notify "$@"
