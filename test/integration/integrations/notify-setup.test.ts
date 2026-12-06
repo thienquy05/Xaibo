@@ -20,17 +20,41 @@ dirs.push(iso);
 for (const k of ['HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'XAIBO_DATA_DIR']) process.env[k] = join(iso, k.toLowerCase());
 
 const KEY = 'p-notify-1', V = '0.160.0';
-function world() {
+function world(opt: { shim?: boolean } = {}) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'xnotify-')));
   dirs.push(base);
   const codex = join(base, 'c', '.codex'), dataDir = join(base, 'data');
   for (const d of [codex, dataDir]) mkdirSync(d, { recursive: true, mode: 0o755 });
+  // XAIBO-PROD-738: installNotify needs the deployed notify shim (Connect deploys it first); a stand-in here
+  if (opt.shim !== false) { // with its forwarder: the shim runs nothing without one (design review 5)
+    mkdirSync(join(dataDir, 'integrations', 'bin'), { recursive: true, mode: 0o700 });
+    for (const f of ['xaibo-notify', 'xaibo-forwarder']) writeFileSync(join(dataDir, 'integrations', 'bin', f), '#!/bin/sh\n', { mode: 0o755 });
+  }
   const bounds: Bounds = { root: base, denied: [join(base, 'real')] };
   const o: NotifyOptions = { dataDir, profileKey: KEY, dir: codex, bounds };
   return { dataDir, codex, bounds, o, toml: join(codex, 'config.toml') };
 }
 const code = (fn: () => unknown) => { try { fn(); } catch (e) { return e instanceof ConfigError ? e.code : String(e); } return 'none'; };
 const FOREIGN = 'model = "o3"\nnotify = ["/Applications/Other.app/notifier", "--codex"]\n\n[tui]\nx = 1\n';
+
+test('XAIBO-PROD-738 (design r1 #10): installNotify refuses shim-missing until the notify shim is deployed; nothing written', () => {
+  const w = world({ shim: false });
+  writeFileSync(w.toml, FOREIGN);
+  assert.equal(code(() => installNotify(w.o, notifyPlan(w.o))), 'shim-missing');
+  assert.equal(readFileSync(w.toml, 'utf8'), FOREIGN);
+  assert.deepEqual(readManifest(w.dataDir), []);
+  // T06c1 diff review 2: what the shim itself refuses to run with: a non-executable shim, a group-writable bin
+  const x = world();
+  writeFileSync(x.toml, FOREIGN);
+  const bin = join(x.dataDir, 'integrations', 'bin');
+  chmodSync(join(bin, 'xaibo-notify'), 0o644);
+  assert.equal(code(() => installNotify(x.o, notifyPlan(x.o))), 'shim-missing');
+  chmodSync(join(bin, 'xaibo-notify'), 0o755);
+  chmodSync(bin, 0o770);
+  assert.equal(code(() => installNotify(x.o, notifyPlan(x.o))), 'shim-missing');
+  chmodSync(bin, 0o700);
+  assert.equal(installNotify(x.o, notifyPlan(x.o)).route, 'codex-notify');
+});
 
 test('EC-29: an existing notifier is wrapped, its argv recorded as owned old; removal restores the bytes and retires the original', () => {
   const w = world();

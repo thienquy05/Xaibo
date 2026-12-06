@@ -2109,6 +2109,14 @@ export interface TelemetryView {
    *  fixtures; the service always sends it. */
   data?: { firstAt: number; lastAt: number; correlation: 'native' | 'missing' | null } | null;
 }
+/** XAIBO-PROD-738 (V1B-T06c1): a Codex profile's notify wrapper view (Connect.notifyView): the offer, the applied entry (original: an
+ *  existing notifier is kept) and the first notify receipt after it. Enums, an id, a boolean and a time; never argv or notification text.
+ *  Its IPC parse arrives with the row (T06c2). */
+export interface NotifyView {
+  offer: { state: 'unverified' | 'connected' | 'conflict' | 'unknown' | 'absent' } | { state: 'existing'; layout: 'supported' | 'unsupported' };
+  entry: { id: string; state: 'configured'; original: boolean } | null;
+  data: IntegrationRow['receipt'];
+}
 function parseTelemetry(t: unknown): TelemetryView | null | undefined {
   if (t === null) return null;
   if (!exactKeys(t, ['offer', 'receiver', 'entry']) && !exactKeys(t, ['offer', 'receiver', 'entry', 'data'])) return undefined;

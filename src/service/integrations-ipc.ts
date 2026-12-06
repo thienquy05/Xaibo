@@ -33,8 +33,9 @@ const REPO = path.resolve(import.meta.dirname, '..', '..'); // src/service or ou
 export function connectContext(o: { dataDir: string; login: LoginEnv | null; bin: string; catalog: Catalog | null; detection: (agent: string) => Detection | undefined;
   setupAccess?: ConnectContext['setupAccess']; e2e?: boolean; otlp?: ConnectContext['otlp'] }): ConnectContext {
   const helpers = o.bin
-    ? { hook: path.join(o.bin, 'xaibo-hook'), forwarder: path.join(o.bin, 'xaibo-forwarder'), statusline: path.join(o.bin, 'xaibo-statusline') }
-    : { hook: path.join(REPO, 'src', 'forwarder', 'xaibo-hook'), forwarder: path.join(REPO, '.cache', 'sea', 'xaibo-forwarder'), statusline: path.join(REPO, '.cache', 'sea', 'xaibo-statusline') };
+    ? { hook: path.join(o.bin, 'xaibo-hook'), forwarder: path.join(o.bin, 'xaibo-forwarder'), statusline: path.join(o.bin, 'xaibo-statusline'), notify: path.join(o.bin, 'xaibo-notify') }
+    : { hook: path.join(REPO, 'src', 'forwarder', 'xaibo-hook'), forwarder: path.join(REPO, '.cache', 'sea', 'xaibo-forwarder'), statusline: path.join(REPO, '.cache', 'sea', 'xaibo-statusline'),
+      notify: path.join(REPO, 'src', 'forwarder', 'xaibo-notify') }; // XAIBO-PROD-738
   // the temp dir for the dev CLI and tests, and in the packaged build only for its marked E2E/perf/audit runs (review L6,
   // XAIBO-PROD-611: e2e is the service's XAIBO_E2E=1, which reaches it only when main's trustedEnv kept it); resolved once
   const allowed = [...(!o.bin || o.e2e ? [real(os.tmpdir())] : []), ...(o.bin ? [] : [path.join(REPO, '.cache', 'profiles')])];

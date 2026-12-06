@@ -150,8 +150,8 @@ export function codexOtelOffer(codexHome: string, version: string | null, entrie
 }
 
 /** XAIBO-PROD-736 (V1B-T06a; EC-29; design .handoff/v1b-t06-design.md r1 #6): the Codex versions the notify wrapper is offered for.
- *  ponytail (O-T06-1): the notify argv contract is documented, not live-verified; chaining appends every trailing argument verbatim, so it
- *  does not depend on it; the turn-complete mapping waits for the owner's check (T06c). */
+ *  O-T06-1 resolved (D-B-13): the contract was verified live on 0.160.0 exec (one appended JSON argument, agent-turn-complete, thread-id
+ *  = the rollout id); chaining appends every trailing argument verbatim regardless. A new version is unverified until checked again. */
 export const NOTIFY_VERIFIED: readonly string[] = ['0.160.0'];
 export type NotifyOffer = { state: 'unverified' | 'connected' | 'conflict' | 'unknown' | 'absent' } | { state: 'existing'; layout: 'supported' | 'unsupported' };
 /** From entries first: an applied or pending codex-notify entry is connected; a wrapper argv in config.toml without one needs review

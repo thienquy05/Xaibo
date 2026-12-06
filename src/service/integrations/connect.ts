@@ -18,14 +18,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isProfileKey } from '../../shared/hook-protocol.ts';
-import { APPLY_ITEMS, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type RemovalItem, type TelemetryView } from '../../shared/ipc.ts';
+import { APPLY_ITEMS, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type RemovalItem, type NotifyView, type TelemetryView } from '../../shared/ipc.ts';
 import { agyHooksFile, checkAgyInstall } from '../adapters/agy/setup.ts';
 import { deployShim, installPlugin, PLUGIN_REF, pluginHooks, previewPlugin, teePlan, uninstallPlugin, type PluginOptions, type PluginPreview } from '../adapters/claude/setup.ts';
 import { codexHookOps, codexTrustSteps, shimPath } from '../adapters/codex/setup.ts';
 import type { Detection, Profile } from '../catalog/detect.ts';
 import type { Catalog } from '../catalog/validate.ts';
-import { claudeConnectRoute, claudeOtelOffer, claudeRetentionOffer, codexOtelOffer, reportOps, retentionOps, type OtelOffer, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
+import { claudeConnectRoute, claudeOtelOffer, claudeRetentionOffer, codexNotifyOffer, codexOtelOffer, reportOps, retentionOps, type NotifyOffer, type OtelOffer, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
 import { genericOtlpAgent, installOtel, otelPlan, type OtelOptions } from './otel.ts';
+import { installNotify, notifyPlan, type NotifyOptions } from './notify.ts';
 import { readRegistrations } from '../receivers/registrations.ts';
 import { privateDir, real, REAL_PROFILE_ENABLED, writable } from '../config/bounds.ts';
 import { acquireLock, judge, lockState, type Writer } from '../config/lock.ts';
@@ -41,8 +42,9 @@ export interface ConnectContext {
   /** Disposable roots a profile must be strictly below (bounds.ts writable). */
   allowed: string[];
   claudeManagedDir: string;
-  /** The bundled helpers deployShim copies (xaibo-report sits beside `hook`). */
-  helpers: { hook: string; forwarder: string; statusline: string };
+  /** The bundled helpers deployShim copies (xaibo-report sits beside `hook`). XAIBO-PROD-738: notify, the Codex notify shim (optional so
+   *  contexts without notify support stay valid; a notify preview refuses helpers-unavailable without it). */
+  helpers: { hook: string; forwarder: string; statusline: string; notify?: string };
   /** Part 2b: the bundled catalog (connectRoutes; null when it failed to load: Claude unverified), the live detection per agent
    *  and the login PATH the plugin CLI runs with (null: refused). */
   catalog: Catalog | null;
@@ -464,6 +466,7 @@ export function createConnect(ctx: ConnectContext) {
     for (const [id, r] of removals) if (r.owner === owner) removals.delete(id); // XAIBO-PROD-576 plan review L5
     for (const [id, l] of lockClears) if (l.owner === owner) lockClears.delete(id); // XAIBO-PROD-613
     for (const [id, t] of telemetry) if (t.owner === owner) telemetry.delete(id); // XAIBO-PROD-731
+    for (const [id, n] of notifies) if (n.owner === owner) notifies.delete(id); // XAIBO-PROD-738 (design review 1)
   };
 
   /** XAIBO-PROD-562 (P6-T04 part 1, EC-26): the read-only reconcile over the current profiles; the IPC reads (P6-T10) run their
@@ -697,7 +700,7 @@ export function createConnect(ctx: ConnectContext) {
     // ponytail: the lstat-checked path is then unlinked by name; a replacement in that microsecond window needs the stale file
     // removed by hand first (acquire is O_EXCL), so only a concurrent manual removal could race it
     try { unlinkSync(lockPath()); } catch { return refused('lock-changed'); }
-    previews.clear(); removals.clear(); cleanups.clear(); telemetry.clear(); // every held integration preview: made under the old lock state
+    previews.clear(); removals.clear(); cleanups.clear(); telemetry.clear(); notifies.clear(); // every held integration preview: made under the old lock state
     return { status: 'cleared' };
   }
 
@@ -918,6 +921,102 @@ export function createConnect(ctx: ConnectContext) {
     return { offer: { state: reg ? 'connected' : 'absent' }, receiver, entry: reg ? { id: reg.id, state: 'configured' } : null, data: reg && receipt ? receipt(reg.id) : null };
   }
 
+  // XAIBO-PROD-738 (V1B-T06c1; EC-29, §6.16.4, D-B-12, D-B-13; plan .handoff/v1b-t06c-design.md r1): the Codex notify wrapper through
+  // Connect, as the telemetry integration above minus the receiver. Previews in their own map (TTL, single use, owner-bound, one per
+  // profile, MAX_PREVIEWS; dropped by dropOwner and clearLock, review 1). Bounds, then the offer, before any read; a report-setup entry
+  // on config.toml refuses (review 2). Real-class previews need main's confirmation (T06c2): refused before the lock (owner guard kept,
+  // review 7) and under it. Apply, under the service lock: owner, expiry, the offer as previewed, the helpers, then the file as previewed
+  // before any helper is deployed (review 3), deployShim with the notify shim (a failed copy is a refusal), installNotify (the engine
+  // refuses shim-missing). Replies carry ids, enums and booleans; the original notifier's argv never leaves (the plan diff hashes it).
+  // The row's removal is previewRemoval(..., 'codex-notify'); Disconnect and Uninstall include notify entries (owns; newest first, so a
+  // conflicted notify entry blocks an older telemetry entry on the same file, the existing rule, review 8).
+  type NotifyHeld = { profile: Profile; plan: Plan; offer: NotifyOffer; owner: unknown; expiresAt: number; real: boolean };
+  const notifies = new Map<string, NotifyHeld>();
+  type NotifyBase = { t: Target; bounds: Bounds; file: string; offer: NotifyOffer };
+  function notifyBase(p: Profile): NotifyBase | Refused {
+    if (!denied) return refused('bounds-unavailable');
+    if (p.agent !== 'codex') return refused('unsupported');
+    const t = targetOf(p);
+    if (!t?.config) return refused('unverified');
+    const bounds = boundsFor(p, t);
+    if (!bounds) return refusal(); // before any read
+    let manifest: ManifestEntry[];
+    try { manifest = readManifest(ctx.dataDir); } catch { return refused('manifest'); }
+    if (manifest.some((e) => e.route === 'report-setup' && e.target === t.config)) return refused('duplicate'); // review 2, as otelBase
+    const d = ctx.detection(p.agent), version = d?.state === 'detected' ? d.version : null;
+    return { t, bounds, file: t.config, offer: codexNotifyOffer(t.dir, version, manifest) };
+  }
+  const notifyOpts = (p: Profile, b: NotifyBase): NotifyOptions => ({ dataDir: ctx.dataDir, profileKey: isProfileKey(p.id) ? p.id : fail('ops'), dir: b.t.dir,
+    bounds: b.bounds, ...(ctx.afterRename ? { afterRename: ctx.afterRename } : {}) });
+  /** The notify shim when it and every helper deployShim copies are regular files (review 4: xaibo-report too); else null. */
+  const notifyShim = () => { const n = ctx.helpers.notify; return n && [n, ctx.helpers.hook, path.join(path.dirname(ctx.helpers.hook), 'xaibo-report'), ctx.helpers.forwarder].every(regularFile) ? n : null; };
+  /** Read-only: the offer and the applied entry (original: an existing notifier is kept), with its time for the receipt. A pending entry
+   *  makes the offer connected without an entry here, as telemetry (review 6). */
+  function notifyState(p: Profile) {
+    const b = notifyBase(p);
+    if ('status' in b) return b;
+    let e: ManifestEntry | undefined;
+    try { e = readManifest(ctx.dataDir).find((x) => x.route === 'codex-notify' && x.target === b.file && x.state === 'applied'); } catch { return refused('manifest'); }
+    return { status: 'state' as const, offer: b.offer, entry: e ? { id: e.id, state: 'configured' as const, original: 'old' in e.owned[0]! } : null, at: e ? Date.parse(e.at) : null };
+  }
+  function previewNotify(p: Profile, owner?: unknown, held = false) {
+    if (!denied) return refused('bounds-unavailable');
+    if (!held) { const state = lockState(ctx.dataDir); if (state !== 'free') return refused(state); }
+    const b = notifyBase(p);
+    if ('status' in b) return b;
+    if (b.offer.state === 'existing') { if (b.offer.layout === 'unsupported') return refused('layout'); } else if (b.offer.state !== 'absent') return refused(b.offer.state);
+    if (!notifyShim()) return refused('helpers-unavailable');
+    let plan: Plan;
+    try { plan = notifyPlan(notifyOpts(p, b)); } catch (e) { return refused(e instanceof ConfigError ? e.code : 'failed'); }
+    const at = now();
+    for (const [id, h] of notifies) if (h.expiresAt < at) notifies.delete(id);
+    const own = [...notifies].filter(([, h]) => h.profile.id === p.id).map(([id]) => id);
+    if (notifies.size - own.length >= MAX_PREVIEWS) return refused('busy');
+    for (const id of own) notifies.delete(id);
+    const previewId = randomUUID();
+    notifies.set(previewId, { profile: p, plan, offer: b.offer, owner, expiresAt: at + TTL_MS, real: !permitted(b.t) });
+    const step: StepView = { route: plan.route, target: plan.target, diff: plan.diff };
+    return { status: 'preview' as const, previewId, profileId: p.id, ttlMs: TTL_MS, step, offer: b.offer, original: b.offer.state === 'existing' };
+  }
+  /** `confirmed`: only main's confirmation (T06c2, offered('notify').run) passes it; never taken from the renderer. */
+  async function applyNotify(previewId: string, owner?: unknown, confirmed = false) {
+    if (!denied) return refused('bounds-unavailable');
+    const pre = notifies.get(previewId);
+    if (!confirmed && pre && pre.owner === owner && (pre.real || nowReal(pre.profile))) return refused('needs-confirmation'); // before the lock
+    return locked('service', () => {
+      const h = notifies.get(previewId);
+      notifies.delete(previewId); // consumed on first lookup, a wrong owner included
+      if (!h || h.owner !== owner) return refused('preview-invalid');
+      if (now() > h.expiresAt) return refused('preview-expired');
+      const again = () => ({ status: 'needs-preview' as const, preview: previewNotify(h.profile, owner, true) });
+      const b = notifyBase(h.profile);
+      if ('status' in b) return b;
+      if (!confirmed && !permitted(b.t)) return refused('needs-confirmation'); // under the lock with the live target
+      if (!isDeepStrictEqual(b.offer, h.offer)) return again();
+      const shim = notifyShim();
+      if (!shim) return refused('helpers-unavailable');
+      const pl = h.plan; // review 3: the file as previewed before any helper is deployed (an unreadable one: a fresh preview, diff review 4)
+      let cur: ReturnType<typeof readFile>;
+      try { cur = readFile(pl.target); } catch { return again(); }
+      if (!isDeepStrictEqual(cur ? { hash: sha256(cur.bytes), dev: cur.dev, ino: cur.ino, mode: cur.mode } : null, pl.preHash === null ? null : { hash: pl.preHash, dev: pl.dev, ino: pl.ino, mode: pl.mode })) return again();
+      try { deployShim(ctx.dataDir, { hook: ctx.helpers.hook, forwarder: ctx.helpers.forwarder, notify: shim }); }
+      catch (e) { return refused(e instanceof ConfigError ? e.code : 'helpers-unavailable'); } // diff review 3: a foreign bin keeps its code
+      try { return { status: 'applied' as const, entry: installNotify(notifyOpts(h.profile, b), pl).id }; } catch (e) {
+        if (e instanceof ConfigError) return e.code === 'changed' ? again() : refused(e.code);
+        throw e;
+      }
+    });
+  }
+  /** The detail's notify view: null for agents other than Codex; a refusal keeps the row with an unknown (or unverified) offer. data: the
+   *  first notify receipt strictly after the entry (the caller's lastReceipt, T06c2); null: waiting for first data (§6.16.4). */
+  function notifyView(p: Profile, receipt?: (since: number) => NotifyView['data']): NotifyView | null {
+    if (p.agent !== 'codex') return null;
+    let s: ReturnType<typeof notifyState>;
+    try { s = notifyState(p); } catch { s = refused('failed'); }
+    if ('code' in s) return { offer: { state: s.code === 'unverified' ? 'unverified' : 'unknown' }, entry: null, data: null };
+    return { offer: s.offer, entry: s.entry, data: s.entry && s.at !== null && receipt ? receipt(s.at) : null };
+  }
+
   return { previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,
-    telemetryState, telemetryView, previewTelemetry, applyTelemetry };
+    telemetryState, telemetryView, previewTelemetry, applyTelemetry, notifyState, notifyView, previewNotify, applyNotify };
 }
