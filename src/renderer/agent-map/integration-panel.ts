@@ -88,7 +88,9 @@ export const agentRow = (rows: readonly IntegrationRow[], agent: string): Integr
 // XAIBO-PROD-732 (V1B-T04c; design §6.16.4, .handoff/v1b-t04-design.md "T04c plan" r1 #8): the Optional sources rows for the profile's
 // agent. Claude and Codex telemetry from the detail's telemetry view; Gemini and agy reason rows with no action. Off or an existing
 // exporter with a supported layout: Preview; an entry in any state: Preview removal; policy, unverified, unknown or unsupported: none.
-// Generic telemetry and Codex notify rows arrive with T05 and T06; first-data receipt with T05.
+// XAIBO-PROD-735 (V1B-T05c, design §6.16.4): Configured · waiting for first data until the current registration's receipt, then Activity
+// received; Details add the activity range, Session correlation (logs only) and Content incomplete. Generic producer profiles get a
+// Generic Telemetry row (operator registration, never an action). Codex notify rows arrive with T06.
 export interface TelemetryRow {
   source: string; state: string; coverage: string; details: string;
   action: { kind: 'preview' | 'removal'; label: string; existing: boolean } | null;
@@ -99,18 +101,35 @@ const ENTRY_TEXT: Record<NonNullable<NonNullable<IntegrationDetail['telemetry']>
   'access-removed': 'Access removed; configuration needs review', unknown: 'Unknown',
 };
 const OFFER_TEXT: Record<string, string> = { policy: 'Set by managed policy', unverified: 'Not verified for this version', unknown: 'Unknown', connected: 'Unknown' };
+const CONTENT = 'Content incomplete — telemetry does not complete conversation history';
+const MISSING = 'Session correlation unavailable — reliable identity missing';
+/** Generic producers never correlate (O3); Claude/Codex from stored log records only, no fact without one (diff review M1). */
+const facts = (t: NonNullable<IntegrationDetail['telemetry']>, generic: boolean) => {
+  const x = t.data ?? null;
+  const corr = generic || x?.correlation === 'missing' ? [MISSING] : x?.correlation === 'native' ? ['Session correlation: native session id'] : [];
+  return [x ? `Activity received: ${formatTime(x.firstAt)}–${formatTime(x.lastAt)}` : 'No activity received yet', ...corr, CONTENT];
+};
+const receiverText = (rx: NonNullable<IntegrationDetail['telemetry']>['receiver']) =>
+  `Local receiver: ${rx.state === 'listening' ? 'Listening' : rx.state === 'off' ? 'Off' : 'Unavailable'}${rx.port !== null ? ` · Port: ${rx.port}` : ''}`;
 export function telemetryRows(d: IntegrationDetail): TelemetryRow[] {
   const a = d.row.key.agent;
   if (a === 'gemini') return [{ source: 'Gemini Telemetry', state: 'Unavailable', coverage: 'Gemini qualification deferred', details: '', action: null }];
   if (a === 'agy') return [{ source: 'agy Telemetry', state: 'Unavailable', coverage: 'No verified telemetry contract', details: '', action: null }];
   const t = d.telemetry, name = TEL_NAME[a];
-  if (!name || !t || d.row.key.profileId === null) return [];
-  const rx = t.receiver, coverage = a === 'codex' ? 'IDE unavailable' : 'Local usage and timing';
-  let details = `Local receiver: ${rx.state === 'listening' ? 'Listening' : rx.state === 'off' ? 'Off' : 'Unavailable'}${rx.port !== null ? ` · Port: ${rx.port}` : ''}`;
+  if (!t || d.row.key.profileId === null) return [];
+  if (!name) { // a generic producer profile: set up by operator registration (docs/integrations/otlp-generic-v1.md)
+    const g = (state: string, more: string[]): TelemetryRow => ({ source: 'Generic Telemetry', state, coverage: 'Content incomplete', details: [receiverText(t.receiver), 'Contract: generic OTLP v1', ...more].join(' · '), action: null });
+    if (t.entry) return [g(t.data ? 'Activity received' : ENTRY_TEXT.configured, facts(t, true))];
+    return [t.offer.state === 'unknown' ? g('Unknown', []) : g('Off', ['Set up: operator registration'])]; // diff review M2: unknown is not Off
+  }
+  const coverage = a === 'codex' ? 'IDE unavailable' : 'Local usage and timing';
+  let details = receiverText(t.receiver);
   const row = (state: string, action: TelemetryRow['action'] = null, cov = coverage): TelemetryRow => ({ source: `${name} Telemetry`, state, coverage: cov, details, action });
   if (t.entry) {
     if (t.entry.state === 'port-changed') details += ' · To update: Preview removal, then Preview again';
-    return [row(ENTRY_TEXT[t.entry.state], { kind: 'removal', label: `Preview removal of ${name} telemetry`, existing: false })];
+    const on = t.entry.state === 'configured';
+    if (on) details = [details, ...facts(t, false)].join(' · ');
+    return [row(on && t.data ? 'Activity received' : ENTRY_TEXT[t.entry.state], { kind: 'removal', label: `Preview removal of ${name} telemetry`, existing: false })];
   }
   const o = t.offer;
   if (o.state === 'absent') return [row('Off', { kind: 'preview', label: `Preview ${name} telemetry`, existing: false })];

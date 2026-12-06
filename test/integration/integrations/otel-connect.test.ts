@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeContext } from '../../helpers/fake-claude.ts';
 import { createConnect, type ConnectContext } from '../../../src/service/integrations/connect.ts';
-import { readRegistrations, removeRegistration } from '../../../src/service/receivers/registrations.ts';
+import { addRegistration, readRegistrations, removeRegistration } from '../../../src/service/receivers/registrations.ts';
 import { TOKEN_PLACEHOLDER } from '../../../src/service/catalog/setup-plans.ts';
 import type { Profile } from '../../../src/service/catalog/detect.ts';
 
@@ -81,9 +81,9 @@ test('telemetryState: configured, port-changed only while listening, access-remo
   assert.equal((w.c.telemetryState(w.p(P1)) as { offer: { state: string } }).offer.state, 'absent');
   const pv = await w.c.previewTelemetry(w.p(P1), false, owner) as R;
   const r = await w.c.applyTelemetry(pv['previewId'] as string, owner) as R;
-  type S = { receiver: { state: string; port: number | null }; entry: { id: string; route: string; state: string } | null };
+  type S = { receiver: { state: string; port: number | null }; entry: { id: string; route: string; state: string; registration?: string } | null };
   let s = w.c.telemetryState(w.p(P1)) as S;
-  assert.deepEqual(s.entry, { id: r['entry'], route: 'claude-otel', state: 'configured' });
+  assert.deepEqual(s.entry, { id: r['entry'], route: 'claude-otel', state: 'configured', registration: regs(w.dataDir)[0]!.id }); // XAIBO-PROD-735
   assert.deepEqual(s.receiver, { state: 'listening', port: 39318 });
   w.rx.port = 39319;
   s = w.c.telemetryState(w.p(P1)) as S;
@@ -166,4 +166,34 @@ test('refusals: wrong owner, a Connect apply of a telemetry id, no receiver, uns
   const u = await world({ claudeVersion: '2.1.336' });
   writeFileSync(u.settings, '{}');
   assert.equal((await u.c.previewTelemetry(u.p(P1), false, owner) as R)['code'], 'unverified');
+});
+
+test('XAIBO-PROD-735 (V1B-T05c): telemetryView carries the receipt of the applied entry\'s registration; generic profiles get a view from their otlp registration', async () => {
+  const w = await world(), owner = {};
+  writeFileSync(w.settings, '{}');
+  const asked: string[] = [];
+  const receipt = (id: string) => { asked.push(id); return { firstAt: 10, lastAt: 20, correlation: 'native' as const }; };
+  assert.equal(w.c.telemetryView(w.p(P1), receipt)?.data, null, 'no entry: no receipt is read');
+  assert.deepEqual(asked, []);
+  const pv = await w.c.previewTelemetry(w.p(P1), false, owner) as R;
+  await w.c.applyTelemetry(pv['previewId'] as string, owner);
+  const reg = regs(w.dataDir)[0]!;
+  assert.deepEqual(w.c.telemetryView(w.p(P1), receipt)?.data, { firstAt: 10, lastAt: 20, correlation: 'native' });
+  assert.deepEqual(asked, [reg.id]);
+  assert.equal(w.c.telemetryView(w.p(P1), () => null)?.data, null, 'waiting for first data');
+  removeRegistration(w.dataDir, reg.id);
+  assert.equal(w.c.telemetryView(w.p(P1), receipt)?.data, null, 'access removed: no activity claimed');
+
+  const GX = '00000000-0000-4000-8000-0000000d7004';
+  const gp: Profile = { id: GX, agent: 'acme-agent', root: join(w.dataDir, 'acme'), origin: 'manual' }; // an imported (catalog) agent's profile
+  const off = w.c.telemetryView(gp, receipt);
+  assert.deepEqual({ offer: off?.offer, entry: off?.entry, data: off?.data }, { offer: { state: 'absent' }, entry: null, data: null });
+  const { registration: g } = addRegistration(w.dataDir, { agent: 'acme-agent', profileKey: GX, channel: 'otlp' });
+  addRegistration(w.dataDir, { agent: 'acme-agent', profileKey: GX }); // a report registration is not telemetry
+  const on = w.c.telemetryView(gp, receipt);
+  assert.deepEqual({ offer: on?.offer, entry: on?.entry, data: on?.data }, { offer: { state: 'connected' }, entry: { id: g.id, state: 'configured' }, data: { firstAt: 10, lastAt: 20, correlation: 'native' } });
+  assert.deepEqual(on?.receiver, { state: 'listening', port: 39318 });
+  assert.equal(w.c.telemetryView(w.p(AG), receipt), null, 'agy: no telemetry view');
+  writeFileSync(join(w.dataDir, 'registrations.json'), '{not json', { mode: 0o600 }); // diff review M2: unreadable is unknown, never Off
+  assert.deepEqual(w.c.telemetryView(gp, receipt)?.offer, { state: 'unknown' });
 });

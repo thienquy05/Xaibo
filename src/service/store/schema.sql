@@ -636,7 +636,7 @@ CREATE TABLE otel_receipts (
   last_ts INTEGER NOT NULL,
   day TEXT NOT NULL,
   day_bytes INTEGER NOT NULL
-) WITHOUT ROWID;
+, uncorrelated_logs INTEGER NOT NULL DEFAULT 0, correlated_logs INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
 CREATE TABLE otel_records (
   id INTEGER PRIMARY KEY,
   registration_id TEXT NOT NULL,

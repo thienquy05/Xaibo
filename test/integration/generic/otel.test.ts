@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ClaudeAdapter } from '../../../src/service/adapters/claude/index.ts';
-import { ingestOtlp, OTEL_MAX_RECORDS, pruneOtel } from '../../../src/service/adapters/generic/otel.ts';
+import { ingestOtlp, OTEL_MAX_RECORDS, pruneOtel, readReceipt } from '../../../src/service/adapters/generic/otel.ts';
 import { purgeSession } from '../../../src/service/history/purge.ts';
 import { runRetention } from '../../../src/service/retention/job.ts';
 import { setRetention } from '../../../src/service/retention/policy.ts';
@@ -158,4 +158,17 @@ test('runRetention prunes old uncorrelated telemetry by the history retention ag
   h.ingest.ingest(reg('acme-agent', 'reg-acme', 'acme-1'), 'traces', load('generic/traces.json'), Date.now());
   await runRetention(h.writer, h.db, { dataDir: h.dataDir, backupDir: join(h.dataDir, 'backups'), secret: SECRET, now: Date.now(), active: () => false });
   assert.deepEqual(h.db.prepare('SELECT registration_id AS r FROM otel_records').all().map((x) => ({ ...x })), [{ r: 'reg-acme' }]);
+});
+
+test('XAIBO-PROD-735 (V1B-T05c): readReceipt gives first and last receipt and correlation from stored log records only', async () => {
+  const h = await setup();
+  assert.equal(readReceipt(h.db, 'reg-otel-1'), null);
+  const t1 = Date.now() - 1_000, t2 = Date.now();
+  h.ingest.ingest(reg('codex', 'reg-codex'), 'metrics', load('codex-0.160.0/metrics.json'), t1);
+  assert.deepEqual(readReceipt(h.db, 'reg-codex'), { firstAt: t1, lastAt: t1, correlation: null }, 'metrics only: no claim (diff review M1)');
+  h.ingest.ingest(reg(), 'logs', load('claude-2.1.337/logs.json'), t1);
+  h.ingest.ingest(reg(), 'metrics', load('codex-0.160.0/metrics.json'), t2); // metrics never count
+  assert.deepEqual(readReceipt(h.db, 'reg-otel-1'), { firstAt: t1, lastAt: t2, correlation: 'native' });
+  h.ingest.ingest(reg('acme-agent', 'reg-acme', 'acme-1'), 'logs', load('generic/logs.json'), t2);
+  assert.deepEqual(readReceipt(h.db, 'reg-acme'), { firstAt: t2, lastAt: t2, correlation: 'missing' });
 });

@@ -33,8 +33,10 @@ XAIBO_DATA_DIR=<appdata> node src/service/config/dev-cli.ts register --agent acm
 
 - Endpoint: `http://127.0.0.1:<port>/v1/logs`, `/v1/metrics` or `/v1/traces`. The receiver takes the first free of eight
   fixed loopback ports and listens only while at least one OTLP registration exists. The port can change after a restart.
-  The Telemetry row Details of the agent's Integration panel show the current port (the Generic Telemetry row is not
-  shown yet for generic agents; until then the port is the first of the eight that no other program holds).
+  The Details of the agent's Generic Telemetry row (Integration panel) show the current port, together with whether data
+  arrived. The row appears for an agent Xaibo lists, such as an imported agent, when the registration's profile key is that
+  agent profile's id; for a producer Xaibo does not list, the port is the first of the eight that no other program holds.
+  With several OTLP registrations for one profile, the row follows the newest; register again only after revoking the old one.
 - Protocol: OTLP/HTTP with JSON bodies only (`content-type: application/json`, optionally `; charset=utf-8`). No protobuf, no
   gzip.
 - Header: `x-xaibo-token: <token>`, exactly once.

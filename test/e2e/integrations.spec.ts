@@ -599,6 +599,24 @@ test('Telemetry: Optional sources row, preview, apply, Keep for an existing expo
   await expect(sources.getByRole('row', { name: /Claude Telemetry/ })).toContainText('Configured · waiting for first data');
   await shot(page, 'panel-telemetry-configured');
 
+  // XAIBO-PROD-735 (V1B-T05c): first data through the configured endpoint and header turns the row to Activity received, with the
+  // correlation and content facts in Details (the test reads the token from the profile file; the window never shows it)
+  const [header, value] = env1['OTEL_EXPORTER_OTLP_HEADERS']!.split('=') as [string, string];
+  const attr = (key: string, v: object) => ({ key, value: v });
+  const logs = { resourceLogs: [{ resource: { attributes: [attr('service.name', { stringValue: 'claude-code' })] }, scopeLogs: [{ logRecords: [{
+    timeUnixNano: String(BigInt(Date.now()) * 1000000n), body: { stringValue: 'claude_code.user_prompt' },
+    attributes: [attr('event.name', { stringValue: 'user_prompt' }), attr('session.id', { stringValue: T(9) }), attr('prompt.id', { stringValue: 'prompt-e2e' }), attr('event.sequence', { intValue: 1 })] }] }] }] };
+  const sent = await fetch(`${env1['OTEL_EXPORTER_OTLP_ENDPOINT']!}/v1/logs`, { method: 'POST', headers: { 'content-type': 'application/json', [header]: value }, body: JSON.stringify(logs) });
+  expect(sent.status).toBe(200);
+  await expect.poll(() => { try { const rdb = new DatabaseSync(path.join(dataDir, 'xaibo.db'), { readOnly: true }); try { return Number(Object.values(rdb.prepare('SELECT count(*) FROM otel_receipts').get() ?? {})[0]); } finally { rdb.close(); } } catch { return -1; } }, { timeout: 20_000 }).toBe(1);
+  await pane.getByRole('button', { name: 'Back to map' }).click();
+  pane = await open(/.*claude-t$/);
+  await expect(sources.getByRole('row', { name: /Claude Telemetry/ })).toContainText('Activity received', { timeout: 20_000 });
+  await pane.locator('summary', { hasText: 'Details' }).last().click();
+  await expect(pane).toContainText('Session correlation: native session id');
+  await expect(pane).toContainText('Content incomplete — telemetry does not complete conversation history');
+  await shot(page, 'panel-telemetry-activity');
+
   // an existing exporter: Keep is the default, Apply is off, closing keeps it and writes nothing
   await pane.getByRole('button', { name: 'Back to map' }).click();
   pane = await open(/.*claude-x$/);

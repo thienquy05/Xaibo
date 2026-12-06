@@ -112,3 +112,21 @@ test('the detail telemetry view is parsed strictly (enums, no extra keys)', () =
   assert.equal(parsePortMessage(v({ ...ok, receiver: { state: 'listening', port: 'x' } })), null);
   assert.equal(parsePortMessage(v({ ...ok, entry: { id: P1, state: 'configured', token: 'x' } })), null);
 });
+
+test('XAIBO-PROD-735 (V1B-T05c): the view may carry the first-data receipt (strict) and appears on generic profile rows, never on agy or gemini', () => {
+  const v = (agent: string, telemetry: unknown) => ({ v: 1, type: 'integrationDetail', id: 1, result: { status: 'ready', observedAt: 1, value: {
+    row: { key: { agent, profileId: P1 }, name: agent, profileLabel: 'Default profile', version: null, state: 'detected', reasons: [], lifecycleGaps: [], receipt: null,
+      content: { mode: 'unavailable', assurance: 'unavailable', evidence: null, gaps: [] } },
+    profiles: [{ id: P1, label: 'Default profile' }], entries: [], trustSteps: [], boundary: null, compatibility: [], grants: null, telemetry } } });
+  const base = { offer: { state: 'connected' }, receiver: { state: 'listening', port: 39318 }, entry: { id: P1, state: 'configured' } };
+  const data = { firstAt: 10, lastAt: 20, correlation: 'native' };
+  assert.ok(parsePortMessage(v('claude', { ...base, data })));
+  assert.ok(parsePortMessage(v('claude', { ...base, data: null })));
+  assert.ok(parsePortMessage(v('acme-agent', { ...base, data: { ...data, correlation: null } })), 'a generic profile row');
+  assert.equal(parsePortMessage(v('claude', { ...base, entry: null, data })), null, 'a receipt only with an entry');
+  for (const bad of [{ ...data, firstAt: 30 }, { ...data, extra: 1 }, { ...data, correlation: 'maybe' }, { ...data, lastAt: -1 }]) {
+    assert.equal(parsePortMessage(v('claude', { ...base, data: bad })), null, JSON.stringify(bad));
+  }
+  assert.equal(parsePortMessage(v('agy', { ...base, data })), null);
+  assert.equal(parsePortMessage(v('gemini', { ...base, data })), null);
+});

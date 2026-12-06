@@ -118,8 +118,8 @@ test('Optional sources rows: per agent, state words and the action each state of
   assert.equal(moved.state, 'Port changed — review configuration');
   assert.match(moved.details, /Preview removal, then Preview again/);
   assert.equal(st({ id: E, state: 'access-removed' }).state, 'Access removed; configuration needs review');
-  assert.equal(st({ id: E, state: 'configured' }, { state: 'off', port: null }).details, 'Local receiver: Off');
-  assert.equal(st({ id: E, state: 'configured' }).details, 'Local receiver: Listening · Port: 39318');
+  assert.match(st({ id: E, state: 'configured' }, { state: 'off', port: null }).details, /^Local receiver: Off · No activity received yet/); // XAIBO-PROD-735: + facts
+  assert.match(st({ id: E, state: 'configured' }).details, /^Local receiver: Listening · Port: 39318 · /);
   for (const [state, words] of [['policy', 'Set by managed policy'], ['unverified', 'Not verified for this version'], ['unknown', 'Unknown']] as const) {
     const r = telemetryRows(detail('claude', { offer: { state }, receiver: rx, entry: null }))[0]!;
     assert.deepEqual([r.state, r.action], [words, null]);
@@ -127,4 +127,37 @@ test('Optional sources rows: per agent, state words and the action each state of
   assert.deepEqual(telemetryRows(detail('gemini', null)).map((r) => [r.source, r.state, r.coverage, r.action]), [['Gemini Telemetry', 'Unavailable', 'Gemini qualification deferred', null]]);
   assert.deepEqual(telemetryRows(detail('agy', null)).map((r) => [r.source, r.coverage]), [['agy Telemetry', 'No verified telemetry contract']]);
   assert.deepEqual(telemetryRows(detail('report-agent', null)), []);
+});
+
+test('XAIBO-PROD-735 (V1B-T05c): first-data receipt, correlation and content facts; the Generic Telemetry row never has an action', () => {
+  const rx = { state: 'listening' as const, port: 39318 }, at = Date.UTC(2026, 11, 1, 10, 0), last = at + 300_000;
+  const claude = (data: Tel['data'], entry: Tel['entry'] = { id: E, state: 'configured' }) => telemetryRows(detail('claude', { offer: { state: 'connected' }, receiver: rx, entry, data }))[0]!;
+  const waiting = claude(null);
+  assert.equal(waiting.state, 'Configured · waiting for first data');
+  assert.match(waiting.details, /No activity received yet/);
+  assert.doesNotMatch(waiting.details, /Session correlation/, 'no log record: no correlation claim');
+  const got = claude({ firstAt: at, lastAt: last, correlation: 'native' });
+  assert.equal(got.state, 'Activity received');
+  assert.match(got.details, /Activity received: 2026-12-0\d \d\d:\d\d–2026-12-0\d \d\d:\d\d/);
+  assert.match(got.details, /Session correlation: native session id/);
+  assert.match(got.details, /Content incomplete — telemetry does not complete conversation history/);
+  assert.equal(got.action?.kind, 'removal');
+  assert.match(claude({ firstAt: at, lastAt: last, correlation: 'missing' }).details, /Session correlation unavailable — reliable identity missing/);
+  assert.doesNotMatch(claude({ firstAt: at, lastAt: last, correlation: null }).details, /Session correlation/, 'metrics only: no claim');
+  assert.equal(claude({ firstAt: at, lastAt: last, correlation: 'native' }, { id: E, state: 'access-removed' }).state, 'Access removed; configuration needs review', 'the entry state wins');
+  const generic = (t: Tel) => telemetryRows(detail('acme-agent', t));
+  const off = generic({ offer: { state: 'absent' }, receiver: rx, entry: null, data: null });
+  assert.deepEqual(off.map((r) => [r.source, r.state, r.coverage, r.action]), [['Generic Telemetry', 'Off', 'Content incomplete', null]]);
+  assert.match(off[0]!.details, /Contract: generic OTLP v1 · Set up: operator registration/);
+  const unknown = generic({ offer: { state: 'unknown' }, receiver: rx, entry: null, data: null })[0]!;
+  assert.deepEqual([unknown.state, unknown.action], ['Unknown', null]);
+  assert.doesNotMatch(unknown.details, /Set up/);
+  const gWait = generic({ offer: { state: 'connected' }, receiver: rx, entry: { id: E, state: 'configured' }, data: null })[0]!;
+  assert.deepEqual([gWait.state, gWait.action], ['Configured · waiting for first data', null]);
+  assert.match(gWait.details, /Contract: generic OTLP v1/);
+  assert.match(gWait.details, /Session correlation unavailable/, 'generic producers never correlate (O3)');
+  const gGot = generic({ offer: { state: 'connected' }, receiver: rx, entry: { id: E, state: 'configured' }, data: { firstAt: at, lastAt: last, correlation: null } })[0]!;
+  assert.deepEqual([gGot.state, gGot.coverage, gGot.action], ['Activity received', 'Content incomplete', null]);
+  assert.match(gGot.details, /Session correlation unavailable — reliable identity missing/);
+  assert.match(gGot.details, /Port: 39318/, 'the generic contract points producers at this port');
 });

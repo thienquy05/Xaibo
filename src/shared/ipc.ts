@@ -2104,18 +2104,25 @@ export interface TelemetryView {
   offer: { state: (typeof TELEMETRY_OFFERS)[number] } | { state: 'existing'; layout: 'supported' | 'unsupported'; contentOn: boolean };
   receiver: { state: 'off' | 'listening' | 'unavailable'; port: number | null };
   entry: { id: string; state: (typeof TELEMETRY_ENTRY_STATES)[number] } | null;
+  /** XAIBO-PROD-735 (V1B-T05c): the current registration's first-data receipt: times and correlation from stored log records ('missing':
+   *  one lacked a native session id; 'native': all had one; null: no log record). null: none yet; only with an entry. Optional for older
+   *  fixtures; the service always sends it. */
+  data?: { firstAt: number; lastAt: number; correlation: 'native' | 'missing' | null } | null;
 }
 function parseTelemetry(t: unknown): TelemetryView | null | undefined {
   if (t === null) return null;
-  if (!exactKeys(t, ['offer', 'receiver', 'entry'])) return undefined;
-  const o = t.offer, r = t.receiver, e = t.entry;
+  if (!exactKeys(t, ['offer', 'receiver', 'entry']) && !exactKeys(t, ['offer', 'receiver', 'entry', 'data'])) return undefined;
+  const o = t.offer, r = t.receiver, e = t.entry, d = 'data' in t ? t.data : null;
+  const data = d === null ? null : exactKeys(d, ['firstAt', 'lastAt', 'correlation']) && count(d.firstAt) && count(d.lastAt) && d.firstAt <= d.lastAt
+    && (d.correlation === null || oneOf(['native', 'missing'] as const, d.correlation)) ? { firstAt: d.firstAt, lastAt: d.lastAt, correlation: d.correlation as 'native' | 'missing' | null } : undefined;
+  if (data === undefined || (data !== null && e === null)) return undefined; // diff review nit: a receipt only with an entry
   const offer = exactKeys(o, ['state']) && oneOf(TELEMETRY_OFFERS, o.state) ? { state: o.state }
     : exactKeys(o, ['state', 'layout', 'contentOn']) && o.state === 'existing' && oneOf(['supported', 'unsupported'] as const, o.layout) && typeof o.contentOn === 'boolean'
       ? { state: 'existing' as const, layout: o.layout, contentOn: o.contentOn } : undefined;
   const receiver = exactKeys(r, ['state', 'port']) && oneOf(['off', 'listening', 'unavailable'] as const, r.state) && (r.port === null || (count(r.port) && r.port >= 1 && r.port <= 65535))
     ? { state: r.state, port: r.port as number | null } : undefined;
   const entry = e === null ? null : exactKeys(e, ['id', 'state']) && uuid(e.id) && oneOf(TELEMETRY_ENTRY_STATES, e.state) ? { id: e.id, state: e.state } : undefined;
-  return offer && receiver && entry !== undefined ? { offer, receiver, entry } : undefined;
+  return offer && receiver && entry !== undefined ? { offer, receiver, entry, data } : undefined;
 }
 export type IntegrationDetailResult = { status: 'ready'; observedAt: number; value: IntegrationDetail } | { status: 'refused'; code: (typeof DETAIL_REFUSALS)[number] };
 function parseIntegrationDetail(x: unknown): IntegrationDetailResult | undefined {
@@ -2134,8 +2141,8 @@ function parseIntegrationDetail(x: unknown): IntegrationDetailResult | undefined
   // code review L3: the fields agree: trust steps only while awaiting trust; a profile-less row has no entries or boundary; the
   // row's own profile is listed
   const pid = row.key.profileId, d = v as unknown as IntegrationDetail;
-  // XAIBO-PROD-732 (diff review NIT-1): a telemetry view only for a Claude or Codex profile row
-  if (telemetry && (pid === null || (row.key.agent !== 'claude' && row.key.agent !== 'codex'))) return undefined;
+  // XAIBO-PROD-732 (diff review NIT-1): a telemetry view only on a profile row; XAIBO-PROD-735: generic profiles too, never agy or Gemini
+  if (telemetry && (pid === null || row.key.agent === 'agy' || row.key.agent === 'gemini')) return undefined;
   if ((d.trustSteps.length && row.state !== 'awaiting-trust') || (pid === null && (d.entries.length || d.boundary !== null))
     || (pid !== null && !d.profiles.some((p) => p.id === pid))) return undefined;
   return { status: 'ready', observedAt: x.observedAt, value: { row, profiles: d.profiles.map((p) => ({ ...p })), entries: d.entries.map((e) => ({ ...e })), trustSteps: [...d.trustSteps], boundary: d.boundary, compatibility: [...d.compatibility], grants, telemetry: telemetry ?? null } };

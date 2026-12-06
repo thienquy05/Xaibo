@@ -25,7 +25,7 @@ import { codexHookOps, codexTrustSteps, shimPath } from '../adapters/codex/setup
 import type { Detection, Profile } from '../catalog/detect.ts';
 import type { Catalog } from '../catalog/validate.ts';
 import { claudeConnectRoute, claudeOtelOffer, claudeRetentionOffer, codexOtelOffer, reportOps, retentionOps, type OtelOffer, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
-import { installOtel, otelPlan, type OtelOptions } from './otel.ts';
+import { genericOtlpAgent, installOtel, otelPlan, type OtelOptions } from './otel.ts';
 import { readRegistrations } from '../receivers/registrations.ts';
 import { privateDir, real, REAL_PROFILE_ENABLED, writable } from '../config/bounds.ts';
 import { acquireLock, judge, lockState, type Writer } from '../config/lock.ts';
@@ -826,12 +826,13 @@ export function createConnect(ctx: ConnectContext) {
     const route = p.agent === 'claude' ? 'claude-otel' : 'codex-otel';
     let e: ManifestEntry | undefined;
     try { e = readManifest(ctx.dataDir).find((x) => x.route === route && x.target === b.file && x.state === 'applied'); } catch { return refused('manifest'); }
-    let entry: { id: string; route: Route; state: 'configured' | 'port-changed' | 'access-removed' | 'unknown' } | null = null;
+    let entry: { id: string; route: Route; state: 'configured' | 'port-changed' | 'access-removed' | 'unknown'; registration?: string } | null = null;
     if (e) {
       const regs = readRegistrations(ctx.dataDir); // diff review L4: unreadable is unknown, never access-removed
       const access = !!e.registration && !!regs?.some((g) => g.id === e!.registration);
       const port = Number(/http:\/\/127\.0\.0\.1:(\d+)/.exec(JSON.stringify(e.owned.map((o) => o.value)))?.[1] ?? NaN);
-      entry = { id: e.id, route, state: regs === null ? 'unknown' : !access ? 'access-removed' : live && Number.isFinite(port) && port !== live.port ? 'port-changed' : 'configured' };
+      entry = { id: e.id, route, state: regs === null ? 'unknown' : !access ? 'access-removed' : live && Number.isFinite(port) && port !== live.port ? 'port-changed' : 'configured',
+        ...(e.registration ? { registration: e.registration } : {}) }; // XAIBO-PROD-735: the receipt's key (diff review L4: one manifest read)
     }
     return { status: 'state' as const, offer: b.offer, receiver, entry };
   }
@@ -891,17 +892,30 @@ export function createConnect(ctx: ConnectContext) {
 
   /** XAIBO-PROD-732 (V1B-T04c, review r1 #7): the detail's telemetry view: null for agents other than Claude and Codex; a refusal keeps
    *  the row with an unknown (or unverified) offer. Enums, the entry id and the port only. */
-  function telemetryView(p: Profile): TelemetryView | null {
-    if (p.agent !== 'claude' && p.agent !== 'codex') return null;
+  function telemetryView(p: Profile, receipt?: (registrationId: string) => TelemetryView['data']): TelemetryView | null {
+    if (p.agent !== 'claude' && p.agent !== 'codex') return genericTelemetry(p, receipt);
     let s: ReturnType<typeof telemetryState>;
     try { s = telemetryState(p); } catch { s = refused('failed'); }
     if ('code' in s) {
       const rx = ctx.otlp?.() ?? null, live = rx?.receiver() ?? null;
       return { offer: { state: s.code === 'unverified' ? 'unverified' : 'unknown' }, receiver: !rx ? { state: 'unavailable', port: null } : live ? { state: 'listening', port: live.port } : { state: 'off', port: null }, entry: null };
     }
-    const o = s.offer;
+    const o = s.offer, e = s.entry;
+    // XAIBO-PROD-735 (V1B-T05c): the first-data receipt of the applied entry's own registration; never while access is removed or unknown
+    const data = e?.registration && receipt && (e.state === 'configured' || e.state === 'port-changed') ? receipt(e.registration) : null;
     return { offer: o.state === 'existing' ? { state: 'existing', layout: o.layout, contentOn: o.contentOn } : { state: o.state }, receiver: s.receiver,
-      entry: s.entry ? { id: s.entry.id, state: s.entry.state } : null };
+      entry: e ? { id: e.id, state: e.state } : null, data };
+  }
+  /** XAIBO-PROD-735 (V1B-T05c, D-B-11): a generic producer profile's view from the newest otlp registration of its agent and profile
+   *  (dev-cli --channel otlp); no offer or entry action exists (Connect never writes its configuration). agy and Gemini: none. */
+  function genericTelemetry(p: Profile, receipt?: (registrationId: string) => TelemetryView['data']): TelemetryView | null {
+    if (!genericOtlpAgent(p.agent)) return null;
+    const rx = ctx.otlp?.() ?? null, live = rx?.receiver() ?? null;
+    const receiver = !rx ? { state: 'unavailable' as const, port: null } : live ? { state: 'listening' as const, port: live.port } : { state: 'off' as const, port: null };
+    const regs = readRegistrations(ctx.dataDir);
+    if (regs === null) return { offer: { state: 'unknown' }, receiver, entry: null, data: null };
+    const reg = regs.filter((r) => r.channel === 'otlp' && r.agent === p.agent && r.profile_key === p.id).sort((a, b) => b.created_at - a.created_at)[0];
+    return { offer: { state: reg ? 'connected' : 'absent' }, receiver, entry: reg ? { id: reg.id, state: 'configured' } : null, data: reg && receipt ? receipt(reg.id) : null };
   }
 
   return { previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,
