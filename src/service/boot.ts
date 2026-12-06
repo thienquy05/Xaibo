@@ -43,6 +43,7 @@ import { retainMissions } from './missions/report.ts';
 import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
 import { createOtlp, type SweepResult } from './receivers/otlp.ts';
+import { ingestOtlp } from './adapters/generic/otel.ts';
 import { sweepOtlp } from './integrations/otel.ts';
 import { heldByUs, lockState, tryLock } from './config/lock.ts';
 import { Writer, type Batch } from './store/writer.ts';
@@ -267,8 +268,8 @@ export async function boot(o: BootOptions): Promise<Service> {
     priceFrom(from, notify);
   };
   let hooks: Hooks | undefined;
-  // XAIBO-PROD-728 (V1B-T03): the loopback OTLP receiver, listening only while an OTLP-channel registration exists. T03
-  // stores nothing (T05 maps and stores per P1, D-B-08); T04 calls otlp.sync() after its consented commit.
+  // XAIBO-PROD-728 (V1B-T03): the loopback OTLP receiver, listening only while an OTLP-channel registration exists; T04 calls
+  // otlp.sync() after its consented commit. XAIBO-PROD-733 (V1B-T05a): each queued payload is stored by createOtelIngest.
   let otlp: ReturnType<typeof createOtlp> | undefined;
   // P3-T10: the status engine (P3-T08/T09) over durable hook deliveries and live-window file records.
   const clock = o.now ?? Date.now;
@@ -571,7 +572,7 @@ export async function boot(o: BootOptions): Promise<Service> {
       }
       try { return sweepOtlp(o.dataDir) === null ? 'blocked' : 'ran'; } finally { lock.release(); }
     };
-    otlp = createOtlp({ dataDir: o.dataDir, onPayload: () => undefined, sweep, ...(o.log ? { log: o.log } : {}) });
+    otlp = createOtlp({ dataDir: o.dataDir, onPayload: (reg, signal, body, ts) => { ingestOtlp(writer, reg, signal, body, ts); }, sweep, ...(o.log ? { log: o.log } : {}) });
     void otlp.sync();
     // P5-T07 (review H3): row and file work a purge committed but did not finish (a crash, a stop, a busy backup) is
     // redone off readiness (review M: ingest never waits for its row batches); G5a-2: again shortly after each UTC

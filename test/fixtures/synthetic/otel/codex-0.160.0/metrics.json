@@ -1,0 +1,89 @@
+{
+ "resourceMetrics": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "codex_exec"
+      }
+     },
+     {
+      "key": "host.name",
+      "value": {
+       "stringValue": "IDENTITY-CANARY-HOST"
+      }
+     }
+    ]
+   },
+   "scopeMetrics": [
+    {
+     "scope": {
+      "name": "codex_otel"
+     },
+     "metrics": [
+      {
+       "name": "codex.turn.token_usage",
+       "histogram": {
+        "aggregationTemporality": 2,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1767225600000000000",
+          "timeUnixNano": "1767225605000000000",
+          "count": 1,
+          "sum": 10,
+          "min": 10,
+          "max": 10,
+          "bucketCounts": [
+           0,
+           1
+          ],
+          "explicitBounds": [
+           5
+          ],
+          "attributes": [
+           {
+            "key": "token_type",
+            "value": {
+             "stringValue": "input"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "codex-fixture-model"
+            }
+           }
+          ]
+         }
+        ]
+       }
+      },
+      {
+       "name": "codex.sqlite.init.count",
+       "sum": {
+        "aggregationTemporality": 2,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "timeUnixNano": "1767225605000000000",
+          "asInt": 1,
+          "attributes": [
+           {
+            "key": "db",
+            "value": {
+             "stringValue": "state"
+            }
+           }
+          ]
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

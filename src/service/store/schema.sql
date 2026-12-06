@@ -628,6 +628,31 @@ CREATE TABLE monthly_usage (
   price_revisions TEXT NOT NULL DEFAULT '[]', -- price revision ids that priced the subtotal
   PRIMARY KEY (month, agent, profile_key, model_id)
 ) WITHOUT ROWID;
+CREATE TABLE otel_receipts (
+  registration_id TEXT PRIMARY KEY,
+  agent TEXT NOT NULL,
+  profile_key TEXT NOT NULL,
+  first_ts INTEGER NOT NULL,
+  last_ts INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  day_bytes INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE otel_records (
+  id INTEGER PRIMARY KEY,
+  registration_id TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  profile_key TEXT NOT NULL,
+  signal TEXT NOT NULL CHECK (signal IN ('logs', 'metrics', 'traces')),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 256),
+  native_session_id TEXT CHECK (native_session_id IS NULL OR length(native_session_id) BETWEEN 1 AND 256),
+  dedup TEXT NOT NULL,
+  source_ts INTEGER,
+  received_ts INTEGER NOT NULL,
+  attrs TEXT NOT NULL,
+  UNIQUE (registration_id, dedup)
+);
+CREATE INDEX otel_records_received ON otel_records (received_ts);
+CREATE INDEX otel_records_session ON otel_records (agent, profile_key, native_session_id) WHERE native_session_id IS NOT NULL;
 CREATE TABLE overlays (
   agent TEXT NOT NULL,
   profile_id TEXT NOT NULL,
