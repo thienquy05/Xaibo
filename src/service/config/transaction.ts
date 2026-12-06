@@ -17,11 +17,15 @@ import { isDeepStrictEqual } from 'node:util';
 import { isObj } from '../../shared/ipc.ts';
 import { atomicWrite, fsyncDir, privateDir, writeExclusive } from '../fs-private.ts';
 import { codexOtelRevert, type CodexOtelEdit } from './toml-otel.ts';
+import { codexNotifyRevert, isArgv, isWrapperArgv } from './toml-notify.ts';
+import { isProfileKey } from '../../shared/hook-protocol.ts';
 import { removeRegistration } from '../receivers/registrations.ts';
 
 // XAIBO-PROD-589 (P6-T09a slice B, D-P6-18): report-setup, one fixed route for every report-v1 agent's declared reportSetup
 // XAIBO-PROD-730 (V1B-T04a): claude-otel (settings.json env keys) and codex-otel (config.toml text block, toml-otel.ts)
-const ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-tee', 'codex-hooks', 'agy-hooks', 'claude-retention', 'report-setup', 'claude-otel', 'codex-otel'] as const;
+// XAIBO-PROD-736 (V1B-T06a): codex-notify (config.toml root notify, toml-notify.ts): the wrapper argv [shim, profile key]; the original
+// notifier argv is the owned old value, read later by the notify runtime (T06b); a revert records it in notify-retired.json
+const ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-tee', 'codex-hooks', 'agy-hooks', 'claude-retention', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify'] as const;
 export type Route = (typeof ROUTES)[number];
 /** The OTel routes: each entry names the otlp registration it provisioned, and its file holds a token (written owner-only). */
 export const OTEL_ROUTES: ReadonlySet<Route> = new Set<Route>(['claude-otel', 'codex-otel']);
@@ -333,7 +337,7 @@ export function plan(target: string, route: Route, ops: Op[], bounds: Bounds): P
 /** XAIBO-PROD-730 (V1B-T04a): the codex-otel text route. \`edit\` gets the current text (null: absent) and returns the new text, the
  *  marker block and the kept lines (toml-otel.ts refuses unsupported layouts); the semantic owned list drives the diff (replaced
  *  values as type and hash only, never the owner's exporter credentials), reconcile and the revert checks. Not UTF-8: \`layout\`. */
-export function planText(target: string, route: 'codex-otel', edit: (text: string | null) => CodexOtelEdit, bounds: Bounds): Plan {
+export function planText(target: string, route: 'codex-otel' | 'codex-notify', edit: (text: string | null) => CodexOtelEdit, bounds: Bounds): Plan {
   const file = resolveTarget(target, bounds);
   const cur = readFile(file);
   const text = cur ? cur.bytes.toString('utf8') : null;
@@ -342,7 +346,8 @@ export function planText(target: string, route: 'codex-otel', edit: (text: strin
   if (Buffer.byteLength(e.after) > MAX_BYTES) fail('too-large');
   const mode = cur?.mode ?? NEW_FILE_MODE;
   return {
-    target: file, route, existed: !!cur, preHash: cur ? sha256(cur.bytes) : null, dev: cur?.dev ?? null, ino: cur?.ino ?? null, mode, writeMode: tight(mode),
+    target: file, route, existed: !!cur, preHash: cur ? sha256(cur.bytes) : null, dev: cur?.dev ?? null, ino: cur?.ino ?? null, mode,
+    ...(route === 'codex-otel' ? { writeMode: tight(mode) } : {}), // only the otel file holds a token (XAIBO-PROD-736)
     base: {}, after: e.after, diff: e.owned.map((o) => ({ pointer: o.pointer, new: o.value, ...('old' in o ? { replaced: replacedOf(o.old, true) } : {}) })),
     owned: e.owned, created: [], text: { block: e.block, kept: e.kept, prefix: e.prefix },
   };
@@ -411,7 +416,10 @@ function selfCheck(file: string, p: Plan): boolean {
   }
 }
 
-export interface ApplyOptions { dataDir: string; bounds: Bounds; afterRename?: (file: string) => void; /** otel routes: recorded in the pending entry */ registration?: string }
+export interface ApplyOptions {
+  dataDir: string; bounds: Bounds; afterRename?: (file: string) => void; /** otel routes: recorded in the pending entry */ registration?: string;
+  /** XAIBO-PROD-736: codex-notify, the profile key of the wrapper argv (the runtime's envelope profile) */ profileKey?: string;
+}
 
 export function apply(p: Plan, o: ApplyOptions): ManifestEntry {
   if (resolveTarget(p.target, o.bounds) !== p.target) fail('changed');
@@ -429,7 +437,7 @@ export function apply(p: Plan, o: ApplyOptions): ManifestEntry {
   const entry: ManifestEntry = {
     id: randomUUID(), target: p.target, route: p.route, state: 'pending', existed: p.existed, preHash: p.preHash,
     postHash: sha256(p.after), owned: p.owned, created: p.created, backup, at: new Date().toISOString(),
-    ...(o.registration ? { registration: o.registration } : {}), ...(p.text ? { text: p.text } : {}),
+    ...(o.registration ? { registration: o.registration } : {}), ...(o.profileKey ? { profileKey: o.profileKey } : {}), ...(p.text ? { text: p.text } : {}),
     ...(p.existed && p.writeMode !== undefined && p.writeMode !== p.mode ? { preMode: p.mode } : {}),
   };
   try {
@@ -469,8 +477,13 @@ function checkEntry(e: ManifestEntry) {
   if (e.backup !== null && !BACKUP_NAME.test(e.backup)) fail('manifest');
   if (e.registration !== undefined && (typeof e.registration !== 'string' || !UUID_RE.test(e.registration))) fail('manifest');
   const t = e.text as unknown;
-  if (e.route === 'codex-otel' && !(isObj(t) && typeof t['block'] === 'string' && typeof t['prefix'] === 'string' && Array.isArray(t['kept']) && t['kept'].every((s) => typeof s === 'string'))) fail('manifest');
-  if (e.route !== 'codex-otel' && t !== undefined) fail('manifest');
+  const textRoute = e.route === 'codex-otel' || e.route === 'codex-notify';
+  if (textRoute && !(isObj(t) && typeof t['block'] === 'string' && typeof t['prefix'] === 'string' && Array.isArray(t['kept']) && t['kept'].every((s) => typeof s === 'string'))) fail('manifest');
+  if (!textRoute && t !== undefined) fail('manifest');
+  // XAIBO-PROD-736 (design review r1 #7): exactly the wrapper argv at /notify, its profile key the entry's, an original (if any) an argv
+  if (e.route === 'codex-notify' && !(e.owned.length === 1 && e.owned[0]!.pointer === '/notify' && isArgv(e.owned[0]!.value) && e.owned[0]!.value.length === 2
+    && typeof e.profileKey === 'string' && isProfileKey(e.profileKey) && e.owned[0]!.value[1] === e.profileKey && isWrapperArgv(e.owned[0]!.value)
+    && !e.created.length && (('old' in e.owned[0]!) ? isArgv(e.owned[0]!.old) && !isWrapperArgv(e.owned[0]!.old) && !!e.text?.kept.length : !e.text?.kept.length))) fail('manifest'); // review L5
   if (e.route === 'codex-otel' && !e.owned.every((x) => /^\/otel\/(log_user_prompt|exporter|metrics_exporter)$/.test(x.pointer))) fail('manifest');
   [...e.owned.map((x) => x.pointer), ...e.created].forEach(segments);
 }
@@ -488,12 +501,30 @@ export function restoreFile(target: string, bytes: Buffer | null, expect: string
   fsyncDir(path.dirname(target));
 }
 
+/** XAIBO-PROD-736 (design review r1 #5): a reverted codex-notify entry's wrapper argv and original notifier argv (null: none), newest last,
+ *  at most RETIRED_MAX, in a private file the notify runtime falls back to while a running Codex session still calls the wrapper. */
+export const RETIRED_MAX = 64, RETIRED_BYTES = 1 << 20;
+export const retiredFile = (dataDir: string) => path.join(path.dirname(privateDirs(dataDir).manifest), 'notify-retired.json');
+function retireNotify(dataDir: string, e: ManifestEntry) {
+  const o = e.owned[0]!, file = retiredFile(dataDir);
+  let list: unknown[] = [];
+  try { const v = JSON.parse(readFile(file)?.bytes.toString('utf8') ?? '[]') as unknown; if (Array.isArray(v)) list = v; } catch { list = []; } // unreadable: start over
+  const argv = o.value, rec = { argv, original: 'old' in o ? o.old : null };
+  const next = [...list.filter((x) => !(isObj(x) && isDeepStrictEqual(x['argv'], argv))), rec].slice(-RETIRED_MAX);
+  while (next.length > 1 && Buffer.byteLength(JSON.stringify(next)) > RETIRED_BYTES) next.shift(); // review L7: always readable again
+  atomicWrite(file, `${JSON.stringify(next)}\n`, 0o600);
+  fsyncDir(path.dirname(file));
+}
+
 export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bounds }): RevertResult {
   if (entry.route === 'claude-plugin') fail('route'); // uninstalls through `claude plugin`
   checkEntry(entry);
   // XAIBO-PROD-730 (review M1): an otel entry's access is revoked first, for every caller (removal, Disconnect, Uninstall, the dev
   // CLI), whatever happens to its config below; revoking is always safe (the receiver answers 401)
   if (OTEL_ROUTES.has(entry.route) && entry.registration) removeRegistration(o.dataDir, entry.registration);
+  // XAIBO-PROD-736 (diff review M2): first, for every caller, best effort: running Codex sessions keep the original; a failed write never
+  // blocks the removal (those sessions then skip the original until they restart, as the preview says)
+  if (entry.route === 'codex-notify') { try { retireNotify(o.dataDir, entry); } catch { /* disclosed */ } }
   if (resolveTarget(entry.target, o.bounds) !== entry.target) fail('outside-root');
   const dirs = privateDirs(o.dataDir);
   const others = readManifest(o.dataDir).filter((e) => e.id !== entry.id);
@@ -520,8 +551,8 @@ export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bound
     fsyncDir(path.dirname(entry.target));
     return done('restored');
   }
-  if (entry.text) { // codex-otel: the text inverse, or a conflict that writes nothing
-    const out = codexOtelRevert(cur.bytes.toString('utf8'), { ...entry.text, owned: entry.owned });
+  if (entry.text) { // codex-otel / codex-notify: the text inverse, or a conflict that writes nothing
+    const out = (entry.route === 'codex-notify' ? codexNotifyRevert : codexOtelRevert)(cur.bytes.toString('utf8'), { ...entry.text, owned: entry.owned });
     if (out === null) {
       if (!entry.partial) writeManifest(o.dataDir, upsert(readManifest(o.dataDir), { ...entry, partial: true }));
       return { result: 'structural', conflicts: entry.owned.map((x) => ({ pointer: x.pointer })) };

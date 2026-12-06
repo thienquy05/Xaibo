@@ -8,6 +8,7 @@ import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { readFile, RETENTION_DAYS, type ManifestEntry, type Op } from '../config/transaction.ts';
 import { codexOtelLayout } from '../config/toml-otel.ts';
+import { codexNotifyLayout, isWrapperArgv } from '../config/toml-notify.ts';
 import { claudeCleanup } from '../history/native-availability.ts';
 import { real } from '../config/bounds.ts';
 import { inRange } from './capabilities.ts';
@@ -146,6 +147,29 @@ export function codexOtelOffer(codexHome: string, version: string | null, entrie
   if (layout === 'absent') return { state: 'absent' };
   const o = typeof otel === 'object' && otel !== null ? otel as Record<string, unknown> : {};
   return { state: 'existing', layout: layout === 'table' ? 'supported' : 'unsupported', contentOn: o['log_user_prompt'] === true || o['log_agent_responses'] === true };
+}
+
+/** XAIBO-PROD-736 (V1B-T06a; EC-29; design .handoff/v1b-t06-design.md r1 #6): the Codex versions the notify wrapper is offered for.
+ *  ponytail (O-T06-1): the notify argv contract is documented, not live-verified; chaining appends every trailing argument verbatim, so it
+ *  does not depend on it; the turn-complete mapping waits for the owner's check (T06c). */
+export const NOTIFY_VERIFIED: readonly string[] = ['0.160.0'];
+export type NotifyOffer = { state: 'unverified' | 'connected' | 'conflict' | 'unknown' | 'absent' } | { state: 'existing'; layout: 'supported' | 'unsupported' };
+/** From entries first: an applied or pending codex-notify entry is connected; a wrapper argv in config.toml without one needs review
+ *  (conflict), never connected (design review r1 #9). */
+export function codexNotifyOffer(codexHome: string, version: string | null, entries: ManifestEntry[]): NotifyOffer {
+  if (!version || !NOTIFY_VERIFIED.includes(version)) return { state: 'unverified' };
+  const file = realFile(codexHome, 'config.toml');
+  if (entries.some((e) => e.route === 'codex-notify' && e.target === file)) return { state: 'connected' };
+  let layout: ReturnType<typeof codexNotifyLayout>, notify: unknown;
+  try {
+    const cur = file ? readFile(file) : null;
+    const text = cur ? cur.bytes.toString('utf8') : null;
+    layout = text === null ? 'absent' : codexNotifyLayout(text);
+    notify = text === null ? undefined : (parseToml(text) as Record<string, unknown>)['notify'];
+  } catch { return { state: 'unknown' }; }
+  if (layout === 'absent') return { state: 'absent' };
+  if (isWrapperArgv(notify)) return { state: 'conflict' };
+  return { state: 'existing', layout };
 }
 
 /** The S8 Claude env keys (user settings.json, D-B-08): logs and metrics over OTLP/HTTP JSON to the loopback receiver; no traces

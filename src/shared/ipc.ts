@@ -889,7 +889,7 @@ export type ClearUsageResult = (typeof CLEAR_USAGE_RESULTS)[number];
 // XAIBO-PROD-580: a tee-on preview is a Connect preview; XAIBO-PROD-732 (V1B-T04c): telemetry previews and applies answer the Connect shapes
 const CONNECT_TYPES = ['connectPreview', 'connectApply', 'teePreview', 'telemetryPreview', 'telemetryApply'] as const;
 // XAIBO-PROD-730 (V1B-T04a): the otel routes appear in reconcile, removal and Uninstall items (the UI rows are T04c)
-export const CONNECT_ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'codex-hooks', 'agy-hooks', 'report-setup', 'claude-otel', 'codex-otel'] as const;
+export const CONNECT_ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'codex-hooks', 'agy-hooks', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify'] as const; // XAIBO-PROD-736
 export type ConnectRoute = (typeof CONNECT_ROUTES)[number];
 export const CONNECT_LIMITS = { steps: 3, diff: 64, value: 16_384, text: 8_192, trust: 8, entries: 8, list: 256 } as const;
 export interface ConnectSelections { retention: boolean; tee: boolean }

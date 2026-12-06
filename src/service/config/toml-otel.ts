@@ -104,15 +104,23 @@ export function codexOtelEdit(text: string | null, v: { port: number; token: str
 }
 
 /** The current text without Xaibo's block and kept prefixes, or null when that cannot be done safely (a conflict). */
-export function codexOtelRevert(current: string, e: Pick<CodexOtelEdit, 'block' | 'kept' | 'prefix' | 'owned'>): string | null {
-  const at = current.indexOf(e.block);
-  if (at < 0 || current.indexOf(e.block, at + 1) >= 0) return null;
-  const head = current.slice(0, at), tail = current.slice(at + e.block.length);
+/** The text without Xaibo's marker block (exactly once) and the separator it added before it where removing that is safe; null when the
+ *  block is missing or duplicated. Shared by the codex-otel and codex-notify text routes (XAIBO-PROD-736). */
+export function cutBlock(current: string, block: string, prefix: string): string | null {
+  const at = current.indexOf(block);
+  if (at < 0 || current.indexOf(block, at + 1) >= 0) return null;
+  const head = current.slice(0, at), tail = current.slice(at + block.length);
   // review L3: the separator Xaibo added goes only where removing it cannot join two of the owner's lines: what stays ends a line,
   // or the block is still last and Xaibo added a missing final newline (two EOLs)
-  const cut = e.prefix && head.endsWith(e.prefix) ? head.slice(0, -e.prefix.length) : null;
-  const safe = cut !== null && (cut === '' || cut.endsWith('\n') || (tail === '' && (e.prefix === '\n\n' || e.prefix === '\r\n\r\n')));
-  let out = (safe ? cut : head) + tail;
+  const cut = prefix && head.endsWith(prefix) ? head.slice(0, -prefix.length) : null;
+  const safe = cut !== null && (cut === '' || cut.endsWith('\n') || (tail === '' && (prefix === '\n\n' || prefix === '\r\n\r\n')));
+  return (safe ? cut : head) + tail;
+}
+
+export function codexOtelRevert(current: string, e: Pick<CodexOtelEdit, 'block' | 'kept' | 'prefix' | 'owned'>): string | null {
+  const cutOut = cutBlock(current, e.block, e.prefix);
+  if (cutOut === null) return null;
+  let out = cutOut;
   for (const l of e.kept) {
     const k = KEPT + l, i = out.indexOf(k);
     if (i < 0 || out.indexOf(k, i + 1) >= 0) return null;
