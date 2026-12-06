@@ -44,7 +44,7 @@ import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProble
 import { startHooks, type Hooks } from './receivers/intake.ts';
 import { createOtlp, type SweepResult } from './receivers/otlp.ts';
 import { sweepOtlp } from './integrations/otel.ts';
-import { lockState, tryLock } from './config/lock.ts';
+import { heldByUs, lockState, tryLock } from './config/lock.ts';
 import { Writer, type Batch } from './store/writer.ts';
 import type { Stage } from './metrics/store.ts';
 import { METRIC_CAP } from '../shared/metrics.ts';
@@ -563,6 +563,7 @@ export async function boot(o: BootOptions): Promise<Service> {
     const sweep = (): SweepResult => { // XAIBO-PROD-731 (T04b review r1 #1): a live holder is busy (state kept), anything else blocked
       let lock = tryLock(o.dataDir, 'service');
       if (!lock) {
+        if (heldByUs(o.dataDir)) return 'busy'; // XAIBO-PROD-732: our own apply's lock, whatever the stamp probe says
         const s = lockState(o.dataDir); // diff review L3: released in between: try once more; still held is busy
         if (s !== 'free') return s === 'busy' ? 'busy' : 'blocked';
         lock = tryLock(o.dataDir, 'service');

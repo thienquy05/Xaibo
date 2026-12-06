@@ -267,7 +267,7 @@ const request = accept(parsePortRequest, (req, port: MessagePortMain) => {
         const c = integrationsFor(s);
         const result: IntegrationDetailResult = c === null ? { status: 'refused', code: 'starting' } : c === 'unavailable' || !dataDir ? { status: 'refused', code: 'unavailable' }
           : answerIntegrationDetail({ db, catalog: s.catalog(), detections: s.detections, profiles: s.profiles(), home: homedir(), now: Date.now(),
-            reconcile: () => c.reconcile(s.profiles() ?? []), grantState: (agent) => s.grantState(agent), ...pageEvidence({ db, dataDir }) }, req.key);
+            reconcile: () => c.reconcile(s.profiles() ?? []), grantState: (agent) => s.grantState(agent), telemetry: (p) => c.telemetryView(p), ...pageEvidence({ db, dataDir }) }, req.key);
         port.postMessage({ v: IPC_VERSION, type: 'integrationDetail', id: req.id, result } satisfies PortMessage);
         break;
       }
@@ -280,6 +280,7 @@ const request = accept(parsePortRequest, (req, port: MessagePortMain) => {
       // XAIBO-PROD-558 (P6-T03 part 1b): Connect, Disconnect, Uninstall; a preview belongs to this port
       case 'connectPreview': case 'connectApply': case 'removalPreview': case 'removalApply': case 'cleanupPreview': case 'cleanupApply': case 'lockClearPreview': // XAIBO-PROD-576; 613: no bare removal (R1)
       case 'teePreview': case 'teeRemovalPreview': // XAIBO-PROD-580: the separate tee (R6)
+      case 'telemetryPreview': case 'telemetryApply': case 'telemetryRemovalPreview': // XAIBO-PROD-732
         // part 2a: awaited (the lock is released before the reply); a closed port drops the reply
         void answerIntegrations({ readOnly: s.store.readOnly, connect: () => integrationsFor(s), profile: (id) => s.profiles()?.find((p) => p.id === id), profiles: () => s.profiles() ?? [] }, req, port)
           .then((m) => { try { port.postMessage(m); } catch { /* the window closed */ } }, () => { // code review L-a: never unanswered

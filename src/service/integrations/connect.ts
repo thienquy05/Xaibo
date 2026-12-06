@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isProfileKey } from '../../shared/hook-protocol.ts';
-import { APPLY_ITEMS, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type RemovalItem } from '../../shared/ipc.ts';
+import { APPLY_ITEMS, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type RemovalItem, type TelemetryView } from '../../shared/ipc.ts';
 import { agyHooksFile, checkAgyInstall } from '../adapters/agy/setup.ts';
 import { deployShim, installPlugin, PLUGIN_REF, pluginHooks, previewPlugin, teePlan, uninstallPlugin, type PluginOptions, type PluginPreview } from '../adapters/claude/setup.ts';
 import { codexHookOps, codexTrustSteps, shimPath } from '../adapters/codex/setup.ts';
@@ -733,6 +733,20 @@ export function createConnect(ctx: ConnectContext) {
         steps: h.steps.map((s) => ({ route: s.route, target: s.plan.target, owned: s.plan.owned, created: s.plan.created, preHash: s.plan.preHash, dev: s.plan.dev, ino: s.plan.ino, mode: s.plan.mode })) });
       return { items, digest, owner: h.owner, run: () => locked(h.plugin ? 'external' : 'service', () => applyLocked(previewId, h.owner, true)) };
     }
+    if (kind === 'telemetry') { // XAIBO-PROD-732 (review r1 #3): never a telemetry value in main's dialog but the endpoint
+      const h = telemetry.get(previewId);
+      if (!h) return refused('preview-invalid');
+      if (at > h.expiresAt) return refused('preview-expired');
+      if (!h.real && !nowReal(h.profile)) return refused('not-real');
+      const p = h.profile, port = Number(/http:\/\/127\.0\.0\.1:(\d+)/.exec(JSON.stringify(h.plan.owned.map((o) => o.value)))?.[1] ?? NaN);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return refused('failed'); // diff review LOW-1: never confirm an endpoint Xaibo can't name
+      const items: [ApplyLabel, string][] = [['agent', p.agent], ['profile', p.id], ['folder', p.root], ['file', h.plan.target],
+        ['change', `${h.plan.route}: ${h.plan.preHash === null ? 'create' : 'modify'}, ${h.plan.owned.length} owned`], ['value', `http://127.0.0.1:${port}`]];
+      if (h.replace) items.push(['change', "Replaces the existing exporter; its destination stops receiving this profile's telemetry."]);
+      const digest = JSON.stringify({ p, replace: h.replace, offer: h.offer, route: h.plan.route, target: h.plan.target, owned: h.plan.owned, created: h.plan.created,
+        preHash: h.plan.preHash, dev: h.plan.dev, ino: h.plan.ino, mode: h.plan.mode, port });
+      return { items, digest, owner: h.owner, run: () => applyTelemetry(previewId, h.owner, true) };
+    }
     if (kind === 'removal') {
       const r = removals.get(previewId);
       if (!r) return refused('preview-invalid');
@@ -826,6 +840,7 @@ export function createConnect(ctx: ConnectContext) {
     if (!held) { const state = lockState(ctx.dataDir); if (state !== 'free') return refused(state); }
     const b = otelBase(p);
     if ('status' in b) return b;
+    if (replace && b.offer.state !== 'existing') return refused('changed'); // XAIBO-PROD-732 review r1 #4: nothing to replace
     if (b.offer.state === 'existing') {
       if (!replace) return refused('existing'); // EC-30: Keep is the default and records nothing
       if (b.offer.layout === 'unsupported') return refused('layout');
@@ -846,10 +861,11 @@ export function createConnect(ctx: ConnectContext) {
     const step: StepView = { route: plan.route, target: plan.target, diff: plan.diff };
     return { status: 'preview' as const, previewId, profileId: p.id, ttlMs: TTL_MS, step, offer: b.offer, port: hold.port };
   }
-  async function applyTelemetry(previewId: string, owner?: unknown) {
+  /** \`confirmed\` (XAIBO-PROD-732, review r1 #2): only main's confirmation (offered('telemetry').run) passes it; it skips both real-class checks. */
+  async function applyTelemetry(previewId: string, owner?: unknown, confirmed = false) {
     if (!denied) return refused('bounds-unavailable');
     const pre = telemetry.get(previewId);
-    if (pre && pre.owner === owner && (pre.real || nowReal(pre.profile))) return refused('needs-confirmation'); // r1 #3, before the lock
+    if (!confirmed && pre && pre.owner === owner && (pre.real || nowReal(pre.profile))) return refused('needs-confirmation'); // r1 #3, before the lock
     let hold: { port: number; release(): void } | undefined;
     try {
       return await locked('service', async () => {
@@ -860,7 +876,7 @@ export function createConnect(ctx: ConnectContext) {
         const again = async () => ({ status: 'needs-preview' as const, preview: await previewTelemetry(h.profile, h.replace, owner, true) });
         const b = otelBase(h.profile);
         if ('status' in b) return b;
-        if (!permitted(b.t)) return refused('needs-confirmation'); // r1 #3, under the lock with the live target
+        if (!confirmed && !permitted(b.t)) return refused('needs-confirmation'); // r1 #3, under the lock with the live target
         if (!isDeepStrictEqual(b.offer, h.offer)) return again(); // r1 #2: version, policy, layout as previewed
         const rx = ctx.otlp?.() ?? null;
         if (!rx) return refused('receiver-unavailable');
@@ -873,6 +889,21 @@ export function createConnect(ctx: ConnectContext) {
     } finally { hold?.release(); } // r1 #1: after the lock and its sync
   }
 
+  /** XAIBO-PROD-732 (V1B-T04c, review r1 #7): the detail's telemetry view: null for agents other than Claude and Codex; a refusal keeps
+   *  the row with an unknown (or unverified) offer. Enums, the entry id and the port only. */
+  function telemetryView(p: Profile): TelemetryView | null {
+    if (p.agent !== 'claude' && p.agent !== 'codex') return null;
+    let s: ReturnType<typeof telemetryState>;
+    try { s = telemetryState(p); } catch { s = refused('failed'); }
+    if ('code' in s) {
+      const rx = ctx.otlp?.() ?? null, live = rx?.receiver() ?? null;
+      return { offer: { state: s.code === 'unverified' ? 'unverified' : 'unknown' }, receiver: !rx ? { state: 'unavailable', port: null } : live ? { state: 'listening', port: live.port } : { state: 'off', port: null }, entry: null };
+    }
+    const o = s.offer;
+    return { offer: o.state === 'existing' ? { state: 'existing', layout: o.layout, contentOn: o.contentOn } : { state: o.state }, receiver: s.receiver,
+      entry: s.entry ? { id: s.entry.id, state: s.entry.state } : null };
+  }
+
   return { previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,
-    telemetryState, previewTelemetry, applyTelemetry };
+    telemetryState, telemetryView, previewTelemetry, applyTelemetry };
 }

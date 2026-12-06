@@ -25,6 +25,8 @@ const TEXT: Record<ApplyKind, { title: string; question: string; button: string 
   removal: { title: 'Disconnect a real profile', question: "Revert Xaibo's changes in a real agent profile?", button: 'Disconnect' },
   cleanup: { title: 'Clean up records', question: "Remove Xaibo's records of changes that were already removed outside Xaibo?", button: 'Clean up' },
   'lock-clear': { title: 'Clear a stale lock', question: 'Clear this stale integration lock?', button: 'Clear lock' },
+  // XAIBO-PROD-732 (V1B-T04c): telemetry on a real profile; the offer never lists a token or header value
+  telemetry: { title: 'Send telemetry to Xaibo', question: 'Apply this telemetry configuration to a real agent profile?', button: 'Apply' },
 };
 
 /** The native confirmation for an offer; null when its escaped detail is over the budget (refused, never cut). */

@@ -197,6 +197,10 @@ export function createClient(port: PortLike, push: Pushes) {
     /** XAIBO-PROD-581: the separate tee's previews (unit 6a). */
     async teePreview(profileId: string): Promise<ConnectReply> { return (await ask({ type: 'teePreview', profileId }, 'teePreview')).result; },
     async teeRemovalPreview(profileId: string): Promise<RemovalReply> { return (await ask({ type: 'teeRemovalPreview', profileId }, 'teeRemovalPreview')).result; },
+    /** XAIBO-PROD-732 (V1B-T04c): OTel telemetry previews and apply (a refusal is a result). */
+    async telemetryPreview(profileId: string, replace: boolean): Promise<ConnectReply> { return (await ask({ type: 'telemetryPreview', profileId, replace }, 'telemetryPreview')).result; },
+    async telemetryApply(previewId: string): Promise<ConnectReply> { return (await ask({ type: 'telemetryApply', previewId }, 'telemetryApply')).result; },
+    async telemetryRemovalPreview(profileId: string): Promise<RemovalReply> { return (await ask({ type: 'telemetryRemovalPreview', profileId }, 'telemetryRemovalPreview')).result; },
     async overlay(op: OverlayOp): Promise<OverlayResult> { return (await ask({ type: 'overlay', op }, 'overlay')).result; },
     /** P4-T07a: the session's cost breakdown; null for an unknown session. */
     async cost(session: number): Promise<CostDetail | null> { return (await ask({ type: 'cost', session }, 'cost')).cost; },

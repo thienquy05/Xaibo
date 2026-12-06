@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CleanupReply, ConnectReply, IntegrationDetail, RemovalReply } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
-import { actionTitle, applyLabel, canApply, conflictTexts, dialogStep, effectTexts, lockClearText, nativeClose, openDialog, previewItems, refusalText, type DialogAction, type DialogEvent, type DialogState, type LockClearApi, type Send } from './integration-dialog.ts';
+import { actionTitle, applyLabel, canApply, closeNote, conflictTexts, dialogStep, effectTexts, lockClearText, nativeClose, openDialog, previewItems, refusalText, type DialogAction, type DialogEvent, type DialogState, type LockClearApi, type Send } from './integration-dialog.ts';
 
 /** The previewed writes; a refusal is a result. Connect never asks for the tee; the tee has its own previews. */
 export interface WriteApi extends LockClearApi {
@@ -22,8 +22,13 @@ export interface WriteApi extends LockClearApi {
   /** XAIBO-PROD-581: the separate tee's previews (unit 6a); applied by connectApply / removalApply. */
   teePreview(profileId: string): Promise<ConnectReply>;
   teeRemovalPreview(profileId: string): Promise<RemovalReply>;
+  /** XAIBO-PROD-732: OTel telemetry previews (replace: the owner's explicit choice) and apply; removal applied by removalApply. */
+  telemetryPreview(profileId: string, replace: boolean): Promise<ConnectReply>;
+  telemetryApply(previewId: string): Promise<ConnectReply>;
+  telemetryRemovalPreview(profileId: string): Promise<RemovalReply>;
 }
 function request(api: WriteApi, a: DialogAction, send: Send): Promise<ConnectReply | RemovalReply | CleanupReply> {
+  if (a.kind === 'telemetry') return send.kind === 'apply' ? (a.enabled ? api.telemetryApply(send.previewId) : api.removalApply(send.previewId)) : a.enabled ? api.telemetryPreview(a.profileId, send.replace === true) : api.telemetryRemovalPreview(a.profileId);
   if (a.kind === 'tee') return send.kind === 'apply' ? (a.enabled ? api.connectApply(send.previewId) : api.removalApply(send.previewId)) : a.enabled ? api.teePreview(a.profileId) : api.teeRemovalPreview(a.profileId);
   if (send.kind === 'apply') return a.kind === 'connect' ? api.connectApply(send.previewId) : a.kind === 'cleanup' ? api.cleanupApply(send.previewId) : api.removalApply(send.previewId);
   return a.kind === 'connect' ? api.connectPreview(a.profileId, send.retention) : a.kind === 'cleanup' ? api.cleanupPreview(a.profileId) : api.removalPreview(a.kind === 'uninstall' ? null : a.profileId);
@@ -45,6 +50,7 @@ export function IntegrationDiffDialog({ open, detail, api, lastKnown, onDone }: 
   const clearing = useRef(false), closeBtn = useRef<HTMLButtonElement>(null);
   const close = (focus: 'heading' | 'trigger', note: string | null) => {
     if (clearing.current) return; // main's confirmation is open: its outcome must land here
+    note ??= closeNote(sRef.current); // XAIBO-PROD-732: an existing exporter kept by choice
     setClear(null);
     sRef.current = null;
     setS(null);
@@ -74,7 +80,7 @@ export function IntegrationDiffDialog({ open, detail, api, lastKnown, onDone }: 
     sent.current = false;
     setS(o.s);
     if (!dialog.current?.open) dialog.current?.showModal();
-    go(o.s.action, o.send);
+    if (o.send) go(o.s.action, o.send); // XAIBO-PROD-732: the Keep choice asks nothing
   }, [open?.n]);
   const reviewing = s?.phase === 'review' ? s.preview : null;
   useEffect(() => { // Apply goes off when the held preview expires
@@ -119,12 +125,13 @@ export function IntegrationDiffDialog({ open, detail, api, lastKnown, onDone }: 
     const what = nativeClose(sRef.current, dialog.current?.open === true);
     if (what === 'ignore') return;
     if (what === 'reopen') { dialog.current?.showModal(); return; } // applying blocks dismissal
+    const note = closeNote(sRef.current); // diff review LOW-2: Escape at Keep notes it too
     sRef.current = null;
     setS(null);
-    onDone({ note: null, focus: 'trigger', sent: sent.current });
+    onDone({ note, focus: 'trigger', sent: sent.current });
   };
 
-  const pending = s !== null && (s.phase === 'loading' || s.phase === 'review' || s.phase === 'recalculating' || s.phase === 'applying');
+  const pending = s !== null && (s.phase === 'choose' || s.phase === 'loading' || s.phase === 'review' || s.phase === 'recalculating' || s.phase === 'applying');
   const items = s ? previewItems(s, detail) : [], conflicts = s ? conflictTexts(s, detail) : [], effects = s && s.preview ? effectTexts(s) : [];
   const choices = items.filter((i) => i.check !== null), applying = s?.phase === 'applying';
   const scope = !s ? '' : s.action.kind === 'uninstall' ? 'All profiles: every Xaibo integration below is removed.'
@@ -136,6 +143,13 @@ export function IntegrationDiffDialog({ open, detail, api, lastKnown, onDone }: 
         <>
           <h2 id="diff-title">{actionTitle(s.action, visible(detail.row.name))}</h2>
           <p id="diff-scope">{scope}</p>
+          {s.action.kind === 'telemetry' && s.choice ? ( /* XAIBO-PROD-732 (design §6.16.4): Keep is the default; Send must be chosen */
+            <fieldset className="x-radios">
+              <legend>Telemetry destination</legend>
+              <label className="x-radio"><input type="radio" name="telemetry-destination" checked={s.choice === 'keep'} aria-disabled={applying || undefined} onChange={() => { if (!applying) step({ type: 'choice', send: false }); }} />Keep current telemetry destination</label>
+              <label className="x-radio"><input type="radio" name="telemetry-destination" checked={s.choice === 'send'} aria-disabled={applying || undefined} onChange={() => { if (!applying) step({ type: 'choice', send: true }); }} />Send this profile's telemetry to Xaibo</label>
+            </fieldset>
+          ) : null}
           {choices.length ? (
             <fieldset className="x-radios">
               <legend>Changes</legend>
@@ -163,7 +177,7 @@ export function IntegrationDiffDialog({ open, detail, api, lastKnown, onDone }: 
           <div className="x-dialog-actions">{/* Close replaces the pressed buttons after a failure, so it takes focus (XAIBO-PROD-607: its own key, so React mounts a fresh button and autoFocus runs, never the reused Cancel node) */}
             {pending ? <>
               <button type="button" className="x-btn x-btn-secondary" autoFocus aria-disabled={applying || undefined} onClick={() => { if (!applying) close('trigger', null); }}>Cancel</button>
-              <button type="button" className={`x-btn ${s.action.kind === 'connect' || s.action.kind === 'cleanup' || (s.action.kind === 'tee' && s.action.enabled) ? 'x-btn-primary' : 'x-btn-danger'}`} aria-disabled={!canApply(s) || undefined} aria-busy={applying || undefined}
+              <button type="button" className={`x-btn ${s.action.kind === 'connect' || s.action.kind === 'cleanup' || ((s.action.kind === 'tee' || s.action.kind === 'telemetry') && s.action.enabled) ? 'x-btn-primary' : 'x-btn-danger'}`} aria-disabled={!canApply(s) || undefined} aria-busy={applying || undefined}
                 onClick={() => step({ type: 'apply' })}>{applyLabel(s.action)}</button>
             </> : <>
               <button key="close" ref={closeBtn} type="button" className="x-btn x-btn-secondary" autoFocus aria-disabled={clear?.busy || undefined} onClick={() => close('trigger', null)}>Close</button>

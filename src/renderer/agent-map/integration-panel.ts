@@ -84,3 +84,36 @@ export async function focusInvoker(find: () => { focus(): void } | null, fallbac
 /** XAIBO-PROD-598 (E2E finding): a folder approval can list an imported agent's first profile (its profile-less key is then
  *  gone) and a folder revoke can remove it again; the panel moves to the agent's first listed row. */
 export const agentRow = (rows: readonly IntegrationRow[], agent: string): IntegrationKey | null => rows.find((r) => r.key.agent === agent)?.key ?? null;
+
+// XAIBO-PROD-732 (V1B-T04c; design §6.16.4, .handoff/v1b-t04-design.md "T04c plan" r1 #8): the Optional sources rows for the profile's
+// agent. Claude and Codex telemetry from the detail's telemetry view; Gemini and agy reason rows with no action. Off or an existing
+// exporter with a supported layout: Preview; an entry in any state: Preview removal; policy, unverified, unknown or unsupported: none.
+// Generic telemetry and Codex notify rows arrive with T05 and T06; first-data receipt with T05.
+export interface TelemetryRow {
+  source: string; state: string; coverage: string; details: string;
+  action: { kind: 'preview' | 'removal'; label: string; existing: boolean } | null;
+}
+const TEL_NAME: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
+const ENTRY_TEXT: Record<NonNullable<NonNullable<IntegrationDetail['telemetry']>['entry']>['state'], string> = {
+  configured: 'Configured · waiting for first data', 'port-changed': 'Port changed — review configuration',
+  'access-removed': 'Access removed; configuration needs review', unknown: 'Unknown',
+};
+const OFFER_TEXT: Record<string, string> = { policy: 'Set by managed policy', unverified: 'Not verified for this version', unknown: 'Unknown', connected: 'Unknown' };
+export function telemetryRows(d: IntegrationDetail): TelemetryRow[] {
+  const a = d.row.key.agent;
+  if (a === 'gemini') return [{ source: 'Gemini Telemetry', state: 'Unavailable', coverage: 'Gemini qualification deferred', details: '', action: null }];
+  if (a === 'agy') return [{ source: 'agy Telemetry', state: 'Unavailable', coverage: 'No verified telemetry contract', details: '', action: null }];
+  const t = d.telemetry, name = TEL_NAME[a];
+  if (!name || !t || d.row.key.profileId === null) return [];
+  const rx = t.receiver, coverage = a === 'codex' ? 'IDE unavailable' : 'Local usage and timing';
+  let details = `Local receiver: ${rx.state === 'listening' ? 'Listening' : rx.state === 'off' ? 'Off' : 'Unavailable'}${rx.port !== null ? ` · Port: ${rx.port}` : ''}`;
+  const row = (state: string, action: TelemetryRow['action'] = null, cov = coverage): TelemetryRow => ({ source: `${name} Telemetry`, state, coverage: cov, details, action });
+  if (t.entry) {
+    if (t.entry.state === 'port-changed') details += ' · To update: Preview removal, then Preview again';
+    return [row(ENTRY_TEXT[t.entry.state], { kind: 'removal', label: `Preview removal of ${name} telemetry`, existing: false })];
+  }
+  const o = t.offer;
+  if (o.state === 'absent') return [row('Off', { kind: 'preview', label: `Preview ${name} telemetry`, existing: false })];
+  if (o.state === 'existing') return [o.layout === 'supported' ? row('Off', { kind: 'preview', label: `Preview ${name} telemetry`, existing: true }) : row('Off', null, 'Cannot safely edit this configuration')];
+  return [row(OFFER_TEXT[o.state] ?? 'Unknown')];
+}

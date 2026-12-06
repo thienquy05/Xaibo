@@ -11,24 +11,32 @@ import { APPLYING, RESULT_UNAVAILABLE } from '../model.ts';
 import { entryText, ROUTE } from './integration-panel.ts';
 
 /** XAIBO-PROD-581 (unit 6b): `tee` is the separate status-line tee (on: a tee-only Connect preview; off: the tee entry's removal). */
+/** XAIBO-PROD-732 (V1B-T04c, design §6.16.4): \`telemetry\` is a profile's OTel telemetry row: enabled = the setup preview (existing: the
+ *  dialog opens at the Keep / Send choice), else the removal of its telemetry entry. */
 export type DialogAction = { kind: 'connect'; profileId: string } | { kind: 'disconnect'; profileId: string } | { kind: 'uninstall' } | { kind: 'cleanup'; profileId: string }
-  | { kind: 'tee'; profileId: string; enabled: boolean };
+  | { kind: 'tee'; profileId: string; enabled: boolean } | { kind: 'telemetry'; profileId: string; agent: 'claude' | 'codex'; enabled: boolean; existing: boolean };
 export type ActionKind = DialogAction['kind'];
-/** The panel's buttons (the tee is its own toggle). */
-export type PanelAction = Exclude<ActionKind, 'tee'>;
+/** The panel's buttons (the tee is its own toggle; telemetry has its rows). */
+export type PanelAction = Exclude<ActionKind, 'tee' | 'telemetry'>;
 type CleanupPreview = Extract<CleanupReply, { status: 'preview' }>;
 export type Preview = ConnectPreview | RemovalPreview | CleanupPreview;
 export type Reply = ConnectReply | RemovalReply | CleanupReply;
-export type Phase = 'loading' | 'review' | 'recalculating' | 'applying' | 'success' | 'failed' | 'unavailable';
+export type Phase = 'choose' | 'loading' | 'review' | 'recalculating' | 'applying' | 'success' | 'failed' | 'unavailable';
 /** seq: the latest request; only its reply counts. retention: what the shown (or awaited) Connect preview selected. */
 /** code (XAIBO-PROD-613): why a preview was refused (stale-lock: the dialog then asks whether Xaibo can clear the lock). */
-export interface DialogState { action: DialogAction; phase: Phase; seq: number; preview: Preview | null; retention: boolean; expired: boolean; text: string; code?: string }
-export type Send = { seq: number; kind: 'preview'; retention: boolean } | { seq: number; kind: 'apply'; previewId: string };
-export type DialogEvent = { type: 'reply'; seq: number; reply: Reply } | { type: 'lost'; seq: number } | { type: 'retention'; on: boolean } | { type: 'apply' } | { type: 'expired'; previewId: string };
+/** choice (XAIBO-PROD-732): an existing exporter's Keep / Send choice (telemetry only). */
+export interface DialogState { action: DialogAction; phase: Phase; seq: number; preview: Preview | null; retention: boolean; expired: boolean; text: string; code?: string; choice?: 'keep' | 'send' }
+export type Send = { seq: number; kind: 'preview'; retention: boolean; replace?: boolean } | { seq: number; kind: 'apply'; previewId: string };
+export type DialogEvent = { type: 'reply'; seq: number; reply: Reply } | { type: 'lost'; seq: number } | { type: 'retention'; on: boolean } | { type: 'apply' } | { type: 'expired'; previewId: string }
+  | { type: 'choice'; send: boolean };
+const NO_CHANGE = 'No changes selected';
 
 /** seq: above every request an earlier open of the same dialog sent (code review H1: a late reply from a cancelled open is dropped). */
-export function openDialog(action: DialogAction, seq = 1): { s: DialogState; send: Send } {
+export function openDialog(action: DialogAction, seq = 1): { s: DialogState; send?: Send } {
   const retention = action.kind === 'connect';
+  // XAIBO-PROD-732: an existing exporter opens at Keep (nothing asked, Apply off); otherwise the preview at once
+  if (action.kind === 'telemetry' && action.enabled && action.existing) return { s: { action, phase: 'choose', seq, preview: null, retention: false, expired: false, text: NO_CHANGE, choice: 'keep' } };
+  if (action.kind === 'telemetry') return { s: { action, phase: 'loading', seq, preview: null, retention: false, expired: false, text: 'Preparing the preview…' }, send: { seq, kind: 'preview', retention: false, replace: false } };
   return { s: { action, phase: 'loading', seq, preview: null, retention, expired: false, text: 'Preparing the preview…' }, send: { seq, kind: 'preview', retention } };
 }
 
@@ -43,6 +51,13 @@ export const canApply = (s: DialogState) => s.phase === 'review' && !s.expired &
 const CHANGED = 'The configuration changed since the preview. Review the new changes, then apply again.';
 export function dialogStep(s: DialogState, e: DialogEvent): { s: DialogState; send?: Send } {
   switch (e.type) {
+    case 'choice': { // XAIBO-PROD-732 (review r1 #6): Keep drops the preview and any late reply (a newer seq); Send asks for the replace preview
+      if (s.action.kind !== 'telemetry' || !s.action.enabled || !['choose', 'review', 'recalculating'].includes(s.phase)) return { s };
+      const seq = s.seq + 1;
+      if (!e.send) return s.choice === 'keep' && s.phase === 'choose' ? { s } : { s: { ...s, phase: 'choose', seq, preview: null, choice: 'keep', expired: false, text: NO_CHANGE } };
+      if (s.choice === 'send') return { s };
+      return { s: { ...s, phase: 'recalculating', seq, choice: 'send', text: 'Preparing the preview…' }, send: { seq, kind: 'preview', retention: false, replace: true } };
+    }
     case 'retention': {
       const p = s.preview;
       if (s.phase !== 'review' || s.action.kind !== 'connect' || !p || !('retention' in p) || !p.retention?.offered || e.on === s.retention) return { s };
@@ -66,7 +81,11 @@ export function dialogStep(s: DialogState, e: DialogEvent): { s: DialogState; se
       if (e.seq !== s.seq) return { s };
       const r = e.reply;
       if (s.phase === 'loading' || s.phase === 'recalculating') {
-        if (r.status === 'preview') return { s: { ...s, phase: 'review', preview: r, expired: false, text: s.phase === 'recalculating' ? 'Preview updated.' : '' } };
+        if (r.status === 'preview') return { s: { ...s, phase: 'review', preview: r, expired: false, text: s.phase === 'recalculating' && s.action.kind !== 'telemetry' ? 'Preview updated.' : '' } };
+        // XAIBO-PROD-732 (review r1 #4): the profile already sends telemetry elsewhere (a stale detail): the Keep / Send choice
+        if (r.status === 'refused' && r.code === 'existing' && s.action.kind === 'telemetry' && s.action.enabled) {
+          return { s: { ...s, phase: 'choose', preview: null, choice: 'keep', expired: false, text: 'This profile already sends telemetry elsewhere. Keep it, or choose to send it to Xaibo.' } };
+        }
         // XAIBO-PROD-613 review NIT: a stale lock is checked first (the offer or the manual steps follow)
         return { s: { ...s, phase: 'failed', ...(r.status === 'refused' ? { code: r.code } : {}), text: r.status === 'refused' ? (r.code === 'stale-lock' ? 'Checking the lock…' : refusalText(r.code)) : "Couldn't prepare the preview. Nothing was changed." } };
       }
@@ -76,7 +95,7 @@ export function dialogStep(s: DialogState, e: DialogEvent): { s: DialogState; se
         if (p && p.status === 'preview') return { s: { ...s, phase: 'review', preview: p, expired: false, text: CHANGED } };
         return { s: { ...s, phase: 'failed', text: p ? refusalText(p.code) : 'The configuration changed since the preview. Close and open it again.' } };
       }
-      const ok = outcomeText(s.action.kind, r);
+      const ok = outcomeText(s.action.kind, r, s.action.kind !== 'telemetry' || s.action.enabled);
       return { s: { ...s, phase: ok.done ? 'success' : 'failed', text: ok.text } };
     }
   }
@@ -84,7 +103,15 @@ export function dialogStep(s: DialogState, e: DialogEvent): { s: DialogState; se
 
 const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 const removed = (kind: ActionKind, o: ConnectOutcome) => (kind === 'tee' ? { done: true, text: `Status-line tee off${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.` } : { done: true, text: `${kind === 'uninstall' ? 'Uninstalled from all profiles' : 'Disconnected'}: ${n(o.reverted.filter((x) => x.result !== 'unchanged').length, 'entry', 'entries')} removed or restored${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.` });
-function outcomeText(kind: ActionKind, r: Reply): { done: boolean; text: string } {
+function outcomeText(kind: ActionKind, r: Reply, enabled = true): { done: boolean; text: string } {
+  if (kind === 'telemetry') { // XAIBO-PROD-732 (review r1 #6): a conflict keeps the modal; history always stays
+    if (r.status === 'applied') return { done: true, text: 'Configured · waiting for first data.' };
+    if (enabled && r.status === 'partial') return { done: false, text: 'Telemetry may be partly configured. Check the panel before trying again.' }; // diff review NIT-3
+    if ((r.status === 'disconnected' || r.status === 'partial') && 'remaining' in r) {
+      if (r.conflicts.length) return { done: false, text: `Configuration conflict — your changes were kept (${n(r.conflicts.length, 'changed value')}). Access was removed; the configuration needs review.` };
+      if (r.status === 'disconnected' || (!r.remaining.length && r.code === undefined)) return { done: true, text: 'Telemetry removed. Existing history remains available.' };
+    }
+  }
   switch (r.status) {
     case 'applied': return kind === 'tee' ? { done: true, text: 'Status-line tee on.' } : { done: true, text: `Changes applied.${r.trustSteps.length ? ' Hooks installed, awaiting trust.' : ''}` };
     case 'disconnected': return removed(kind, r as ConnectOutcome);
@@ -151,7 +178,12 @@ const REFUSALS: Record<string, string> = {
   'preview-expired': 'This preview expired. Close and open it again.', 'preview-invalid': 'This preview is no longer valid. Close and open it again.',
   unverified: "This agent's version isn't verified for Connect.", 'helpers-unavailable': "Xaibo's hook helpers are missing; reinstall Xaibo.",
   'bounds-unavailable': "Xaibo couldn't confirm which folders are safe to change.", duplicate: 'Xaibo is already set up in this configuration.',
-  'invalid-json': "The configuration file isn't valid JSON. Nothing was changed.", 'not-connected': 'Nothing from Xaibo is installed here.',
+  'invalid-json': "The configuration file isn't valid JSON. Nothing was changed.",
+  // XAIBO-PROD-732: telemetry
+  existing: 'This profile already sends telemetry elsewhere. Nothing was changed.', layout: 'Cannot safely edit this configuration. Nothing was changed.',
+  'receiver-unavailable': "Xaibo's local telemetry receiver isn't available. Nothing was changed.", connected: 'Xaibo telemetry is already set up for this profile.',
+  policy: 'Telemetry for this profile is set by managed policy. Nothing was changed.', changed: 'The configuration changed since it was shown. Close and open it again.',
+  'invalid-toml': "The configuration file isn't valid TOML. Nothing was changed.", 'not-connected': 'Nothing from Xaibo is installed here.',
   'nothing-to-clean': 'There is nothing to clean up.', 'profile-not-found': 'This profile is no longer listed.', 'read-only': 'Xaibo is read-only right now. Nothing was changed.',
   starting: 'Agents are still being detected. Try again shortly.', unavailable: 'Integration changes are unavailable.', 'too-large': 'This change is too large to preview.',
   manifest: "Xaibo's integration record couldn't be read.", statusline: "The status line isn't a command Xaibo can wrap. Nothing was changed.", unsupported: "This agent doesn't support that change.", failed: "Couldn't complete the request.",
@@ -160,8 +192,8 @@ const REFUSALS: Record<string, string> = {
 export const refusalText = (code: string) => REFUSALS[code] ?? `Couldn't continue (${code}).`;
 
 export const actionTitle = (a: DialogAction, agent: string) =>
-  a.kind === 'tee' ? `Turn ${a.enabled ? 'on' : 'off'} the status-line tee: ${agent}` : a.kind === 'uninstall' ? 'Full Uninstall: all profiles' : `${a.kind === 'connect' ? 'Connect' : a.kind === 'disconnect' ? 'Disconnect' : 'Clean up'} ${agent}`;
-export const applyLabel = (a: DialogAction) => (a.kind === 'tee' ? `Turn ${a.enabled ? 'on' : 'off'} tee` : { connect: 'Apply selected changes', disconnect: 'Disconnect', uninstall: 'Uninstall from all profiles', cleanup: 'Clean up' }[a.kind]);
+  a.kind === 'telemetry' ? `${a.enabled ? 'Telemetry' : 'Remove telemetry'}: ${agent}` : a.kind === 'tee' ? `Turn ${a.enabled ? 'on' : 'off'} the status-line tee: ${agent}` : a.kind === 'uninstall' ? 'Full Uninstall: all profiles' : `${a.kind === 'connect' ? 'Connect' : a.kind === 'disconnect' ? 'Disconnect' : 'Clean up'} ${agent}`;
+export const applyLabel = (a: DialogAction) => (a.kind === 'telemetry' ? (a.enabled ? 'Apply selected changes' : 'Remove telemetry') : a.kind === 'tee' ? `Turn ${a.enabled ? 'on' : 'off'} tee` : { connect: 'Apply selected changes', disconnect: 'Disconnect', uninstall: 'Uninstall from all profiles', cleanup: 'Clean up' }[a.kind]);
 
 export interface Line { kind: 'add' | 'remove' | 'note'; text: string }
 /** check: required (one selected group), on/off (deselectable), null (not selectable). */
@@ -191,6 +223,7 @@ export function previewItems(s: DialogState, d: IntegrationDetail): Item[] {
   const p = s.preview;
   if (!p) return [];
   if ('steps' in p && s.action.kind === 'tee') return [{ id: 'tee', title: 'Status-line tee', check: null, lines: p.steps.flatMap(diffLines) }]; // the toggle was the choice
+  if ('steps' in p && s.action.kind === 'telemetry') return [{ id: 'telemetry', title: `${s.action.agent === 'claude' ? 'Claude' : 'Codex'} telemetry`, check: null, lines: p.steps.flatMap(diffLines) }];
   if ('steps' in p) {
     const hooks = p.steps.filter((st) => st.route !== 'claude-retention'), keep = p.steps.filter((st) => st.route === 'claude-retention');
     const out: Item[] = hooks.length ? [{ id: 'hooks', title: 'Lifecycle hooks (required)', check: 'required', lines: hooks.flatMap(diffLines) }] : [];
@@ -224,9 +257,27 @@ export function effectTexts(s: DialogState): string[] {
     case 'uninstall': return ['Removes every Xaibo integration listed, in every profile. Session history is kept, and Xaibo stays installed.'];
     case 'disconnect': return ['Session history is kept.'];
     case 'cleanup': return ["Only Xaibo's own leftovers are removed."];
+    case 'telemetry': { // XAIBO-PROD-732 (design §6.16.4, D-B-08, D-B-10; review r1 #5): fixed disclosures
+      const a = s.action;
+      if (!a.enabled) return ['Existing history remains available.', 'Puts the configuration back as it was; values you changed since are kept.'];
+      return [
+        ...(s.choice === 'send' ? ["Existing export destination will stop receiving this profile's telemetry."] : []),
+        'Telemetry does not complete conversation history.',
+        a.agent === 'codex' ? 'Verified signals: logs (Codex 0.160.0 exec and app-server; metrics on exec). IDE telemetry is unavailable.' : 'Verified signals: logs and metrics (Claude Code 2.1.337 CLI).',
+        'Creates a private local registration with its own token; the token is never shown.',
+        'If others can read this file, Xaibo makes it owner-only.',
+        'Applies to sessions started after you apply.',
+        ...(a.agent === 'codex' ? ['Codex sends prompt text and tool arguments and output even with prompt logging off; Xaibo keeps what arrives in private local history.']
+          : ['Settings Xaibo cannot read (your shell, project or local settings) may override these values or receive the token.']),
+        `If another program takes Xaibo's local port while Xaibo is closed, it could receive the token${a.agent === 'codex' ? ' and prompt content' : ''}.`,
+      ];
+    }
     case 'tee': return [s.action.enabled ? "Adds Xaibo's status-line tee; any existing status line keeps showing, and Xaibo also receives its usage data. Hooks are not changed." : 'Puts the status line as it was before the tee. Hooks are not changed.'];
   }
 }
+
+/** XAIBO-PROD-732: what closing says: an existing exporter kept by choice. */
+export const closeNote = (s: DialogState | null): string | null => (s?.action.kind === 'telemetry' && s.phase === 'choose' ? 'Kept current telemetry destination' : null);
 
 /** XAIBO-PROD-581: the separate tee toggle for a detected Claude profile: on when Xaibo recorded its tee (any state), else off. */
 export function teeToggle(d: IntegrationDetail): 'on' | 'off' | null {

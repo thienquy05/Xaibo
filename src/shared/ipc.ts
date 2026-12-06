@@ -886,7 +886,8 @@ export type ClearUsageResult = (typeof CLEAR_USAGE_RESULTS)[number];
 /** XAIBO-PROD-558 (P6-T03 part 1b; design review L1/L2): Connect replies, bounded; never an op, a plan or a foreign value
  *  (diff lines carry Xaibo's values and a replaced value's type + 12-hex hash only). An over-bound reply is refused by the
  *  service (too-large), never truncated. */
-const CONNECT_TYPES = ['connectPreview', 'connectApply', 'teePreview'] as const; // XAIBO-PROD-580: a tee-on preview is a Connect preview
+// XAIBO-PROD-580: a tee-on preview is a Connect preview; XAIBO-PROD-732 (V1B-T04c): telemetry previews and applies answer the Connect shapes
+const CONNECT_TYPES = ['connectPreview', 'connectApply', 'teePreview', 'telemetryPreview', 'telemetryApply'] as const;
 // XAIBO-PROD-730 (V1B-T04a): the otel routes appear in reconcile, removal and Uninstall items (the UI rows are T04c)
 export const CONNECT_ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'codex-hooks', 'agy-hooks', 'report-setup', 'claude-otel', 'codex-otel'] as const;
 export type ConnectRoute = (typeof CONNECT_ROUTES)[number];
@@ -984,13 +985,18 @@ export type PortRequest = { v: 1; type: 'listSessions'; id: number; cursor: Curs
    *  removal preview of the profile's tee entry alone (removalApply). */
   | { v: 1; type: 'teePreview'; id: number; profileId: string }
   | { v: 1; type: 'teeRemovalPreview'; id: number; profileId: string }
+  /** XAIBO-PROD-732 (V1B-T04c): OTel telemetry by profile id: a preview (replace: the owner's explicit choice to replace an existing
+   *  exporter), its apply by preview id, and the removal preview of the profile's telemetry entry alone (removalApply). */
+  | { v: 1; type: 'telemetryPreview'; id: number; profileId: string; replace: boolean }
+  | { v: 1; type: 'telemetryApply'; id: number; previewId: string }
+  | { v: 1; type: 'telemetryRemovalPreview'; id: number; profileId: string }
   /** XAIBO-PROD-613: a preview of clearing the stale operation lock (nothing else is sent; main alone confirms kind lock-clear). */
   | { v: 1; type: 'lockClearPreview'; id: number }
   /** XAIBO-PROD-622: Remove provisional row (no reply: the provisional push follows). */
   | { v: 1; type: 'removeProvisional'; key: string };
 export type PortMessage =
   | { v: 1; type: (typeof CONNECT_TYPES)[number]; id: number; result: ConnectReply }
-  | { v: 1; type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview'; id: number; result: RemovalReply }
+  | { v: 1; type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview'; id: number; result: RemovalReply }
   | { v: 1; type: 'cleanupPreview' | 'cleanupApply'; id: number; result: CleanupReply }
   | { v: 1; type: 'lockClearPreview'; id: number; result: LockClearPreviewReply }
   // P5-T17a: failed = the store could not answer (the renderer offers Retry), never an empty ledger
@@ -1530,10 +1536,10 @@ function removalPreview(x: unknown): RemovalPreview | null {
     && (i.profileId === null || uuid(i.profileId)) && oneOf(RECONCILE_STATES, i.state) && (i.reason === null || connectCode(i.reason))) ? x as unknown as RemovalPreview : null;
 }
 /** XAIBO-PROD-576: a preview request answers a preview or a refusal; an apply answers an outcome, a fresh preview or a refusal. */
-export function parseRemovalReply(type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview', x: unknown): RemovalReply | null {
+export function parseRemovalReply(type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview', x: unknown): RemovalReply | null {
   if (refusal(x)) return x as ConnectRefused;
   if (type === 'removalPreview') return removalPreview(x);
-  if (type === 'teeRemovalPreview') { const p = removalPreview(x); return p && p.profileId !== null ? p : null; } // always one profile
+  if (type === 'teeRemovalPreview' || type === 'telemetryRemovalPreview') { const p = removalPreview(x); return p && p.profileId !== null ? p : null; } // always one profile
   if (isObj(x) && x.status === 'needs-preview') {
     return exactKeys(x, ['status', 'preview']) && (refusal(x.preview) || removalPreview(x.preview)) ? x as unknown as RemovalReply : null;
   }
@@ -1567,6 +1573,10 @@ export function parsePortRequest(x: unknown): PortRequest | null {
   if (m?.type === 'cleanupPreview') return exactKeys(m, ['v', 'type', 'id', 'profileId']) && count(m.id) && uuid(m.profileId) ? { v: 1, type: 'cleanupPreview', id: m.id, profileId: m.profileId } : null;
   if (m?.type === 'teePreview' || m?.type === 'teeRemovalPreview') return exactKeys(m, ['v', 'type', 'id', 'profileId']) && count(m.id) && uuid(m.profileId) ? { v: 1, type: m.type, id: m.id, profileId: m.profileId } : null;
   if (m?.type === 'lockClearPreview') return exactKeys(m, ['v', 'type', 'id']) && count(m.id) ? { v: 1, type: 'lockClearPreview', id: m.id } : null;
+  // XAIBO-PROD-732: exact keys; replace strictly boolean
+  if (m?.type === 'telemetryPreview') return exactKeys(m, ['v', 'type', 'id', 'profileId', 'replace']) && count(m.id) && uuid(m.profileId) && typeof m.replace === 'boolean' ? { v: 1, type: 'telemetryPreview', id: m.id, profileId: m.profileId, replace: m.replace } : null;
+  if (m?.type === 'telemetryApply') return exactKeys(m, ['v', 'type', 'id', 'previewId']) && count(m.id) && uuid(m.previewId) ? { v: 1, type: 'telemetryApply', id: m.id, previewId: m.previewId } : null;
+  if (m?.type === 'telemetryRemovalPreview') return exactKeys(m, ['v', 'type', 'id', 'profileId']) && count(m.id) && uuid(m.profileId) ? { v: 1, type: 'telemetryRemovalPreview', id: m.id, profileId: m.profileId } : null;
   if (m?.type === 'removalApply' || m?.type === 'cleanupApply') return exactKeys(m, ['v', 'type', 'id', 'previewId']) && count(m.id) && uuid(m.previewId) ? { v: 1, type: m.type, id: m.id, previewId: m.previewId } : null;
   if (m?.type === 'history') {
     const filter = parseFilter(m.filter), cursor = parseHistoryKey(m.cursor);
@@ -1673,10 +1683,10 @@ export function parsePortMessage(x: unknown): PortMessage | null {
   if (oneOf(CONNECT_TYPES, m.type)) {
     const result = parseConnectReply(m.result);
     // unit 6a review L1: a preview request answers a preview or a refusal, never an outcome
-    if (m.type !== 'connectApply' && result && result.status !== 'preview' && result.status !== 'refused') return null;
+    if (m.type !== 'connectApply' && m.type !== 'telemetryApply' && result && result.status !== 'preview' && result.status !== 'refused') return null;
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: m.type, id: m.id, result } : null;
   }
-  if (m.type === 'removalPreview' || m.type === 'removalApply' || m.type === 'teeRemovalPreview') {
+  if (m.type === 'removalPreview' || m.type === 'removalApply' || m.type === 'teeRemovalPreview' || m.type === 'telemetryRemovalPreview') {
     const result = parseRemovalReply(m.type, m.result);
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: m.type, id: m.id, result } : null;
   }
@@ -2084,26 +2094,51 @@ export interface IntegrationDetail {
   compatibility: string[];
   /** XAIBO-PROD-597 (P6-T08a slice B): an imported agent's grant state per item (no paths); null for bundled agents. */
   grants: GrantState | 'unavailable' | null;
+  /** XAIBO-PROD-732 (V1B-T04c): the profile's OTel telemetry (Claude and Codex profiles; null otherwise): enums, an entry id and the
+   *  receiver's port only, never a path or a value. Optional for older fixtures; the service always sends it. */
+  telemetry?: TelemetryView | null;
+}
+export const TELEMETRY_OFFERS = ['unverified', 'connected', 'policy', 'unknown', 'absent'] as const;
+export const TELEMETRY_ENTRY_STATES = ['configured', 'port-changed', 'access-removed', 'unknown'] as const;
+export interface TelemetryView {
+  offer: { state: (typeof TELEMETRY_OFFERS)[number] } | { state: 'existing'; layout: 'supported' | 'unsupported'; contentOn: boolean };
+  receiver: { state: 'off' | 'listening' | 'unavailable'; port: number | null };
+  entry: { id: string; state: (typeof TELEMETRY_ENTRY_STATES)[number] } | null;
+}
+function parseTelemetry(t: unknown): TelemetryView | null | undefined {
+  if (t === null) return null;
+  if (!exactKeys(t, ['offer', 'receiver', 'entry'])) return undefined;
+  const o = t.offer, r = t.receiver, e = t.entry;
+  const offer = exactKeys(o, ['state']) && oneOf(TELEMETRY_OFFERS, o.state) ? { state: o.state }
+    : exactKeys(o, ['state', 'layout', 'contentOn']) && o.state === 'existing' && oneOf(['supported', 'unsupported'] as const, o.layout) && typeof o.contentOn === 'boolean'
+      ? { state: 'existing' as const, layout: o.layout, contentOn: o.contentOn } : undefined;
+  const receiver = exactKeys(r, ['state', 'port']) && oneOf(['off', 'listening', 'unavailable'] as const, r.state) && (r.port === null || (count(r.port) && r.port >= 1 && r.port <= 65535))
+    ? { state: r.state, port: r.port as number | null } : undefined;
+  const entry = e === null ? null : exactKeys(e, ['id', 'state']) && uuid(e.id) && oneOf(TELEMETRY_ENTRY_STATES, e.state) ? { id: e.id, state: e.state } : undefined;
+  return offer && receiver && entry !== undefined ? { offer, receiver, entry } : undefined;
 }
 export type IntegrationDetailResult = { status: 'ready'; observedAt: number; value: IntegrationDetail } | { status: 'refused'; code: (typeof DETAIL_REFUSALS)[number] };
 function parseIntegrationDetail(x: unknown): IntegrationDetailResult | undefined {
   if (exactKeys(x, ['status', 'code']) && x.status === 'refused') return oneOf(DETAIL_REFUSALS, x.code) ? { status: 'refused', code: x.code } : undefined;
   if (!exactKeys(x, ['status', 'observedAt', 'value']) || x.status !== 'ready' || !count(x.observedAt)) return undefined;
   const v = x.value;
-  if (!exactKeys(v, ['row', 'profiles', 'entries', 'trustSteps', 'boundary', 'compatibility', 'grants'])) return undefined;
-  const row = parseIntegrationRow(v.row), grants = parseGrants(v.grants);
+  const KEYS = ['row', 'profiles', 'entries', 'trustSteps', 'boundary', 'compatibility', 'grants'];
+  if (!exactKeys(v, KEYS) && !exactKeys(v, [...KEYS, 'telemetry'])) return undefined;
+  const row = parseIntegrationRow(v.row), grants = parseGrants(v.grants), telemetry = 'telemetry' in v ? parseTelemetry(v.telemetry) : null;
   const ok = row && bounded(v.profiles, REMOVAL_LIMIT) && v.profiles.every((p) => exactKeys(p, ['id', 'label']) && uuid(p.id) && text(p.label, 512))
     && bounded(v.entries, REMOVAL_LIMIT) && v.entries.every((e) => exactKeys(e, ['entry', 'route', 'state', 'reason']) && uuid(e.entry) && route(e.route)
       && oneOf(RECONCILE_STATES, e.state) && (e.reason === null || connectCode(e.reason)))
     && bounded(v.trustSteps, CONNECT_LIMITS.trust) && v.trustSteps.every(longText) && (v.boundary === null || count(v.boundary))
-    && bounded(v.compatibility, 16) && v.compatibility.every((l) => text(l, 256)) && grants !== undefined;
+    && bounded(v.compatibility, 16) && v.compatibility.every((l) => text(l, 256)) && grants !== undefined && telemetry !== undefined;
   if (!ok) return undefined;
   // code review L3: the fields agree: trust steps only while awaiting trust; a profile-less row has no entries or boundary; the
   // row's own profile is listed
   const pid = row.key.profileId, d = v as unknown as IntegrationDetail;
+  // XAIBO-PROD-732 (diff review NIT-1): a telemetry view only for a Claude or Codex profile row
+  if (telemetry && (pid === null || (row.key.agent !== 'claude' && row.key.agent !== 'codex'))) return undefined;
   if ((d.trustSteps.length && row.state !== 'awaiting-trust') || (pid === null && (d.entries.length || d.boundary !== null))
     || (pid !== null && !d.profiles.some((p) => p.id === pid))) return undefined;
-  return { status: 'ready', observedAt: x.observedAt, value: { row, profiles: d.profiles.map((p) => ({ ...p })), entries: d.entries.map((e) => ({ ...e })), trustSteps: [...d.trustSteps], boundary: d.boundary, compatibility: [...d.compatibility], grants } };
+  return { status: 'ready', observedAt: x.observedAt, value: { row, profiles: d.profiles.map((p) => ({ ...p })), entries: d.entries.map((e) => ({ ...e })), trustSteps: [...d.trustSteps], boundary: d.boundary, compatibility: [...d.compatibility], grants, telemetry: telemetry ?? null } };
 }
 function parseIntegrationPage(x: unknown): IntegrationPageResult | undefined {
   if (exactKeys(x, ['status', 'code']) && x.status === 'refused') return oneOf(INTEGRATION_REFUSALS, x.code) ? { status: 'refused', code: x.code } : undefined;
@@ -2182,7 +2217,7 @@ function parseGrantResult(r: unknown): GrantOfferResult | GrantConfirmResult | n
 // of a real-class apply. The renderer asks main with a kind and a preview id only (ApplyAsk, invoke 'confirm-apply'); main alone
 // sends applyOffer/applyConfirm (the renderer port has neither); the offer's items are labelled from a closed set and carry
 // values main quotes; a confirmed apply answers with the request's own reply shape, through its own bound check.
-const APPLY_KINDS = ['connect', 'removal', 'cleanup', 'lock-clear'] as const; // XAIBO-PROD-613: lock-clear
+const APPLY_KINDS = ['connect', 'removal', 'cleanup', 'lock-clear', 'telemetry'] as const; // XAIBO-PROD-613: lock-clear; XAIBO-PROD-732: telemetry
 export type ApplyKind = (typeof APPLY_KINDS)[number];
 export interface ApplyAsk { kind: ApplyKind; previewId: string }
 const APPLY_LABELS = ['agent', 'profile', 'folder', 'scope', 'file', 'change', 'value', 'retention', 'tee', 'helper', 'entries', 'real-entries', 'records', 'backups', 'manual'] as const;
@@ -2202,7 +2237,7 @@ export function parseApplyAsk(x: unknown): ApplyAsk | null {
   return exactKeys(x, ['kind', 'previewId']) && oneOf(APPLY_KINDS, x.kind) && uuid(x.previewId) ? { kind: x.kind, previewId: x.previewId } : null;
 }
 const applyReply = (kind: ApplyKind, r: unknown): ApplyReply | null =>
-  (kind === 'connect' ? parseConnectReply(r) : kind === 'removal' ? parseRemovalReply('removalApply', r) : kind === 'cleanup' ? parseCleanupReply('cleanupApply', r)
+  (kind === 'connect' || kind === 'telemetry' ? parseConnectReply(r) : kind === 'removal' ? parseRemovalReply('removalApply', r) : kind === 'cleanup' ? parseCleanupReply('cleanupApply', r)
     : refusal(r) ? r as ConnectRefused : exactKeys(r, ['status']) && r.status === 'cleared' ? { status: 'cleared' } : null);
 function parseApplyResult(x: unknown): ApplyOfferResult | ApplyConfirmResult | null {
   if (exactKeys(x, ['status', 'code']) && x.status === 'refused') return oneOf(APPLY_REFUSALS, x.code) ? { status: 'refused', code: x.code } : null;

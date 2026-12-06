@@ -527,3 +527,104 @@ test('Clear stale lock: offered for a crashed service lock, cleared through the 
   await expect(dialog).toBeHidden();
   await xaibo.quit(run);
 });
+
+
+// XAIBO-PROD-732 (V1B-T04c; design §6.16.4, D-B-08, D-B-10): the Optional sources row of a disposable Claude 2.1.337 profile over the
+// real service and its loopback receiver. Off → Preview (the placeholder token, the fixed disclosures) → Apply → Configured · waiting
+// for first data; the token never reaches the window; a profile with an existing exporter opens at Keep current telemetry destination
+// with Apply off and closing keeps it; Preview removal puts the file back byte for byte. Synthetic profiles only; no agent runs.
+test('Telemetry: Optional sources row, preview, apply, Keep for an existing exporter, removal', async ({ xaibo }) => {
+  test.setTimeout(180_000);
+  const root = path.dirname(xaibo.home), tmp = path.join(root, 'tmp');
+  chmodSync(tmp, 0o700);
+  const dataDir = path.join(root, 'data-telemetry');
+  mkdirSync(dataDir, { mode: 0o700 });
+  const bin = path.join(root, 'bin-telemetry');
+  mkdirSync(bin);
+  for (const [name, out] of [['claude', '2.1.337 (Claude Code)'], ['codex', 'codex-cli 0.160.0']]) { writeFileSync(path.join(bin, name), `#!/bin/sh\necho "${out}"\n`); chmodSync(path.join(bin, name), 0o755); }
+  const env = { PATH: `${bin}:/usr/bin:/bin` };
+  const first = await xaibo.launch({ dataDir, env });
+  await xaibo.window(first);
+  await expect.poll(() => { try { const db = new DatabaseSync(path.join(dataDir, 'xaibo.db'), { readOnly: true }); try { return Number(Object.values(db.prepare('SELECT count(*) FROM profiles').get() ?? {})[0]); } finally { db.close(); } } catch { return -1; } }, { timeout: 30_000 }).toBeGreaterThan(0);
+  await xaibo.quit(first);
+  mkdirSync(path.join(tmp, 'profiles'), { mode: 0o700 });
+  const dir = (name: string) => { const d = path.join(tmp, 'profiles', name); mkdirSync(d, { mode: 0o700 }); return realpathSync(d); };
+  const t1 = dir('claude-t'), t2 = dir('claude-x');
+  writeFileSync(path.join(t1, 'settings.json'), '{}\n');
+  const vendor = JSON.stringify({ env: { OTEL_METRICS_EXPORTER: 'console' } }, null, 2) + '\n';
+  writeFileSync(path.join(t2, 'settings.json'), vendor);
+  const T = (n: number) => `00000000-0000-4000-8000-0000000e90${String(n).padStart(2, '0')}`;
+  const db = new DatabaseSync(path.join(dataDir, 'xaibo.db'));
+  try {
+    const add = db.prepare("INSERT INTO profiles (id, agent, root, origin) VALUES (?, 'claude', ?, 'manual')");
+    add.run(T(1), t1);
+    add.run(T(2), t2);
+    db.prepare("INSERT INTO kv (key, value) VALUES ('agent.claude.roots', ?)").run(JSON.stringify([t1, t2]));
+  } finally { db.close(); }
+
+  const run = await xaibo.launch({ dataDir, env });
+  const page = await xaibo.window(run);
+  const errors: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await run.app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1280, 800));
+  await page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Agent Map' }).click();
+  await modes(page).getByRole('button', { name: 'Agents' }).click();
+  const dialog = page.getByRole('dialog');
+  const open = async (profile: RegExp) => {
+    await page.getByRole('button', { name: new RegExp(`^Claude Code · ${profile.source}`) }).click();
+    const pane = page.getByRole('region', { name: 'Integration: Claude Code' });
+    await expect(pane.getByRole('heading', { level: 2 })).toBeFocused();
+    return pane;
+  };
+
+  let pane = await open(/.*claude-t$/);
+  const sources = pane.getByRole('table');
+  await expect(sources.getByRole('row', { name: /Claude Telemetry/ })).toContainText('Off', { timeout: 20_000 });
+  await pane.getByRole('button', { name: 'Preview Claude telemetry' }).click();
+  await expect(dialog).toHaveAccessibleName('Telemetry: Claude Code');
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  const diff = dialog.getByRole('region', { name: 'Changes to apply' });
+  await expect(diff).toContainText('/env/OTEL_EXPORTER_OTLP_ENDPOINT', { timeout: 20_000 });
+  await expect(diff).toContainText('<xaibo token>');
+  await expect(dialog).toContainText('Telemetry does not complete conversation history.');
+  await shot(page, 'dialog-telemetry-claude');
+  await dialog.getByRole('button', { name: 'Apply selected changes' }).click();
+  await expect(dialog).toBeHidden({ timeout: 20_000 });
+  await expect(pane).toContainText('Configured · waiting for first data', { timeout: 20_000 });
+  const env1 = (JSON.parse(readFileSync(path.join(t1, 'settings.json'), 'utf8')) as { env: Record<string, string> }).env;
+  expect(env1['OTEL_EXPORTER_OTLP_ENDPOINT']).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+  const token = env1['OTEL_EXPORTER_OTLP_HEADERS']!.split('=')[1]!;
+  expect(token.length).toBeGreaterThan(40);
+  expect(await page.content()).not.toContain(token);
+  await expect(sources.getByRole('row', { name: /Claude Telemetry/ })).toContainText('Configured · waiting for first data');
+  await shot(page, 'panel-telemetry-configured');
+
+  // an existing exporter: Keep is the default, Apply is off, closing keeps it and writes nothing
+  await pane.getByRole('button', { name: 'Back to map' }).click();
+  pane = await open(/.*claude-x$/);
+  await pane.getByRole('button', { name: 'Preview Claude telemetry' }).click();
+  await expect(dialog.getByRole('radio', { name: 'Keep current telemetry destination' })).toBeChecked();
+  await expect(dialog.getByRole('button', { name: 'Apply selected changes' })).toHaveAttribute('aria-disabled', 'true');
+  await expect(dialog).toContainText('No changes selected');
+  await dialog.getByRole('radio', { name: "Send this profile's telemetry to Xaibo" }).check();
+  await expect(dialog).toContainText("Existing export destination will stop receiving this profile's telemetry.", { timeout: 20_000 });
+  await dialog.getByRole('radio', { name: 'Keep current telemetry destination' }).check();
+  await expect(dialog.getByRole('button', { name: 'Apply selected changes' })).toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(pane).toContainText('Kept current telemetry destination');
+  expect(readFileSync(path.join(t2, 'settings.json'), 'utf8')).toBe(vendor);
+
+  // removal: the telemetry entry alone, the file back byte for byte
+  await pane.getByRole('button', { name: 'Back to map' }).click();
+  pane = await open(/.*claude-t$/);
+  await pane.getByRole('button', { name: 'Preview removal of Claude telemetry' }).click();
+  await expect(dialog).toHaveAccessibleName('Remove telemetry: Claude Code');
+  await expect(dialog).toContainText('Existing history remains available.', { timeout: 20_000 });
+  await dialog.getByRole('button', { name: 'Remove telemetry' }).click();
+  await expect(dialog).toBeHidden({ timeout: 20_000 });
+  await expect(pane).toContainText('Telemetry removed. Existing history remains available.');
+  expect(readFileSync(path.join(t1, 'settings.json'), 'utf8')).toBe('{}\n');
+  expect(errors).toEqual([]);
+  await xaibo.quit(run);
+});

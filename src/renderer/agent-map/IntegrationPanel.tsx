@@ -19,7 +19,7 @@ import { SignInFieldset, type SignInApi } from '../usage/SignInFieldset.tsx';
 import { GrantsFieldset, type GrantApi } from './GrantsFieldset.tsx';
 import type { PageFetch } from './AgentsList.tsx';
 import { ToolsAndSkills, type InspectorFetch } from './ToolsAndSkills.tsx';
-import { agentRow, allRows, entryText, notifyText, pollTest, startTest, teeText, testable, testText, TEST_POLL_MS, TEST_TIMEOUT_MS, type ReceiptTest } from './integration-panel.ts';
+import { agentRow, allRows, entryText, notifyText, pollTest, startTest, teeText, telemetryRows, testable, testText, TEST_POLL_MS, TEST_TIMEOUT_MS, type ReceiptTest } from './integration-panel.ts';
 
 export type DetailFetch = (key: IntegrationKey) => Promise<IntegrationDetailResult>;
 const REFUSED: Record<(typeof DETAIL_REFUSALS)[number], string> = {
@@ -114,6 +114,7 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
   // XAIBO-PROD-581 (unit 6b): the separate tee toggle mirrors the evidence, so a cancelled dialog leaves it as it was
   const toggle = d && lastKnown === null ? teeToggle(d) : null;
   const why = d ? reasonsText(d.row) : null, tee = d ? teeText(d) : null, notify = d ? notifyText(d) : null, said = testText(test);
+  const sources = d ? telemetryRows(d) : [], sourceDetails = sources.find((r) => r.details)?.details ?? null; // XAIBO-PROD-732
   return (
     <section className="x-pane x-map-detail x-integration" aria-labelledby="integration-heading">
       <div className="x-pane-head">
@@ -163,6 +164,21 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
                 </div>
               ) : tee ? <p className="x-hint">{tee}</p> : null}
               {notify ? <p className="x-hint">{notify}</p> : null}
+              {sources.length ? ( /* XAIBO-PROD-732 (design §6.16.4): Optional sources; Connect never enables them */
+                <div className="x-receipt-test">
+                  <h3>Optional sources</h3>
+                  <table className="x-table x-sources-table">
+                    <thead><tr><th scope="col">Source</th><th scope="col">State</th><th scope="col">Coverage / action</th></tr></thead>
+                    <tbody>{sources.map((r) => (
+                      <tr key={r.source}><th scope="row">{r.source}</th><td>{r.state}</td><td>{r.coverage}{r.action && pid && lastKnown === null ? <>{' · '}
+                        <button type="button" className="x-btn x-btn-secondary" aria-label={r.action.label} aria-disabled={refreshing || undefined}
+                          onClick={(e) => { const x = r.action!; if (pid && (d.row.key.agent === 'claude' || d.row.key.agent === 'codex')) act({ kind: 'telemetry', profileId: pid, agent: d.row.key.agent, enabled: x.kind === 'preview', existing: x.existing }, e.currentTarget); }}>
+                          {r.action.kind === 'preview' ? 'Preview' : 'Preview removal'}</button></> : null}</td></tr>
+                    ))}</tbody>
+                  </table>
+                  {sourceDetails ? <details><summary>Details</summary><p className="x-hint">{sourceDetails}</p></details> : null}
+                </div>
+              ) : null}
               {uuid(pid) ? <SignInFieldset profileId={pid} api={signIn} live={lastKnown === null} />
                 : pid ? <p className="x-hint">Sign-in declarations are not available for this profile.</p> : null}
             </>

@@ -271,6 +271,10 @@ function App() {
       grant: (a: GrantAsk) => askGrant(window.xaibo?.grant, a),
       revoke: (agent: string, t: RevokeTarget) => client.current?.grantRevoke(agent, t) ?? Promise.resolve('unavailable' as const),
       teeRemovalPreview: (profileId: string) => client.current?.teeRemovalPreview(profileId) ?? gone(),
+      // XAIBO-PROD-732: telemetry; a real profile's apply goes to main's native confirmation (kind telemetry, ids only)
+      telemetryPreview: (profileId: string, replace: boolean) => client.current?.telemetryPreview(profileId, replace) ?? gone(),
+      telemetryApply: (previewId: string) => (client.current ? confirmedApply('telemetry', previewId, () => client.current!.telemetryApply(previewId), window.xaibo?.confirmApply) : Promise.resolve(notSent)),
+      telemetryRemovalPreview: (profileId: string) => client.current?.telemetryRemovalPreview(profileId) ?? gone(),
       // XAIBO-PROD-585: without a connection a read fails and a write is unavailable (nothing was sent)
       signIn: (profileId: string, c: SignInCommand) => client.current?.signIn(profileId, c) ?? (c.op === 'read' ? gone() : Promise.resolve({ code: 'unavailable' as const, view: null })) };
   }, [browseApi]);
