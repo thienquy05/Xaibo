@@ -137,18 +137,21 @@ export async function startOtlpReceiver(o: {
 /** The receiver's lifetime (design review r1 #5): listening only while an OTLP-channel registration exists. sync() is
  *  called at boot and after a registration change (T04's commit); a failed start is logged by code and retried. */
 /** XAIBO-PROD-730 (V1B-T04a, design r1 #4; code review H1): \`sweep\` (boot: sweepOtlp under the service lock) runs before every
- *  listen decision and returns whether it ran; one that did not (lock held, a stale lock after a crash, an unreadable manifest)
- *  keeps the receiver closed (fail closed) and retries. */
-export function createOtlp(o: { dataDir: string; onPayload: OnPayload; candidates?: readonly number[]; log?: Logger; retryMs?: number; sweep?: () => boolean }) {
+ *  listen decision. 'blocked' (a stale lock after a crash, an unreadable manifest) keeps the receiver closed (fail closed); XAIBO-PROD-731
+ *  (T04b review r1 #1): 'busy' (a live holder) keeps it as it is: it may block opening, never closes a listening one; both retry. */
+export type SweepResult = 'ran' | 'busy' | 'blocked';
+export function createOtlp(o: { dataDir: string; onPayload: OnPayload; candidates?: readonly number[]; log?: Logger; retryMs?: number; sweep?: () => SweepResult }) {
   const registry = openRegistry(o.dataDir);
   let current: OtlpReceiver | null = null, pending: Promise<void> | null = null, retry: NodeJS.Timeout | undefined, closed = false, down = false;
+  let holds = 0; // XAIBO-PROD-731: open holds (a telemetry preview or apply needs the port)
   const wanted = () => registry.all().some((r) => r.channel === 'otlp');
   const step = async () => {
     if (closed) return;
-    let swept = true;
-    try { swept = o.sweep ? o.sweep() : true; } catch (e) { swept = false; o.log?.log('otlp_sweep_failed', { error: errorCode(e) }); }
-    if (!swept) { clearTimeout(retry); retry = setTimeout(() => { void sync(); }, o.retryMs ?? RETRY_MS).unref(); }
-    const want = swept && wanted();
+    let swept: SweepResult = 'ran';
+    try { swept = o.sweep ? o.sweep() : 'ran'; } catch (e) { swept = 'blocked'; o.log?.log('otlp_sweep_failed', { error: errorCode(e) }); }
+    if (swept !== 'ran') { clearTimeout(retry); retry = setTimeout(() => { void sync(); }, o.retryMs ?? RETRY_MS).unref(); }
+    // diff review L2: a hold never overrides a blocked sweep (fail closed); busy keeps the current state
+    const want = swept !== 'blocked' && (holds > 0 || (swept === 'ran' ? wanted() : current !== null));
     if (want && !current) {
       try {
         const r = await startOtlpReceiver({ registry, onPayload: o.onPayload, ...(o.candidates ? { candidates: o.candidates } : {}), ...(o.log ? { log: o.log } : {}) });
@@ -174,8 +177,21 @@ export function createOtlp(o: { dataDir: string; onPayload: OnPayload; candidate
     pending = q;
     return p;
   };
+  /** XAIBO-PROD-731 (T04b; D-B-10 deviation 2; review r1 #6): listening while any hold is open, even with no applied registration
+   *  (every token 401); release is idempotent and syncs (closed after the last one when nothing else needs it); rejects after close. */
+  const hold = async (): Promise<{ port: number; release(): void }> => {
+    if (closed) throw new OtlpError('listen');
+    holds++;
+    let done = false;
+    const release = () => { if (done) return; done = true; holds = Math.max(0, holds - 1); void sync(); };
+    try { await sync(); } catch { /* step logs its failure */ }
+    const r = current;
+    if (!r || closed) { release(); throw new OtlpError(r ? 'listen' : 'all-busy'); }
+    return { port: r.port, release };
+  };
   return {
     sync,
+    hold,
     receiver: () => current,
     close: async () => { closed = true; clearTimeout(retry); await pending; const r = current; current = null; await r?.close(); },
   };

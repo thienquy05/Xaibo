@@ -306,6 +306,7 @@ const integrationsFor = (s: Service): Connect | null | 'unavailable' => {
       dataDir, login: s.loginEnv(), bin: process.env.XAIBO_BIN ?? '', catalog: s.catalog(), e2e: process.env.XAIBO_E2E === '1',
       detection: (agent) => s.detections.find((d) => d.agent === agent), // the live list: "Set path…" re-detects in place
       setupAccess: (agent) => s.setupAccess(agent), // XAIBO-PROD-589: fresh per call, never cached
+      otlp: () => s.otlp(), // XAIBO-PROD-731: a getter: boot creates the receiver after Connect may exist
     }));
   }
   return integrations ?? (startupDone ? 'unavailable' : null);

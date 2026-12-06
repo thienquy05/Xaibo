@@ -42,9 +42,9 @@ import { createLaunchWorktreeStore, type LaunchWorktreeStore } from './worktrees
 import { retainMissions } from './missions/report.ts';
 import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
-import { createOtlp } from './receivers/otlp.ts';
+import { createOtlp, type SweepResult } from './receivers/otlp.ts';
 import { sweepOtlp } from './integrations/otel.ts';
-import { tryLock } from './config/lock.ts';
+import { lockState, tryLock } from './config/lock.ts';
 import { Writer, type Batch } from './store/writer.ts';
 import type { Stage } from './metrics/store.ts';
 import { METRIC_CAP } from '../shared/metrics.ts';
@@ -119,6 +119,8 @@ export interface Service {
   acp(m: Extract<ServiceCommand, { type: 'acp' }>): 'bound' | 'accepted' | 'refused';
   /** XAIBO-PROD-701: main's Agent protocol channel of that generation ended (lost: not by End). */
   acpEnd(generation: string, lost: boolean): void;
+  /** XAIBO-PROD-731 (V1B-T04b): the OTLP receiver handle (hold, sync, receiver) once boot created it, else null. */
+  otlp(): ReturnType<typeof createOtlp> | null;
   /** XAIBO-PROD-708 (D-A-15 Part B): an Agent protocol channel of this Xaibo bound this session (its kv mark); false when unknown. */
   acpMarked(agent: string, profile: string, sid: string): boolean;
   /** XAIBO V1A-T05: main's Codex app-server evidence and control facts (parent channel only); for control live, whether it bound. */
@@ -558,7 +560,16 @@ export async function boot(o: BootOptions): Promise<Service> {
     if (stopped) { void hooks.close(); return; }
     // XAIBO-PROD-730 (V1B-T04a): an otlp registration no applied otel entry names (an interrupted apply) is revoked before any
     // listen decision, under the service lock; a held lock or an unreadable manifest keeps the receiver closed (review H1)
-    const sweep = () => { const lock = tryLock(o.dataDir, 'service'); if (!lock) return false; try { return sweepOtlp(o.dataDir) !== null; } finally { lock.release(); } };
+    const sweep = (): SweepResult => { // XAIBO-PROD-731 (T04b review r1 #1): a live holder is busy (state kept), anything else blocked
+      let lock = tryLock(o.dataDir, 'service');
+      if (!lock) {
+        const s = lockState(o.dataDir); // diff review L3: released in between: try once more; still held is busy
+        if (s !== 'free') return s === 'busy' ? 'busy' : 'blocked';
+        lock = tryLock(o.dataDir, 'service');
+        if (!lock) return 'busy';
+      }
+      try { return sweepOtlp(o.dataDir) === null ? 'blocked' : 'ran'; } finally { lock.release(); }
+    };
     otlp = createOtlp({ dataDir: o.dataDir, onPayload: () => undefined, sweep, ...(o.log ? { log: o.log } : {}) });
     void otlp.sync();
     // P5-T07 (review H3): row and file work a purge committed but did not finish (a crash, a stop, a busy backup) is
@@ -667,6 +678,7 @@ export async function boot(o: BootOptions): Promise<Service> {
     missionDenied: () => { const d = env.PATH ? deniedRootsFrom(env) : null; return d ? [o.dataDir, ...d] : null; },
     setAutonomy: (x) => (readOnly ? { ok: false, problems: [{ code: 'read-only' }] } : writeAutonomy(writer, x)),
     kinds: () => catalog?.sessionKinds ?? [],
+    otlp: () => otlp ?? null,
     terminal: (m) => { if (facets.apply(m)) o.onTick?.([sessionKey(m.agent, m.profile, m.sid)]); },
     acp: (m) => {
       const r = acpIntake.command(m);

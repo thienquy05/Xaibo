@@ -97,7 +97,7 @@ test('EC-77: each check answers its fixed status; a valid request is 200 and rea
 test('createOtlp runs its sweep before each listen decision', async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'xo-')));
   let n = 0;
-  const o = createOtlp({ dataDir: dir, onPayload: () => undefined, sweep: () => { n++; return true; } });
+  const o = createOtlp({ dataDir: dir, onPayload: () => undefined, sweep: () => { n++; return 'ran'; } });
   try {
     await o.sync();
     await o.sync();
@@ -111,11 +111,40 @@ test('createOtlp runs its sweep before each listen decision', async () => {
 test('createOtlp stays closed while its sweep cannot run', async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'xo-')));
   addRegistration(dir, { agent: 'claude', profileKey: 'p1', channel: 'otlp' });
-  const o = createOtlp({ dataDir: dir, onPayload: () => undefined, candidates: [1], retryMs: 60_000, sweep: () => false });
+  const o = createOtlp({ dataDir: dir, onPayload: () => undefined, candidates: [1], retryMs: 60_000, sweep: () => 'blocked' });
   try {
     await o.sync();
     assert.equal(o.receiver(), null);
   } finally { await o.close(); }
+});
+
+// XAIBO-PROD-731 (V1B-T04b, design review r1 #1, #6): a hold listens with no otlp registration (every token 401) and the receiver
+// closes after the last release; a sweep blocked by a live holder (busy) never closes a listening receiver; a blocked one does.
+test('hold: listens while held, idempotent release, closed after the last; busy keeps a listening receiver, blocked closes it', { skip }, async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'xo-')));
+  let mode: 'ran' | 'busy' | 'blocked' = 'ran';
+  const o = createOtlp({ dataDir: dir, onPayload: () => undefined, candidates: [await freePort()], retryMs: 60_000, sweep: () => mode });
+  try {
+    const a = await o.hold(), b = await o.hold();
+    assert.equal(a.port, b.port);
+    assert.equal(o.receiver()?.port, a.port);
+    a.release(); a.release();
+    await o.sync();
+    assert.ok(o.receiver(), 'one hold still open');
+    b.release();
+    await o.sync();
+    assert.equal(o.receiver(), null, 'closed after the last release');
+    addRegistration(dir, { agent: 'claude', profileKey: 'p1', channel: 'otlp' });
+    await o.sync();
+    assert.ok(o.receiver(), 'listening for a registration');
+    mode = 'busy';
+    await o.sync();
+    assert.ok(o.receiver(), 'busy never closes');
+    mode = 'blocked';
+    await o.sync();
+    assert.equal(o.receiver(), null, 'blocked closes (fail closed)');
+  } finally { await o.close(); }
+  await assert.rejects(o.hold(), 'no hold after close');
 });
 
 test('a kept-alive connection has every request checked again', { skip }, async () => {

@@ -24,13 +24,15 @@ import { deployShim, installPlugin, PLUGIN_REF, pluginHooks, previewPlugin, teeP
 import { codexHookOps, codexTrustSteps, shimPath } from '../adapters/codex/setup.ts';
 import type { Detection, Profile } from '../catalog/detect.ts';
 import type { Catalog } from '../catalog/validate.ts';
-import { claudeConnectRoute, claudeRetentionOffer, reportOps, retentionOps, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
+import { claudeConnectRoute, claudeOtelOffer, claudeRetentionOffer, codexOtelOffer, reportOps, retentionOps, type OtelOffer, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
+import { installOtel, otelPlan, type OtelOptions } from './otel.ts';
+import { readRegistrations } from '../receivers/registrations.ts';
 import { privateDir, real, REAL_PROFILE_ENABLED, writable } from '../config/bounds.ts';
 import { acquireLock, judge, lockState, type Writer } from '../config/lock.ts';
 import {
   apply, BACKUP_NAME, ConfigError, dropEntry, plan, privateDirs, readFile, readManifest, revert, within, type Bounds, type DiffLine, type ManifestEntry, type Op, type Plan, type Route,
 } from '../config/transaction.ts';
-import { reconcile as scan, runsShim, XAIBO_SHIM, type Leftover, type ReconcileReport, type Target } from './reconcile.ts';
+import { owns, reconcile as scan, runsShim, XAIBO_SHIM, type Leftover, type ReconcileReport, type Target } from './reconcile.ts';
 
 export interface ConnectContext {
   dataDir: string;
@@ -58,7 +60,11 @@ export interface ConnectContext {
   realRoots?: Record<string, string[]> | null;
   /** Test only (XAIBO-PROD-599, review L8): overrides REAL_PROFILE_ENABLED. The service's connectContext() never sets it. */
   realProfiles?: boolean;
+  /** XAIBO-PROD-731 (V1B-T04b, review r1 #5): the OTLP receiver, read per call (boot creates it after Connect may exist); null or
+   *  absent: telemetry is refused receiver-unavailable. */
+  otlp?: () => OtlpHandle | null;
 }
+export interface OtlpHandle { hold(): Promise<{ port: number; release(): void }>; sync(): Promise<void>; receiver(): { port: number } | null }
 /** teeOnly (XAIBO-PROD-580, R6): the claude-tee step alone (the separate tee); never set from a renderer selection. */
 export interface Selections { retention: boolean; tee: boolean; teeOnly?: boolean }
 /** cli (the plugin step only): the detected version, the argv with the plugin folder as `<plugin-dir>` (review H2) and what
@@ -94,8 +100,9 @@ const uid = process.getuid?.();
 export function targetOf(p: Profile): Target | null {
   let root: string;
   try { root = realpathSync.native(p.root); } catch { return null; }
-  if (p.agent === 'claude') return { dir: root, file: path.join(root, 'settings.json'), routes: ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee'] };
-  if (p.agent === 'codex') return { dir: root, file: path.join(root, 'hooks.json'), routes: ['codex-hooks'] };
+  // XAIBO-PROD-731: claude-otel writes the same settings.json; codex-otel writes config.toml beside hooks.json (same folder, same bounds)
+  if (p.agent === 'claude') return { dir: root, file: path.join(root, 'settings.json'), routes: ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'claude-otel'] };
+  if (p.agent === 'codex') return { dir: root, file: path.join(root, 'hooks.json'), routes: ['codex-hooks'], config: path.join(root, 'config.toml') };
   // agy's catalog root is <home>/.gemini/antigravity-cli, its hooks file <home>/.gemini/config/hooks.json (default origin only)
   if (p.agent === 'agy' && p.origin === 'default' && path.basename(root) === 'antigravity-cli' && path.basename(path.dirname(root)) === '.gemini') {
     const home = path.dirname(path.dirname(root));
@@ -178,7 +185,7 @@ export function createConnect(ctx: ConnectContext) {
     if (e.route === 'claude-plugin') return null;
     for (const p of profiles) {
       const t = targetOf(p);
-      const b = t && t.file === e.target && t.routes.includes(e.route) ? realBounds(p, t) : null;
+      const b = t && owns(t, e) ? realBounds(p, t) : null;
       if (b) return b;
     }
     return null;
@@ -209,6 +216,8 @@ export function createConnect(ctx: ConnectContext) {
   /** Xaibo's own data dir is never a report-setup target (review: deniedRootsFrom lists agent roots only). */
   const reportDenied = (d: string[]) => [...d, real(ctx.dataDir)];
   const previews = new Map<string, Held>();
+  /** XAIBO-PROD-731: the receiver follows every config change; a failed sync waits for the receiver's own retry. */
+  const syncOtlp = async () => { try { await ctx.otlp?.()?.sync(); } catch { /* the receiver retries */ } };
   const recorded = (file: string, routes: Route[]) => readManifest(ctx.dataDir).some((e) => e.target === file && routes.includes(e.route));
 
   /** Selections, profile key and helper paths are captured here, never taken from an apply request (review L1). */
@@ -336,7 +345,7 @@ export function createConnect(ctx: ConnectContext) {
   async function locked<T>(writer: Writer, fn: () => T | Promise<T>): Promise<T | Refused> {
     let lock;
     try { lock = acquireLock(ctx.dataDir, writer); } catch (e) { return refused(e instanceof ConfigError ? e.code : 'failed'); } // nothing written yet (code review L-b)
-    try { return await fn(); } finally { lock.release(); }
+    try { return await fn(); } finally { lock.release(); await syncOtlp(); } // XAIBO-PROD-731: after the lock, so the sweep can run
   }
   async function applyLocked(previewId: string, owner: unknown, confirmed: boolean): Promise<ConnectResult> {
     const h = previews.get(previewId);
@@ -441,7 +450,7 @@ export function createConnect(ctx: ConnectContext) {
     if (!denied) return refused('bounds-unavailable');
     const t = targetFor(p);
     if (!t) return refused('unverified');
-    return locked('external', () => revertAll(readManifest(ctx.dataDir).filter((e) => e.target === t.file && t.routes.includes(e.route)), denied, [p]));
+    return locked('external', () => revertAll(readManifest(ctx.dataDir).filter((e) => owns(t, e)), denied, [p]));
   }
 
   /** Every recorded entry, including profiles no longer detected; history and the shim stay (FR-34; orphan shim: P6-T05).
@@ -454,6 +463,7 @@ export function createConnect(ctx: ConnectContext) {
     for (const [id, c] of cleanups) if (c.owner === owner) cleanups.delete(id); // part 2 review C7
     for (const [id, r] of removals) if (r.owner === owner) removals.delete(id); // XAIBO-PROD-576 plan review L5
     for (const [id, l] of lockClears) if (l.owner === owner) lockClears.delete(id); // XAIBO-PROD-613
+    for (const [id, t] of telemetry) if (t.owner === owner) telemetry.delete(id); // XAIBO-PROD-731
   };
 
   /** XAIBO-PROD-562 (P6-T04 part 1, EC-26): the read-only reconcile over the current profiles; the IPC reads (P6-T10) run their
@@ -574,7 +584,7 @@ export function createConnect(ctx: ConnectContext) {
     if (r.status === 'blocked') return refused(r.code); // L3: busy, stale-lock, bounds-unavailable or manifest as they are
     let manifest: ManifestEntry[];
     try { manifest = readManifest(ctx.dataDir); } catch { return refused('manifest'); }
-    const entries = t ? manifest.filter((e) => e.target === t.file && (route ? e.route === route : t.routes.includes(e.route))) : manifest;
+    const entries = t ? manifest.filter((e) => owns(t, e) && (!route || e.route === route)) : manifest;
     if (!entries.length) return refused('not-connected');
     // L4: never stored when it could not cross the wire. ponytail (diff review L4): more than 256 recorded entries refuses Full
     // Uninstall (a few per profile today); page it if that ever happens
@@ -687,7 +697,7 @@ export function createConnect(ctx: ConnectContext) {
     // ponytail: the lstat-checked path is then unlinked by name; a replacement in that microsecond window needs the stale file
     // removed by hand first (acquire is O_EXCL), so only a concurrent manual removal could race it
     try { unlinkSync(lockPath()); } catch { return refused('lock-changed'); }
-    previews.clear(); removals.clear(); cleanups.clear(); // every held integration preview: made under the old lock state
+    previews.clear(); removals.clear(); cleanups.clear(); telemetry.clear(); // every held integration preview: made under the old lock state
     return { status: 'cleared' };
   }
 
@@ -701,7 +711,7 @@ export function createConnect(ctx: ConnectContext) {
       const bound: LockEvidence = { dir: l.dir, dev: l.dev, ino: l.ino, mode: l.mode, digest: l.digest, rec: l.rec };
       return { items: [['scope', 'Every integration in this Xaibo data folder'], ['file', lockPath()]], digest: JSON.stringify(bound), owner: l.owner,
         // review LOW: the clear already happened; a failing read-only reconcile must not turn it into unknown
-        run: async () => { const r = clearLock(previewId); if (r.status === 'cleared' && denied) { try { reconcile(profiles); } catch { /* the panel's next read reconciles */ } } return r; } };
+        run: async () => { const r = clearLock(previewId); if (r.status === 'cleared') await syncOtlp(); if (r.status === 'cleared' && denied) { try { reconcile(profiles); } catch { /* the panel's next read reconciles */ } } return r; } };
     }
     if (!denied) return refused('bounds-unavailable');
     const d = denied, at = now();
@@ -764,5 +774,105 @@ export function createConnect(ctx: ConnectContext) {
     return { status: 'done', reply: await x.run() };
   }
 
-  return { previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear };
+  // XAIBO-PROD-731 (V1B-T04b; EC-30, §6.16.4, D-B-10; design .handoff/v1b-t04-design.md "T04b plan" r1): OTel telemetry through
+  // Connect. Previews in their own map (review r1 #4; TTL, single use, owner-bound, one per profile, max 32). The offer and the
+  // bounds come before any read (r1 #3); a preview holds the receiver for its port and releases it; apply refuses a real-class
+  // preview (main's confirmation kind for telemetry is T04c), then under the service lock rechecks the owner, expiry, live bounds and
+  // class and the offer (r1 #2), holds the port and installs the previewed plan (a moved port or changed file: a fresh preview, r1 #9);
+  // the hold is released only after the lock and the sync (r1 #1). Replies carry the entry id only (carried L5). The telemetry row's
+  // removal is the route-scoped previewRemoval; Disconnect and Uninstall include otel entries (owns); revert() revokes.
+  type TelHeld = { profile: Profile; replace: boolean; plan: Plan; offer: OtelOffer; owner: unknown; expiresAt: number; real: boolean };
+  const telemetry = new Map<string, TelHeld>();
+  type TelBase = { t: Target; bounds: Bounds; file: string; offer: OtelOffer };
+  function otelBase(p: Profile): TelBase | Refused {
+    if (!denied) return refused('bounds-unavailable');
+    if (p.agent !== 'claude' && p.agent !== 'codex') return refused('unsupported');
+    const t = targetOf(p);
+    if (!t) return refused('unverified');
+    const bounds = boundsFor(p, t);
+    if (!bounds) return refusal(); // before any read
+    const file = p.agent === 'claude' ? t.file : t.config!;
+    let manifest: ManifestEntry[];
+    try { manifest = readManifest(ctx.dataDir); } catch { return refused('manifest'); }
+    if (manifest.some((e) => e.route === 'report-setup' && e.target === file)) return refused('duplicate'); // r1 #8
+    const d = ctx.detection(p.agent), version = d?.state === 'detected' ? d.version : null;
+    const offer = p.agent === 'claude' ? claudeOtelOffer(t.dir, ctx.claudeManagedDir, version, manifest) : codexOtelOffer(t.dir, version, manifest);
+    return { t, bounds, file, offer };
+  }
+  const otelOpts = (p: Profile, b: TelBase, port: number, replace: boolean): OtelOptions => ({
+    dataDir: ctx.dataDir, agent: p.agent as 'claude' | 'codex', profileKey: isProfileKey(p.id) ? p.id : fail('ops'), dir: b.t.dir, bounds: b.bounds, port, replace,
+    ...(ctx.afterRename ? { afterRename: ctx.afterRename } : {}),
+  });
+  /** Read-only: the offer, the receiver and the applied entry (configured, port-changed only while listening, access-removed). */
+  function telemetryState(p: Profile) {
+    const b = otelBase(p);
+    if ('status' in b) return b;
+    const rx = ctx.otlp?.() ?? null, live = rx?.receiver() ?? null;
+    const receiver = !rx ? { state: 'unavailable' as const, port: null } : live ? { state: 'listening' as const, port: live.port } : { state: 'off' as const, port: null };
+    const route = p.agent === 'claude' ? 'claude-otel' : 'codex-otel';
+    let e: ManifestEntry | undefined;
+    try { e = readManifest(ctx.dataDir).find((x) => x.route === route && x.target === b.file && x.state === 'applied'); } catch { return refused('manifest'); }
+    let entry: { id: string; route: Route; state: 'configured' | 'port-changed' | 'access-removed' | 'unknown' } | null = null;
+    if (e) {
+      const regs = readRegistrations(ctx.dataDir); // diff review L4: unreadable is unknown, never access-removed
+      const access = !!e.registration && !!regs?.some((g) => g.id === e!.registration);
+      const port = Number(/http:\/\/127\.0\.0\.1:(\d+)/.exec(JSON.stringify(e.owned.map((o) => o.value)))?.[1] ?? NaN);
+      entry = { id: e.id, route, state: regs === null ? 'unknown' : !access ? 'access-removed' : live && Number.isFinite(port) && port !== live.port ? 'port-changed' : 'configured' };
+    }
+    return { status: 'state' as const, offer: b.offer, receiver, entry };
+  }
+  async function previewTelemetry(p: Profile, replace: boolean, owner?: unknown, held = false) {
+    if (!denied) return refused('bounds-unavailable');
+    if (!held) { const state = lockState(ctx.dataDir); if (state !== 'free') return refused(state); }
+    const b = otelBase(p);
+    if ('status' in b) return b;
+    if (b.offer.state === 'existing') {
+      if (!replace) return refused('existing'); // EC-30: Keep is the default and records nothing
+      if (b.offer.layout === 'unsupported') return refused('layout');
+    } else if (b.offer.state !== 'absent') return refused(b.offer.state);
+    const rx = ctx.otlp?.() ?? null;
+    if (!rx) return refused('receiver-unavailable');
+    let hold: { port: number; release(): void };
+    try { hold = await rx.hold(); } catch { return refused('receiver-unavailable'); }
+    let plan: Plan;
+    try { plan = otelPlan(otelOpts(p, b, hold.port, replace)); } catch (e) { return refused(e instanceof ConfigError ? e.code : 'failed'); } finally { hold.release(); }
+    const at = now();
+    for (const [id, h] of telemetry) if (h.expiresAt < at) telemetry.delete(id);
+    const own = [...telemetry].filter(([, h]) => h.profile.id === p.id).map(([id]) => id);
+    if (telemetry.size - own.length >= MAX_PREVIEWS) return refused('busy');
+    for (const id of own) telemetry.delete(id);
+    const previewId = randomUUID();
+    telemetry.set(previewId, { profile: p, replace, plan, offer: b.offer, owner, expiresAt: at + TTL_MS, real: !permitted(b.t) });
+    const step: StepView = { route: plan.route, target: plan.target, diff: plan.diff };
+    return { status: 'preview' as const, previewId, profileId: p.id, ttlMs: TTL_MS, step, offer: b.offer, port: hold.port };
+  }
+  async function applyTelemetry(previewId: string, owner?: unknown) {
+    if (!denied) return refused('bounds-unavailable');
+    const pre = telemetry.get(previewId);
+    if (pre && pre.owner === owner && (pre.real || nowReal(pre.profile))) return refused('needs-confirmation'); // r1 #3, before the lock
+    let hold: { port: number; release(): void } | undefined;
+    try {
+      return await locked('service', async () => {
+        const h = telemetry.get(previewId);
+        telemetry.delete(previewId); // consumed on first lookup, a wrong owner included
+        if (!h || h.owner !== owner) return refused('preview-invalid');
+        if (now() > h.expiresAt) return refused('preview-expired');
+        const again = async () => ({ status: 'needs-preview' as const, preview: await previewTelemetry(h.profile, h.replace, owner, true) });
+        const b = otelBase(h.profile);
+        if ('status' in b) return b;
+        if (!permitted(b.t)) return refused('needs-confirmation'); // r1 #3, under the lock with the live target
+        if (!isDeepStrictEqual(b.offer, h.offer)) return again(); // r1 #2: version, policy, layout as previewed
+        const rx = ctx.otlp?.() ?? null;
+        if (!rx) return refused('receiver-unavailable');
+        try { hold = await rx.hold(); } catch { return refused('receiver-unavailable'); }
+        try { return { status: 'applied' as const, entry: installOtel(otelOpts(h.profile, b, hold.port, h.replace), h.plan).id }; } catch (e) {
+          if (e instanceof ConfigError) return e.code === 'changed' ? again() : refused(e.code);
+          throw e;
+        }
+      });
+    } finally { hold?.release(); } // r1 #1: after the lock and its sync
+  }
+
+  return { previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,
+    telemetryState, previewTelemetry, applyTelemetry };
 }

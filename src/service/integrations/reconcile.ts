@@ -24,7 +24,11 @@ export interface Reconciled {
   entry: string; route: Route; profileId: string | null; state: ReconcileState; reason?: string; cleanup: Leftover[]; manual: Leftover[];
 }
 export type ReconcileReport = { status: 'ready'; entries: Reconciled[] } | { status: 'blocked'; code: 'busy' | 'stale-lock' | 'lock-unknown' | 'bounds-unavailable' | 'manifest' };
-export interface Target { dir: string; file: string; routes: Route[] }
+/** XAIBO-PROD-731 (V1B-T04b, review r1 #7): \`config\`: Codex config.toml (route codex-otel), in the same folder as \`file\`, so the same bounds. */
+export interface Target { dir: string; file: string; routes: Route[]; config?: string }
+/** Whether a recorded entry belongs to this target (its file and route, or Codex's config.toml and codex-otel). */
+export const owns = (t: Target, e: ManifestEntry): boolean => (e.target === t.file && t.routes.includes(e.route))
+  || (!!t.config && path.dirname(t.config) === path.dirname(t.file) && e.target === t.config && e.route === 'codex-otel'); // review 7: same folder
 
 /** Any Xaibo hook shim for `agent`, whatever its quoting (moved from connect.ts). */
 export const XAIBO_SHIM = (agent: string) => new RegExp(`xaibo-hook['"]?\\s+hook\\s+${agent}(\\s|$)`);
@@ -91,7 +95,7 @@ export function reconcile(o: {
   try { list = readManifest(o.dataDir); } catch { return { status: 'blocked', code: 'manifest' }; }
   const targets = o.profiles.map((p) => [p, o.target(p)] as const);
   return { status: 'ready', entries: list.map((e): Reconciled => {
-    const hit = targets.find(([, t]) => t?.file === e.target && t.routes.includes(e.route));
+    const hit = targets.find(([, t]) => !!t && owns(t, e));
     const r: Reconciled = { entry: e.id, route: e.route, profileId: hit?.[0].id ?? null, state: 'unreadable', cleanup: [], manual: [] };
     if (!hit?.[1]) return { ...r, reason: 'profile-unavailable' };
     if (e.state === 'pending') return { ...r, state: 'pending-recovery' };
