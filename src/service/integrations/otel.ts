@@ -8,6 +8,8 @@
 // Revocation happens in the engine's revert() for every caller (Disconnect, Uninstall, the dev CLI; review M1); removeOtel only
 // limits it to otel entries. sweepOtlp revokes every otlp registration that no applied otel entry names (pending entries and
 // orphans); boot runs it under the service lock before each receiver listen decision; an unreadable manifest revokes nothing.
+// XAIBO-PROD-734 (V1B-T05b, design review r1 F6): only otlp registrations of the agents owning a Connect OTel route are swept
+// (derived from OTEL_ROUTES, so a new route is swept too); a generic producer's (dev-cli --channel otlp) lives until revoked.
 import { randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -84,12 +86,17 @@ export function removeOtel(entry: ManifestEntry, o: { dataDir: string; bounds: B
   return revert(entry, o); // revokes first (transaction.ts)
 }
 
+/** The agents whose otlp registrations Connect owns ('claude-otel' -> 'claude'). */
+export const OTLP_CONNECT_AGENTS: ReadonlySet<string> = new Set([...OTEL_ROUTES].map((r) => r.slice(0, r.indexOf('-'))));
+/** A generic OTLP producer agent: not a Connect one, and not agy or gemini (no verified telemetry contract; setup record). */
+export const genericOtlpAgent = (agent: string) => !OTLP_CONNECT_AGENTS.has(agent) && agent !== 'agy' && agent !== 'gemini';
+
 /** The number of otlp registrations revoked, or null when the manifest cannot be read (nothing revoked: a transient read error
  *  never destroys valid registrations; the caller keeps the receiver closed, review L1). The caller holds the operation lock. */
 export function sweepOtlp(dataDir: string): number | null {
   let keep: Set<string>;
   try { keep = new Set(readManifest(dataDir).flatMap((e) => (e.state === 'applied' && OTEL_ROUTES.has(e.route) && e.registration ? [e.registration] : []))); } catch { return null; }
   let n = 0;
-  for (const r of readRegistrations(dataDir) ?? []) if (r.channel === 'otlp' && !keep.has(r.id) && removeRegistration(dataDir, r.id)) n++;
+  for (const r of readRegistrations(dataDir) ?? []) if (r.channel === 'otlp' && OTLP_CONNECT_AGENTS.has(r.agent) && !keep.has(r.id) && removeRegistration(dataDir, r.id)) n++;
   return n;
 }

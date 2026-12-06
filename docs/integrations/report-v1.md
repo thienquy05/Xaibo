@@ -6,6 +6,9 @@ how to send events with `xaibo-report`, and what each answer means.
 
 Everything stays on your machine. Events travel over Xaibo's private Unix socket or its private spool, never the network.
 
+A tool that already emits OpenTelemetry can also send telemetry: see [generic OTLP telemetry v1](otlp-generic-v1.md).
+Telemetry alone does not complete sessions or content; report events do.
+
 ## 1. Register the producer
 
 A registration binds one agent id and one profile to a token. The agent and profile always come from the registration:

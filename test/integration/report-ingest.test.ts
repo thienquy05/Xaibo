@@ -13,12 +13,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDecoder, encodeFrame, type Envelope } from '../../src/shared/hook-protocol.ts';
 import { createScheduler, startSocketServer } from '../../src/service/receivers/socket.ts';
-import { addRegistration, openRegistry, removeRegistration, type Registration } from '../../src/service/receivers/registrations.ts';
+import { addRegistration, openRegistry, readRegistrations, removeRegistration, type Registration } from '../../src/service/receivers/registrations.ts';
 import { createReportIntake, type ReportIntakeOptions } from '../../src/service/receivers/report.ts';
 import { openStore } from '../../src/service/store/db.ts';
 import { Writer } from '../../src/service/store/writer.ts';
 import { count } from '../helpers/claude-profile.ts';
 import { hookStore } from '../helpers/hook-store.ts';
+import { acquireLock } from '../../src/service/config/lock.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 const REPO = join(import.meta.dirname, '..', '..');
 const CLI = join(REPO, 'src', 'service', 'config', 'dev-cli.ts');
@@ -384,4 +386,39 @@ test('dev-cli register: --yes is refused for a data dir outside the temp dir', (
   const r = cli(['register', '--agent', 'claude', '--profile-key', 'p1', '--yes'], dir);
   assert.equal(r.status, 1);
   assert.ok(!existsSync(join(dir, 'registrations.json')));
+});
+
+test('XAIBO-PROD-734 (V1B-T05b): register --channel otlp approves a generic OTLP producer; refused for claude, codex, agy and gemini', () => {
+  const dir = tempDir('xotlpreg-');
+  const r = cli(['register', '--agent', 'acme-agent', '--profile-key', 'acme-1', '--channel', 'otlp', '--yes'], dir);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^registered \S+ agent=acme-agent profile=acme-1 channel=otlp$/m);
+  assert.deepEqual((readRegistrations(dir) ?? []).map((x) => [x.agent, x.channel]), [['acme-agent', 'otlp']]);
+  for (const agent of ['claude', 'codex', 'agy', 'gemini']) {
+    const no = cli(['register', '--agent', agent, '--profile-key', 'p1', '--channel', 'otlp', '--yes'], dir);
+    assert.equal(no.status, 1, agent);
+    assert.match(no.stderr, /refused/, agent);
+  }
+  assert.equal(cli(['register', '--agent', 'acme-agent', '--profile-key', 'acme-1', '--channel', 'http', '--yes'], dir).status, 1, 'unknown channel');
+  assert.equal((readRegistrations(dir) ?? []).length, 1);
+  const report = cli(['register', '--agent', 'claude', '--profile-key', 'p1', '--yes'], dir);
+  assert.match(report.stdout, /channel=report$/m, 'the default stays a report registration');
+});
+
+test('XAIBO-PROD-734 diff review: register under a held operation lock is refused and writes nothing; revoke refuses a Connect-owned otlp registration', () => {
+  const dir = tempDir('xotlplock-');
+  const lock = acquireLock(dir, 'service');
+  const held = cli(['register', '--agent', 'acme-agent', '--profile-key', 'acme-1', '--channel', 'otlp', '--yes'], dir);
+  assert.equal(held.status, 1);
+  assert.equal((readRegistrations(dir) ?? []).length, 0, 'no write while the service holds the lock');
+  lock.release();
+  const { registration: owned } = addRegistration(dir, { agent: 'claude', profileKey: 'p1', channel: 'otlp' });
+  const no = cli(['revoke', '--id', owned.id, '--yes'], dir);
+  assert.equal(no.status, 1);
+  assert.match(no.stderr, /refused/);
+  assert.equal((readRegistrations(dir) ?? []).length, 1);
+  const ok = cli(['register', '--agent', 'acme-agent', '--profile-key', 'acme-1', '--channel', 'otlp', '--yes'], dir);
+  assert.match(ok.stdout, /Restart Xaibo/);
+  const id = /^registered (\S+)/m.exec(ok.stdout)![1]!;
+  assert.equal(cli(['revoke', '--id', id, '--yes'], dir).status, 0, 'a generic registration is revoked here');
 });

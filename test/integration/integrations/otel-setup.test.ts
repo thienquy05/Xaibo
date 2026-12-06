@@ -191,6 +191,15 @@ test('no authorized orphan: a failed apply leaves no registration; the sweep rev
   assert.equal((readRegistrations(w.dataDir) ?? []).filter((r) => r.channel === 'otlp').length, 1);
 });
 
+test('XAIBO-PROD-734 (V1B-T05b, review r1 F6): the sweep revokes only Connect-owned (claude, codex) otlp registrations; a generic one stays', () => {
+  const w = world();
+  addRegistration(w.dataDir, { agent: 'acme-agent', profileKey: KEY, channel: 'otlp' });
+  addRegistration(w.dataDir, { agent: 'codex', profileKey: KEY, channel: 'otlp' }); // no applied entry: an orphan
+  assert.equal(sweepOtlp(w.dataDir), 1);
+  assert.deepEqual((readRegistrations(w.dataDir) ?? []).map((r) => r.agent), ['acme-agent']);
+  assert.equal(sweepOtlp(w.dataDir), 0, 'a generic otlp registration lives until dev-cli revoke');
+});
+
 test('review M1: the engine revert() revokes an otel entry for every caller (Disconnect, Uninstall, the dev CLI)', () => {
   const w = world();
   writeFileSync(w.settings, '{}');

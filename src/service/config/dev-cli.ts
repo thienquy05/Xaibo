@@ -20,6 +20,9 @@
 //   P3-T13b report registrations: register --agent <id> --profile-key <key> [--yes] | revoke --id <uuid> [--yes]
 //   register prints the registration id and its token once (only the token's hash is stored, <dataDir>/registrations.json);
 //   --yes is accepted only for a data dir strictly below the temp dir. Revoking cuts the producer's open connections.
+//   XAIBO-PROD-734 (V1B-T05b): register --channel otlp approves a generic OTLP producer (docs/integrations/otlp-generic-v1.md);
+//   refused for claude and codex (their Telemetry row) and agy and gemini (no verified contract). register and revoke run under the operation lock (diff review M1:
+//   no lost write against the service's sweep or a Connect apply); revoke refuses a Connect-owned (claude/codex) otlp registration.
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,7 +36,8 @@ import { codexHookOps, codexTrustSteps, installCodexHooks, shimPath } from '../a
 import { readLoginEnv } from '../catalog/env.ts';
 import { deniedRootsFrom, real } from './bounds.ts';
 import { acquireLock, type Lock } from './lock.ts';
-import { addRegistration, RegistrationError, removeRegistration } from '../receivers/registrations.ts';
+import { addRegistration, readRegistrations, RegistrationError, removeRegistration } from '../receivers/registrations.ts';
+import { genericOtlpAgent, OTLP_CONNECT_AGENTS } from '../integrations/otel.ts';
 import {
   apply, ConfigError, plan, readManifest, resolveTarget, revert, validateOps, within, type Bounds, type Plan, type Route,
 } from './transaction.ts';
@@ -127,7 +131,7 @@ async function locked<T>(dataDir: string, fn: () => Promise<T> | T): Promise<T> 
 /** P3-T13b: approve or revoke a report producer. --yes only for a data dir strictly below the temp dir (tests). */
 async function registration(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
-  const flags = flagsOf(rest, ['agent', 'profile-key', 'id']);
+  const flags = flagsOf(rest, ['agent', 'profile-key', 'id', 'channel']);
   const dataDir = process.env['XAIBO_DATA_DIR'];
   if (!dataDir || !path.isAbsolute(dataDir)) refuse('XAIBO_DATA_DIR must be an absolute path');
   const tmp = real(os.tmpdir());
@@ -136,18 +140,23 @@ async function registration(argv: string[]): Promise<number> {
   const yes = flags['yes'] === true;
   if (cmd === 'revoke') {
     if (typeof flags['id'] !== 'string') refuse('usage: dev-cli.ts revoke --id <registration> [--yes]');
-    await confirm(yes, dir, `revoke report registration ${flags['id'] as string}`, disposable);
-    if (!removeRegistration(dataDir!, flags['id'] as string)) refuse('no such registration');
+    const target = (readRegistrations(dataDir!) ?? []).find((x) => x.id === flags['id']);
+    if (target?.channel === 'otlp' && OTLP_CONNECT_AGENTS.has(target.agent)) refuse(`refused: ${target.agent} telemetry is removed from its Telemetry row (Preview removal), not here`);
+    await confirm(yes, dir, `revoke registration ${flags['id'] as string}`, disposable);
+    if (!(await locked(dataDir!, () => removeRegistration(dataDir!, flags['id'] as string)))) refuse('no such registration');
     console.log(`revoked ${flags['id'] as string}`);
     return 0;
   }
   const agent = flags['agent'], key = flags['profile-key'];
-  if (typeof agent !== 'string' || typeof key !== 'string') refuse('usage: dev-cli.ts register --agent <id> --profile-key <key> [--yes]');
-  await confirm(yes, dir, `register a report producer for agent ${agent as string}, profile ${key as string}`, disposable);
-  const { registration: r, token } = addRegistration(dataDir!, { agent: agent as string, profileKey: key as string });
-  console.log(`registered ${r.id} agent=${r.agent} profile=${r.profile_key}`);
+  const channel = flags['channel'] ?? 'report';
+  if (typeof agent !== 'string' || typeof key !== 'string' || (channel !== 'report' && channel !== 'otlp')) refuse('usage: dev-cli.ts register --agent <id> --profile-key <key> [--channel report|otlp] [--yes]');
+  if (channel === 'otlp' && !genericOtlpAgent(agent as string)) refuse(`refused: OTLP registration for ${agent as string} (Claude and Codex telemetry is set up from their Telemetry row; agy and Gemini have no verified contract)`);
+  await confirm(yes, dir, `register ${channel === 'otlp' ? 'an OTLP' : 'a report'} producer for agent ${agent as string}, profile ${key as string}`, disposable);
+  const { registration: r, token } = await locked(dataDir!, () => addRegistration(dataDir!, { agent: agent as string, profileKey: key as string, channel: channel as 'report' | 'otlp' }));
+  console.log(`registered ${r.id} agent=${r.agent} profile=${r.profile_key} channel=${r.channel}`);
   console.log(`token: ${token}`);
   console.log('The token is shown once; store it in a private (0600) file of the producer, never in argv or env.');
+  if (channel === 'otlp') console.log('Restart Xaibo so its telemetry receiver starts listening for this producer.');
   return 0;
 }
 
