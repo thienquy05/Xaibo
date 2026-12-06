@@ -22,7 +22,7 @@ The short list an agent starts from. Before starting, check the task's row in §
 
 | Task | What | Deps | Plan | Who starts it | Branch |
 |---|---|---|---|---|---|
-| V1B-T06c | Codex notify Connect/IPC/UI (§6.16.4): preview/apply/removal, main confirmation kind, dialog disclosures, Codex notify row, E2E + visual; carried from T06b: Connect helper check and deployShim `notify` wiring, installNotify shim-missing refusal | V1B-T06b (done); owner O-T06-1 choice (D-B-12) | plan v1-B V1B-T06; design r1 §4 | Claude | `feat/v1b-otlp-compare` |
+| V1B-T06c | Codex notify Connect/IPC/UI (§6.16.4): preview/apply/removal, main confirmation kind, dialog disclosures, Codex notify row, E2E + visual; carried from T06b: Connect helper check and deployShim `notify` wiring, installNotify shim-missing refusal | V1B-T06b (done); owner O-T06-1: owner chose the live check (2026-12-06); spike `spikes/notify-check` built, awaiting the owner's run (`bash spikes/notify-check/run.sh`) | plan v1-B V1B-T06; design r1 §4 | Claude | `feat/v1b-otlp-compare` |
 | (owner) | v1-A follow-ups from Gate A: DL-A2 Claude 2.1.335 re-qualification, DL-A21 memory unit, DL-A24 show ACP content; LOW: Codex app-server launch compares the final grant only against `revalidate()`; `agent-map-1280x800-dark` baseline drift (22 px) | owner decision | `gates/gateA.md` | owner | — |
 | (owner) | V1M-T05 owner step: provision the execution users, install the launcher/config/drop-in, confirm the services baseline | V1M-T05 code (done); production stage (D-M-39) | plan V1M-T05; Settings -> Mission setup shows the commands (D-M-06) | owner | — |
 
