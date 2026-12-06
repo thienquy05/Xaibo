@@ -26,7 +26,7 @@ import { StorageMeter } from './storage/meter.ts';
 import { takePerf } from './perf-counters.ts';
 import { createMetricsStore, type Stage } from './metrics/store.ts';
 import { afterDispatch, answerApply, answerIntegrations, connectContext, type Connect } from './integrations-ipc.ts';
-import { answerIntegrationDetail, answerIntegrationPage, pageEvidence } from './integrations/state.ts';
+import { answerIntegrationDetail, answerIntegrationPage, lastReceipt, pageEvidence } from './integrations/state.ts';
 import { createConnect } from './integrations/connect.ts';
 import { compatibility } from './catalog/capabilities.ts';
 import { launchInfo } from './launch/info.ts';
@@ -268,7 +268,9 @@ const request = accept(parsePortRequest, (req, port: MessagePortMain) => {
         const c = integrationsFor(s);
         const result: IntegrationDetailResult = c === null ? { status: 'refused', code: 'starting' } : c === 'unavailable' || !dataDir ? { status: 'refused', code: 'unavailable' }
           : answerIntegrationDetail({ db, catalog: s.catalog(), detections: s.detections, profiles: s.profiles(), home: homedir(), now: Date.now(),
-            reconcile: () => c.reconcile(s.profiles() ?? []), grantState: (agent) => s.grantState(agent), telemetry: (p) => c.telemetryView(p, (id) => readReceipt(db, id)), ...pageEvidence({ db, dataDir }) }, req.key); // XAIBO-PROD-735: first-data receipt
+            reconcile: () => c.reconcile(s.profiles() ?? []), grantState: (agent) => s.grantState(agent), telemetry: (p) => c.telemetryView(p, (id) => readReceipt(db, id)),
+            notify: (p) => c.notifyView(p, (since) => lastReceipt(db, 'codex', p.id, since, ['notify'])), // XAIBO-PROD-739: the newest notify strictly after the entry
+            ...pageEvidence({ db, dataDir }) }, req.key); // XAIBO-PROD-735: first-data receipt
         port.postMessage({ v: IPC_VERSION, type: 'integrationDetail', id: req.id, result } satisfies PortMessage);
         break;
       }
@@ -282,6 +284,7 @@ const request = accept(parsePortRequest, (req, port: MessagePortMain) => {
       case 'connectPreview': case 'connectApply': case 'removalPreview': case 'removalApply': case 'cleanupPreview': case 'cleanupApply': case 'lockClearPreview': // XAIBO-PROD-576; 613: no bare removal (R1)
       case 'teePreview': case 'teeRemovalPreview': // XAIBO-PROD-580: the separate tee (R6)
       case 'telemetryPreview': case 'telemetryApply': case 'telemetryRemovalPreview': // XAIBO-PROD-732
+      case 'notifyPreview': case 'notifyApply': case 'notifyRemovalPreview': // XAIBO-PROD-739
         // part 2a: awaited (the lock is released before the reply); a closed port drops the reply
         void answerIntegrations({ readOnly: s.store.readOnly, connect: () => integrationsFor(s), profile: (id) => s.profiles()?.find((p) => p.id === id), profiles: () => s.profiles() ?? [] }, req, port)
           .then((m) => { try { port.postMessage(m); } catch { /* the window closed */ } }, () => { // code review L-a: never unanswered

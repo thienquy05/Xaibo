@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CONNECT_ROUTES, RECONCILE_STATES, type IntegrationDetail } from '../../../src/shared/ipc.ts';
-import { agentRow, allRows, entryText, focusInvoker, notifyText, pollTest, restoreTarget, startTest, teeText, testable, testText, TEST_POLL_MS, TEST_TIMEOUT_MS, type ReceiptTest } from '../../../src/renderer/agent-map/integration-panel.ts';
+import { agentRow, allRows, entryText, focusInvoker, notifyRows, pollTest, restoreTarget, startTest, teeText, testable, testText, TEST_POLL_MS, TEST_TIMEOUT_MS, type ReceiptTest } from '../../../src/renderer/agent-map/integration-panel.ts';
 import { INTEGRATION_PAGE_MAX, type IntegrationKey, type IntegrationPageResult } from '../../../src/shared/ipc.ts';
 import { formatTime } from '../../../src/renderer/model.ts';
 
@@ -54,8 +54,9 @@ test('optional status-line tee (Claude) and notify wrapper (Codex) are status on
   assert.equal(teeText(tee('connected')), 'Optional status-line tee: on');
   assert.equal(teeText(tee('drifted')), 'Optional status-line tee: changed outside Xaibo');
   assert.equal(teeText(detail()), null);
-  assert.equal(notifyText(detail()), 'Codex notify wrapper: unavailable (no verified setup yet)');
-  assert.equal(notifyText(detail({ agent: 'claude' })), null);
+  // XAIBO-PROD-739: the unavailable line is gone; the Codex notify row (notify-dialog.test.ts) needs a notify view, which these details lack
+  assert.deepEqual(notifyRows(detail()), []);
+  assert.deepEqual(notifyRows(detail({ agent: 'claude' })), []);
 });
 
 test('Back to map returns to the originating row while it is loaded, else to the heading (null)', () => {

@@ -750,6 +750,21 @@ export function createConnect(ctx: ConnectContext) {
         preHash: h.plan.preHash, dev: h.plan.dev, ino: h.plan.ino, mode: h.plan.mode, port });
       return { items, digest, owner: h.owner, run: () => applyTelemetry(previewId, h.owner, true) };
     }
+    if (kind === 'notify') { // XAIBO-PROD-739 (V1B-T06c2, design review 9): what is written, never the original notifier's argv
+      const h = notifies.get(previewId);
+      if (!h) return refused('preview-invalid');
+      if (at > h.expiresAt) return refused('preview-expired');
+      if (!h.real && !nowReal(h.profile)) return refused('not-real');
+      const p = h.profile, value = h.plan.owned[0]?.value;
+      if (h.plan.owned.length !== 1 || !Array.isArray(value)) return refused('failed');
+      const items: [ApplyLabel, string][] = [['agent', p.agent], ['profile', p.id], ['folder', p.root], ['file', h.plan.target],
+        ['change', `${h.plan.route}: ${h.plan.preHash === null ? 'create' : 'modify'}, 1 owned`], ['value', `/notify = ${JSON.stringify(value)}`]];
+      if (h.offer.state === 'existing') items.push(['change', 'Wraps the existing notifier; it keeps running even if capture fails.']);
+      // the digest binds the whole previewed plan (its kept original included); main never shows it
+      const digest = JSON.stringify({ p, offer: h.offer, route: h.plan.route, target: h.plan.target, owned: h.plan.owned, created: h.plan.created,
+        preHash: h.plan.preHash, dev: h.plan.dev, ino: h.plan.ino, mode: h.plan.mode });
+      return { items, digest, owner: h.owner, run: () => applyNotify(previewId, h.owner, true) };
+    }
     if (kind === 'removal') {
       const r = removals.get(previewId);
       if (!r) return refused('preview-invalid');
@@ -1008,13 +1023,16 @@ export function createConnect(ctx: ConnectContext) {
     });
   }
   /** The detail's notify view: null for agents other than Codex; a refusal keeps the row with an unknown (or unverified) offer. data: the
-   *  first notify receipt strictly after the entry (the caller's lastReceipt, T06c2); null: waiting for first data (§6.16.4). */
+   *  newest notify receipt strictly after the entry (the caller's lastReceipt); null: waiting for first data (§6.16.4); a receipt that fails
+   *  is null, never a failed detail (T06c2 design review 10). */
   function notifyView(p: Profile, receipt?: (since: number) => NotifyView['data']): NotifyView | null {
     if (p.agent !== 'codex') return null;
     let s: ReturnType<typeof notifyState>;
     try { s = notifyState(p); } catch { s = refused('failed'); }
     if ('code' in s) return { offer: { state: s.code === 'unverified' ? 'unverified' : 'unknown' }, entry: null, data: null };
-    return { offer: s.offer, entry: s.entry, data: s.entry && s.at !== null && receipt ? receipt(s.at) : null };
+    let data: NotifyView['data'] = null;
+    if (s.entry && s.at !== null && Number.isFinite(s.at) && receipt) { try { data = receipt(s.at); } catch { data = null; } }
+    return { offer: s.offer, entry: s.entry, data };
   }
 
   return { previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,

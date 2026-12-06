@@ -6,7 +6,7 @@
 // at most three resident and Load previous after eviction, the mode buttons (roving, manual activation, focus stays),
 // each mode keeping its own anchor, and the narrow layout. Nothing is installed and no agent runs.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
@@ -173,7 +173,7 @@ test('Agents mode: 31 rows, every FR-06 state, bounded paging, mode anchors, res
   await expect(pane).toContainText('Hooks installed, awaiting trust');
   await expect(pane.getByText(/Open Codex once/)).toBeVisible();
   await expect(pane).toContainText('Codex hooks: intact');
-  await expect(pane).toContainText('Codex notify wrapper: unavailable');
+  await expect(pane.getByRole('table').getByRole('row', { name: /Codex notify/ })).toBeVisible(); // XAIBO-PROD-739: the row replaces the unavailable line
   // XAIBO-PROD-579 (unit 5): the intact hooks offer Disconnect and Full Uninstall (each previewed), never Connect again
   await expect(pane.getByRole('button', { name: /Connect|Disconnect|Uninstall/ })).toHaveText(['Disconnect', 'Full Uninstall']);
   // the Profile select is scoped to Codex; a change keeps focus there
@@ -646,3 +646,83 @@ test('Telemetry: Optional sources row, preview, apply, Keep for an existing expo
   expect(errors).toEqual([]);
   await xaibo.quit(run);
 });
+
+// XAIBO-PROD-739 (V1B-T06c2; design §6.16.4, D-B-13, D-B-14): the Codex notify row in Optional sources of a disposable Codex 0.160.0
+// profile over the real service and the packaged helpers. Off (Existing notifier preserved) → Preview (Cancel first, the replaced value as
+// type and hash, the fixed disclosures) → Apply → Configured · waiting for first data, the shim deployed from the app bundle → Preview
+// removal puts config.toml back byte for byte. Synthetic profiles only; no agent runs.
+test('Codex notify: Optional sources row, preview, apply, removal', async ({ xaibo }) => {
+  test.setTimeout(180_000);
+  const root = path.dirname(xaibo.home), tmp = path.join(root, 'tmp');
+  chmodSync(tmp, 0o700);
+  const dataDir = path.join(root, 'data-notify');
+  mkdirSync(dataDir, { mode: 0o700 });
+  const bin = path.join(root, 'bin-notify');
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\necho "codex-cli 0.160.0"\n');
+  chmodSync(path.join(bin, 'codex'), 0o755);
+  const env = { PATH: bin + ':/usr/bin:/bin' };
+  const first = await xaibo.launch({ dataDir, env });
+  await xaibo.window(first);
+  await expect.poll(() => { try { const db = new DatabaseSync(path.join(dataDir, 'xaibo.db'), { readOnly: true }); try { return Number(Object.values(db.prepare('SELECT count(*) FROM profiles').get() ?? {})[0]); } finally { db.close(); } } catch { return -1; } }, { timeout: 30_000 }).toBeGreaterThan(0);
+  await xaibo.quit(first);
+  mkdirSync(path.join(tmp, 'profiles'), { mode: 0o700, recursive: true });
+  const home = path.join(tmp, 'profiles', 'codex-n');
+  mkdirSync(home, { mode: 0o700 });
+  const codexHome = realpathSync(home);
+  const original = 'model = "o3"\nnotify = ["/Applications/Synthetic.app/notifier", "--codex"]\n\n[tui]\nx = 1\n';
+  writeFileSync(path.join(codexHome, 'config.toml'), original);
+  const db = new DatabaseSync(path.join(dataDir, 'xaibo.db'));
+  try {
+    db.prepare("INSERT INTO profiles (id, agent, root, origin) VALUES (?, 'codex', ?, 'manual')").run('00000000-0000-4000-8000-0000000e9101', codexHome);
+    db.prepare("INSERT INTO kv (key, value) VALUES ('agent.codex.roots', ?)").run(JSON.stringify([codexHome]));
+  } finally { db.close(); }
+
+  const run = await xaibo.launch({ dataDir, env });
+  const page = await xaibo.window(run);
+  const errors: string[] = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await run.app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1280, 800));
+  await page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Agent Map' }).click();
+  await modes(page).getByRole('button', { name: 'Agents' }).click();
+  const dialog = page.getByRole('dialog');
+  const open = async () => {
+    await page.getByRole('button', { name: /^Codex · .*codex-n$/ }).click();
+    const pane = page.getByRole('region', { name: 'Integration: Codex' });
+    await expect(pane.getByRole('heading', { level: 2 })).toBeFocused();
+    return pane;
+  };
+  let pane = await open();
+  const row = () => pane.getByRole('table').getByRole('row', { name: /Codex notify/ });
+  await expect(row()).toContainText('Off', { timeout: 20_000 });
+  await expect(row()).toContainText('Existing notifier preserved');
+  await pane.getByRole('button', { name: 'Preview Codex notify' }).click();
+  await expect(dialog).toHaveAccessibleName('Codex notify');
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  const diff = dialog.getByRole('region', { name: 'Changes to apply' });
+  await expect(diff).toContainText('/notify', { timeout: 20_000 });
+  await expect(diff).toContainText('existing array value');
+  await expect(dialog).toContainText('Existing notifier preserved, even if capture fails.');
+  expect(await page.content()).not.toContain('Synthetic.app');
+  await shot(page, 'dialog-notify-codex');
+  await dialog.getByRole('button', { name: 'Apply selected changes' }).click();
+  await expect(dialog).toBeHidden({ timeout: 20_000 });
+  await expect(pane).toContainText('Configured · waiting for first data', { timeout: 20_000 });
+  expect(readFileSync(path.join(codexHome, 'config.toml'), 'utf8')).toContain(path.join('integrations', 'bin', 'xaibo-notify'));
+  expect(statSync(path.join(dataDir, 'integrations', 'bin', 'xaibo-notify')).mode & 0o111).not.toBe(0);
+  await expect(row()).toContainText('Configured · waiting for first data');
+  await shot(page, 'panel-notify-configured');
+
+  await pane.getByRole('button', { name: 'Back to map' }).click();
+  pane = await open();
+  await pane.getByRole('button', { name: 'Preview removal of Codex notify' }).click();
+  await expect(dialog).toHaveAccessibleName('Remove Codex notify');
+  await expect(dialog).toContainText('Restart running Codex sessions after removal.', { timeout: 20_000 });
+  await dialog.getByRole('button', { name: 'Remove Codex notify' }).click();
+  await expect(dialog).toBeHidden({ timeout: 20_000 });
+  await expect(pane).toContainText('Codex notify removed. Existing history remains available.');
+  expect(readFileSync(path.join(codexHome, 'config.toml'), 'utf8')).toBe(original);
+  expect(errors).toEqual([]);
+  await xaibo.quit(run);
+});
+

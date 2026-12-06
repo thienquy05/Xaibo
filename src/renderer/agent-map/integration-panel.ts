@@ -49,8 +49,6 @@ export function teeText(d: IntegrationDetail): string | null {
   const tee = d.entries.find((e) => e.route === 'claude-tee');
   return `Optional status-line tee: ${!tee ? 'off' : tee.state === 'connected' ? 'on' : STATE[tee.state]}`;
 }
-/** Review R8: the Codex notify wrapper stays visibly unavailable until its own verified transaction exists. */
-export const notifyText = (d: IntegrationDetail) => (d.row.key.agent === 'codex' ? 'Codex notify wrapper: unavailable (no verified setup yet)' : null);
 
 /** Back to map: the originating row while loaded; null = the Agents heading. ponytail: no next/previous-row fallback (rows are
  *  not removed from the panel until unit 5's actions). */
@@ -91,10 +89,11 @@ export const agentRow = (rows: readonly IntegrationRow[], agent: string): Integr
 // exporter with a supported layout: Preview; an entry in any state: Preview removal; policy, unverified, unknown or unsupported: none.
 // XAIBO-PROD-735 (V1B-T05c, design §6.16.4): Configured · waiting for first data until the current registration's receipt, then Activity
 // received; Details add the activity range, Session correlation (logs only) and Content incomplete. Generic producer profiles get a
-// Generic Telemetry row (operator registration, never an action). Codex notify rows arrive with T06.
+// Generic Telemetry row (operator registration, never an action). The Codex notify row (XAIBO-PROD-739) follows telemetryRows.
 export interface TelemetryRow {
   source: string; state: string; coverage: string; details: string;
-  action: { kind: 'preview' | 'removal'; label: string; existing: boolean } | null;
+  /** target: the notify row's action (XAIBO-PROD-739); telemetry rows have none. */
+  action: { kind: 'preview' | 'removal'; label: string; existing: boolean; target?: 'notify' } | null;
 }
 const TEL_NAME: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
 const ENTRY_TEXT: Record<NonNullable<NonNullable<IntegrationDetail['telemetry']>['entry']>['state'], string> = {
@@ -136,4 +135,24 @@ export function telemetryRows(d: IntegrationDetail): TelemetryRow[] {
   if (o.state === 'absent') return [row('Off', { kind: 'preview', label: `Preview ${name} telemetry`, existing: false })];
   if (o.state === 'existing') return [o.layout === 'supported' ? row('Off', { kind: 'preview', label: `Preview ${name} telemetry`, existing: true }) : row('Off', null, 'Cannot safely edit this configuration')];
   return [row(OFFER_TEXT[o.state] ?? 'Unknown')];
+}
+
+/** XAIBO-PROD-739 (V1B-T06c2; design §6.16.4; T06c2 design review 6): a Codex profile's notify row in Optional sources. With an entry:
+ *  configured (Activity received after a notify) and Preview removal, whatever the offer (a Codex upgrade makes it unverified); Off offers
+ *  Preview; a pending entry, a conflict, an unverified version and an unknown state say why, with no action. */
+export function notifyRows(d: IntegrationDetail): TelemetryRow[] {
+  const n = d.notify;
+  if (d.row.key.agent !== 'codex' || d.row.key.profileId === null || !n) return [];
+  const row = (state: string, coverage: string, action: TelemetryRow['action'] = null): TelemetryRow => ({ source: 'Codex notify', state, coverage, details: '', action });
+  const preview = (existing: boolean) => ({ kind: 'preview' as const, label: 'Preview Codex notify', existing, target: 'notify' as const });
+  if (n.entry) {
+    return [row(n.data ? 'Activity received' : 'Configured · waiting for first data', n.entry.original ? 'Existing notifier preserved' : 'Optional activity capture',
+      { kind: 'removal', label: 'Preview removal of Codex notify', existing: false, target: 'notify' })];
+  }
+  const o = n.offer;
+  if (o.state === 'absent') return [row('Off', 'Optional activity capture', preview(false))];
+  if (o.state === 'existing') return [o.layout === 'supported' ? row('Off', 'Existing notifier preserved', preview(true)) : row('Off', 'Cannot safely edit this configuration')];
+  if (o.state === 'connected') return [row('Needs review', 'An earlier change needs recovery')];
+  if (o.state === 'conflict') return [row('Needs review', 'A Xaibo notify value without its record')];
+  return [row(o.state === 'unverified' ? 'Not verified for this version' : 'Unknown', 'Optional activity capture')];
 }

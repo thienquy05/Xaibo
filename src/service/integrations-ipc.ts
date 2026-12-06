@@ -15,7 +15,7 @@ import { agentRootsFrom, deniedRootsFrom, real } from './config/bounds.ts';
 import type { ConnectContext, createConnect } from './integrations/connect.ts';
 
 export type Connect = ReturnType<typeof createConnect>;
-export type IntegrationsRequest = Extract<PortRequest, { type: 'connectPreview' | 'connectApply' | 'removalPreview' | 'removalApply' | 'cleanupPreview' | 'cleanupApply' | 'teePreview' | 'teeRemovalPreview' | 'lockClearPreview' | 'telemetryPreview' | 'telemetryApply' | 'telemetryRemovalPreview' }>;
+export type IntegrationsRequest = Extract<PortRequest, { type: 'connectPreview' | 'connectApply' | 'removalPreview' | 'removalApply' | 'cleanupPreview' | 'cleanupApply' | 'teePreview' | 'teeRemovalPreview' | 'lockClearPreview' | 'telemetryPreview' | 'telemetryApply' | 'telemetryRemovalPreview' | 'notifyPreview' | 'notifyApply' | 'notifyRemovalPreview' }>;
 export interface IntegrationsDeps {
   /** The store refused writes (a newer schema may own the manifest): every request is refused. */
   readOnly: boolean;
@@ -71,7 +71,7 @@ export function telemetryWire(r: unknown, wrote: boolean): ConnectReply {
   return parseConnectReply(shape(r as Record<string, unknown>))
     ?? (wrote ? { status: 'partial', reverted: [], conflicts: [], remaining: [], code: 'too-large' } : refused('too-large'));
 }
-function wireOther(type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview' | 'cleanupPreview' | 'cleanupApply', r: unknown, wrote: boolean): RemovalReply | CleanupReply {
+function wireOther(type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview' | 'notifyRemovalPreview' | 'cleanupPreview' | 'cleanupApply', r: unknown, wrote: boolean): RemovalReply | CleanupReply {
   if (type === 'cleanupPreview' || type === 'cleanupApply') {
     return parseCleanupReply(type, r) ?? (wrote ? { status: 'partial', removed: [], left: [], code: 'too-large' } : refused('too-large') as CleanupReply);
   }
@@ -80,7 +80,7 @@ function wireOther(type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview'
 /** The reply when a rejection escapes after dispatch (it may follow a write): partial in the request's own shape. */
 export function afterDispatch(type: IntegrationsRequest['type']): ConnectReply | CleanupReply {
   if (type === 'cleanupApply') return { status: 'partial', removed: [], left: [], code: 'failed' };
-  return type === 'connectApply' || type === 'removalApply' || type === 'telemetryApply' ? AFTER_DISPATCH : refused('failed'); // diff review L3: a preview writes nothing
+  return type === 'connectApply' || type === 'removalApply' || type === 'telemetryApply' || type === 'notifyApply' ? AFTER_DISPATCH : refused('failed'); // diff review L3: a preview writes nothing
 }
 /** XAIBO-PROD-600 (P6-T12 slice 2): main's applyOffer and applyConfirm (from the parent port only; never a renderer port).
  *  Always a reply; a confirmed apply's result goes through its request's own bound check (wire, wireOther). */
@@ -97,7 +97,7 @@ export async function answerApply(d: IntegrationsDeps, cmd: { type: 'applyOffer'
   let r;
   try { r = await c.applyConfirmed(kind, previewId, cmd.binding, d.profiles()); } catch { return applyRefusal('unknown'); } // may follow a write
   if (r.status !== 'done') return applyRefusal(r.code);
-  const reply = kind === 'connect' ? wire(r.reply, true) : kind === 'telemetry' ? telemetryWire(r.reply, true) : kind === 'lock-clear' ? r.reply as LockClearReply : wireOther(kind === 'removal' ? 'removalApply' : 'cleanupApply', r.reply, true);
+  const reply = kind === 'connect' ? wire(r.reply, true) : kind === 'telemetry' || kind === 'notify' ? telemetryWire(r.reply, true) : kind === 'lock-clear' ? r.reply as LockClearReply : wireOther(kind === 'removal' ? 'removalApply' : 'cleanupApply', r.reply, true);
   return { status: 'done', kind, reply };
 }
 export async function answerIntegrations(d: IntegrationsDeps, req: IntegrationsRequest, owner: object): Promise<PortMessage> {
@@ -110,7 +110,7 @@ export async function answerIntegrations(d: IntegrationsDeps, req: IntegrationsR
     if (got === 'unavailable') return send(refused('unavailable'));
     c = got;
     if ((req.type === 'connectPreview' || req.type === 'removalPreview' || req.type === 'cleanupPreview' || req.type === 'teePreview' || req.type === 'teeRemovalPreview'
-      || req.type === 'telemetryPreview' || req.type === 'telemetryRemovalPreview') && req.profileId !== null) {
+      || req.type === 'telemetryPreview' || req.type === 'telemetryRemovalPreview' || req.type === 'notifyPreview' || req.type === 'notifyRemovalPreview') && req.profileId !== null) {
       p = d.profile(req.profileId) ?? null;
       if (!p) return send(refused('profile-not-found'));
     }
@@ -122,6 +122,10 @@ export async function answerIntegrations(d: IntegrationsDeps, req: IntegrationsR
     if ((req.type === 'telemetryPreview' || req.type === 'telemetryRemovalPreview') && p!.agent !== 'claude' && p!.agent !== 'codex') return send(refused('unsupported'));
     if (req.type === 'telemetryPreview') return send(telemetryWire(await c.previewTelemetry(p!, req.replace, owner), false));
     if (req.type === 'telemetryRemovalPreview') return send(wireOther(req.type, c.previewRemoval(d.profiles(), p, owner, false, p!.agent === 'claude' ? 'claude-otel' : 'codex-otel'), false));
+    // XAIBO-PROD-739 (V1B-T06c2): Codex notify for Codex profiles, in the telemetry reply shapes; a real profile's apply only through main
+    if ((req.type === 'notifyPreview' || req.type === 'notifyRemovalPreview') && p!.agent !== 'codex') return send(refused('unsupported'));
+    if (req.type === 'notifyPreview') return send(telemetryWire(c.previewNotify(p!, owner), false));
+    if (req.type === 'notifyRemovalPreview') return send(wireOther(req.type, c.previewRemoval(d.profiles(), p, owner, false, 'codex-notify'), false));
     if (req.type === 'connectPreview') return send(wire(c.previewConnect(p!, req.selections, owner), false));
     if (req.type === 'lockClearPreview') return send(c.previewLockClear(owner)); // XAIBO-PROD-613: an opaque id, or why not
     // XAIBO-PROD-576 (review R1/R4): read-only previews; Full Uninstall when no profile is named
@@ -137,6 +141,7 @@ export async function answerIntegrations(d: IntegrationsDeps, req: IntegrationsR
     if (req.type === 'removalApply') return send(wireOther(req.type, await c.applyRemoval(req.previewId, owner, d.profiles()), true));
     if (req.type === 'cleanupApply') return send(wireOther(req.type, await c.applyCleanup(req.previewId, owner), true));
     if (req.type === 'telemetryApply') return send(telemetryWire(await c.applyTelemetry(req.previewId, owner), true));
+    if (req.type === 'notifyApply') return send(telemetryWire(await c.applyNotify(req.previewId, owner), true)); // XAIBO-PROD-739: never confirmed here
     return send(wire(await c.applyConnect(req.previewId, owner), true));
   } catch { return send(afterDispatch(req.type)); }
 }

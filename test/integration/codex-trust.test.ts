@@ -53,6 +53,15 @@ async function sandbox() {
 }
 const hooksJson = (h: { codexHome: string }) => JSON.parse(readFileSync(join(h.codexHome, 'hooks.json'), 'utf8')) as { hooks: Record<string, unknown[]> };
 
+test('XAIBO-PROD-739 (T06c2 design review 1): a notify wrapper delivery is not hook trust evidence; awaiting trust stays until a hook fires', async () => {
+  const h = await sandbox();
+  installCodexHooks(h.o);
+  await h.intake.deliver(envelope({ agent: 'codex', event: 'notify', received_ts: Date.now(), payload: { hook_event_name: 'notify', type: 'agent-turn-complete' } }));
+  assert.equal(codexHookStatus(h.o).state, 'awaiting-trust');
+  await h.intake.deliver(envelope({ agent: 'codex', event: 'Stop', received_ts: Date.now() }));
+  assert.equal(codexHookStatus(h.o).state, 'connected');
+});
+
 test('EC-25: installed, awaiting trust with steps; rollouts ingested meanwhile; trust state untouched; first delivery connects', async () => {
   const h = await sandbox();
   const tomlBefore = sha(join(h.codexHome, 'config.toml'));

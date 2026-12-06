@@ -201,6 +201,10 @@ export function createClient(port: PortLike, push: Pushes) {
     async telemetryPreview(profileId: string, replace: boolean): Promise<ConnectReply> { return (await ask({ type: 'telemetryPreview', profileId, replace }, 'telemetryPreview')).result; },
     async telemetryApply(previewId: string): Promise<ConnectReply> { return (await ask({ type: 'telemetryApply', previewId }, 'telemetryApply')).result; },
     async telemetryRemovalPreview(profileId: string): Promise<RemovalReply> { return (await ask({ type: 'telemetryRemovalPreview', profileId }, 'telemetryRemovalPreview')).result; },
+    /** XAIBO-PROD-739 (V1B-T06c2): the Codex notify wrapper's previews and apply (a refusal is a result). */
+    async notifyPreview(profileId: string): Promise<ConnectReply> { return (await ask({ type: 'notifyPreview', profileId }, 'notifyPreview')).result; },
+    async notifyApply(previewId: string): Promise<ConnectReply> { return (await ask({ type: 'notifyApply', previewId }, 'notifyApply')).result; },
+    async notifyRemovalPreview(profileId: string): Promise<RemovalReply> { return (await ask({ type: 'notifyRemovalPreview', profileId }, 'notifyRemovalPreview')).result; },
     async overlay(op: OverlayOp): Promise<OverlayResult> { return (await ask({ type: 'overlay', op }, 'overlay')).result; },
     /** P4-T07a: the session's cost breakdown; null for an unknown session. */
     async cost(session: number): Promise<CostDetail | null> { return (await ask({ type: 'cost', session }, 'cost')).cost; },

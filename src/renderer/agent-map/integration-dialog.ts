@@ -14,10 +14,13 @@ import { entryText, ROUTE } from './integration-panel.ts';
 /** XAIBO-PROD-732 (V1B-T04c, design §6.16.4): \`telemetry\` is a profile's OTel telemetry row: enabled = the setup preview (existing: the
  *  dialog opens at the Keep / Send choice), else the removal of its telemetry entry. */
 export type DialogAction = { kind: 'connect'; profileId: string } | { kind: 'disconnect'; profileId: string } | { kind: 'uninstall' } | { kind: 'cleanup'; profileId: string }
-  | { kind: 'tee'; profileId: string; enabled: boolean } | { kind: 'telemetry'; profileId: string; agent: 'claude' | 'codex'; enabled: boolean; existing: boolean };
+  | { kind: 'tee'; profileId: string; enabled: boolean } | { kind: 'telemetry'; profileId: string; agent: 'claude' | 'codex'; enabled: boolean; existing: boolean }
+  /** XAIBO-PROD-739 (V1B-T06c2): the Codex notify row: enabled = the setup preview (original: the row's word on an existing notifier, until
+   *  the preview decides), else the removal of its notify entry. */
+  | { kind: 'notify'; profileId: string; enabled: boolean; original: boolean };
 export type ActionKind = DialogAction['kind'];
 /** The panel's buttons (the tee is its own toggle; telemetry has its rows). */
-export type PanelAction = Exclude<ActionKind, 'tee' | 'telemetry'>;
+export type PanelAction = Exclude<ActionKind, 'tee' | 'telemetry' | 'notify'>;
 type CleanupPreview = Extract<CleanupReply, { status: 'preview' }>;
 export type Preview = ConnectPreview | RemovalPreview | CleanupPreview;
 export type Reply = ConnectReply | RemovalReply | CleanupReply;
@@ -87,15 +90,15 @@ export function dialogStep(s: DialogState, e: DialogEvent): { s: DialogState; se
           return { s: { ...s, phase: 'choose', preview: null, choice: 'keep', expired: false, text: 'This profile already sends telemetry elsewhere. Keep it, or choose to send it to Xaibo.' } };
         }
         // XAIBO-PROD-613 review NIT: a stale lock is checked first (the offer or the manual steps follow)
-        return { s: { ...s, phase: 'failed', ...(r.status === 'refused' ? { code: r.code } : {}), text: r.status === 'refused' ? (r.code === 'stale-lock' ? 'Checking the lock…' : refusalText(r.code)) : "Couldn't prepare the preview. Nothing was changed." } };
+        return { s: { ...s, phase: 'failed', ...(r.status === 'refused' ? { code: r.code } : {}), text: r.status === 'refused' ? (r.code === 'stale-lock' ? 'Checking the lock…' : refusalFor(s.action.kind, r.code)) : "Couldn't prepare the preview. Nothing was changed." } };
       }
       if (s.phase !== 'applying') return { s };
       if (r.status === 'needs-preview') {
         const p = 'preview' in r ? r.preview : null;
         if (p && p.status === 'preview') return { s: { ...s, phase: 'review', preview: p, expired: false, text: CHANGED } };
-        return { s: { ...s, phase: 'failed', text: p ? refusalText(p.code) : 'The configuration changed since the preview. Close and open it again.' } };
+        return { s: { ...s, phase: 'failed', text: p ? refusalFor(s.action.kind, p.code) : 'The configuration changed since the preview. Close and open it again.' } };
       }
-      const ok = outcomeText(s.action.kind, r, s.action.kind !== 'telemetry' || s.action.enabled);
+      const ok = outcomeText(s.action.kind, r, (s.action.kind !== 'telemetry' && s.action.kind !== 'notify') || s.action.enabled);
       return { s: { ...s, phase: ok.done ? 'success' : 'failed', text: ok.text } };
     }
   }
@@ -104,6 +107,16 @@ export function dialogStep(s: DialogState, e: DialogEvent): { s: DialogState; se
 const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 const removed = (kind: ActionKind, o: ConnectOutcome) => (kind === 'tee' ? { done: true, text: `Status-line tee off${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.` } : { done: true, text: `${kind === 'uninstall' ? 'Uninstalled from all profiles' : 'Disconnected'}: ${n(o.reverted.filter((x) => x.result !== 'unchanged').length, 'entry', 'entries')} removed or restored${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.` });
 function outcomeText(kind: ActionKind, r: Reply, enabled = true): { done: boolean; text: string } {
+  if (kind === 'notify') { // XAIBO-PROD-739 (design §6.16.4; T06c2 design review 4): a conflict keeps the modal; history always stays
+    if (r.status === 'applied') return { done: true, text: 'Configured · waiting for first data.' };
+    if (enabled && r.status === 'partial') return { done: false, text: 'Codex notify may be partly configured. Check the panel before trying again.' };
+    if ((r.status === 'disconnected' || r.status === 'partial') && 'remaining' in r) {
+      if (r.conflicts.length) return { done: false, text: `Configuration conflict — your changes were kept (${n(r.conflicts.length, 'changed value')}). The configuration needs review.` };
+      if (r.status === 'disconnected' || (!r.remaining.length && r.code === undefined)) return { done: true, text: 'Codex notify removed. Existing history remains available.' };
+    }
+    // diff review 1: after an apply, unknown means the result is unknown (it may have been applied): the shared words, never "Nothing was changed"
+    if (r.status === 'refused') return { done: false, text: r.code === 'unknown' ? refusalText(r.code) : refusalFor('notify', r.code) };
+  }
   if (kind === 'telemetry') { // XAIBO-PROD-732 (review r1 #6): a conflict keeps the modal; history always stays
     if (r.status === 'applied') return { done: true, text: 'Configured · waiting for first data.' };
     if (enabled && r.status === 'partial') return { done: false, text: 'Telemetry may be partly configured. Check the panel before trying again.' }; // diff review NIT-3
@@ -190,10 +203,17 @@ const REFUSALS: Record<string, string> = {
 };
 /** Codes are validated slugs (the shared parser); one Xaibo has no words for is named as it is. */
 export const refusalText = (code: string) => REFUSALS[code] ?? `Couldn't continue (${code}).`;
+/** XAIBO-PROD-739 (T06c2 design review 4): the notify row's own words where the shared ones speak of telemetry or say nothing. */
+const NOTIFY_REFUSALS: Record<string, string> = {
+  connected: 'Codex notify is already set up for this profile.', unknown: "Codex's configuration couldn't be read. Nothing was changed.",
+  conflict: "A Xaibo notify value is in this configuration without Xaibo's record. Nothing was changed.",
+  'shim-missing': "Xaibo's notify helper isn't installed. Nothing was changed.", 'helpers-unavailable': "Xaibo's helpers are missing; reinstall Xaibo.",
+};
+const refusalFor = (kind: ActionKind, code: string) => (kind === 'notify' ? NOTIFY_REFUSALS[code] : undefined) ?? refusalText(code);
 
 export const actionTitle = (a: DialogAction, agent: string) =>
-  a.kind === 'telemetry' ? `${a.enabled ? 'Telemetry' : 'Remove telemetry'}: ${agent}` : a.kind === 'tee' ? `Turn ${a.enabled ? 'on' : 'off'} the status-line tee: ${agent}` : a.kind === 'uninstall' ? 'Full Uninstall: all profiles' : `${a.kind === 'connect' ? 'Connect' : a.kind === 'disconnect' ? 'Disconnect' : 'Clean up'} ${agent}`;
-export const applyLabel = (a: DialogAction) => (a.kind === 'telemetry' ? (a.enabled ? 'Apply selected changes' : 'Remove telemetry') : a.kind === 'tee' ? `Turn ${a.enabled ? 'on' : 'off'} tee` : { connect: 'Apply selected changes', disconnect: 'Disconnect', uninstall: 'Uninstall from all profiles', cleanup: 'Clean up' }[a.kind]);
+  a.kind === 'notify' ? (a.enabled ? 'Codex notify' : 'Remove Codex notify') : a.kind === 'telemetry' ? `${a.enabled ? 'Telemetry' : 'Remove telemetry'}: ${agent}` : a.kind === 'tee' ? `Turn ${a.enabled ? 'on' : 'off'} the status-line tee: ${agent}` : a.kind === 'uninstall' ? 'Full Uninstall: all profiles' : `${a.kind === 'connect' ? 'Connect' : a.kind === 'disconnect' ? 'Disconnect' : 'Clean up'} ${agent}`;
+export const applyLabel = (a: DialogAction) => (a.kind === 'notify' ? (a.enabled ? 'Apply selected changes' : 'Remove Codex notify') : a.kind === 'telemetry' ? (a.enabled ? 'Apply selected changes' : 'Remove telemetry') : a.kind === 'tee' ? `Turn ${a.enabled ? 'on' : 'off'} tee` : { connect: 'Apply selected changes', disconnect: 'Disconnect', uninstall: 'Uninstall from all profiles', cleanup: 'Clean up' }[a.kind]);
 
 export interface Line { kind: 'add' | 'remove' | 'note'; text: string }
 /** check: required (one selected group), on/off (deselectable), null (not selectable). */
@@ -223,6 +243,7 @@ export function previewItems(s: DialogState, d: IntegrationDetail): Item[] {
   const p = s.preview;
   if (!p) return [];
   if ('steps' in p && s.action.kind === 'tee') return [{ id: 'tee', title: 'Status-line tee', check: null, lines: p.steps.flatMap(diffLines) }]; // the toggle was the choice
+  if ('steps' in p && s.action.kind === 'notify') return [{ id: 'notify', title: 'Codex notify', check: null, lines: p.steps.flatMap(diffLines) }]; // XAIBO-PROD-739
   if ('steps' in p && s.action.kind === 'telemetry') return [{ id: 'telemetry', title: `${s.action.agent === 'claude' ? 'Claude' : 'Codex'} telemetry`, check: null, lines: p.steps.flatMap(diffLines) }];
   if ('steps' in p) {
     const hooks = p.steps.filter((st) => st.route !== 'claude-retention'), keep = p.steps.filter((st) => st.route === 'claude-retention');
@@ -270,6 +291,21 @@ export function effectTexts(s: DialogState): string[] {
         ...(a.agent === 'codex' ? ['Codex sends prompt text and tool arguments and output even with prompt logging off; Xaibo keeps what arrives in private local history.']
           : ['Settings Xaibo cannot read (your shell, project or local settings) may override these values or receive the token.']),
         `If another program takes Xaibo's local port while Xaibo is closed, it could receive the token${a.agent === 'codex' ? ' and prompt content' : ''}.`,
+      ];
+    }
+    case 'notify': { // XAIBO-PROD-739 (design §6.16.4; T06 design review r1 #5; T06c2 design review 2, 3, 7, 11): fixed disclosures
+      const a = s.action, p = s.preview;
+      // once the preview is in, it decides (the row may be stale): a replaced /notify value means an original notifier is kept
+      const kept = p && 'steps' in p ? p.steps.some((st) => st.diff.some((d) => d.pointer === '/notify' && !!d.replaced)) : a.original;
+      const capture = 'Xaibo records when a Codex turn completes (type, session and turn ids, folder); never the prompt or reply text.';
+      if (!a.enabled) return ['Existing history remains available.', ...(a.original ? ['Puts your original notifier back; values you changed since are kept.'] : []), 'Restart running Codex sessions after removal.'];
+      return [
+        ...(kept ? ['Existing notifier preserved, even if capture fails.',
+          'Its arguments, input, output and exit result are preserved: the notification is appended byte for byte once, it keeps the environment, output, exit code and signal Codex gives it, and Xaibo never time-limits it.',
+          capture] : [`Optional activity capture: ${capture}`]),
+        'Verified on Codex 0.160.0 exec; other Codex surfaces are unverified.',
+        'Applies to Codex sessions started after you apply.',
+        kept ? "Deleting Xaibo's data folder without removing this stops your notifier." : "Deleting Xaibo's data folder without removing this leaves Codex calling a missing helper.",
       ];
     }
     case 'tee': return [s.action.enabled ? "Adds Xaibo's status-line tee; any existing status line keeps showing, and Xaibo also receives its usage data. Hooks are not changed." : 'Puts the status line as it was before the tee. Hooks are not changed.'];
