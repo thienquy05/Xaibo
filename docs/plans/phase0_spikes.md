@@ -919,6 +919,25 @@ Longest sequence 182 characters (agy, with `msg`); keys `state`, `kind`, `app`, 
 
 **2.6 Consequences.** T03: the receiver answers 200 to every valid request and keeps 4xx/5xx for genuine rejections, because neither producer re-sends; gaps are disclosed as coverage. The SEC2 checks (token header, exact Host, no Origin, JSON, 1 MB) are compatible with both producers. T04: Claude user-settings `env` keys and a Codex `[otel]` text block (explicit `metrics_exporter`, so no fall-through to the statsig default). T05: map the event and metric names above; usage from `api_request` token attributes (Claude) and `codex.api_request` / `codex.turn.token_usage` (Codex), never added to overlapping native usage; correlation by `session.id`/`prompt.id`/`event.sequence` and `conversation.id`; `app.entrypoint` is not available. Traces, the Claude metric interval, Claude exporter coexistence and Codex IDE coverage stay UNVERIFIED; a version change re-runs S8.
 
+### O-T06-1 — Codex notify contract (V1B-T06, 2026-12-06)
+
+Owner choice "Live check first" (D-B-12 O-T06-1, D-B-13). `spikes/notify-check` (commit `a7250ff`; independent review PASS WITH FIXES, 6 fixes before the run): the disposable codex-a profile's root `notify` set to a recorder through the Phase 0 runner, guard snapshot before and **MATCH** after, profile config restored byte-identical. 1 prompt (`codex exec`, "Reply with the single word OK."); the TUI start was not needed. Evidence: `spikes/notify-check/evidence/notify.json` (key names, enum, JSON types, booleans only).
+
+| Fact (Codex 0.160.0, exec) | Result |
+|---|---|
+| notify runs on a completed turn | yes, once |
+| Appended arguments | exactly one, a JSON object |
+| `type` | `agent-turn-complete` |
+| Keys | `client`, `cwd`, `input-messages` (array), `last-assistant-message`, `thread-id`, `turn-id`, `type` (all strings except input-messages); `client` is not in the documented list |
+| `thread-id` | UUID that names the session's rollout file (= the session id Xaibo ingests) |
+| `turn-id` | present |
+| `cwd` | a string; equality with the launch directory **unverified**: Codex's own workdir line was the project, but the recorder's case-preserving realpath comparison failed (most likely a case-only path difference) |
+| Environment | inherited from Codex (the runner's variables reached the notifier) |
+| stdin | not a TTY |
+| Codex sandbox around notify | none observed (the recorder wrote outside the workspace) |
+
+Not run: the TUI, app-server and IDE surfaces (same core; unverified); notify types other than `agent-turn-complete`. Consequence: the V1B-T06b mapping (notify `agent-turn-complete` -> turn end, thread id as the session) is verified for exec and stays; T06c ships with the status effect. A Codex version change re-runs this check.
+
 ## 3. Cross-spike decisions
 
 | Item | Decision | Source |
