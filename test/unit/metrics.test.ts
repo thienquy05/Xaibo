@@ -157,6 +157,20 @@ test('readMetrics skips invalid and partial lines and counts them in skipped', (
   assert.equal(r.skipped, 4);
 });
 
+// Gate B r4 c3 (GB-4, XAIBO-PROD-744): the oldest-first scan that finds `oldest` reads within the budget left after the page; a file there
+// past that remaining budget is skipped unread, and like every skipped file it is counted in skipped (the retained range is disclosed).
+test('GB-4 c3: limit 1, newest file fills the page; an older file past the remaining budget in the oldest scan counts in skipped', () => {
+  const dir = metricsDir();
+  plant(dir, [{ t0: S - 2 * MIN, t1: S - MIN }, { t0: S - MIN, t1: S }]); // the newest day file: valid samples, a few hundred bytes
+  const newest = statSync(join(dir, day(S) + '.jsonl')).size;
+  const old = join(dir, day(S - 2 * DAY_MS) + '.jsonl');
+  writeFileSync(old, '', { mode: 0o600 });
+  truncateSync(old, RETAIN_BYTES - newest + 1); // within RETAIN_BYTES alone, past what the newest read left
+  const r = readMetrics(dir, { now: S + 1, limit: 1 });
+  assert.deepEqual(r.samples.map((s) => s.t1), [S], 'the newest file satisfies the page');
+  assert.equal(r.skipped, 1, 'the older file the oldest scan could not read within the budget left is counted');
+});
+
 // ---- store: folding ----
 
 test('createMetricsStore folds ticks into one sample per interval: sums, maxima, latest, deltas, error codes', { timeout: 10_000 }, () => {

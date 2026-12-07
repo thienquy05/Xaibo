@@ -102,6 +102,7 @@ export function readMetrics(dir: string, o: { now: number; before?: number; limi
     for (let i = files.findIndex((f) => f.name >= first); i >= 0 && i < lo; i++) {
       const r = scanDay(path.join(dir, files[i]!.name), Math.max(0, left));
       left -= r.bytes;
+      skipped += r.skipped; // XAIBO-PROD-744 (GB-4 c3): a file the oldest scan could not read within the budget is disclosed
       const t = firstSample(r);
       if (t !== null) { oldest = t; break; }
     }

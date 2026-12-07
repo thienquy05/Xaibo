@@ -81,14 +81,15 @@ test('Settings Diagnostics: summary, detail rows, gap, export cancel and save, B
   // export: Cancel leaves no file and keeps focus on Export; a path gets the sanitized 0600 bundle with localMetrics
   const out = path.join(path.dirname(xaibo.home), 'diag-export.json');
   const exp = page.getByRole('button', { name: 'Export masked bundle' });
-  // security review M2: the page cannot open the save dialog without a user input in the window
+  // security review M2 + XAIBO-PROD-742 (GB-2): without a physical input in the window in the last 2 s an export is
+  // canceled, not failed: no save dialog opens and nothing is logged
   type Asked = { xaiboAsked?: boolean };
   await app.evaluate(({ dialog }) => {
     (globalThis as Asked).xaiboAsked = false;
     dialog.showSaveDialog = (async () => { (globalThis as Asked).xaiboAsked = true; return { canceled: true, filePath: '' }; }) as typeof dialog.showSaveDialog;
   });
   await page.waitForTimeout(2_200); // past the last click's 2 s window
-  expect(await page.evaluate(() => (window as unknown as { xaibo: { metrics(r: unknown): Promise<unknown> } }).xaibo.metrics({ op: 'export' }))).toEqual({ status: 'failed' });
+  expect(await page.evaluate(() => (window as unknown as { xaibo: { metrics(r: unknown): Promise<unknown> } }).xaibo.metrics({ op: 'export' }))).toEqual({ status: 'canceled' });
   expect(await app.evaluate(() => (globalThis as Asked).xaiboAsked)).toBe(false);
   await stubSave(app, null);
   await exp.click();

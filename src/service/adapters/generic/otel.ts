@@ -223,10 +223,14 @@ function writeLoss(writer: Writer, reg: Registration, n: number, firstTs: number
  *  in memory only, so a service stop while the store is failing loses it; persist it if that is ever seen. */
 export function createLossLedger(writer: Writer) {
   const pend = new Map<string, { reg: Registration; n: number; first: number; last: number }>();
+  // XAIBO-PROD-744 (GB-4 N2): an entry being written is skipped by a reentrant flush (the Writer's disk-full recovery callback runs
+  // inside the first successful transact), so one pending count is written once
+  const busy = new Set<string>();
   const write = (id: string) => {
     const p = pend.get(id);
-    if (!p) return;
-    try { writeLoss(writer, p.reg, p.n, p.first, p.last); pend.delete(id); } catch { /* still pending: the next write retries */ }
+    if (!p || busy.has(id)) return;
+    busy.add(id);
+    try { writeLoss(writer, p.reg, p.n, p.first, p.last); pend.delete(id); } catch { /* still pending: the next write retries */ } finally { busy.delete(id); }
   };
   return {
     record(reg: Registration, signal: OtlpSignal, body: unknown, receivedTs: number): void {

@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { ClaudeAdapter } from '../../../src/service/adapters/claude/index.ts';
 import * as otel from '../../../src/service/adapters/generic/otel.ts';
 import { ingestOtlp, OTEL_MAX_RECORDS, pruneOtel, readReceipt } from '../../../src/service/adapters/generic/otel.ts';
+import { Writer } from '../../../src/service/store/writer.ts';
 import { purgeSession } from '../../../src/service/history/purge.ts';
 import { runRetention } from '../../../src/service/retention/job.ts';
 import { setRetention } from '../../../src/service/retention/policy.ts';
@@ -290,4 +291,36 @@ test('S1: a loss whose write fails stays pending, shows in the receipt, and is w
   ledger.record(reg(), 'logs', load('claude-2.1.337/logs.json'), t + 400); // a working store: written at once
   assert.deepEqual([ledger.pending('reg-otel-1'), readReceipt(h.db, 'reg-otel-1')?.dropped], [0, 6]);
   assert.equal(count(h.db, 'SELECT count(*) FROM otel_records WHERE registration_id = ?', 'reg-otel-1'), 3, 'nothing stored for the lost payloads');
+});
+
+// Gate B r4 N2 (GB-4, XAIBO-PROD-744): the loss write that is the first successful transact after disk full runs the REAL Writer's
+// recovery callback (onDiskFull(false)) synchronously, before transact returns; boot wires that callback to lossLedger.flush(). The
+// still-pending entry must not be written a second time by that reentrant flush: the receipt's dropped is the true total, once.
+// The Writer is real (its guard and recovery transition); the disk-full fault is injected at the db boundary (BEGIN IMMEDIATE throws an
+// errcode 13 error while full), as disk-full.test.ts injects it through the commit option.
+test('GB-4 N2: losses pending while full are written once when the next record() succeeds and the recovery callback flushes the ledger', async () => {
+  const create = (otel as unknown as { createLossLedger: (writer: unknown) => LossLedger }).createLossLedger;
+  const h = await setup();
+  const t = Date.now() - 10_000;
+  h.ingest.ingest(reg(), 'logs', load('claude-2.1.337/logs.json'), t); // a receipt row with dropped 0
+  const full = { on: false };
+  const db = new Proxy(h.db, { get(target, k) {
+    const v = Reflect.get(target, k) as unknown;
+    if (k === 'exec') return (sql: string) => { if (full.on && /^BEGIN/.test(sql)) throw Object.assign(new Error('database or disk is full'), { errcode: 13 }); return target.exec(sql); };
+    return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+  } });
+  const seen: boolean[] = [];
+  // wired like boot.ts: the recovery branch flushes the loss ledger (created right below, as in boot)
+  const writer = new Writer(db, { onDiskFull: (f) => { seen.push(f); if (!f) ledger.flush(); } });
+  const ledger = create(writer);
+  full.on = true;
+  ledger.record(reg(), 'logs', load('claude-2.1.337/logs.json'), t + 100);
+  assert.equal(writer.diskFull, true, 'the failed loss write put the real Writer in the disk-full state');
+  assert.equal(ledger.pending('reg-otel-1'), 3, 'three lost records pending while full');
+  full.on = false;
+  ledger.record(reg(), 'logs', load('claude-2.1.337/logs.json'), t + 200); // the first successful transact after full is this loss write
+  assert.deepEqual(seen, [true, false], 'the recovery callback ran');
+  assert.equal(ledger.pending('reg-otel-1'), 0, 'nothing pending');
+  assert.equal(readReceipt(h.db, 'reg-otel-1')?.dropped, 6, 'the true total (3 + 3) is written exactly once, not doubled by the reentrant flush');
+  assert.equal(ledger.receipt(h.db, 'reg-otel-1')?.dropped, 6);
 });
