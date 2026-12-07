@@ -25,7 +25,7 @@ Environment: Apple Silicon, 10 cores, 16 GiB, Darwin 27.2.0, Electron 45.2.3 (Ch
 | `test:electron` | 1358 (1357 pass, 1 skipped, 0 fail) |
 | `test:e2e` | 129/129 on the packaged app (incl. Compare, Context, inspector, integrations telemetry and notify rows, Diagnostics, visual baselines) |
 | `gate-audit`, `gate-audit --pty`, `gate-audit --missions` (M6) | pass: Xaibo processes 0 non-loopback attempts; NetLog 0 non-loopback events; the PTY control's attempt killed and attributed to the agent subtree |
-| `helper-audit` | **not run by the suite**: the official Node build it needs is missing in the clone's `.cache`; the owner runs `node scripts/helper-audit.ts` (now with notify cases) at the gate |
+| `helper-audit` (M6, helpers incl. notify) | pass on `c9e0439` (main checkout, `dist:mac`, unsandboxed, run at the owner's request after the approval): 40 cases, 0 attempts, positive controls seatbelt TCP, seatbelt DNS and channel TCP fired, 0 failed; the clean-clone suite could not run it (official Node build missing in the clone's `.cache`) |
 | `privacy:scan -- --all`; `fixtures:lint`; `spike:test` (146/146), `spike:test:unsandboxed` (18/18) | pass; `--history` one finding (an email in the message of `82d78b3`, a `master` commit before this branch; DL-A13 class) |
 | Coverage (`src/**`) | 94.25 % lines, 90.23 % branches, 90.53 % functions (threshold 80); the 47 failures are the coverage-only cases (DL-A14 class): 14 Codex app-server and 32 ACP fake-agent cases, and one `claude-plugin-setup` case that sees `NODE_V8_COVERAGE` in the child environment |
 | corpora t1mix, ec15 | generated |
@@ -46,7 +46,7 @@ Logs: `.cache/gateB-results-<sha>/`, `.cache/gateB-bisect-results/`, `.cache/gat
 - [x] Compare E2E green with baselines (full E2E above).
 - [x] Config round trip byte-identical for OTel and notify transactions (V1B-T04a, V1B-T06a safety nets and tests).
 - [x] Receiver binds loopback only (bind address asserted, V1B-T03); M6 = 0 (`gate-audit` above).
-- [x] GS complete: Codex first review (round 9 approve), Claude second review (below), license for `smol-toml` recorded, owner stop (approved 2026-12-07). The owner-run `helper-audit` result was not reported at the approval and stays open.
+- [x] GS complete: Codex first review (round 9 approve), Claude second review (below), license for `smol-toml` recorded, owner stop (approved 2026-12-07); `helper-audit` pass (above).
 
 ## Reviews
 

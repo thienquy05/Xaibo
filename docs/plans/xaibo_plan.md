@@ -3185,13 +3185,13 @@ First production TCP listener: IPv4 loopback only, off by default, authenticatio
 **V1B-T11 — v1-B gate** — GS. Deps include V1B-T12.
 
 **v1-B gate checklist**
-- [ ] S8 passed and recorded.
-- [ ] EC-29 (U (v1)), EC-30 (I (v1)), EC-31 (I (v1)), EC-77 (U + I (v1)), EC-89 (I, v1-B), EC-98 (U + I, v1-B) pass.
-- [ ] Egress canaries cover OTLP (M9); inspector evidence rules tested.
-- [ ] Compare E2E green with baselines.
-- [ ] Config round trip byte-identical for OTel and notify transactions.
-- [ ] Receiver binds loopback only (bind address asserted); M6 = 0.
-- [ ] GS complete; license recorded for `smol-toml`.
+- [x] S8 passed and recorded. (S8 Pass-narrowed D-B-08; S8-C11 evidence re-run open as DL-B9, owner.)
+- [x] EC-29 (U (v1)), EC-30 (I (v1)), EC-31 (I (v1)), EC-77 (U + I (v1)), EC-89 (I, v1-B), EC-98 (U + I, v1-B) pass. (EC-29 notify tests (V1B-T06a..T06c2) and the live contract check on Codex 0.160.0 exec (D-B-13); EC-30 OTel setup tests (V1B-T04a..T04c); EC-31, EC-77 receiver tests (V1B-T03); EC-89 OTLP ingest tests (V1B-T05a); EC-98 category composition tests (V1B-T08a/b); on the gate SHA `c9e0439`: `npm test` 3908 and `test:electron` 1358 with 0 fail, E2E 129/129 incl. the integrations telemetry and notify rows; `gateB.md`.)
+- [x] Egress canaries cover OTLP (M9); inspector evidence rules tested. (`test/unit/egress/otlp-canary.test.ts` and EGRESS `otlp` (V1B-T10); inspector evidence rules in the V1B-T09a tests (D-B-07).)
+- [x] Compare E2E green with baselines. (Compare E2E and visual baselines (V1B-T07b) in the full E2E 129/129 on the packaged app, `c9e0439`.)
+- [x] Config round trip byte-identical for OTel and notify transactions. (V1B-T04a and V1B-T06a transaction safety nets and tests.)
+- [x] Receiver binds loopback only (bind address asserted); M6 = 0. (Bind address asserted in the V1B-T03 tests (D-B-09); `gate-audit`, `gate-audit --pty`, `gate-audit --missions` and `helper-audit` with the notify cases (40 cases): Xaibo processes 0 non-loopback attempts; `gateB.md`.)
+- [x] GS complete; license recorded for `smol-toml`. (Codex rounds 1-9 (round 9 approve) with fixes GB-1..GB-8 (GB-7 reverted by GB-8), Claude second review, owner approval 2026-12-07 on `c9e0439` with dispositions DL-B1..DL-B10 (D-B-17); `smol-toml` 1.9.1 BSD-3-Clause (D-B-02) in `gateB.md`; TP usage and M4 misses dispositioned (DL-B1..DL-B4).)
 
 **Metrics.** M9 (OTLP canaries), M6; M1, M2, M14, M16 on T0 and T2 with OTLP ingestion and category jobs enabled (EC-100 conditions); M4, M5 with the receiver idle.
 **Risks.** First network listener: DNS-rebinding/browser POST (EC-77) is the main threat; keep the lint exception narrow. Replacing a user's exporter breaks their telemetry → never without explicit choice. Category estimates read as exact `/context` output (§11) → `~est`, no accuracy claim. Codex OTel coverage of exec/app-server/IDE sessions unverified (App. E #9).
