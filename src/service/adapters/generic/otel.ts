@@ -81,9 +81,15 @@ const CLAUDE_METRICS = new Set(['claude_code.token.usage', 'claude_code.cost.usa
 const CODEX_LOGS = new Set(['codex.api_request', 'codex.user_prompt', 'codex.tool_decision', 'codex.tool_result', 'codex.conversation_starts', 'codex.turn_ttft']);
 const CODEX_METRICS = new Set(['codex.turn.token_usage']);
 const GENERIC_METRICS = new Set(['gen_ai.client.token.usage', 'gen_ai.client.operation.duration']);
+// XAIBO-PROD-742 (GB-2 3): the log events Claude Code documents; a Claude log with neither one of these nor a session.id is noise
+const CLAUDE_LOGS = new Set(['claude_code.user_prompt', 'claude_code.tool_result', 'claude_code.api_request', 'claude_code.api_error', 'claude_code.tool_decision']);
 const SESSION_KEY: Record<string, string> = { claude: 'session.id', codex: 'conversation.id' };
+const sessionOf = (agent: string, attrs: { [k: string]: Json }) => {
+  const key = SESSION_KEY[agent], s = key ? attrs[key] : undefined;
+  return typeof s === 'string' && s.length > 0 && s.length <= MAX_NAME ? s : null;
+};
 function keep(agent: string, signal: OtlpSignal, name: string, attrs: { [k: string]: Json }): boolean {
-  if (agent === 'claude') return signal === 'logs' || (signal === 'metrics' && CLAUDE_METRICS.has(name));
+  if (agent === 'claude') return (signal === 'logs' && (CLAUDE_LOGS.has(name) || sessionOf(agent, attrs) !== null)) || (signal === 'metrics' && CLAUDE_METRICS.has(name));
   if (agent === 'codex') {
     if (signal === 'metrics') return CODEX_METRICS.has(name);
     return signal === 'logs' && (CODEX_LOGS.has(name) || (name === 'codex.sse_event' && Object.keys(attrs).some((k) => k.endsWith('_token_count'))));
@@ -118,8 +124,7 @@ export function mapOtlp(agent: string, signal: OtlpSignal, body: unknown, now: n
     const data = { attributes: attrs, ...extra }, json = JSON.stringify(data), size = Buffer.byteLength(json);
     bytes += size;
     if (size > OTEL_RECORD_BYTES || bytes > OTEL_PAYLOAD_BYTES) { dropped++; limited++; return; }
-    const key = SESSION_KEY[agent], s = key ? attrs[key] : undefined;
-    const nativeSession = typeof s === 'string' && s.length > 0 && s.length <= MAX_NAME ? s : null;
+    const nativeSession = sessionOf(agent, attrs);
     const p = attrs['prompt.id'], q = attrs['event.sequence'];
     const dedup = agent === 'claude' && signal === 'logs' && nativeSession !== null && typeof p === 'string' && p.length <= MAX_NAME && typeof q === 'number'
       ? `seq:${nativeSession}:${p}:${q}` // PRD §5.5: the Claude OTel dedup key (each part at most 256 characters, diff review nit)
@@ -184,6 +189,23 @@ export function ingestOtlp(writer: Writer, reg: Registration, signal: OtlpSignal
         db.prepare(RECEIPT).run(reg.id, reg.agent, reg.profile_key, receivedTs, receivedTs, day, used, uncorrelated, correlated, limited);
         return { stored, dropped };
       });
+}
+
+/** XAIBO-PROD-742 (GB-2 2): a payload the receiver lost after admission (its queue-full 503, or ingestOtlp failing after the 200) is a
+ *  drop of that registration: its record count (estimated from the envelope; 1 when the body cannot be walked) is added to the receipt's
+ *  dropped, so the Telemetry row says content is incomplete. Counts only, never content; first/last and the day budget are untouched on
+ *  an existing receipt. */
+export function recordOtlpLoss(writer: Writer, reg: Registration, signal: OtlpSignal, body: unknown, receivedTs: number): void {
+  const [rk, sk, ik] = ENVELOPE[signal];
+  const items = list(isObj(body) ? body[rk] : undefined).flatMap((res) => list(res[sk])).flatMap((sc) => list(sc[ik]));
+  const n = !isObj(body) || !Array.isArray(body[rk]) ? 1
+    : signal === 'metrics' ? items.reduce((a, r) => a + POINTS.reduce((b, k) => b + list(isObj(r[k]) ? r[k]['dataPoints'] : undefined).length, 0), 0) : items.length;
+  if (n <= 0) return;
+  writer.transact((db) => {
+    db.prepare(`INSERT INTO otel_receipts (registration_id, agent, profile_key, first_ts, last_ts, day, day_bytes, uncorrelated_logs, correlated_logs, dropped)
+      VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?) ON CONFLICT (registration_id) DO UPDATE SET dropped = dropped + excluded.dropped`)
+      .run(reg.id, reg.agent, reg.profile_key, receivedTs, receivedTs, localDay(receivedTs), n);
+  });
 }
 
 /** XAIBO-PROD-735 (V1B-T05c): a registration's first-data receipt for the Telemetry row: first and last receipt, and correlation from

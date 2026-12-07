@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ClaudeAdapter } from '../../../src/service/adapters/claude/index.ts';
+import * as otel from '../../../src/service/adapters/generic/otel.ts';
 import { ingestOtlp, OTEL_MAX_RECORDS, pruneOtel, readReceipt } from '../../../src/service/adapters/generic/otel.ts';
 import { purgeSession } from '../../../src/service/history/purge.ts';
 import { runRetention } from '../../../src/service/retention/job.ts';
@@ -199,4 +200,29 @@ test('runRetention stops pruning telemetry once retention changes to Never mid-r
   await runRetention(h.writer, h.db, { dataDir: h.dataDir, backupDir: join(h.dataDir, 'backups'), secret: SECRET, now: Date.now(), active: () => false, log });
   assert.equal(first, false, 'one batch was pruned before the change');
   assert.ok(count(h.db, 'SELECT count(*) FROM otel_records') >= n - 500, 'no batch after the change to Never');
+});
+
+// Gate B r2 (GB-2, XAIBO-PROD-742): a payload lost after admission (the receiver's queue-full 503, or onPayload throwing after the 200)
+// is a drop of that registration: recordOtlpLoss adds it to the receipt's dropped count, so the Telemetry row says content is incomplete.
+type RecordLoss = (writer: unknown, reg: Registration, signal: 'logs' | 'metrics' | 'traces', body: unknown, receivedTs: number) => unknown;
+test('recordOtlpLoss: a payload lost after admission increases that registration\'s receipt dropped count, no other', async () => {
+  const recordOtlpLoss = (otel as unknown as { recordOtlpLoss?: RecordLoss }).recordOtlpLoss;
+  assert.equal(typeof recordOtlpLoss, 'function', 'otel.ts exports recordOtlpLoss');
+  const h = await setup();
+  const t = Date.now() - 1_000;
+  h.ingest.ingest(reg(), 'logs', load('claude-2.1.337/logs.json'), t);
+  h.ingest.ingest(reg('acme-agent', 'reg-acme', 'acme-1'), 'logs', load('generic/logs.json'), t);
+  assert.equal(readReceipt(h.db, 'reg-otel-1')?.dropped, 0);
+  recordOtlpLoss!(h.writer, reg(), 'logs', load('claude-2.1.337/logs.json'), t + 500);
+  assert.ok((readReceipt(h.db, 'reg-otel-1')?.dropped ?? 0) > 0, 'the lost payload is counted as dropped');
+  assert.equal(readReceipt(h.db, 'reg-acme')?.dropped, 0, 'another registration is unaffected');
+  assert.equal(count(h.db, 'SELECT count(*) FROM otel_records'), 4, 'nothing stored for the lost payload');
+});
+
+// Gate B r2 (GB-2, XAIBO-PROD-742): the boot wiring: the receiver's onLoss reaches recordOtlpLoss (a source check; a runtime queue-full
+// at boot cannot be produced deterministically).
+test('boot passes the receiver an onLoss that records the loss in the receipt', () => {
+  const src = readFileSync(join(import.meta.dirname, '..', '..', '..', 'src', 'service', 'boot.ts'), 'utf8');
+  const call = src.slice(src.indexOf('createOtlp({'), src.indexOf('createOtlp({') + 800);
+  assert.ok(/onLoss\b[\s\S]{0,200}recordOtlpLoss\(/.test(call), 'boot.ts createOtlp({ ... }) passes an onLoss that calls recordOtlpLoss');
 });

@@ -88,20 +88,24 @@ function rows(): Row[] {
  *  Only fixed enums, key names, JSON type names and booleans; counts become enums. Anything else is dropped. */
 export function project(r: Row): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  // gate B r1 e1: type is a known enum value only; a key that looks like an id (uuid-shaped or a 4+ digit run) is dropped
-  const TYPE_OK = new Set(['agent-turn-complete']), ID = /[0-9a-f]{8}-[0-9a-f]{4}-|\d{4,}/i, KEY = /^[A-Za-z0-9_-]{1,64}$/, TYPES = new Set(['array', 'null', 'string', 'number', 'boolean', 'object']);
-  if (typeof r['label'] === 'string' && /^[a-z0-9-]{1,32}$/.test(r['label'])) out['label'] = r['label'];
+  // gate B r1 e1 / r2: allowlists only. Label: the run labels; type: the known enum; keys: the verified notification keys. Any other key
+  // is only the boolean otherKeys, never its name; shapes only for allowlisted keys.
+  const LABELS = new Set(['exec', 'tui']), TYPE_OK = new Set(['agent-turn-complete']), TYPES = new Set(['array', 'null', 'string', 'number', 'boolean', 'object']);
+  const KEYS = new Set(['client', 'cwd', 'input-messages', 'last-assistant-message', 'thread-id', 'turn-id', 'type']);
+  if (typeof r['label'] === 'string' && LABELS.has(r['label'])) out['label'] = r['label'];
   const t = r['trailing'];
   if (Number.isSafeInteger(t)) out['trailing'] = t === 0 ? 'none' : t === 1 ? 'one' : 'many';
   if (typeof r['type'] === 'string' && TYPE_OK.has(r['type'])) out['type'] = r['type'];
-  const keys = Array.isArray(r['keys']) ? (r['keys'] as unknown[]).filter((k): k is string => typeof k === 'string' && KEY.test(k) && !ID.test(k)).slice(0, 32) : [];
+  const raw = Array.isArray(r['keys']) ? r['keys'] as unknown[] : [];
+  const keys = [...new Set(raw.filter((k): k is string => typeof k === 'string' && KEYS.has(k)))];
   if (Array.isArray(r['keys'])) out['keys'] = keys;
   const shapes = r['shapes'];
   if (shapes !== null && typeof shapes === 'object' && !Array.isArray(shapes)) {
     out['shapes'] = Object.fromEntries(keys.filter((k) => Object.hasOwn(shapes, k) && TYPES.has(String((shapes as Record<string, unknown>)[k])))
       .map((k) => [k, String((shapes as Record<string, unknown>)[k])]));
   }
-  if (Number.isSafeInteger(r['otherKeys'])) out['otherKeys'] = (r['otherKeys'] as number) > 0;
+  const unlisted = raw.some((k) => typeof k !== 'string' || !KEYS.has(k));
+  if (Number.isSafeInteger(r['otherKeys']) || unlisted) out['otherKeys'] = unlisted || (r['otherKeys'] as number) > 0;
   for (const k of ['json', 'threadIdUuid', 'threadInRollout', 'turnId', 'cwdIsProject', 'procCwdIsProject', 'envSpikeRaw', 'envCodexHome', 'stdinTTY', 'fallbackFile']) {
     if (typeof r[k] === 'boolean' || r[k] === null) out[k] = r[k];
   }

@@ -52,7 +52,9 @@ export function rangeOf(r: RangeDraft, now: number): { from: number; to: number 
   const from = dayStart(r.start), to = dayStart(r.end, 1);
   if (from === null || to === null) return { error: 'Enter a start date and an end date.' };
   if (to <= from) return { error: 'The end date is before the start date.' };
-  if (to - from > 400 * 86_400_000) return { error: 'Choose a range of at most 400 days.' };
+  // XAIBO-PROD-742 (GB-2 6): calendar days, not elapsed ms: a local day across a DST change is 23 or 25 h
+  const utc = (s: string) => { const m = DAY.exec(s)!; return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])); };
+  if ((utc(r.end) - utc(r.start)) / 86_400_000 + 1 > 400) return { error: 'Choose a range of at most 400 days.' };
   return { from, to };
 }
 export function rangeText(r: RangeDraft, now: number): string {

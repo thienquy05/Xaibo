@@ -242,3 +242,46 @@ test('a registration revoked before its queued job runs never reaches onPayload'
     assert.deepEqual(got, [], 'revoked before its job ran: nothing reaches onPayload');
   } finally { await r.close(); }
 });
+
+// Gate B r2 (GB-2, XAIBO-PROD-742): losses after admission are that registration's drops. A queue-full 503 (the request passed every
+// check) and an onPayload failure after the 200 each call onLoss with the registration and signal, so boot counts them in its receipt.
+test('a queue-full 503 and an onPayload failure after the 200 are reported through onLoss for that registration', { skip }, async () => {
+  const reg: Registration = { id: 'reg-gb2', agent: 'claude', profile_key: 'p1', token_sha256: '0'.repeat(64), created_at: 0, channel: 'otlp' };
+  let release!: () => void, calls = 0;
+  const hold = new Promise<void>((res) => { release = res; });
+  const lost: string[] = [];
+  const loss = { onLoss: (x: Registration, signal: string) => { lost.push(x.id + ':' + signal); } }; // spread: the option is new
+  const r = await startOtlpReceiver({
+    registry: { verifyToken: (t: string) => (t === 'tok-gb2' ? reg : null), current: (id: string) => (id === reg.id ? reg : null) },
+    candidates: [await freePort()], scheduler: createScheduler({ frames: 1, bytes: 1 << 20, total: 1 << 20 }),
+    onPayload: () => (++calls === 1 ? hold : Promise.reject(new Error('store down'))), ...loss,
+  });
+  try {
+    const auth = { 'x-xaibo-token': 'tok-gb2' };
+    assert.equal(await send(r.port, { headers: auth }), 200, 'queued (held)');
+    assert.equal(await send(r.port, { headers: auth }), 503, 'queue full for this registration');
+    assert.deepEqual(lost, ['reg-gb2:logs'], 'the 503 after admission is a loss of that registration');
+    release();
+    await new Promise((res) => setTimeout(res, 50));
+    assert.equal(await send(r.port, { headers: auth, path: '/v1/metrics', body: JSON.stringify({ resourceMetrics: [] }) }), 200, 'accepted; then onPayload fails');
+    await new Promise((res) => setTimeout(res, 50));
+    assert.deepEqual(lost, ['reg-gb2:logs', 'reg-gb2:metrics'], 'the failure after the 200 is a loss too');
+  } finally { await r.close(); }
+});
+
+// Gate B r2 (GB-2, XAIBO-PROD-742): createOtlp (what boot uses) passes onLoss through to the receiver it starts.
+test('createOtlp passes onLoss to its receiver: an onPayload failure after the 200 reaches it', { skip }, async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'xo-')));
+  const a = addRegistration(dir, { agent: 'claude', profileKey: 'p1', channel: 'otlp' });
+  const lost: string[] = [];
+  const loss = { onLoss: (x: Registration) => { lost.push(x.id); } };
+  const o = createOtlp({ dataDir: dir, candidates: [await freePort()], onPayload: () => { throw new Error('store down'); }, ...loss });
+  try {
+    await o.sync();
+    const port = o.receiver()?.port;
+    assert.ok(port, 'listening for the otlp registration');
+    assert.equal(await send(port, { headers: { 'x-xaibo-token': a.token } }), 200);
+    await new Promise((res) => setTimeout(res, 50));
+    assert.deepEqual(lost, [a.registration.id]);
+  } finally { await o.close(); }
+});

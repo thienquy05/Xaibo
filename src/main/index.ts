@@ -523,7 +523,8 @@ function start(dataDir: string) {
   // paused reason comes from the latest service report (null before one).
   ipcMain.handle('metrics', (e, request: unknown): Promise<MetricsReply> => (!win || win.isDestroyed() || !fromOurWindow(e, win) ? Promise.resolve({ status: 'invalid' }) : answerMetrics(request, {
     read: (before, limit) => readMetrics(path.join(dataDir, 'metrics'), { now: Date.now(), limit, ...(before === undefined ? {} : { before }) }),
-    save: () => (Date.now() - lastInput < 2_000 ? saveDiagnostics() : Promise.reject(new Error('no user input'))),
+    save: saveDiagnostics, // XAIBO-PROD-742 (GB-2 5): the recent-input check is answerMetrics' (lastInput below), canceled without it
+    lastInput: () => lastInput,
     paused: () => (serviceMetrics ? Math.min(2, serviceMetrics.metricsPaused) as 0 | 1 | 2 : null),
     now: () => Date.now(),
     log: (code) => log.log(code),

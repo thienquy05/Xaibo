@@ -116,6 +116,7 @@ test('V1B-T12b: answerMetrics: invalid, page (before, limit 50, more), read fail
     save: o.save ?? (() => { saves++; return Promise.resolve('saved' as const); }),
     paused: () => (o.paused === undefined ? 0 : o.paused),
     now: () => 500_000,
+    lastInput: () => 499_000, // GB-2: a physical press 1 s ago (recent)
     log: (code: string) => { logs.push(code); },
   });
   assert.deepEqual(await answerMetrics({ op: 'page', limit: 999 }, deps()), { status: 'invalid' });
@@ -135,5 +136,22 @@ test('V1B-T12b: answerMetrics: invalid, page (before, limit 50, more), read fail
   assert.deepEqual(await answerMetrics({ op: 'export' }, deps({ save: () => Promise.reject(new Error('EACCES')) })), { status: 'failed' });
   // security review L4: failures are logged as fixed codes only, never the error text
   assert.deepEqual(logs, ['metrics_read_failed', 'diagnostics_failed']);
+});
+
+// Gate B r2 (GB-2, XAIBO-PROD-742): an export without a physical mouse or key press in our window within the last 2 s (lastInput) is
+// canceled, never a failure: the save dialog does not open and diagnostics_failed is not logged.
+test('answerMetrics: export without recent physical input replies canceled; nothing saved, no diagnostics_failed', async () => {
+  const logs: string[] = [];
+  let saves = 0;
+  const d = (lastInput: number) => ({
+    read: () => ({ samples: [], skipped: 0, bytes: 0, oldest: null }), save: () => { saves++; return Promise.resolve('saved' as const); },
+    paused: () => 0 as const, now: () => 500_000, lastInput: () => lastInput, log: (code: string) => { logs.push(code); },
+  });
+  assert.deepEqual(await answerMetrics({ op: 'export' }, d(0)), { status: 'canceled' }, 'no input yet');
+  assert.deepEqual(await answerMetrics({ op: 'export' }, d(498_000)), { status: 'canceled' }, 'exactly 2 s ago is not recent');
+  assert.equal(saves, 0, 'the save dialog never opened');
+  assert.deepEqual(logs, [], 'not a failure');
+  assert.deepEqual(await answerMetrics({ op: 'export' }, d(498_001)), { status: 'saved' });
+  assert.equal(saves, 1);
 });
 

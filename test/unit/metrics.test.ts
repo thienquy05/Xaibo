@@ -5,6 +5,7 @@
 // canary: local-metrics (EGRESS id; the bundle's localMetrics section comes from readMetrics, which skips invalid lines)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildBundle } from '../../src/main/diagnostics.ts';
@@ -609,4 +610,43 @@ test('store: the first append after a pause recounts the day files and prunes pa
     assert.ok(blocks(dir, dayFiles(dir)) <= RETAIN_BYTES, `day files ${blocks(dir, dayFiles(dir))} bytes, cap ${RETAIN_BYTES}`);
     assert.deepEqual(dayFiles(dir), [day(S) + '.jsonl'], 'the oldest file went');
   } finally { s.close(); }
+});
+
+// Gate B r2 (GB-2, XAIBO-PROD-742): one read parses at most RETAIN_BYTES of day files by logical size, newest first; each file past
+// that budget is one skipped item and is never parsed (its samples are not returned, its lines not counted, oldest not taken from it).
+test('readMetrics: day files past RETAIN_BYTES of logical size (newest first) are skipped whole, not parsed', () => {
+  const dir = metricsDir();
+  const pad = ' '.repeat(6 * 1024 * 1024); // JSON allows trailing whitespace: one valid line of ~6 MiB per file
+  const at = (d: number) => S - d * DAY_MS - MIN;
+  const big = (d: number, tail = '') => writeFileSync(join(dir, day(at(d)) + '.jsonl'), line(at(d) - MIN, at(d)).slice(0, -1) + pad + '\n' + tail, { mode: 0o600 });
+  big(0); big(1);
+  big(2, 'not json\nnot json\n'); // 6 + 6 + 6 MiB > 16 MiB: past the budget; parsed it would add a sample and two skipped lines
+  const r = readMetrics(dir, { now: S });
+  assert.deepEqual(r.samples.map((s) => s.t1), [at(0), at(1)], 'the file past the budget is not parsed');
+  assert.equal(r.skipped, 1, 'the file past the budget is one skipped item');
+  assert.equal(r.oldest, at(1) - MIN, 'oldest comes from the files within the budget');
+});
+
+test('GB-2 review L1: a newest day file alone past the budget is skipped, older days still read', () => {
+  const dir = metricsDir();
+  const at = (d: number) => S - d * DAY_MS - MIN;
+  writeFileSync(join(dir, day(at(1)) + '.jsonl'), line(at(1) - MIN, at(1)), { mode: 0o600 });
+  const newest = join(dir, day(at(0)) + '.jsonl');
+  writeFileSync(newest, line(at(0) - MIN, at(0)), { mode: 0o600 });
+  truncateSync(newest, 20 * 1024 * 1024); // sparse: logical size past RETAIN_BYTES on its own
+  const r = readMetrics(dir, { now: S });
+  assert.deepEqual(r.samples.map((s) => s.t1), [at(1)], 'the older day still shows');
+  assert.equal(r.skipped, 1);
+});
+
+// Gate B r2 (GB-2, XAIBO-PROD-742): a FIFO named like a day file is never opened for a blocking read; readDay reports it skipped at once.
+// The read runs in a child process killed after 5 s, because a blocked synchronous open would also block this test's own timeout.
+test('readDay on a FIFO named like a day file returns skipped without blocking', { timeout: 15_000 }, () => {
+  const dir = metricsDir(), fifo = join(dir, day(S) + '.jsonl');
+  execFileSync('mkfifo', [fifo]);
+  const url = new URL('../../src/shared/metrics.ts', import.meta.url).href;
+  const code = `const { readDay } = await import(${JSON.stringify(url)}); process.stdout.write(JSON.stringify(readDay(${JSON.stringify(fifo)})));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 5_000 });
+  assert.equal(r.signal, null, 'readDay blocked on the FIFO (child killed at the 5 s timeout)');
+  assert.deepEqual(JSON.parse(r.stdout), { samples: [], skipped: 1 });
 });

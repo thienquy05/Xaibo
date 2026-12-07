@@ -62,6 +62,9 @@ function region(ls: string[], otel: unknown): { header: number; keys: number[] }
 export function codexOtelLayout(text: string): 'absent' | 'table' | 'unsupported' {
   const d = doc(text);
   if (!Object.hasOwn(d, 'otel')) return 'absent';
+  // XAIBO-PROD-742 (GB-2 4): Xaibo's block sets logs and metrics only; an [otel] that also exports traces elsewhere cannot be taken over
+  // without losing that destination, so it is unsupported (trace_exporter = "none" or absent stays supported)
+  if (isObj(d['otel']) && d['otel']['trace_exporter'] !== undefined && d['otel']['trace_exporter'] !== 'none') return 'unsupported';
   return region(lines(text), d['otel']) ? 'table' : 'unsupported';
 }
 

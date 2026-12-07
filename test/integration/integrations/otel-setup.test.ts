@@ -209,3 +209,15 @@ test('review M1: the engine revert() revokes an otel entry for every caller (Dis
   revert(e, { dataDir: w.dataDir, bounds: w.bounds });
   assert.equal((readRegistrations(w.dataDir) ?? []).length, 0);
 });
+
+// Gate B r2 (GB-2, XAIBO-PROD-742): Xaibo's block sets logs and metrics only, so an [otel] that also exports traces somewhere is a layout
+// Xaibo cannot take over without losing that destination: unsupported. trace_exporter = "none" leaves the table supported.
+test('codexOtelOffer: an [otel] trace_exporter other than "none" is an unsupported layout', () => {
+  const w = world();
+  for (const t of ['{ otlp-http = { endpoint = "https://vendor.example/v1/traces", protocol = "json" } }', '"otlp-grpc"']) {
+    writeFileSync(w.toml, '[otel]\ntrace_exporter = ' + t + '\n');
+    assert.deepEqual(codexOtelOffer(w.codex, CODEX_V, []), { state: 'existing', layout: 'unsupported', contentOn: false }, t);
+  }
+  writeFileSync(w.toml, '[otel]\ntrace_exporter = "none"\n');
+  assert.deepEqual(codexOtelOffer(w.codex, CODEX_V, []), { state: 'existing', layout: 'supported', contentOn: false });
+});

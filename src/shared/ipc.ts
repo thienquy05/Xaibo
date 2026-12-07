@@ -1430,8 +1430,9 @@ function parseLedgerFilter(x: unknown): LedgerFilter | null {
 function parseCompareFilter(x: unknown): CompareFilter | null {
   if (!exactKeys(x, ['agent', 'model', 'group', 'from', 'to']) || !(x.agent === null || agentOk(x.agent)) || !(x.model === null || modelOk(x.model))) return null;
   const group = groupOrNull(x.group), { from, to } = x;
+  // XAIBO-PROD-742 (GB-2 6): the renderer sends local midnights, so 400 local days can be 400 days + 1 h across DST changes
   return group !== undefined && Number.isSafeInteger(from) && Number.isSafeInteger(to) && (from as number) > 0 && (from as number) < (to as number)
-    && (to as number) - (from as number) <= COMPARE_RANGE_MS ? { agent: x.agent, model: x.model, group, from: from as number, to: to as number } : null;
+    && (to as number) - (from as number) <= COMPARE_RANGE_MS + 3_600_000 ? { agent: x.agent, model: x.model, group, from: from as number, to: to as number } : null;
 }
 const nonNeg = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0;
 function parseCompareMetric(x: unknown): CompareMetric | null {

@@ -81,3 +81,14 @@ test('summaryText: a failed query keeps the shown result\'s scope and Calculated
   assert.equal(summaryText('failed', failedScope, null), failedScope, 'nothing shown: the applied scope only');
   assert.equal(summaryText('loading', failedScope, shown), 'Loading comparison…');
 });
+
+// Gate B r2 (GB-2, XAIBO-PROD-742): 400 inclusive local days are allowed across DST changes (a local day is 23 or 25 h). In New York
+// 2025-10-30..2026-12-03 holds two fall-backs and one spring-forward: 400 days + 1 h of wall time. 401 days is still refused.
+test('ranges: a 400-day inclusive custom range across DST changes is accepted; 401 days is not', () => {
+  const tz = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  try {
+    assert.deepEqual(rangeOf({ kind: 'custom', start: '2025-10-30', end: '2026-12-03' }, NOW), { from: Date.UTC(2025, 9, 30, 4), to: Date.UTC(2026, 11, 4, 5) });
+    assert.deepEqual(rangeOf({ kind: 'custom', start: '2025-10-30', end: '2026-12-04' }, NOW), { error: 'Choose a range of at most 400 days.' });
+  } finally { process.env.TZ = tz; }
+});

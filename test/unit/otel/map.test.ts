@@ -135,7 +135,7 @@ test('F4: at most OTEL_MAX_RECORDS records per payload; the rest are counted as 
 });
 
 test('diff review: an over-long prefixed Claude name falls back; userinfo to the last @ is removed; resource keys never crowd out record keys', () => {
-  const long = mapOtlp('claude', 'logs', one([{ key: 'event.name', value: { stringValue: 'a'.repeat(250) } }], { body: undefined }), NOW).records[0]!;
+  const long = mapOtlp('claude', 'logs', one([{ key: 'event.name', value: { stringValue: 'a'.repeat(250) } }, { key: 'session.id', value: { stringValue: S } }], { body: undefined }), NOW).records[0]!; // GB-2: with a session, so not noise
   assert.equal(long.name, 'log');
   const url = mapOtlp('acme-agent', 'logs', one([{ key: 'u', value: { stringValue: 'https://alice@corp:se@cret@example.invalid/x' } }]), NOW).records[0]!;
   assert.equal(attrs(url)['u'], 'https://example.invalid/x');
@@ -153,4 +153,17 @@ test('diff review M2: a record over OTEL_RECORD_BYTES is dropped; record JSON pe
   assert.ok(stored <= OTEL_PAYLOAD_BYTES && m.records.length > 50 && m.records.length < n, `${m.records.length} records, ${stored} bytes`);
   assert.equal(m.records.length + m.dropped, n);
   assert.equal(m.limited, m.dropped, 'GB-1 review R3: every payload cap drop is a limit drop');
+});
+
+// Gate B r2 (GB-2, XAIBO-PROD-742): a Claude log with no session.id and an event name Claude is not known to send (or none) is noise:
+// dropped and counted, never a limit drop, never stored. A known event name without session.id, or any name with one, is still kept.
+test('Claude logs: no session.id and an unknown event name is noise; a known name or a session.id keeps the record', () => {
+  const ev = (name: string) => ({ key: 'event.name', value: { stringValue: name } }), sid = { key: 'session.id', value: { stringValue: S } };
+  for (const attrs of [[ev('fixture_unknown_event')], []]) {
+    const m = mapOtlp('claude', 'logs', one(attrs, { body: undefined }), NOW);
+    assert.deepEqual([m.records.length, m.dropped, m.limited], [0, 1, 0], JSON.stringify(attrs));
+  }
+  assert.deepEqual(mapOtlp('claude', 'logs', one([ev('user_prompt')], { body: undefined }), NOW).records.map((r) => r.name), ['claude_code.user_prompt'], 'a known event without session.id is kept');
+  const kept = mapOtlp('claude', 'logs', one([ev('fixture_unknown_event'), sid], { body: undefined }), NOW).records;
+  assert.deepEqual(kept.map((r) => [r.name, r.nativeSession]), [['claude_code.fixture_unknown_event', S]], 'any event with a session.id is kept');
 });

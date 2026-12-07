@@ -63,10 +63,10 @@ test('project: only re-checked recorder fields reach the evidence; counts become
   assert.deepEqual(project({ label: 'exec', type: 'agent-turn-complete', threadId: TID, message: CANARY, keys: ['type'], trailing: 1, otherKeys: 0, json: true }),
     { label: 'exec', trailing: 'one', type: 'agent-turn-complete', keys: ['type'], otherKeys: false, json: true });
   const bad = project({ label: CANARY + ' x', type: TID + ' ', keys: ['type', CANARY + '/x', 7], shapes: { type: CANARY, keys: 'string' }, json: CANARY, turnId: 'yes', trailing: 2 });
-  assert.deepEqual(bad, { trailing: 'many', keys: ['type'], shapes: {} });
+  assert.deepEqual(bad, { trailing: 'many', keys: ['type'], shapes: {}, otherKeys: true });
   // gate B r1 e1: a well-formed but unknown type and an id-shaped key never reach the evidence (no trailing-space trick)
   const SID = '00000000-0000-4000-8000-000000000001';
-  assert.deepEqual(project({ type: SID, keys: ['type', SID, 'turn12345'] }), { keys: ['type'] });
+  assert.deepEqual(project({ type: SID, keys: ['type', SID, 'turn12345'] }), { keys: ['type'], otherKeys: true });
 });
 
 function cli(env: Record<string, string>, ...args: string[]) {
@@ -93,4 +93,17 @@ test('prepare/restore: sentinel required, an existing notify refused (nothing ch
   assert.equal(cli(env, 'prepare').status, 3);
   assert.equal(readFileSync(join(cfgDir, 'config.toml'), 'utf8'), 'notify = ["mine"]\n');
   assert.equal(cli(env, 'restore').stdout.trim(), 'restore: nothing to restore');
+});
+
+// gate B r2 e1: allowlists only. A label outside the run labels, any key outside the verified notification keys (even a plain word) and
+// its shape never reach the evidence; an unlisted key is only otherKeys = true, never its name. The verified row passes unchanged.
+test('project: label, keys and shapes from allowlists only; an unlisted key becomes otherKeys = true, never its name', () => {
+  const VERIFIED = ['client', 'cwd', 'input-messages', 'last-assistant-message', 'thread-id', 'turn-id', 'type'];
+  const shapes = Object.fromEntries(VERIFIED.map((k) => [k, k === 'input-messages' ? 'array' : 'string']));
+  assert.deepEqual(project({ label: 'tui', keys: VERIFIED, shapes, otherKeys: 0 }), { label: 'tui', keys: VERIFIED, shapes, otherKeys: false });
+  const SID = '00000000-0000-4000-8000-000000000002';
+  const out = project({ label: 'secretlabel', keys: ['type', 'project-alpha', SID, 'cwd'], shapes: { type: 'string', 'project-alpha': 'string', [SID]: 'string', cwd: 'string' }, otherKeys: 0 });
+  assert.deepEqual(out, { keys: ['type', 'cwd'], shapes: { type: 'string', cwd: 'string' }, otherKeys: true });
+  for (const s of ['secretlabel', 'project-alpha', SID]) assert.ok(!JSON.stringify(out).includes(s), s);
+  assert.deepEqual(project({ label: 'exec', keys: ['type'], otherKeys: 2 }), { label: 'exec', keys: ['type'], otherKeys: true }, 'the recorder\'s own count of unlisted names');
 });

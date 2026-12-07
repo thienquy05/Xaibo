@@ -44,6 +44,8 @@ export class OtlpError extends Error {
 export interface OtlpStats { accepted: Record<OtlpSignal, number>; rejected: Record<OtlpCheck, number>; gaps: number }
 export interface OtlpReceiver { port: number; index: number; address(): { address: string; port: number }; stats(): OtlpStats; close(): Promise<void> }
 export type OnPayload = (registration: Registration, signal: OtlpSignal, body: unknown, receivedTs: number) => void | Promise<void>;
+/** XAIBO-PROD-742 (GB-2 2): a payload lost after admission (queue full, or onPayload failed after the 200); the caller records it. */
+export type OnLoss = (registration: Registration, signal: OtlpSignal, body: unknown, receivedTs: number) => void;
 
 type Obj = Record<string, unknown>;
 const objects = (v: unknown) => Array.isArray(v) && v.every(isObj);
@@ -63,7 +65,7 @@ const listen = (server: Server, port: number) => new Promise<void>((resolve, rej
 const sent = (req: IncomingMessage, name: string) => req.rawHeaders.filter((_, i) => i % 2 === 1 && req.rawHeaders[i - 1]!.toLowerCase() === name);
 
 export async function startOtlpReceiver(o: {
-  registry: Pick<Registry, 'verifyToken' | 'current'>; onPayload: OnPayload; candidates?: readonly number[]; log?: Logger;
+  registry: Pick<Registry, 'verifyToken' | 'current'>; onPayload: OnPayload; onLoss?: OnLoss; candidates?: readonly number[]; log?: Logger;
   limits?: { connections?: number; bodies?: number }; scheduler?: Scheduler; now?: () => number;
 }): Promise<OtlpReceiver> {
   const now = o.now ?? Date.now, scheduler = o.scheduler ?? createScheduler(OTLP_QUEUE), maxBodies = o.limits?.bodies ?? MAX_BODIES;
@@ -80,6 +82,8 @@ export async function startOtlpReceiver(o: {
   let bodies = 0;
   const lastLog = new Map<string, number>(); // review L2: one budget per event, so a rejection flood never hides payload failures
   const log = (event: string, fields?: Record<string, string>) => { const t = now(); if (t - (lastLog.get(event) ?? -Infinity) < LOG_INTERVAL_MS) return; lastLog.set(event, t); o.log?.log(event, fields); };
+  // XAIBO-PROD-742 (GB-2 2): best effort; a failing onLoss never changes the reply or the receiver
+  const lose = (reg: Registration, signal: OtlpSignal, body: unknown, ts: number) => { try { o.onLoss?.(reg, signal, body, ts); } catch { /* best effort */ } };
   const reject = (res: ServerResponse, status: number, check: OtlpCheck) => {
     stats.rejected[check]++;
     if (check === 'busy' || check === 'queue') stats.gaps++;
@@ -119,10 +123,10 @@ export async function startOtlpReceiver(o: {
       const job = scheduler.submit(reg.id, size, async () => {
         // XAIBO-PROD-741 (GB-1 a1): revoked or re-tokened after the 200 reply but before the job ran: drop it (the report socket's check)
         if (o.registry.current(reg.id)?.token_sha256 !== reg.token_sha256) return { status: 'accepted', code: 'ok' };
-        try { await o.onPayload(reg, signal, body, receivedTs); } catch (e) { stats.gaps++; log('otlp_payload_failed', { error: errorCode(e) }); }
+        try { await o.onPayload(reg, signal, body, receivedTs); } catch (e) { stats.gaps++; log('otlp_payload_failed', { error: errorCode(e) }); lose(reg, signal, body, receivedTs); }
         return { status: 'accepted', code: 'ok' };
       });
-      if (!job) return reject(res, 503, 'queue');
+      if (!job) { lose(reg, signal, body, receivedTs); return reject(res, 503, 'queue'); }
       stats.accepted[signal]++;
       res.writeHead(200, { 'content-type': 'application/json', 'content-length': '2' }).end('{}');
     }));
@@ -142,7 +146,7 @@ export async function startOtlpReceiver(o: {
  *  listen decision. 'blocked' (a stale lock after a crash, an unreadable manifest) keeps the receiver closed (fail closed); XAIBO-PROD-731
  *  (T04b review r1 #1): 'busy' (a live holder) keeps it as it is: it may block opening, never closes a listening one; both retry. */
 export type SweepResult = 'ran' | 'busy' | 'blocked';
-export function createOtlp(o: { dataDir: string; onPayload: OnPayload; candidates?: readonly number[]; log?: Logger; retryMs?: number; sweep?: () => SweepResult }) {
+export function createOtlp(o: { dataDir: string; onPayload: OnPayload; onLoss?: OnLoss; candidates?: readonly number[]; log?: Logger; retryMs?: number; sweep?: () => SweepResult }) {
   const registry = openRegistry(o.dataDir);
   let current: OtlpReceiver | null = null, pending: Promise<void> | null = null, retry: NodeJS.Timeout | undefined, closed = false, down = false;
   let holds = 0; // XAIBO-PROD-731: open holds (a telemetry preview or apply needs the port)
@@ -156,7 +160,7 @@ export function createOtlp(o: { dataDir: string; onPayload: OnPayload; candidate
     const want = swept !== 'blocked' && (holds > 0 || (swept === 'ran' ? wanted() : current !== null));
     if (want && !current) {
       try {
-        const r = await startOtlpReceiver({ registry, onPayload: o.onPayload, ...(o.candidates ? { candidates: o.candidates } : {}), ...(o.log ? { log: o.log } : {}) });
+        const r = await startOtlpReceiver({ registry, onPayload: o.onPayload, ...(o.onLoss ? { onLoss: o.onLoss } : {}), ...(o.candidates ? { candidates: o.candidates } : {}), ...(o.log ? { log: o.log } : {}) });
         if (closed) { await r.close(); return; }
         current = r;
         o.log?.log('otlp_listening');

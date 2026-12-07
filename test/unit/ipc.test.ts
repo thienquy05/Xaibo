@@ -562,6 +562,15 @@ test('V1B-T07a: compare request: filter exact keys, safe-integer range 0 < from 
   assert.equal(parsePortRequest({ v: 1, type: 'compare', id: 3 }), null);
 });
 
+// Gate B r2 (GB-2, XAIBO-PROD-742): the renderer sends local midnights, so 400 inclusive days across DST changes can be 400 days + 1 h
+// (New York 2025-10-30 00:00 EDT to 2026-12-04 00:00 EST); the shared filter check accepts it and still refuses 401 days.
+test('compare request: a 400-day local range across DST changes (400 days + 1 h) is accepted', () => {
+  const filter = { agent: null, model: null, group: null, from: Date.UTC(2025, 9, 30, 4), to: Date.UTC(2026, 11, 4, 5) };
+  assert.equal(filter.to - filter.from, 400 * 86_400_000 + 3_600_000);
+  assert.deepEqual(parsePortRequest({ v: 1, type: 'compare', id: 3, filter }), { v: 1, type: 'compare', id: 3, filter });
+  assert.equal(parsePortRequest({ v: 1, type: 'compare', id: 3, filter: { ...filter, to: filter.from + 401 * 86_400_000 } }), null);
+});
+
 test('V1B-T07a: compare reply: at most 16 rows, all 16 metrics, metric shape and enums; failed form', () => {
   const metric = { value: 2, covered: 1, eligible: 2, basis: 'sessions', subtotal: true, uncertain: false, reason: null };
   const metrics = Object.fromEntries(COMPARE_METRICS.map((k) => [k, metric]));

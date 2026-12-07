@@ -347,8 +347,9 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
       const section = (name: RegExp) => launched.page.getByRole('group', { name: 'Session section' }).getByRole('button', { name }).first().click({ timeout: 5000 });
       while (!stopped && Date.now() < loadEndAt) {
         await sleep(CATEGORY_EVERY_MS);
-        // an open counts once the category tables rendered (the composition job answered), not on the click (gate B r1 e3)
-        try { await section(/^Context/); await launched.page.getByRole('region', { name: 'Context' }).getByRole('table', { name: 'Deferred definitions', exact: true }).waitFor({ timeout: 10_000 });
+        // an open counts once the composition job answered successfully, not on the click (gate B r1 e3): the success-only estimate note
+        // (ContextSection status 'ready'); a failed job still renders the category tables (composition not loaded), so they never count (r2)
+        try { await section(/^Context/); await launched.page.getByRole('region', { name: 'Context' }).getByText('Estimates are UTF-8 bytes / 4', { exact: false }).waitFor({ timeout: 10_000 });
           categoryOpens++; await sleep(3000); await section(/^Conversation/); } catch { /* reported as the count; checked as categoryJobs */ }
       }
     };

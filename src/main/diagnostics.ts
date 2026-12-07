@@ -61,11 +61,15 @@ export const foldMetrics = (prev: ServiceMetrics | null, next: ServiceMetrics): 
 export async function answerMetrics(request: unknown, d: {
   read(before: number | undefined, limit: number): ReturnType<typeof readMetrics>;
   save(): Promise<'saved' | 'canceled'>; paused(): 0 | 1 | 2 | null; now(): number;
+  /** the time of the last physical mouse or key press in our window (0: none yet) */
+  lastInput(): number;
   /** security review L4: fixed codes only, never the error text */
   log(code: string): void;
 }): Promise<MetricsReply> {
   const r = parseMetricsRequest(request);
   if (!r) return { status: 'invalid' };
+  // XAIBO-PROD-742 (GB-2 5): an export without a physical press in the last 2 s is canceled, never a failure: no dialog, nothing logged
+  if (r.op === 'export' && d.now() - d.lastInput() >= 2_000) return { status: 'canceled' };
   if (r.op === 'export') return d.save().then((s) => ({ status: s }), () => { d.log('diagnostics_failed'); return { status: 'failed' as const }; });
   try {
     const { samples, skipped, bytes, oldest } = d.read(r.before, METRICS_PAGE);
