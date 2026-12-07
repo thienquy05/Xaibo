@@ -133,12 +133,14 @@ function append(file: string, data: Buffer, again = true): boolean {
   const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
   try {
     const st = fstatSync(fd);
-    // a short write leaves a torn line; replay skips it
-    if (!(st.isFile() && own(st) && st.nlink === 1 && writeSync(fd, data) === data.length)) return false;
-    // a spool replay took and removed this file between our open and write (a stall past its grace): the record is in an
-    // unlinked inode, so append it once more under the plain name. ponytail: a removal between our write and this fstat
-    // (microseconds after the replay's own size check) is still lost; a lock shared with the replay if that is ever seen.
-    return fstatSync(fd).nlink === 1 || (again && append(file, data, false));
+    // a short write leaves a torn line; replay skips it. nlink 0: a replay already took and removed it (handled below)
+    if (!(st.isFile() && own(st) && st.nlink <= 1 && writeSync(fd, data) === data.length)) return false;
+    // XAIBO-PROD-745/746 (GB-5, GB-6): a replay takes a file by renaming it before it reads it, so a write that lands before the
+    // take is read, and one after it may never be. When the plain name no longer holds the inode we wrote to (taken, removed or
+    // replaced), append once more under the plain name; a record read twice is deduped by its delivery id. ponytail: one retry;
+    // a second take inside it returns false like any failed spool write.
+    const now = lstat(file);
+    return (!!now && now.ino === st.ino && now.dev === st.dev) || (again && append(file, data, false));
   } finally {
     closeSync(fd);
   }
