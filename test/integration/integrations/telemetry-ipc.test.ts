@@ -77,6 +77,10 @@ test('refusals: replace without an existing exporter (changed), unsupported agen
   assert.equal(parsePortRequest({ v: 1, type: 'telemetryPreview', id: 1, profileId: P1 }), null);
   assert.equal(parsePortRequest({ v: 1, type: 'telemetryApply', id: 1, previewId: P1, extra: 1 }), null);
   assert.ok(parsePortRequest({ v: 1, type: 'telemetryRemovalPreview', id: 1, profileId: P1 }));
+  // XAIBO-PROD-749 (V1B-CL): the route-limited removal previews name one profile; only removalPreview takes null (every profile)
+  assert.equal(parsePortRequest({ v: 1, type: 'telemetryRemovalPreview', id: 1, profileId: null }), null);
+  assert.equal(parsePortRequest({ v: 1, type: 'notifyRemovalPreview', id: 1, profileId: null }), null);
+  assert.ok(parsePortRequest({ v: 1, type: 'removalPreview', id: 1, profileId: null }));
 });
 
 test('a real-class profile only through main: the offer shows the endpoint, never a token or header value; the confirmed apply runs', async () => {

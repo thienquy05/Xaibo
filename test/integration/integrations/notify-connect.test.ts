@@ -5,6 +5,8 @@
 // whether an original notifier is kept, and the first notify receipt. The route-scoped removal reverts notify alone; Disconnect both.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +14,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'smol-toml';
 import { claudeContext } from '../../helpers/fake-claude.ts';
 import { createConnect, type ConnectContext } from '../../../src/service/integrations/connect.ts';
-import { readManifest } from '../../../src/service/config/transaction.ts';
+import { readManifest, recordEntry } from '../../../src/service/config/transaction.ts';
 import { acquireLock } from '../../../src/service/config/lock.ts';
 import { readRegistrations } from '../../../src/service/receivers/registrations.ts';
 import type { Profile } from '../../../src/service/catalog/detect.ts';
@@ -236,4 +238,55 @@ test('cleanup of an externally restored notify entry retires the original notifi
   const file = join(w.dataDir, 'integrations', 'notify-retired.json');
   const retired = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as { original: unknown }[] : [];
   assert.ok(retired.some((x) => isDeepStrictEqual(x.original, ['/Applications/Other.app/notifier', '--codex'])), 'the original is retired');
+});
+
+// XAIBO-PROD-749 (V1B-CL): T06c1 test gaps, as guards (they pass on the T06c1 code): clearLock and dropOwner drop notify previews, a
+// report-setup entry on config.toml refuses the notify preview, and a preview id never crosses the telemetry and notify kinds.
+const deadPid = () => { const alive = (p: number) => { try { process.kill(p, 0); return true; } catch { return false; } }; let p = 0; for (let i = 0; i < 5 && (!p || alive(p)); i++) p = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout); return p; };
+
+test('clearLock drops held notify previews (made under the old lock state)', async () => {
+  const w = await world(), owner = {};
+  writeFileSync(w.toml, 'model = "o3"\n');
+  const pv = await w.c.previewNotify(w.p(CX), owner) as R;
+  assert.equal(pv.status, 'preview');
+  mkdirSync(join(w.dataDir, 'integrations'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(w.dataDir, 'integrations', 'operation.lock'), JSON.stringify({ v: 2, pid: deadPid(), token: 'crashed', at: 1, start: 'Thu Jan 1 00:00:00 2026', writer: 'service' }), { mode: 0o600 });
+  const lc = w.c.previewLockClear() as R;
+  assert.equal(lc.status, 'preview', JSON.stringify(lc));
+  const id = lc['previewId'] as string;
+  const o = w.c.applyOffer('lock-clear', id, w.profiles);
+  assert.equal(o.status, 'offer');
+  assert.deepEqual(await w.c.applyConfirmed('lock-clear', id, o.status === 'offer' ? o.offer.binding : '', w.profiles), { status: 'done', reply: { status: 'cleared' } });
+  assert.equal((await w.c.applyNotify(pv['previewId'] as string, owner) as R)['code'], 'preview-invalid');
+  assert.equal(readFileSync(w.toml, 'utf8'), 'model = "o3"\n', 'nothing written');
+});
+
+test('review 2: a report-setup entry on config.toml refuses the notify preview as duplicate', async () => {
+  const w = await world(), owner = {};
+  writeFileSync(w.toml, 'model = "o3"\n');
+  recordEntry(w.dataDir, { id: randomUUID(), target: w.toml, route: 'report-setup', state: 'applied', existed: true, preHash: null, postHash: '0'.repeat(64), owned: [], created: [], backup: null, at: new Date(0).toISOString() });
+  assert.deepEqual(await w.c.previewNotify(w.p(CX), owner), { status: 'refused', code: 'duplicate' });
+  assert.equal(readFileSync(w.toml, 'utf8'), 'model = "o3"\n', 'nothing written');
+});
+
+test('dropOwner drops both the telemetry and the notify previews of a closed port', async () => {
+  const w = await world(), owner = {};
+  writeFileSync(w.toml, 'model = "o3"\n');
+  const tp = await w.c.previewTelemetry(w.p(CX), false, owner) as R;
+  const np = await w.c.previewNotify(w.p(CX), owner) as R;
+  assert.deepEqual([tp.status, np.status], ['preview', 'preview']);
+  w.c.dropOwner(owner);
+  assert.equal((await w.c.applyTelemetry(tp['previewId'] as string, owner) as R)['code'], 'preview-invalid');
+  assert.equal((await w.c.applyNotify(np['previewId'] as string, owner) as R)['code'], 'preview-invalid');
+});
+
+test('a preview id never crosses kinds: applyOffer and the applies refuse the other kind\'s id as preview-invalid', async () => {
+  const w = await world(), owner = {};
+  writeFileSync(w.toml, 'model = "o3"\n');
+  const tp = await w.c.previewTelemetry(w.p(CX), false, owner) as R;
+  const np = await w.c.previewNotify(w.p(CX), owner) as R;
+  assert.deepEqual(w.c.applyOffer('telemetry', np['previewId'] as string, w.profiles), { status: 'refused', code: 'preview-invalid' });
+  assert.deepEqual(w.c.applyOffer('notify', tp['previewId'] as string, w.profiles), { status: 'refused', code: 'preview-invalid' });
+  assert.equal((await w.c.applyNotify(tp['previewId'] as string, owner) as R)['code'], 'preview-invalid');
+  assert.equal((await w.c.applyTelemetry(np['previewId'] as string, owner) as R)['code'], 'preview-invalid');
 });

@@ -15,21 +15,20 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isObj } from '../../../shared/ipc.ts';
 import { MARKER, refuses, type Marker } from '../../history/suppression.ts';
-import type { OtlpSignal } from '../../receivers/otlp.ts';
+import { ENVELOPE, type OtlpSignal } from '../../receivers/otlp.ts';
 import type { Registration } from '../../receivers/registrations.ts';
 import type { Writer } from '../../store/writer.ts';
 
 export const OTEL_MAX_RECORDS = 2_000, OTEL_RECORD_BYTES = 64 << 10, OTEL_PAYLOAD_BYTES = 4 << 20;
 /** ponytail: a fixed budget per registration and local day; make it a setting if a real producer needs more. */
-export const OTEL_DAY_BYTES = 64 << 20;
+const OTEL_DAY_BYTES = 64 << 20;
 const MAX_DEPTH = 4, MAX_ATTRS = 256, MAX_NAME = 256, MIN_TS = Date.UTC(2000, 0, 1), DAY_MS = 86_400_000;
 
 type Json = string | number | boolean | Json[] | { [k: string]: Json };
 type Obj = Record<string, unknown>;
 /** json: `data` as stored (stringified once). */
-export interface OtelRecord { signal: OtlpSignal; name: string; nativeSession: string | null; dedup: string; sourceTs: number | null; data: { [k: string]: Json }; json: string }
+interface OtelRecord { signal: OtlpSignal; name: string; nativeSession: string | null; dedup: string; sourceTs: number | null; data: { [k: string]: Json }; json: string }
 
-const ENVELOPE: Record<OtlpSignal, [string, string, string]> = { logs: ['resourceLogs', 'scopeLogs', 'logRecords'], metrics: ['resourceMetrics', 'scopeMetrics', 'metrics'], traces: ['resourceSpans', 'scopeSpans', 'spans'] };
 const IDENTITY = new Set(['user.email', 'user.account_uuid', 'user.account_id', 'user.id', 'organization.id', 'host.name', 'host.id', 'host.ip', 'host.mac', 'process.owner']);
 const identity = (k: string) => IDENTITY.has(k) || k.startsWith('user.') || k.startsWith('enduser.') || k.startsWith('organization.');
 const okKey = (k: unknown): k is string => typeof k === 'string' && k.length > 0 && k.length <= MAX_NAME && k !== '__proto__' && k !== 'constructor' && k !== 'prototype' && !identity(k);
@@ -191,14 +190,6 @@ export function ingestOtlp(writer: Writer, reg: Registration, signal: OtlpSignal
         db.prepare(RECEIPT).run(reg.id, reg.agent, reg.profile_key, receivedTs, receivedTs, day, used, uncorrelated, correlated, limited);
         return { stored, dropped };
       });
-}
-
-/** XAIBO-PROD-742 (GB-2 2): a payload the receiver lost after admission (its queue-full 503, or ingestOtlp failing after the 200) is a
- *  drop of that registration: its record count (estimated from the envelope; 1 when the body cannot be walked) is added to the receipt's
- *  dropped, so the Telemetry row says content is incomplete. Counts only, never content; first/last and the day budget are untouched on
- *  an existing receipt. */
-export function recordOtlpLoss(writer: Writer, reg: Registration, signal: OtlpSignal, body: unknown, receivedTs: number): void {
-  writeLoss(writer, reg, lossCount(signal, body), receivedTs, receivedTs);
 }
 
 function lossCount(signal: OtlpSignal, body: unknown): number {

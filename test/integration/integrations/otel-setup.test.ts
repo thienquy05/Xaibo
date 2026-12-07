@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { parse } from 'smol-toml';
 import { ConfigError, readManifest, recordEntry, revert, type Bounds } from '../../../src/service/config/transaction.ts';
 import { claudeOtelOffer, codexOtelOffer, TOKEN_PLACEHOLDER } from '../../../src/service/catalog/setup-plans.ts';
-import { installOtel, otelPlan, removeOtel, sweepOtlp, type OtelOptions } from '../../../src/service/integrations/otel.ts';
+import { installOtel, otelPlan, sweepOtlp, type OtelOptions } from '../../../src/service/integrations/otel.ts';
 import { addRegistration, openRegistry, readRegistrations } from '../../../src/service/receivers/registrations.ts';
 import { reconcile } from '../../../src/service/integrations/reconcile.ts';
 
@@ -63,7 +63,7 @@ test('EC-30 Claude, absent: preview carries the placeholder; apply writes the S8
   assert.equal(entry.route, 'claude-otel');
   assert.equal(entry.state, 'applied');
   assert.equal(claudeOtelOffer(w.claude, w.managed, CLAUDE_V, readManifest(w.dataDir)).state, 'connected');
-  const r = removeOtel(entry, { dataDir: w.dataDir, bounds: w.bounds });
+  const r = revert(entry, { dataDir: w.dataDir, bounds: w.bounds });
   assert.equal(r.result, 'restored');
   assert.equal(openRegistry(w.dataDir).verifyToken(token), null, 'revoked');
   assert.equal(readFileSync(w.settings, 'utf8'), original);
@@ -82,7 +82,7 @@ test('EC-30 Claude, existing exporter: Keep is the default (no plan without repl
   assert.ok(!JSON.stringify(preview.diff).includes(VENDOR_SECRET), 'the owner\'s exporter credentials never in the diff');
   const entry = installOtel(w.o('claude', { replace: true }), preview);
   assert.equal(json(w.settings)['env']!['KEEP_ME'], '1');
-  removeOtel(entry, { dataDir: w.dataDir, bounds: w.bounds });
+  revert(entry, { dataDir: w.dataDir, bounds: w.bounds });
   assert.equal(readFileSync(w.settings, 'utf8'), original, 'old values back, byte-identical');
 });
 
@@ -121,7 +121,7 @@ test('EC-30 Codex: absent appends the block with metrics_exporter; existing tabl
   assert.equal(openRegistry(w.dataDir).verifyToken(token)?.agent, 'codex');
   assert.equal(e1.route, 'codex-otel');
   assert.equal(codexOtelOffer(w.codex, CODEX_V, readManifest(w.dataDir)).state, 'connected');
-  removeOtel(e1, { dataDir: w.dataDir, bounds: w.bounds });
+  revert(e1, { dataDir: w.dataDir, bounds: w.bounds });
   assert.equal(readFileSync(w.toml, 'utf8'), plain);
   assert.equal(openRegistry(w.dataDir).verifyToken(token), null);
 
@@ -132,7 +132,7 @@ test('EC-30 Codex: absent appends the block with metrics_exporter; existing tabl
   const p = otelPlan(w.o('codex', { replace: true }));
   assert.ok(!JSON.stringify(p.diff).includes(VENDOR_SECRET) && !JSON.stringify(p.diff).includes('vendor.example'), 'no foreign destination or credential in the diff');
   const e2 = installOtel(w.o('codex', { replace: true }), p);
-  removeOtel(e2, { dataDir: w.dataDir, bounds: w.bounds });
+  revert(e2, { dataDir: w.dataDir, bounds: w.bounds });
   assert.equal(readFileSync(w.toml, 'utf8'), vendor);
 
   writeFileSync(w.toml, 'otel.exporter = "none"\n');
@@ -150,13 +150,13 @@ test('structural revert keeps unrelated edits; an edited block is a conflict and
   const rep = reconcile({ dataDir: w.dataDir, denied: w.bounds.denied, profiles: [{ id: KEY, agent: 'codex', root: w.codex, origin: 'manual' }], target, permitted: () => true });
   assert.equal(rep.status === 'ready' && rep.entries[0]?.state, 'connected');
   writeFileSync(w.toml, readFileSync(w.toml, 'utf8').replace('model = "o3"', 'model = "o4"'));
-  assert.equal(removeOtel(e, { dataDir: w.dataDir, bounds: w.bounds }).result, 'structural');
+  assert.equal(revert(e, { dataDir: w.dataDir, bounds: w.bounds }).result, 'structural');
   assert.equal(readFileSync(w.toml, 'utf8'), 'model = "o4"\n', 'the owner\'s edit kept, Xaibo\'s block gone');
 
   const e2 = installOtel(w.o('codex'), otelPlan(w.o('codex')));
   const edited = readFileSync(w.toml, 'utf8').replace('/v1/metrics', '/v1/other');
   writeFileSync(w.toml, edited);
-  const r = removeOtel(e2, { dataDir: w.dataDir, bounds: w.bounds });
+  const r = revert(e2, { dataDir: w.dataDir, bounds: w.bounds });
   assert.ok(r.conflicts.length > 0, 'a conflict');
   assert.equal(readFileSync(w.toml, 'utf8'), edited, 'file untouched');
   assert.equal((readRegistrations(w.dataDir) ?? []).length, 0, 'access removed anyway');
@@ -172,7 +172,7 @@ test('no authorized orphan: a failed apply leaves no registration; the sweep rev
   assert.equal(code(() => installOtel(w.o('claude', { afterRename: () => { throw new Error('crash'); } }), otelPlan(w.o('claude')))), 'Error: crash');
   assert.equal((readRegistrations(w.dataDir) ?? []).length, 0, 'removed on a throw after the registration');
   writeFileSync(w.settings, '{}');
-  for (const e of readManifest(w.dataDir)) removeOtel(e, { dataDir: w.dataDir, bounds: w.bounds });
+  for (const e of readManifest(w.dataDir)) revert(e, { dataDir: w.dataDir, bounds: w.bounds });
 
   writeFileSync(w.toml, '');
   const ok = installOtel(w.o('codex'), otelPlan(w.o('codex')));
@@ -220,4 +220,65 @@ test('codexOtelOffer: an [otel] trace_exporter other than "none" is an unsupport
   }
   writeFileSync(w.toml, '[otel]\ntrace_exporter = "none"\n');
   assert.deepEqual(codexOtelOffer(w.codex, CODEX_V, []), { state: 'existing', layout: 'supported', contentOn: false });
+});
+
+// DL-B8 (XAIBO-PROD-749, V1B-CL; security review r1 #12): a structural revert (the Codex TOML text inverse, the Claude JSON strip) gives
+// the file back its pre-apply mode while it still has the mode Xaibo set, as the byte restore does; never while a conflict leaves Xaibo's
+// values in the file; an owner chmod since the apply wins; a manifest preMode outside the permission bits is refused.
+test('DL-B8: a structural revert restores the pre-apply mode; conflicts stay 0600; an owner chmod wins', () => {
+  const w = world();
+  const ro = { dataDir: w.dataDir, bounds: w.bounds };
+  const clean = (f: string) => { const s = readFileSync(f, 'utf8'); assert.ok(!s.includes('x-xaibo-token') && !s.includes('127.0.0.1:' + PORT), f); };
+  writeFileSync(w.toml, 'model = "o3"\n');
+  chmodSync(w.toml, 0o644);
+  const e = installOtel(w.o('codex'), otelPlan(w.o('codex')));
+  assert.equal(mode(w.toml), 0o600);
+  writeFileSync(w.toml, readFileSync(w.toml, 'utf8').replace('model = "o3"', 'model = "o4"'));
+  assert.equal(revert(e, ro).result, 'structural');
+  assert.equal(readFileSync(w.toml, 'utf8'), 'model = "o4"\n');
+  clean(w.toml);
+  assert.equal(mode(w.toml), 0o644, 'TOML text inverse');
+
+  writeFileSync(w.settings, '{}');
+  chmodSync(w.settings, 0o644);
+  const c = installOtel(w.o('claude'), otelPlan(w.o('claude')));
+  writeFileSync(w.settings, JSON.stringify({ ...json(w.settings), other: { x: '1' } }));
+  assert.equal(revert(c, ro).result, 'structural');
+  assert.deepEqual(json(w.settings), { other: { x: '1' } });
+  clean(w.settings);
+  assert.equal(mode(w.settings), 0o644, 'JSON strip');
+
+  // a JSON conflict: the owner appended a header, so the token text stays in the file: the mode stays owner-only
+  const c2 = installOtel(w.o('claude'), otelPlan(w.o('claude')));
+  const s = json(w.settings);
+  s['env']!['OTEL_EXPORTER_OTLP_HEADERS'] += ',x-other=1';
+  writeFileSync(w.settings, JSON.stringify(s));
+  const rc = revert(c2, ro);
+  assert.ok(rc.result === 'structural' && rc.conflicts.length > 0);
+  assert.equal(mode(w.settings), 0o600, 'a conflict keeps the token text: not widened');
+
+  // a TOML conflict writes nothing
+  writeFileSync(w.toml, 'model = "o3"\n');
+  chmodSync(w.toml, 0o644);
+  const e2 = installOtel(w.o('codex'), otelPlan(w.o('codex')));
+  const edited = readFileSync(w.toml, 'utf8').replace('/v1/metrics', '/v1/other');
+  writeFileSync(w.toml, edited);
+  assert.ok(revert(e2, ro).conflicts.length > 0);
+  assert.equal(readFileSync(w.toml, 'utf8'), edited);
+  assert.equal(mode(w.toml), 0o600);
+
+  const w2 = world();
+  writeFileSync(w2.toml, 'model = "o3"\n');
+  chmodSync(w2.toml, 0o644);
+  const e3 = installOtel(w2.o('codex'), otelPlan(w2.o('codex')));
+  chmodSync(w2.toml, 0o640);
+  writeFileSync(w2.toml, readFileSync(w2.toml, 'utf8').replace('model = "o3"', 'model = "o5"'));
+  assert.equal(revert(e3, { dataDir: w2.dataDir, bounds: w2.bounds }).result, 'structural');
+  assert.equal(mode(w2.toml), 0o640, 'the owner chmod wins');
+
+  const w3 = world();
+  writeFileSync(w3.toml, 'model = "o3"\n');
+  chmodSync(w3.toml, 0o644);
+  const e4 = installOtel(w3.o('codex'), otelPlan(w3.o('codex')));
+  assert.equal(code(() => revert({ ...e4, preMode: 0o4755 }, { dataDir: w3.dataDir, bounds: w3.bounds })), 'manifest', 'preMode is permission bits only');
 });

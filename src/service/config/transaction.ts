@@ -18,7 +18,7 @@ import { isObj } from '../../shared/ipc.ts';
 import { atomicWrite, fsyncDir, privateDir, writeExclusive } from '../fs-private.ts';
 import { codexOtelRevert, type CodexOtelEdit } from './toml-otel.ts';
 import { codexNotifyRevert, isArgv, isWrapperArgv } from './toml-notify.ts';
-import { isProfileKey } from '../../shared/hook-protocol.ts';
+import { isProfileKey, UUID } from '../../shared/hook-protocol.ts';
 import { removeRegistration } from '../receivers/registrations.ts';
 
 // XAIBO-PROD-589 (P6-T09a slice B, D-P6-18): report-setup, one fixed route for every report-v1 agent's declared reportSetup
@@ -64,7 +64,7 @@ export class ConfigError extends Error {
 
 export interface Owned { pointer: string; value: unknown; old?: unknown }
 /** codex-otel: Xaibo's marker block, the owner's lines it commented out, and what it added before the block. */
-export interface TextOwned { block: string; kept: string[]; prefix: string }
+interface TextOwned { block: string; kept: string[]; prefix: string }
 export interface DiffLine { pointer: string; new: unknown; replaced?: { type: string; sha256: string } }
 export interface Plan {
   target: string; route: Route; existed: boolean; preHash: string | null; dev: number | null; ino: number | null;
@@ -99,7 +99,6 @@ const FORBIDDEN_HOOK_TYPES = new Set(['prompt', 'agent']);
 const SYNC_CLAUDE_EVENTS = new Set(['Stop']); // S3 decision: Stop synchronous, every other event async
 export const BACKUP_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.bak$/;
 const INDEX = /^(0|[1-9]\d*)$/;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** Design r1 (file mode): a file holding a token is written without group/other bits; the owner bits stay. */
 const tight = (mode: number) => mode & ~0o077;
 /** Review L4: an otel route's replaced value may be the owner's exporter credential, so its tag is keyed per process (stable across
@@ -475,7 +474,9 @@ export function apply(p: Plan, o: ApplyOptions): ManifestEntry {
 function checkEntry(e: ManifestEntry) {
   if (!(ROUTES as readonly string[]).includes(e.route)) fail('manifest'); // P6-T02 design review L1: revert branches on the route
   if (e.backup !== null && !BACKUP_NAME.test(e.backup)) fail('manifest');
-  if (e.registration !== undefined && (typeof e.registration !== 'string' || !UUID_RE.test(e.registration))) fail('manifest');
+  if (e.registration !== undefined && (typeof e.registration !== 'string' || !UUID.test(e.registration))) fail('manifest');
+  // XAIBO-PROD-749 (V1B-CL, DL-B8): revert() may write preMode back, so only permission bits are accepted
+  if (e.preMode !== undefined && !(Number.isInteger(e.preMode) && (e.preMode & ~0o777) === 0)) fail('manifest');
   const t = e.text as unknown;
   const textRoute = e.route === 'codex-otel' || e.route === 'codex-notify';
   if (textRoute && !(isObj(t) && typeof t['block'] === 'string' && typeof t['prefix'] === 'string' && Array.isArray(t['kept']) && t['kept'].every((s) => typeof s === 'string'))) fail('manifest');
@@ -503,8 +504,8 @@ export function restoreFile(target: string, bytes: Buffer | null, expect: string
 
 /** XAIBO-PROD-736 (design review r1 #5): a reverted codex-notify entry's wrapper argv and original notifier argv (null: none), newest last,
  *  at most RETIRED_MAX, in a private file the notify runtime falls back to while a running Codex session still calls the wrapper. */
-export const RETIRED_MAX = 64, RETIRED_BYTES = 1 << 20;
-export const retiredFile = (dataDir: string) => path.join(path.dirname(privateDirs(dataDir).manifest), 'notify-retired.json');
+const RETIRED_MAX = 64, RETIRED_BYTES = 1 << 20; // RETIRED_BYTES: mirrored in forwarder.ts NOTIFY_RETIRED_MAX
+const retiredFile = (dataDir: string) => path.join(path.dirname(privateDirs(dataDir).manifest), 'notify-retired.json');
 export function retireNotify(dataDir: string, e: ManifestEntry) { // XAIBO-PROD-741 (GB-1 b2): also cleanup's, before it drops the entry
   const o = e.owned[0]!, file = retiredFile(dataDir);
   let list: unknown[] = [];
@@ -541,13 +542,14 @@ export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bound
     if (!now || sha256(now.bytes) !== hash) fail('changed');
   };
   if (!cur || hash === entry.preHash) return done('unchanged'); // never applied, or the file is gone (and with it Xaibo's values)
+  // XAIBO-PROD-730: an otel route's tightened mode goes back only while it is still the one Xaibo set (an owner chmod wins);
+  // XAIBO-PROD-749 (V1B-CL, DL-B8): on the structural paths too, never while a JSON conflict leaves Xaibo's values in the file
+  const widen = entry.preMode !== undefined && cur.mode === tight(entry.preMode);
   if (hash === entry.postHash && !entry.partial) {
     if (!entry.existed) { removeFile(entry.target); return done('removed'); }
     const b = backupFile ? readFile(backupFile) : null;
     if (!b || sha256(b.bytes) !== entry.preHash) fail('backup');
-    // XAIBO-PROD-730: an otel route's tightened mode goes back only while it is still the one Xaibo set (an owner chmod wins)
-    const mode = entry.preMode !== undefined && cur.mode === tight(entry.preMode) ? entry.preMode : cur.mode;
-    atomicWrite(entry.target, b!.bytes, mode, unchangedSince);
+    atomicWrite(entry.target, b!.bytes, widen ? entry.preMode! : cur.mode, unchangedSince);
     fsyncDir(path.dirname(entry.target));
     return done('restored');
   }
@@ -558,7 +560,7 @@ export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bound
       return { result: 'structural', conflicts: entry.owned.map((x) => ({ pointer: x.pointer })) };
     }
     if (!entry.existed && out === '') { unchangedSince(); removeFile(entry.target); return done('removed'); }
-    atomicWrite(entry.target, out, cur.mode, unchangedSince);
+    atomicWrite(entry.target, out, widen ? entry.preMode! : cur.mode, unchangedSince);
     fsyncDir(path.dirname(entry.target));
     return done('structural');
   }
@@ -566,7 +568,7 @@ export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bound
   const { doc: stripped, conflicts } = strip(doc, entry.owned, entry.created, entry.route === 'codex-hooks', true);
   const text = encode(stripped, style);
   if (!isDeepStrictEqual(stripped, doc)) {
-    atomicWrite(entry.target, text, cur.mode, unchangedSince);
+    atomicWrite(entry.target, text, widen && !conflicts.length ? entry.preMode! : cur.mode, unchangedSince);
     fsyncDir(path.dirname(entry.target));
   }
   if (!conflicts.length) return done('structural');

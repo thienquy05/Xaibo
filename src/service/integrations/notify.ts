@@ -3,14 +3,14 @@
 // key>]: the entry id does not exist at plan time, so the runtime finds its entry by that owned value (review r1 #4). An existing notifier is
 // wrapped, never replaced: its argv is the owned old value. A config.toml that already names the wrapper without an entry is refused
 // (wrapping it would chain the wrapper to itself). installNotify replans and compares with the confirmed preview (owned values and file
-// identity); removeNotify limits revert() to codex-notify entries; the engine records the retired original on every revert.
+// identity); removal is the engine's revert(), which records the retired original on every revert.
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parse as parseToml } from 'smol-toml';
 import { isProfileKey } from '../../shared/hook-protocol.ts';
 import { codexNotifyEdit, isWrapperArgv } from '../config/toml-notify.ts';
-import { apply, ConfigError, planText, readManifest, resolveTarget, revert, type Bounds, type ManifestEntry, type Plan, type RevertResult } from '../config/transaction.ts';
+import { apply, ConfigError, planText, readManifest, resolveTarget, type Bounds, type ManifestEntry, type Plan } from '../config/transaction.ts';
 
 export interface NotifyOptions {
   dataDir: string; profileKey: string;
@@ -53,10 +53,5 @@ export function installNotify(o: NotifyOptions, preview: Plan): ManifestEntry {
   const bin = path.dirname(notifyArgv(o.dataDir, o.profileKey)[0]!);
   if (!deployed(bin, true) || !deployed(path.join(bin, 'xaibo-notify')) || !deployed(path.join(bin, 'xaibo-forwarder'))) fail('shim-missing');
   return apply(now, { dataDir: o.dataDir, bounds: o.bounds, profileKey: o.profileKey, ...(o.afterRename ? { afterRename: o.afterRename } : {}) });
-}
-
-export function removeNotify(entry: ManifestEntry, o: { dataDir: string; bounds: Bounds }): RevertResult {
-  if (entry.route !== 'codex-notify') fail('route');
-  return revert(entry, o);
 }
 

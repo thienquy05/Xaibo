@@ -5,8 +5,7 @@
 // token. installOtel (caller holds the operation lock) rebuilds with the placeholder and compares with the preview (owned values and
 // file identity, again for the real-token plan), then creates the otlp registration with a fresh token, applies the plan with the
 // real token and the registration id in the pending entry, and removes the registration on any throw; a crash is the sweep's.
-// Revocation happens in the engine's revert() for every caller (Disconnect, Uninstall, the dev CLI; review M1); removeOtel only
-// limits it to otel entries. sweepOtlp revokes every otlp registration that no applied otel entry names (pending entries and
+// Revocation happens in the engine's revert() for every caller (Disconnect, Uninstall, the dev CLI; review M1). sweepOtlp revokes every otlp registration that no applied otel entry names (pending entries and
 // orphans); boot runs it under the service lock before each receiver listen decision; an unreadable manifest revokes nothing.
 // XAIBO-PROD-734 (V1B-T05b, design review r1 F6): only otlp registrations of the agents owning a Connect OTel route are swept
 // (derived from OTEL_ROUTES, so a new route is swept too); a generic producer's (dev-cli --channel otlp) lives until revoked.
@@ -14,11 +13,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isProfileKey } from '../../shared/hook-protocol.ts';
+import { isObj } from '../../shared/ipc.ts';
 import { claudeExisting, claudeOtelOps, TOKEN_PLACEHOLDER } from '../catalog/setup-plans.ts';
 import { codexOtelEdit, codexOtelLayout } from '../config/toml-otel.ts';
 import {
-  apply, ConfigError, OTEL_ROUTES, plan, planText, readFile, readManifest, resolveTarget, revert,
-  type Bounds, type ManifestEntry, type Plan, type RevertResult,
+  apply, ConfigError, OTEL_ROUTES, plan, planText, readFile, readManifest, resolveTarget,
+  type Bounds, type ManifestEntry, type Plan,
 } from '../config/transaction.ts';
 import { OTLP_PORTS } from '../receivers/otlp.ts';
 import { addRegistration, readRegistrations, removeRegistration } from '../receivers/registrations.ts';
@@ -56,8 +56,8 @@ export function otelPlan(o: OtelOptions, token = TOKEN_PLACEHOLDER): Plan {
   const cur = readFile(target);
   let doc: unknown = {};
   if (cur) { try { doc = JSON.parse(cur.bytes.toString('utf8')); } catch { fail('invalid-json'); } }
-  if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return fail('not-object');
-  const x = claudeExisting(doc as Record<string, unknown>);
+  if (!isObj(doc)) return fail('not-object');
+  const x = claudeExisting(doc);
   guard(x === 'none' ? 'none' : x.layout);
   return plan(target, 'claude-otel', claudeOtelOps(o.port, token), o.bounds);
 }
@@ -79,11 +79,6 @@ export function installOtel(o: OtelOptions, preview: Plan): ManifestEntry {
     try { removeRegistration(o.dataDir, id); } catch { /* the sweep revokes it; the original error wins (review L2) */ }
     throw e;
   }
-}
-
-export function removeOtel(entry: ManifestEntry, o: { dataDir: string; bounds: Bounds }): RevertResult {
-  if (!OTEL_ROUTES.has(entry.route)) fail('route');
-  return revert(entry, o); // revokes first (transaction.ts)
 }
 
 /** The agents whose otlp registrations Connect owns ('claude-otel' -> 'claude'). */
