@@ -21,6 +21,7 @@ import { emit, installHelpers, now } from './emitter.ts';
 import { analyze, hookLookup, loadQualifies, type Emitted, type TraceLine, type Window } from './t2-analysis.ts';
 import { footprintMiB, psTree } from './m16.ts';
 import { codexTokenCount, fillVolume, FRAME_MS, frame, installTee, MALFORMED_EVERY, malformed, ORIGINAL, sh, teeMatches, timed, volume, type Timed } from './t2-usage.ts';
+import { CATEGORY_EVERY_MS, findPort, otlpLoop, registerOtlp } from './t2-otlp.ts';
 
 type Profile = { sessions: number; codexShare: number; rate: number; burstRate: number; burstEverySec: number; burstSec: number; seconds: number };
 // TP (PRD §6.6): 5 live sessions at ~20 events/s with bursts to 50/s. T2: 50 live sessions at 200 events/s for 10 min.
@@ -90,7 +91,7 @@ export function seedSessions(home: string, count: number, codexShare: number) {
 
 /** usage: P4-T12b frames and checks; diskFull (with usage): the data dir on its own volume, filled once (off: the
  *  attribution run that tells the volume's write cost from the usage work). */
-export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, seconds?: number, usage = false, withDiskFull = true, withRetention = false, imageOnly = false) {
+export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, seconds?: number, usage = false, withDiskFull = true, withRetention = false, imageOnly = false, otlp = false) {
   const p = { ...PROFILES[tier], ...(seconds ? { seconds } : {}) };
   // review M7: the fault (FAULT_AT_MS or the quarter mark, fill, 20 s hold, <= 15 s clear, 5 s settle) must end before the kill at half
   if (usage && withDiskFull && p.seconds < 240) throw new Error('--usage with the disk-full fault needs --seconds >= 240 (or --no-disk-full)');
@@ -121,6 +122,9 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
     // --usage: the data dir on its own volume, so the disk-full fault fills the store's disk and nothing else
     let ownDataDir: string | undefined;
     if (usage && withDiskFull) { vol = volume(root, VOLUME_GIB); process.once('SIGINT', onSigint); ownDataDir = path.join(vol.mount, 'data'); mkdirSync(ownDataDir, { mode: 0o700 }); }
+    // V1B-T11 (--otlp): a generic OTLP registration before launch, so the receiver listens from the start
+    if (otlp && !ownDataDir) { ownDataDir = path.join(root, 'data-otlp'); mkdirSync(ownDataDir, { mode: 0o700 }); }
+    const otlpToken = otlp ? registerOtlp(ownDataDir!) : null;
     l = await launch(claude, { codex, agy: agyRoot(home), env: { XAIBO_PERF_TRACE: '1', ...(withRetention ? { XAIBO_RETENTION_DELAY_MS: String(RETENTION_START_MS) } : {}),
       ...(process.env.XAIBO_TEMP_STORE ? { XAIBO_TEMP_STORE: process.env.XAIBO_TEMP_STORE } : {}) }, // XAIBO-PROD-553 diagnostic
       ...(ownDataDir ? { dataDir: ownDataDir } : {}) });
@@ -334,9 +338,22 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
     const workspaceOpen = await launched.page.getByText(`${path.basename(CWD)}-${sessions[0]!.sid}`).first().click({ timeout: 10_000 }) // XAIBO-PROD-693: the folder label
       .then(() => launched.page.getByRole('group', { name: 'Session section' }).waitFor({ timeout: 10_000 })).then(() => true, () => false);
 
+    // V1B-T11 (--otlp): the receiver's port, OTLP batches through the load, and the category job every CATEGORY_EVERY_MS (best effort)
+    const otlpPort = otlpToken ? await findPort(otlpToken) : null;
+    if (otlpToken && otlpPort === null) throw new Error('--otlp: the receiver did not answer on any candidate port');
+    let otlpStats: Awaited<ReturnType<typeof otlpLoop>> | null = null;
+    let categoryOpens = 0;
+    const categoryLoop = async () => {
+      const section = (name: RegExp) => launched.page.getByRole('group', { name: 'Session section' }).getByRole('button', { name }).first().click({ timeout: 5000 });
+      while (!stopped && Date.now() < loadEndAt) {
+        await sleep(CATEGORY_EVERY_MS);
+        try { await section(/^Context/); categoryOpens++; await sleep(3000); await section(/^Conversation/); } catch { /* reported as the count */ }
+      }
+    };
     const stopOnFail = (e: unknown) => { stopped = true; throw e; };
     const settled = await Promise.allSettled([...sessions.map(run), ...(withRetention ? [] : [kill().catch(stopOnFail)]),
-      ...(usage ? [...sessions.filter((s) => s.agent === 'claude').map(frameLoop), memLoop()] : []), ...(vol ? [fault().catch(stopOnFail)] : [])]);
+      ...(usage ? [...sessions.filter((s) => s.agent === 'claude').map(frameLoop), memLoop()] : []), ...(vol ? [fault().catch(stopOnFail)] : []),
+      ...(otlpToken && otlpPort !== null ? [otlpLoop(otlpPort, otlpToken, loadEndAt, () => stopped).then((s) => { otlpStats = s; }), categoryLoop()] : [])]);
     const failed = settled.find((x) => x.status === 'rejected');
     if (failed) throw failed.reason; // every loop has stopped: cleanup below never races a writer
     // The end of load is the last emit, not the end of a slow restart (review M5).
@@ -451,6 +468,10 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
         + '(emit -> commit, steady events): file syncs flush the writer right after they enqueue, so the writer\'s own 5 s queue-age peaks stay ~0. Drain counts steady events. '
         + 'Paint ack = flushSync + 2 rAF, an upper bound.',
       ...(u ? { usage: u.report } : {}),
+      // V1B-T11 (--otlp): what the producer sent and got, the records stored, and the category job opens
+      ...(otlpToken ? { otlp: { port: otlpPort, batches: (otlpStats as { batches: number } | null)?.batches ?? 0, ok: (otlpStats as { ok: number } | null)?.ok ?? 0,
+        statuses: (otlpStats as { statuses: Record<string, number> } | null)?.statuses ?? {}, postMs: stats((otlpStats as { ms: number[] } | null)?.ms ?? []),
+        storedRecords: Number(Object.values(reader.prepare('SELECT count(*) FROM otel_records').get() ?? {})[0]), categoryOpens } } : {}),
       checks, pass: Object.values(checks).every(Boolean), env: await environment(launched.app),
       ...(u ? { m4WindowClosed: await Promise.race([m4Short(), sleep(120_000).then(() => null)]).catch(() => null) } : {}), // null: main unreachable
     };
