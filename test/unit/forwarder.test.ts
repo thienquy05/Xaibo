@@ -249,15 +249,33 @@ require('node:module').syncBuiltinESMExports();\n`);
   assert.equal(r.status, 0);
   assert.ok(existsSync(join(tmp, 'taken')), 'the preload never took the spool file');
   const spool = join(dir, 'spool');
-  const plain = readdirSync(spool).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f));
-  const lines = plain.flatMap((f) => readFileSync(join(spool, f), 'utf8').split('\n').filter(Boolean));
-  assert.equal(lines.length, 1, 'the record must be appended again under the plain spool name');
+  // GB-7: the record must be in a file a later replay still reads (plain or published taken form), never only in the one taken
+  const live = readdirSync(spool).filter((f) => /^\d{4}-\d{2}-\d{2}\.(replay-[0-9a-f-]{36}\.)?jsonl$/.test(f) && !f.includes('00000000-0000-4000-8000-000000000000'));
+  const lines = live.flatMap((f) => readFileSync(join(spool, f), 'utf8').split('\n').filter(Boolean));
+  assert.equal(lines.length, 1, 'the record must be in a spool file a later replay reads');
   const p = parseEnvelope(JSON.parse(lines[0]!) as unknown);
   assert.ok(p.ok);
   assert.deepEqual(p.envelope.payload, PAYLOAD);
 }
 test('EC-11 r6: a replay that takes and removes the spool file before the forwarder\'s first fstat does not lose the record', () => raceRun(true));
 test('EC-11 r6: a replay that took the spool file before the write and removes it only after the forwarder\'s check does not lose the record', () => raceRun(false));
+
+test('EC-11 r7: a replay that takes every plain spool file the forwarder opens (both attempts) does not lose the record', () => {
+  const dir = dataDir(), tmp = dataDir(), pre = join(tmp, 'race-all.cjs');
+  writeFileSync(pre, `const fs = require('node:fs'); const open = fs.openSync, fstat = fs.fstatSync; const fds = new Map(); let n = 0;
+fs.openSync = function (p, ...a) { const fd = open.call(fs, p, ...a); if (/spool\\/\\d{4}-\\d{2}-\\d{2}\\.jsonl$/.test(String(p))) fds.set(fd, String(p)); return fd; };
+fs.fstatSync = function (fd, ...a) { const p = fds.get(fd); if (p) { fds.delete(fd); const t = p.replace(/\\.jsonl$/, '.replay-00000000-0000-4000-8000-00000000000' + (n++) + '.jsonl'); fs.renameSync(p, t); fs.unlinkSync(t); fs.writeFileSync(${JSON.stringify(join(tmp, 'taken'))} + n, ''); } return fstat.call(fs, fd, ...a); };
+require('node:module').syncBuiltinESMExports();\n`);
+  const r = spawnSync(process.execPath, ['--require', pre, FWD, 'hook', 'claude', 'p1'], { input: JSON.stringify(PAYLOAD), env: { PATH: process.env.PATH ?? '', XAIBO_DATA_DIR: dir }, timeout: 10_000 });
+  assert.equal(r.status, 0);
+  assert.ok(existsSync(join(tmp, 'taken1')), 'the preload never took the spool file');
+  const lines = spooled(dir);
+  assert.equal(lines.length, 1, 'the record must survive in a file replay reads (published under a taken-form name)');
+  const p = parseEnvelope(lines[0]);
+  assert.ok(p.ok);
+  assert.deepEqual(p.envelope.payload, PAYLOAD);
+  assert.deepEqual(readdirSync(join(dir, 'spool')).filter((f) => !/\.jsonl$/.test(f) && !/^overflow/.test(f)), [], 'no staging file is left behind');
+});
 
 /** Report mode: a registration (synthetic id) whose token hash matches a private token file. */
 function reportArgs(dir: string) {

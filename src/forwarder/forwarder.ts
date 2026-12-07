@@ -14,7 +14,7 @@
 // Notify mode (XAIBO-PROD-737, V1B-T06b) is the Codex notify wrapper behind the xaibo-notify shim; see notifyMain below.
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { accessSync, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync, writeSync, type Stats } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeSync, type Stats } from 'node:fs';
 import net from 'node:net';
 import { constants as osConstants } from 'node:os';
 import path from 'node:path';
@@ -129,7 +129,7 @@ function spoolDir(): string | null {
 }
 
 /** Appends one buffer to a regular, single-link file of our own; true once fully written. */
-function append(file: string, data: Buffer, again = true): boolean {
+function append(file: string, data: Buffer): boolean {
   const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
   try {
     const st = fstatSync(fd);
@@ -137,13 +137,26 @@ function append(file: string, data: Buffer, again = true): boolean {
     if (!(st.isFile() && own(st) && st.nlink <= 1 && writeSync(fd, data) === data.length)) return false;
     // XAIBO-PROD-745/746 (GB-5, GB-6): a replay takes a file by renaming it before it reads it, so a write that lands before the
     // take is read, and one after it may never be. When the plain name no longer holds the inode we wrote to (taken, removed or
-    // replaced), append once more under the plain name; a record read twice is deduped by its delivery id. ponytail: one retry;
-    // a second take inside it returns false like any failed spool write.
+    // replaced), the record is published on its own; a record read twice is deduped by its delivery id.
     const now = lstat(file);
-    return (!!now && now.ino === st.ino && now.dev === st.dev) || (again && append(file, data, false));
+    return (!!now && now.ino === st.ino && now.dev === st.dev) || publish(file, data);
   } finally {
     closeSync(fd);
   }
+}
+
+/** XAIBO-PROD-747 (GB-7): the record in a staging file of its own (a name replay ignores), then renamed to the taken form replay
+ *  reads directly (<date>.replay-<uuid>.jsonl, overflow.taken-<uuid>.log). Nothing writes it after the rename, so no take can
+ *  race it. ponytail: a forwarder killed between create and rename leaves a .stage file nothing reads or counts. */
+function publish(file: string, data: Buffer): boolean {
+  const dir = path.dirname(file), day = /^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(path.basename(file));
+  const stage = path.join(dir, `.stage-${randomUUID()}`);
+  const fd = openSync(stage, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  let ok = false;
+  try { ok = writeSync(fd, data) === data.length; } finally { closeSync(fd); }
+  if (!ok) { unlinkSync(stage); return false; }
+  renameSync(stage, path.join(dir, day ? `${day[1]}.replay-${randomUUID()}.jsonl` : `overflow.taken-${randomUUID()}.log`));
+  return true;
 }
 
 /** Spools one record; `gap` names it in the overflow line (agent, session, event only). True only once it is appended. */
