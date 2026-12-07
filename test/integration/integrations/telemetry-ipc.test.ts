@@ -127,6 +127,12 @@ test('XAIBO-PROD-735 (V1B-T05c): the view may carry the first-data receipt (stri
   for (const bad of [{ ...data, firstAt: 30 }, { ...data, extra: 1 }, { ...data, correlation: 'maybe' }, { ...data, lastAt: -1 }]) {
     assert.equal(parsePortMessage(v('claude', { ...base, data: bad })), null, JSON.stringify(bad));
   }
+  // GB-1 review R3: dropped (records Xaibo's limits dropped) is optional; when sent, a non-negative integer
+  assert.ok(parsePortMessage(v('claude', { ...base, data: { ...data, dropped: 0 } })));
+  assert.ok(parsePortMessage(v('claude', { ...base, data: { ...data, dropped: 7 } })));
+  for (const bad of [{ ...data, dropped: -1 }, { ...data, dropped: 1.5 }, { ...data, dropped: '3' }, { ...data, dropped: 1, extra: 1 }]) {
+    assert.equal(parsePortMessage(v('claude', { ...base, data: bad })), null, JSON.stringify(bad));
+  }
   assert.equal(parsePortMessage(v('agy', { ...base, data })), null);
   assert.equal(parsePortMessage(v('gemini', { ...base, data })), null);
 });

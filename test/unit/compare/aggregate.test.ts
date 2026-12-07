@@ -225,3 +225,19 @@ test('answerCompare runs in a worker on its own read-only connection; a second r
   assert.equal(a.rows[0]?.metrics.input.value, 3);
   assert.deepEqual([b.id, b.failed, b.rows], [8, true, []]);
 });
+
+// Gate B r1 c4 (XAIBO-PROD-741): a session crossing the range start with an agent-reported total and no in-range usage stays in the
+// cost population (its total excluded), so coverage never reads complete without it.
+test('cost: an opaque session without in-range usage is eligible and uncovered; alone it reads opaque-excluded', async () => {
+  const db = await monthlyStore();
+  const op = session(db, { sid: 'op-1', started: FROM - DAY, last: D });
+  reportedCost(db, op, 4);
+  const whole = session(db, { sid: 'op-2', started: D, last: D + H });
+  request(db, whole, { identity: 'o1', ts: D + 1, model: 'claude-x', input: 1, output: 1, cost: { usd: 1, coverage: 'full', rev: 1 } });
+  const c = rowOf(compareRows(db, ALL), 'claude').metrics.cost;
+  assert.deepEqual([c.value, c.covered, c.eligible, c.subtotal], [1, 1, 2, true]);
+  const only = await monthlyStore();
+  reportedCost(only, session(only, { sid: 'op-3', started: FROM - DAY, last: D }), 4);
+  const o = rowOf(compareRows(only, ALL), 'claude').metrics.cost;
+  assert.deepEqual([o.value, o.reason], [null, 'opaque-excluded']);
+});

@@ -766,7 +766,9 @@ button.x-agent-main:hover .x-agent-name { text-decoration: underline; }
 .x-receipt-test { display: grid; gap: var(--x-space-1); justify-items: start; }
 /* XAIBO-PROD-732 (V1B-T04c, design §6.16.4): the Integration panel's Optional sources table */
 .x-sources-table { max-width: none; margin: 0; }
-.x-sources-table th[scope="row"] { color: var(--x-ink); white-space: normal; }
+/* XAIBO-PROD-741 (GB-1 E2): every header cell wraps, so the integration panel never overflows at a narrow width */
+.x-sources-table th { white-space: normal; }
+.x-sources-table th[scope="row"] { color: var(--x-ink); }
 /* XAIBO-PROD-579: the Connection actions and the integration diff dialog (one column, wrapped lines, no horizontal scroll) */
 .x-integration-actions { display: flex; flex-wrap: wrap; gap: var(--x-space-2); }
 /* XAIBO-PROD-585: nothing in the panel is wider than its pane (a native select sizes to its longest option, e.g. a long profile

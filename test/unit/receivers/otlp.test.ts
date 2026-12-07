@@ -222,3 +222,23 @@ test('logs carry fixed codes only: no token, header or body text', { skip }, asy
     for (const v of [CANARY, otlp]) assert.ok(!text.includes(v), 'no secret or body text in logs');
   } finally { await r.close(); }
 });
+
+// Gate B r1 a1 (XAIBO-PROD-741): the registration is checked again when the queued job runs; one revoked after the 200 reply but
+// before its job runs never reaches onPayload (the report socket's execution-time check).
+test('a registration revoked before its queued job runs never reaches onPayload', { skip }, async () => {
+  const reg: Registration = { id: 'reg-a1', agent: 'claude', profile_key: 'p1', token_sha256: '0'.repeat(64), created_at: 0, channel: 'otlp' };
+  let revoked = false;
+  const held: (() => Promise<unknown>)[] = [], got: Registration[] = [];
+  const r = await startOtlpReceiver({
+    registry: { verifyToken: (t: string) => (t === 'tok-a1' ? reg : null), current: (id: string) => (!revoked && id === reg.id ? reg : null) },
+    candidates: [await freePort()], onPayload: (x) => { got.push(x); },
+    scheduler: { submit: (_k, _b, run) => { held.push(run); return new Promise(() => {}); } }, // holds the job until the test runs it
+  });
+  try {
+    assert.equal(await send(r.port, { headers: { 'x-xaibo-token': 'tok-a1' } }), 200);
+    revoked = true;
+    assert.equal(held.length, 1);
+    for (const run of held) await run();
+    assert.deepEqual(got, [], 'revoked before its job ran: nothing reaches onPayload');
+  } finally { await r.close(); }
+});

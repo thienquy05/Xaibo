@@ -142,6 +142,11 @@ test('XAIBO-PROD-735 (V1B-T05c): first-data receipt, correlation and content fac
   assert.match(got.details, /Session correlation: native session id/);
   assert.match(got.details, /Content incomplete — telemetry does not complete conversation history/);
   assert.equal(got.action?.kind, 'removal');
+  // GB-1 review R3: records Xaibo's limits dropped are said; none dropped says nothing
+  const DROPPED = /Content incomplete — some records were dropped by Xaibo's limits/;
+  assert.doesNotMatch(got.details, DROPPED);
+  assert.doesNotMatch(claude({ firstAt: at, lastAt: last, correlation: 'native', dropped: 0 }).details, DROPPED);
+  assert.match(claude({ firstAt: at, lastAt: last, correlation: 'native', dropped: 3 }).details, DROPPED);
   assert.match(claude({ firstAt: at, lastAt: last, correlation: 'missing' }).details, /Session correlation unavailable — reliable identity missing/);
   assert.doesNotMatch(claude({ firstAt: at, lastAt: last, correlation: null }).details, /Session correlation/, 'metrics only: no claim');
   assert.equal(claude({ firstAt: at, lastAt: last, correlation: 'native' }, { id: E, state: 'access-removed' }).state, 'Access removed; configuration needs review', 'the entry state wins');

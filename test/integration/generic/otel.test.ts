@@ -165,10 +165,38 @@ test('XAIBO-PROD-735 (V1B-T05c): readReceipt gives first and last receipt and co
   assert.equal(readReceipt(h.db, 'reg-otel-1'), null);
   const t1 = Date.now() - 1_000, t2 = Date.now();
   h.ingest.ingest(reg('codex', 'reg-codex'), 'metrics', load('codex-0.160.0/metrics.json'), t1);
-  assert.deepEqual(readReceipt(h.db, 'reg-codex'), { firstAt: t1, lastAt: t1, correlation: null }, 'metrics only: no claim (diff review M1)');
+  assert.deepEqual(readReceipt(h.db, 'reg-codex'), { firstAt: t1, lastAt: t1, correlation: null, dropped: 0 }, 'metrics only: no claim (diff review M1)');
   h.ingest.ingest(reg(), 'logs', load('claude-2.1.337/logs.json'), t1);
   h.ingest.ingest(reg(), 'metrics', load('codex-0.160.0/metrics.json'), t2); // metrics never count
-  assert.deepEqual(readReceipt(h.db, 'reg-otel-1'), { firstAt: t1, lastAt: t2, correlation: 'native' });
+  assert.deepEqual(readReceipt(h.db, 'reg-otel-1'), { firstAt: t1, lastAt: t2, correlation: 'native', dropped: 0 });
   h.ingest.ingest(reg('acme-agent', 'reg-acme', 'acme-1'), 'logs', load('generic/logs.json'), t2);
-  assert.deepEqual(readReceipt(h.db, 'reg-acme'), { firstAt: t2, lastAt: t2, correlation: 'missing' });
+  assert.deepEqual(readReceipt(h.db, 'reg-acme'), { firstAt: t2, lastAt: t2, correlation: 'missing', dropped: 0 });
+});
+
+// Gate B r1 a2 (XAIBO-PROD-741): limit drops (day budget, record and payload caps) are counted in the receipt; a suppression marker's
+// refusal is intended filtering, never a drop.
+test('readReceipt counts day-budget drops; records a suppression marker refuses are not drops', async () => {
+  const h = await setup({ dayBytes: 1 });
+  const r = h.ingest.ingest(reg('acme-agent', 'reg-acme', 'acme-1'), 'logs', load('generic/logs.json'), Date.now());
+  assert.equal(r.stored, 0, 'the budget takes nothing');
+  assert.ok((readReceipt(h.db, 'reg-acme') as { dropped?: number } | null)?.dropped! > 0, 'the receipt says records were dropped');
+  const g = await setup();
+  await purgeSession(g.writer, g.sid, { dataDir: g.dataDir, backupDir: join(g.dataDir, 'backups'), secret: SECRET, now: Date.now(), reason: 'manual' });
+  assert.equal(g.ingest.ingest(reg(), 'logs', load('claude-2.1.337/logs.json'), Date.now()).stored, 0, 'refused by the marker');
+  assert.equal((readReceipt(g.db, 'reg-otel-1') as { dropped?: number } | null)?.dropped, 0, 'a marker refusal is not a drop');
+});
+
+// Gate B r1 a3 (XAIBO-PROD-741): each OTel prune batch rereads the retention setting; Never set during the run stops pruning.
+test('runRetention stops pruning telemetry once retention changes to Never mid-run', async () => {
+  const h = await setup();
+  setRetention(h.db, { days: 30 });
+  const rec = (i: number) => ({ body: { stringValue: 'fixture.event' }, attributes: [{ key: 'i', value: { intValue: i } }] });
+  const n = 1_200; // more than one 500-record batch
+  h.ingest.ingest(reg('acme-agent', 'reg-acme', 'acme-1'), 'logs', { resourceLogs: [{ scopeLogs: [{ logRecords: Array.from({ length: n }, (_, i) => rec(i)) }] }] }, Date.now() - 90 * 86_400_000);
+  assert.equal(count(h.db, 'SELECT count(*) FROM otel_records'), n);
+  let first = true;
+  const log = (event: string) => { if (event === 'otel_pruned' && first) { first = false; setRetention(h.db, 'never'); } };
+  await runRetention(h.writer, h.db, { dataDir: h.dataDir, backupDir: join(h.dataDir, 'backups'), secret: SECRET, now: Date.now(), active: () => false, log });
+  assert.equal(first, false, 'one batch was pruned before the change');
+  assert.ok(count(h.db, 'SELECT count(*) FROM otel_records') >= n - 500, 'no batch after the change to Never');
 });

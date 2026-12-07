@@ -64,6 +64,9 @@ test('project: only re-checked recorder fields reach the evidence; counts become
     { label: 'exec', trailing: 'one', type: 'agent-turn-complete', keys: ['type'], otherKeys: false, json: true });
   const bad = project({ label: CANARY + ' x', type: TID + ' ', keys: ['type', CANARY + '/x', 7], shapes: { type: CANARY, keys: 'string' }, json: CANARY, turnId: 'yes', trailing: 2 });
   assert.deepEqual(bad, { trailing: 'many', keys: ['type'], shapes: {} });
+  // gate B r1 e1: a well-formed but unknown type and an id-shaped key never reach the evidence (no trailing-space trick)
+  const SID = '00000000-0000-4000-8000-000000000001';
+  assert.deepEqual(project({ type: SID, keys: ['type', SID, 'turn12345'] }), { keys: ['type'] });
 });
 
 function cli(env: Record<string, string>, ...args: string[]) {

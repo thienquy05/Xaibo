@@ -168,10 +168,13 @@ export async function runRetention(writer: Writer, db: DatabaseSync, o: Retentio
   // 4. XAIBO-PROD-733 (V1B-T05a, review r1 F7): received telemetry no session holds (uncorrelated, or its session gone) follows the
   // history retention age; a session's own records go with its purge
   if (policy && policy !== 'never') {
-    const otelCut = o.now - Math.max(policy.days * DAY, RECENT_MS);
     for (let at: PruneCursor | null = { ts: -Infinity, id: 0 }; at;) {
       await pace(writer);
       if (halt()) return finish();
+      // XAIBO-PROD-741 (GB-1 a3): the setting may change while the run yields: reread it before each batch; Never or invalid stops
+      const cur = retentionOf(db);
+      if (!cur || cur === 'never') break;
+      const otelCut = o.now - Math.max(cur.days * DAY, RECENT_MS);
       const b = timed(writer, () => pruneOtel(writer, otelCut, at!, QUOTA_BATCH));
       if (b.deleted) o.log?.('otel_pruned', { count: b.deleted });
       at = b.next;

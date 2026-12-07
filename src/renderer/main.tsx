@@ -179,7 +179,8 @@ function App() {
           setList((s) => applyDelta(s, rows)); setLiveSet((s) => applyLiveDelta(s, rows)); setTick((t) => t + 1);
           setChanges((c) => ({ ...c, rows, n: c.n + 1 })); // XAIBO-PROD-424: the open conversation follows these
         });
-        requestAnimationFrame(() => requestAnimationFrame(() => { paint.painted(performance.now()); for (const t of tags) window.xaibo?.paintAck(t); }));
+        const batch = paint.begin(); // XAIBO-PROD-741 (GB-1 d3): this flush's start, bound to its own paint callback
+        requestAnimationFrame(() => requestAnimationFrame(() => { paint.painted(batch, performance.now()); for (const t of tags) window.xaibo?.paintAck(t); }));
       },
     });
     const sessions = (rows: SessionRow[], delta?: number) => { if (rows.length && visibleNow()) paint.pushed(performance.now()); rows.forEach((r, i) => deltas.push(r.id, r, i === 0 ? delta : undefined)); };

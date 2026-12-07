@@ -107,16 +107,17 @@ function point(p: Obj): Json | undefined {
   return Object.keys(h).length ? h : undefined;
 }
 
-export function mapOtlp(agent: string, signal: OtlpSignal, body: unknown, now: number): { records: OtelRecord[]; dropped: number } {
+/** dropped: every record not stored (noise included); limited: XAIBO-PROD-741 (GB-1 a2): those of them a size or count cap dropped. */
+export function mapOtlp(agent: string, signal: OtlpSignal, body: unknown, now: number): { records: OtelRecord[]; dropped: number; limited: number } {
   const records: OtelRecord[] = [];
-  let dropped = 0;
+  let dropped = 0, limited = 0;
   let bytes = 0; // record JSON built for this payload, stored or not: the work bound
   const full = () => records.length >= OTEL_MAX_RECORDS || bytes >= OTEL_PAYLOAD_BYTES;
   const push = (name: string, rawTime: unknown, attrs: { [k: string]: Json }, extra: { [k: string]: Json }) => {
     if (!keep(agent, signal, name, attrs)) { dropped++; return; }
     const data = { attributes: attrs, ...extra }, json = JSON.stringify(data), size = Buffer.byteLength(json);
     bytes += size;
-    if (size > OTEL_RECORD_BYTES || bytes > OTEL_PAYLOAD_BYTES) { dropped++; return; }
+    if (size > OTEL_RECORD_BYTES || bytes > OTEL_PAYLOAD_BYTES) { dropped++; limited++; return; }
     const key = SESSION_KEY[agent], s = key ? attrs[key] : undefined;
     const nativeSession = typeof s === 'string' && s.length > 0 && s.length <= MAX_NAME ? s : null;
     const p = attrs['prompt.id'], q = attrs['event.sequence'];
@@ -135,14 +136,14 @@ export function mapOtlp(agent: string, signal: OtlpSignal, body: unknown, now: n
           const name = named(r['name'], 'metric');
           for (const kind of POINTS) {
             for (const p of list(isObj(r[kind]) ? r[kind]['dataPoints'] : undefined)) {
-              if (full()) { dropped++; continue; } // counted, never decoded
+              if (full()) { dropped++; limited++; continue; } // counted, never decoded
               const v = point(p);
               push(name, p['timeUnixNano'], kv(p['attributes'], 0, { ...scoped }), v === undefined ? {} : { value: v });
             }
           }
           continue;
         }
-        if (full()) { dropped++; continue; }
+        if (full()) { dropped++; limited++; continue; }
         const attrs = kv(r['attributes'], 0, { ...scoped });
         if (signal === 'logs') {
           const b = value(r['body'], 0);
@@ -154,15 +155,17 @@ export function mapOtlp(agent: string, signal: OtlpSignal, body: unknown, now: n
       }
     }
   }
-  return { records, dropped };
+  return { records, dropped, limited };
 }
 
 const localDay = (ts: number) => { const d = new Date(ts); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const INSERT = `INSERT INTO otel_records (registration_id, agent, profile_key, signal, name, native_session_id, dedup, source_ts, received_ts, attrs)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (registration_id, dedup) DO NOTHING`;
-const RECEIPT = `INSERT INTO otel_receipts (registration_id, agent, profile_key, first_ts, last_ts, day, day_bytes, uncorrelated_logs, correlated_logs)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (registration_id) DO UPDATE SET last_ts = max(last_ts, excluded.last_ts), day = excluded.day,
-  day_bytes = excluded.day_bytes, uncorrelated_logs = uncorrelated_logs + excluded.uncorrelated_logs, correlated_logs = correlated_logs + excluded.correlated_logs`;
+// XAIBO-PROD-741 (GB-1 a2): dropped counts the records Xaibo's limits dropped (caps, day budget); noise and suppression refusals are intended filtering
+const RECEIPT = `INSERT INTO otel_receipts (registration_id, agent, profile_key, first_ts, last_ts, day, day_bytes, uncorrelated_logs, correlated_logs, dropped)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (registration_id) DO UPDATE SET last_ts = max(last_ts, excluded.last_ts), day = excluded.day,
+  day_bytes = excluded.day_bytes, uncorrelated_logs = uncorrelated_logs + excluded.uncorrelated_logs, correlated_logs = correlated_logs + excluded.correlated_logs,
+  dropped = dropped + excluded.dropped`;
 
 /** One payload in one transaction; a throw (a full store) rolls it back and is the receiver's counted gap. */
 export function ingestOtlp(writer: Writer, reg: Registration, signal: OtlpSignal, body: unknown, receivedTs: number, budget = OTEL_DAY_BYTES): { stored: number; dropped: number } {
@@ -171,14 +174,14 @@ export function ingestOtlp(writer: Writer, reg: Registration, signal: OtlpSignal
         const marker = db.prepare(MARKER), put = db.prepare(INSERT);
         const cur = db.prepare('SELECT day, day_bytes FROM otel_receipts WHERE registration_id = ?').get(reg.id) as { day: string; day_bytes: number } | undefined;
         const today = localDay(receivedTs), day = cur && cur.day > today ? cur.day : today; // a clock stepped back keeps the newer day's budget
-        let used = cur?.day === day ? cur.day_bytes : 0, stored = 0, dropped = m.dropped, uncorrelated = 0, correlated = 0;
+        let used = cur?.day === day ? cur.day_bytes : 0, stored = 0, dropped = m.dropped, limited = m.limited, uncorrelated = 0, correlated = 0;
         for (const r of m.records) {
           if (r.nativeSession !== null && refuses(marker.get(reg.agent, reg.profile_key, r.nativeSession) as Marker | undefined, r.sourceTs === null ? null : Math.min(r.sourceTs, receivedTs))) { dropped++; continue; }
           const size = Buffer.byteLength(r.json);
-          if (used + size > budget) { used = budget; dropped++; continue; } // the day is spent: nothing more until the next one
+          if (used + size > budget) { used = budget; dropped++; limited++; continue; } // the day is spent: nothing more until the next one
           if (Number(put.run(reg.id, reg.agent, reg.profile_key, r.signal, r.name, r.nativeSession, r.dedup, r.sourceTs, receivedTs, r.json).changes)) { stored++; used += size; if (r.signal === 'logs') { if (r.nativeSession === null) uncorrelated++; else correlated++; } }
         }
-        db.prepare(RECEIPT).run(reg.id, reg.agent, reg.profile_key, receivedTs, receivedTs, day, used, uncorrelated, correlated);
+        db.prepare(RECEIPT).run(reg.id, reg.agent, reg.profile_key, receivedTs, receivedTs, day, used, uncorrelated, correlated, limited);
         return { stored, dropped };
       });
 }
@@ -187,11 +190,11 @@ export function ingestOtlp(writer: Writer, reg: Registration, signal: OtlpSignal
  *  stored log records only (diff review M1): 'missing' once one lacked a native session id, 'native' when all had one, null with no log
  *  record (no claim). Null when nothing arrived. ponytail (diff review L3): a store that cannot answer also reads as nothing yet; add a
  *  distinct unavailable state if that is ever seen. */
-export function readReceipt(db: DatabaseSync, registrationId: string): { firstAt: number; lastAt: number; correlation: 'native' | 'missing' | null } | null {
+export function readReceipt(db: DatabaseSync, registrationId: string): { firstAt: number; lastAt: number; correlation: 'native' | 'missing' | null; dropped: number } | null {
   try {
-    const r = db.prepare('SELECT first_ts, last_ts, uncorrelated_logs, correlated_logs FROM otel_receipts WHERE registration_id = ?').get(registrationId) as
-      { first_ts: number; last_ts: number; uncorrelated_logs: number; correlated_logs: number } | undefined;
-    return r ? { firstAt: r.first_ts, lastAt: r.last_ts, correlation: r.uncorrelated_logs > 0 ? 'missing' : r.correlated_logs > 0 ? 'native' : null } : null;
+    const r = db.prepare('SELECT first_ts, last_ts, uncorrelated_logs, correlated_logs, dropped FROM otel_receipts WHERE registration_id = ?').get(registrationId) as
+      { first_ts: number; last_ts: number; uncorrelated_logs: number; correlated_logs: number; dropped: number } | undefined;
+    return r ? { firstAt: r.first_ts, lastAt: r.last_ts, correlation: r.uncorrelated_logs > 0 ? 'missing' : r.correlated_logs > 0 ? 'native' : null, dropped: r.dropped } : null;
   } catch { return null; }
 }
 

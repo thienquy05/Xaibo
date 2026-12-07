@@ -1,7 +1,7 @@
 // V1B-T12a (XAIBO-PROD-720; S-44, FR-59, EC-118; design §6.16.5): the local metrics schema, validator and reader. One
 // JSONL line per 300 s sample under <data>/metrics/YYYY-MM-DD.jsonl (UTC day of t1), numbers under a fixed key allowlist
 // only; the service writes (service/metrics/store.ts), main reads for the diagnostics bundle (and T12b's view).
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { validateSample, type MetricSample } from './ipc.ts';
 // V1B-T12a: parsePaintStats lives in ipc.ts (renderer-safe, no node imports); XAIBO-PROD-721 (V1B-T12b review #14): so do the
@@ -31,7 +31,11 @@ export function dayFiles(dir: string): { name: string; bytes: number }[] | null 
 /** The valid samples of one file in file order; invalid lines counted. */
 export function readDay(file: string): { samples: MetricSample[]; skipped: number } {
   let text: string;
-  try { text = readFileSync(file, 'utf8'); } catch { return { samples: [], skipped: 0 }; }
+  // XAIBO-PROD-741 (GB-1 c3): never through a symlink, and a file over RETAIN_BYTES is one skipped item, never read whole
+  try {
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try { if (fstatSync(fd).size > RETAIN_BYTES) return { samples: [], skipped: 1 }; text = readFileSync(fd, 'utf8'); } finally { closeSync(fd); }
+  } catch { return { samples: [], skipped: 0 }; }
   const samples: MetricSample[] = [];
   let skipped = 0;
   for (const l of text.split('\n')) {

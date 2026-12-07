@@ -106,7 +106,10 @@ for (const layout of Object.keys(LAYOUTS) as (keyof typeof LAYOUTS)[]) {
       const views = page.getByRole('group', { name: 'Dashboard view' });
       await expect(page.locator('#dashboard-heading')).toBeFocused(); // the Areas link moved focus here
       await tabTo(page, views.getByRole('button', { pressed: true }));
+      // XAIBO-PROD-741 (GB-1 E3; design §6.16.1): End reaches Compare, the last view; ArrowLeft then reaches Usage and history
       await page.keyboard.press('End');
+      await expect(views.getByRole('button', { name: 'Compare' })).toBeFocused();
+      await page.keyboard.press('ArrowLeft');
       await expect(views.getByRole('button', { name: 'Usage and history' })).toBeFocused();
       await page.keyboard.press('Enter');
       await expect(views.getByRole('button', { name: 'Usage and history' })).toHaveAttribute('aria-pressed', 'true');

@@ -5,7 +5,8 @@
 process.env.TZ = 'UTC';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { barsOf, completeness, COMPARE_LABEL, defaultRange, rangeOf, rangeText, valueText } from '../../../src/renderer/compare/compare-view.ts';
+import { barsOf, completeness, COMPARE_LABEL, defaultRange, rangeOf, rangeText, summaryText, valueText } from '../../../src/renderer/compare/compare-view.ts';
+import { clock } from '../../../src/renderer/model.ts';
 import { COMPARE_METRICS, type CompareMetric, type CompareRow } from '../../../src/shared/ipc.ts';
 
 const m = (o: Partial<CompareMetric> = {}): CompareMetric => ({ value: 12_000, covered: 4, eligible: 4, basis: 'requests', subtotal: false, uncertain: false, reason: null, ...o });
@@ -64,4 +65,19 @@ test('bars: stable agent order, heights scaled to the largest value, null as no 
   const sub = barsOf([row('claude', m({ value: 3, covered: 3, eligible: 4, subtotal: true }))], 'input', 160)[0]!;
   assert.deepEqual([sub.text, sub.mark], ['3 · Observed subtotal', '75% · Below 80%'], 'a chart mark keeps the subtotal and shows its completeness');
   assert.equal(barsOf([row('claude', m({ value: null, covered: null, eligible: null, reason: 'not-recorded' }))], 'findings', 160)[0]!.mark, '');
+});
+
+// Gate B r1 d1 (XAIBO-PROD-741): summaryText(status, applied, data): `applied` is the applied scope text, `data` the result shown with
+// the scope it was calculated for. After a failed query the summary names the shown result's scope and Calculated time, never the
+// failed request's scope above the older chart.
+test('summaryText: a failed query keeps the shown result\'s scope and Calculated time', () => {
+  const asOf = Date.UTC(2026, 11, 4, 15, 0);
+  const shown = { asOf, rows: [], scope: 'All agents · All models · All projects · Month to date from 2026-12-01' };
+  const failedScope = 'All agents · All models · demo-project · Month to date from 2026-12-01';
+  assert.equal(summaryText('ok', shown.scope, shown), `${shown.scope} · Calculated ${clock(asOf)}`);
+  const t = summaryText('failed', failedScope, shown);
+  assert.ok(t.startsWith(shown.scope), t);
+  assert.ok(t.includes(`Calculated ${clock(asOf)}`), t);
+  assert.equal(summaryText('failed', failedScope, null), failedScope, 'nothing shown: the applied scope only');
+  assert.equal(summaryText('loading', failedScope, shown), 'Loading comparison…');
 });

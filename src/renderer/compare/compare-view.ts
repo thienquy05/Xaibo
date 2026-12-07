@@ -4,6 +4,7 @@
 // local calendar month to date, or an inclusive custom start/end with corrective errors (at most 400 days). Bars keep the
 // stable agent order of the reply (no ranking).
 import type { CompareMetric, CompareMetricId, CompareRow } from '../../shared/ipc.ts';
+import { clock } from '../model.ts';
 
 export const COMPARE_LABEL: Record<CompareMetricId, string> = {
   sessions: 'Sessions', turns: 'Turns', wallTime: 'Wall time', activeTime: 'Active time', input: 'Input (uncached)', cacheRead: 'Cache read',
@@ -64,6 +65,13 @@ export function rangeText(r: RangeDraft, now: number): string {
 export function markCompleteness(m: CompareMetric): string {
   const c = completeness(m), pct = /(\d+(?:\.\d)?)%/.exec(c.text)?.[1];
   return pct === undefined ? '' : `${pct}%${c.below ? ' · Below 80%' : ''}`;
+}
+
+/** XAIBO-PROD-741 (GB-1 d1): the selection summary. A shown result carries the scope it was calculated for, so after a failed query
+ *  the summary names that scope and its Calculated time, never the failed request's scope above the older chart. */
+export function summaryText(status: 'loading' | 'ok' | 'failed' | 'gone', applied: string, data: { asOf: number; scope: string } | null): string {
+  if (status === 'loading') return 'Loading comparison…';
+  return data && status !== 'gone' ? `${data.scope} · Calculated ${clock(data.asOf)}` : applied;
 }
 
 export function barsOf(rows: CompareRow[], id: CompareMetricId, plot: number): { agent: string; height: number | null; zero: boolean; text: string; mark: string }[] {

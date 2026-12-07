@@ -11,9 +11,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { COMPARE_METRICS, type CompareFilter, type CompareMetricId, type CompareRow, type MapGroup } from '../../shared/ipc.ts';
 import { Icon } from '../status/StatusBadge.tsx';
-import { clock } from '../model.ts';
 import { visible } from '../text.ts';
-import { barsOf, COMPARE_LABEL, completeness, rangeOf, rangeText, valueText, type RangeDraft } from './compare-view.ts';
+import { barsOf, COMPARE_LABEL, completeness, rangeOf, rangeText, summaryText, valueText, type RangeDraft } from './compare-view.ts';
 
 export interface CompareApi {
   compare(filter: CompareFilter): Promise<{ asOf: number; rows: CompareRow[]; failed?: true }>;
@@ -26,7 +25,8 @@ export interface CompareSnap { draft: Draft; applied: Draft; metric: CompareMetr
 export const DEFAULT_DRAFT: Draft = { agent: '', model: '', project: '', range: 'month', start: '', end: '' };
 const PLOT = 160, COL = 120, TOP = 28, HEIGHT = 220;
 const rangeDraft = (d: Draft): RangeDraft => (d.range === 'month' ? { kind: 'month' } : { kind: 'custom', start: d.start, end: d.end });
-type Data = { asOf: number; rows: CompareRow[] };
+/** scope: XAIBO-PROD-741 (GB-1 d1): the summary text of the request this result answers. */
+type Data = { asOf: number; rows: CompareRow[]; scope: string };
 /** review: a failed query keeps the last result (with Retry); gone = the applied project is no longer listed (never widened). */
 type Status = 'loading' | 'ok' | 'failed' | 'gone';
 
@@ -56,12 +56,19 @@ export function CompareView({ api, name, agents, snap, onSnap, onQuota }: {
     if (group === undefined) { setStatus('gone'); return; } // never a wider scope than the label says
     setStatus('loading');
     const fail = () => { if (mine === seq.current) setStatus('failed'); };
+    const sc = scopeOf(d);
     api.compare({ agent: d.agent || null, model: d.model || null, group, from: r.from, to: r.to })
-      .then((x) => { if (mine !== seq.current) return; if (x.failed) fail(); else { setData({ asOf: x.asOf, rows: x.rows }); setStatus('ok'); } }, fail);
+      .then((x) => { if (mine !== seq.current) return; if (x.failed) fail(); else { setData({ asOf: x.asOf, rows: x.rows, scope: sc }); setStatus('ok'); } }, fail);
   };
   const alive = useRef(true);
+  function scopeOf(d: Draft): string { // the options as last fetched (projectRef), so a request's own scope can be kept with its result
+    const projectLabel = d.project ? projectRef.current.find((p) => p.key === d.project)?.label ?? 'Project' : 'All projects';
+    const offset = d.range === 'custom' ? ` (local time, ${utcOffset()})` : '';
+    return [d.agent ? name(d.agent) : 'All agents', d.model ? visible(d.model) : 'All models', visible(projectLabel), rangeText(rangeDraft(d), Date.now()) + offset].join(' · ');
+  }
   // options are re-read when their select takes focus, so groups and models ingested after the view opened appear
-  const loadProjects = () => api.projects?.().then((p) => { if (alive.current) setProjects(p); }, () => {}) ?? Promise.resolve();
+  // XAIBO-PROD-741 (GB-1 d2): the ref first, so the first query after a restore reads the fetched options, not the state before the render
+  const loadProjects = () => api.projects?.().then((p) => { if (alive.current) { projectRef.current = p; setProjects(p); } }, () => {}) ?? Promise.resolve();
   const loadModels = () => { void api.models?.().then((m) => { if (alive.current) setModels(m); }, () => {}); };
   useEffect(() => {
     alive.current = true;
@@ -77,9 +84,7 @@ export function CompareView({ api, name, agents, snap, onSnap, onQuota }: {
   const reset = () => { setDraft(DEFAULT_DRAFT); setApplied(DEFAULT_DRAFT); run(DEFAULT_DRAFT); };
   const retry = () => { run(applied); heading.current?.focus(); }; // Retry's button leaves while loading
   const set = (k: keyof Draft) => (e: { target: { value: string } }) => setDraft({ ...draft, [k]: e.target.value });
-  const projectLabel = applied.project ? projects.find((p) => p.key === applied.project)?.label ?? 'Project' : 'All projects';
-  const offset = applied.range === 'custom' ? ` (local time, ${utcOffset()})` : '';
-  const scope = [applied.agent ? name(applied.agent) : 'All agents', applied.model ? visible(applied.model) : 'All models', visible(projectLabel), rangeText(rangeDraft(applied), Date.now()) + offset].join(' · ');
+  const scope = scopeOf(applied);
   const filtered = !!(applied.agent || applied.model || applied.project);
   const label = COMPARE_LABEL[metric];
   return (
@@ -102,7 +107,7 @@ export function CompareView({ api, name, agents, snap, onSnap, onQuota }: {
         </div>
         {error ? <p className="x-error" id={`${id}-error`} aria-live="polite">{error}</p> : null}
       </fieldset>
-      <p className="x-hint" aria-live="polite">{status === 'loading' ? 'Loading comparison…' : `${scope}${status === 'ok' && data ? ` · Calculated ${clock(data.asOf)}` : ''}`}</p>
+      <p className="x-hint" aria-live="polite">{summaryText(status, scope, data)}</p>
       {status === 'gone' ? <p className="x-error">The selected project is no longer listed. Choose another project and Apply.</p> : null}
       {status === 'failed' ? <p>The comparison could not be calculated{data ? '; the last result is shown below' : ''}. <button type="button" className="x-btn x-btn-quiet" onClick={retry}>Retry</button></p> : null}
       {!data || status === 'gone' ? null

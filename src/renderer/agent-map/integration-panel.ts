@@ -103,11 +103,13 @@ const ENTRY_TEXT: Record<NonNullable<NonNullable<IntegrationDetail['telemetry']>
 const OFFER_TEXT: Record<string, string> = { policy: 'Set by managed policy', unverified: 'Not verified for this version', unknown: 'Unknown', connected: 'Unknown' };
 const CONTENT = 'Content incomplete — telemetry does not complete conversation history';
 const MISSING = 'Session correlation unavailable — reliable identity missing';
+const DROPPED = 'Content incomplete — some records were dropped by Xaibo\'s limits';
 /** Generic producers never correlate (O3); Claude/Codex from stored log records only, no fact without one (diff review M1). */
 const facts = (t: NonNullable<IntegrationDetail['telemetry']>, generic: boolean) => {
   const x = t.data ?? null;
   const corr = generic || x?.correlation === 'missing' ? [MISSING] : x?.correlation === 'native' ? ['Session correlation: native session id'] : [];
-  return [x ? `Activity received: ${formatTime(x.firstAt)}–${formatTime(x.lastAt)}` : 'No activity received yet', ...corr, CONTENT];
+  // XAIBO-PROD-741 (GB-1 a2): records Xaibo's limits dropped (caps, the day budget) are said, never silently lost
+  return [x ? `Activity received: ${formatTime(x.firstAt)}–${formatTime(x.lastAt)}` : 'No activity received yet', ...corr, CONTENT, ...((x?.dropped ?? 0) > 0 ? [DROPPED] : [])];
 };
 const receiverText = (rx: NonNullable<IntegrationDetail['telemetry']>['receiver']) =>
   `Local receiver: ${rx.state === 'listening' ? 'Listening' : rx.state === 'off' ? 'Off' : 'Unavailable'}${rx.port !== null ? ` · Port: ${rx.port}` : ''}`;

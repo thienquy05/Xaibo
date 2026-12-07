@@ -88,12 +88,13 @@ function rows(): Row[] {
  *  Only fixed enums, key names, JSON type names and booleans; counts become enums. Anything else is dropped. */
 export function project(r: Row): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  const ENUM = /^[a-z0-9-]{1,64}$/, KEY = /^[A-Za-z0-9_-]{1,64}$/, TYPES = new Set(['array', 'null', 'string', 'number', 'boolean', 'object']);
+  // gate B r1 e1: type is a known enum value only; a key that looks like an id (uuid-shaped or a 4+ digit run) is dropped
+  const TYPE_OK = new Set(['agent-turn-complete']), ID = /[0-9a-f]{8}-[0-9a-f]{4}-|\d{4,}/i, KEY = /^[A-Za-z0-9_-]{1,64}$/, TYPES = new Set(['array', 'null', 'string', 'number', 'boolean', 'object']);
   if (typeof r['label'] === 'string' && /^[a-z0-9-]{1,32}$/.test(r['label'])) out['label'] = r['label'];
   const t = r['trailing'];
   if (Number.isSafeInteger(t)) out['trailing'] = t === 0 ? 'none' : t === 1 ? 'one' : 'many';
-  if (typeof r['type'] === 'string' && ENUM.test(r['type'])) out['type'] = r['type'];
-  const keys = Array.isArray(r['keys']) ? (r['keys'] as unknown[]).filter((k): k is string => typeof k === 'string' && KEY.test(k)).slice(0, 32) : [];
+  if (typeof r['type'] === 'string' && TYPE_OK.has(r['type'])) out['type'] = r['type'];
+  const keys = Array.isArray(r['keys']) ? (r['keys'] as unknown[]).filter((k): k is string => typeof k === 'string' && KEY.test(k) && !ID.test(k)).slice(0, 32) : [];
   if (Array.isArray(r['keys'])) out['keys'] = keys;
   const shapes = r['shapes'];
   if (shapes !== null && typeof shapes === 'object' && !Array.isArray(shapes)) {

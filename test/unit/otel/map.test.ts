@@ -47,6 +47,7 @@ test('Codex logs: conversation.id correlation, string intValues decoded, content
   const { records, dropped } = mapOtlp('codex', 'logs', load('codex-0.160.0/logs.json'), NOW);
   assert.deepEqual(records.map((r) => r.name), ['codex.user_prompt', 'codex.api_request', 'codex.tool_result', 'codex.sse_event']);
   assert.equal(dropped, 3, 'token-less sse_event, websocket_request, startup_phase');
+  assert.equal(mapOtlp('codex', 'logs', load('codex-0.160.0/logs.json'), NOW).limited, 0, 'GB-1 review R3: noise is not a limit drop');
   assert.ok(records.every((r) => r.nativeSession === C));
   assert.equal(attrs(records[0]!)['prompt'], 'fixture prompt text', 'P1: received content is kept');
   assert.equal(attrs(records[0]!)['prompt_length'], 18, 'a safe decimal-string intValue becomes a number');
@@ -127,9 +128,10 @@ test('dedup: an identical record hashes the same, a changed attribute does not; 
 test('F4: at most OTEL_MAX_RECORDS records per payload; the rest are counted as dropped', () => {
   const rec = (i: number) => ({ timeUnixNano: String(BigInt(T0 + i) * 1000000n), body: { stringValue: 'fixture.event' }, attributes: [{ key: 'i', value: { intValue: i } }] });
   const body = { resourceLogs: [{ scopeLogs: [{ logRecords: Array.from({ length: OTEL_MAX_RECORDS + 500 }, (_, i) => rec(i)) }] }] };
-  const { records, dropped } = mapOtlp('acme-agent', 'logs', body, NOW);
+  const { records, dropped, limited } = mapOtlp('acme-agent', 'logs', body, NOW);
   assert.equal(records.length, OTEL_MAX_RECORDS);
   assert.equal(dropped, 500);
+  assert.equal(limited, 500, 'GB-1 review R3: the count cap drops are limit drops');
 });
 
 test('diff review: an over-long prefixed Claude name falls back; userinfo to the last @ is removed; resource keys never crowd out record keys', () => {
@@ -144,10 +146,11 @@ test('diff review: an over-long prefixed Claude name falls back; userinfo to the
 
 test('diff review M2: a record over OTEL_RECORD_BYTES is dropped; record JSON per payload stops at OTEL_PAYLOAD_BYTES', () => {
   const big = mapOtlp('acme-agent', 'logs', one([{ key: 'x', value: { stringValue: 'y'.repeat(OTEL_RECORD_BYTES) } }]), NOW);
-  assert.deepEqual([big.records.length, big.dropped], [0, 1]);
+  assert.deepEqual([big.records.length, big.dropped, big.limited], [0, 1, 1], 'GB-1 review R3: the record cap drop is a limit drop');
   const rec = (i: number) => ({ body: { stringValue: 'fixture.event' }, attributes: [{ key: 'i', value: { intValue: i } }, { key: 'x', value: { stringValue: 'y'.repeat(40_000) } }] });
   const n = 200, m = mapOtlp('acme-agent', 'logs', { resourceLogs: [{ scopeLogs: [{ logRecords: Array.from({ length: n }, (_, i) => rec(i)) }] }] }, NOW);
   const stored = m.records.reduce((a, r) => a + Buffer.byteLength(r.json), 0);
   assert.ok(stored <= OTEL_PAYLOAD_BYTES && m.records.length > 50 && m.records.length < n, `${m.records.length} records, ${stored} bytes`);
   assert.equal(m.records.length + m.dropped, n);
+  assert.equal(m.limited, m.dropped, 'GB-1 review R3: every payload cap drop is a limit drop');
 });

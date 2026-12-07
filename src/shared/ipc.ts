@@ -2117,7 +2117,7 @@ export interface TelemetryView {
   /** XAIBO-PROD-735 (V1B-T05c): the current registration's first-data receipt: times and correlation from stored log records ('missing':
    *  one lacked a native session id; 'native': all had one; null: no log record). null: none yet; only with an entry. Optional for older
    *  fixtures; the service always sends it. */
-  data?: { firstAt: number; lastAt: number; correlation: 'native' | 'missing' | null } | null;
+  data?: { firstAt: number; lastAt: number; correlation: 'native' | 'missing' | null; dropped?: number } | null;
 }
 /** XAIBO-PROD-738 (V1B-T06c1): a Codex profile's notify wrapper view (Connect.notifyView): the offer, the applied entry (original: an
  *  existing notifier is kept) and the newest notify receipt after it. Enums, an id, a boolean and a time; never argv or notification text.
@@ -2131,8 +2131,10 @@ function parseTelemetry(t: unknown): TelemetryView | null | undefined {
   if (t === null) return null;
   if (!exactKeys(t, ['offer', 'receiver', 'entry']) && !exactKeys(t, ['offer', 'receiver', 'entry', 'data'])) return undefined;
   const o = t.offer, r = t.receiver, e = t.entry, d = 'data' in t ? t.data : null;
-  const data = d === null ? null : exactKeys(d, ['firstAt', 'lastAt', 'correlation']) && count(d.firstAt) && count(d.lastAt) && d.firstAt <= d.lastAt
-    && (d.correlation === null || oneOf(['native', 'missing'] as const, d.correlation)) ? { firstAt: d.firstAt, lastAt: d.lastAt, correlation: d.correlation as 'native' | 'missing' | null } : undefined;
+  // XAIBO-PROD-741 (GB-1 a2): dropped (records Xaibo's limits dropped) is optional for older fixtures; the service always sends it
+  const data = d === null ? null : (exactKeys(d, ['firstAt', 'lastAt', 'correlation']) || (exactKeys(d, ['firstAt', 'lastAt', 'correlation', 'dropped']) && count(d.dropped)))
+    && count(d.firstAt) && count(d.lastAt) && d.firstAt <= d.lastAt && (d.correlation === null || oneOf(['native', 'missing'] as const, d.correlation))
+    ? { firstAt: d.firstAt, lastAt: d.lastAt, correlation: d.correlation as 'native' | 'missing' | null, ...('dropped' in d ? { dropped: d.dropped as number } : {}) } : undefined;
   if (data === undefined || (data !== null && e === null)) return undefined; // diff review nit: a receipt only with an entry
   const offer = exactKeys(o, ['state']) && oneOf(TELEMETRY_OFFERS, o.state) ? { state: o.state }
     : exactKeys(o, ['state', 'layout', 'contentOn']) && o.state === 'existing' && oneOf(['supported', 'unsupported'] as const, o.layout) && typeof o.contentOn === 'boolean'

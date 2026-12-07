@@ -21,7 +21,7 @@ import { emit, installHelpers, now } from './emitter.ts';
 import { analyze, hookLookup, loadQualifies, type Emitted, type TraceLine, type Window } from './t2-analysis.ts';
 import { footprintMiB, psTree } from './m16.ts';
 import { codexTokenCount, fillVolume, FRAME_MS, frame, installTee, MALFORMED_EVERY, malformed, ORIGINAL, sh, teeMatches, timed, volume, type Timed } from './t2-usage.ts';
-import { CATEGORY_EVERY_MS, findPort, otlpLoop, registerOtlp } from './t2-otlp.ts';
+import { CATEGORY_EVERY_MS, findPort, otlpChecks, otlpLoop, registerOtlp } from './t2-otlp.ts';
 
 type Profile = { sessions: number; codexShare: number; rate: number; burstRate: number; burstEverySec: number; burstSec: number; seconds: number };
 // TP (PRD §6.6): 5 live sessions at ~20 events/s with bursts to 50/s. T2: 50 live sessions at 200 events/s for 10 min.
@@ -338,7 +338,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
     const workspaceOpen = await launched.page.getByText(`${path.basename(CWD)}-${sessions[0]!.sid}`).first().click({ timeout: 10_000 }) // XAIBO-PROD-693: the folder label
       .then(() => launched.page.getByRole('group', { name: 'Session section' }).waitFor({ timeout: 10_000 })).then(() => true, () => false);
 
-    // V1B-T11 (--otlp): the receiver's port, OTLP batches through the load, and the category job every CATEGORY_EVERY_MS (best effort)
+    // V1B-T11 (--otlp): the receiver's port, OTLP batches through the load, and the category job every CATEGORY_EVERY_MS (checked: otlpChecks)
     const otlpPort = otlpToken ? await findPort(otlpToken) : null;
     if (otlpToken && otlpPort === null) throw new Error('--otlp: the receiver did not answer on any candidate port');
     let otlpStats: Awaited<ReturnType<typeof otlpLoop>> | null = null;
@@ -347,7 +347,9 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
       const section = (name: RegExp) => launched.page.getByRole('group', { name: 'Session section' }).getByRole('button', { name }).first().click({ timeout: 5000 });
       while (!stopped && Date.now() < loadEndAt) {
         await sleep(CATEGORY_EVERY_MS);
-        try { await section(/^Context/); categoryOpens++; await sleep(3000); await section(/^Conversation/); } catch { /* reported as the count */ }
+        // an open counts once the category tables rendered (the composition job answered), not on the click (gate B r1 e3)
+        try { await section(/^Context/); await launched.page.getByRole('region', { name: 'Context' }).getByRole('table', { name: 'Deferred definitions', exact: true }).waitFor({ timeout: 10_000 });
+          categoryOpens++; await sleep(3000); await section(/^Conversation/); } catch { /* reported as the count; checked as categoryJobs */ }
       }
     };
     const stopOnFail = (e: unknown) => { stopped = true; throw e; };
@@ -423,6 +425,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
     })() : null;
 
     const w = restart as { from: bigint; to: bigint } | null;
+    const storedOtlp = otlpToken ? Number(Object.values(reader.prepare('SELECT count(*) FROM otel_records').get() ?? {})[0]) : 0;
     const checks = {
       m1: r.m1.steady.p95 <= B.m1 && r.m1.steady.n >= 100,
       m2: r.m2.steady.p95 <= B.m2 && r.m2.steady.n >= 100,
@@ -446,6 +449,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
         retentionM2: during.m2.n >= RETENTION_MIN.m2 && during.m2.p95 <= B.m2,
       } : { corpusKept: retention.every((x) => x.sessions === 0 && x.trash === 0) }),
       ...(u ? u.checks : {}),
+      ...(otlpToken ? otlpChecks(otlpStats as Awaited<ReturnType<typeof otlpLoop>> | null, storedOtlp, w, categoryOpens) : {}),
     };
     const sorted = [...sizes].sort((a, b) => a - b);
     return {
@@ -471,7 +475,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
       // V1B-T11 (--otlp): what the producer sent and got, the records stored, and the category job opens
       ...(otlpToken ? { otlp: { port: otlpPort, batches: (otlpStats as { batches: number } | null)?.batches ?? 0, ok: (otlpStats as { ok: number } | null)?.ok ?? 0,
         statuses: (otlpStats as { statuses: Record<string, number> } | null)?.statuses ?? {}, postMs: stats((otlpStats as { ms: number[] } | null)?.ms ?? []),
-        storedRecords: Number(Object.values(reader.prepare('SELECT count(*) FROM otel_records').get() ?? {})[0]), categoryOpens } } : {}),
+        storedRecords: storedOtlp, categoryOpens } } : {}),
       checks, pass: Object.values(checks).every(Boolean), env: await environment(launched.app),
       ...(u ? { m4WindowClosed: await Promise.race([m4Short(), sleep(120_000).then(() => null)]).catch(() => null) } : {}), // null: main unreachable
     };

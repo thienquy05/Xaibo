@@ -41,7 +41,7 @@ const VERSION = /^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?$/;
 // Candidate correlation keys per agent (PRD §5.5 for Claude; Codex has no PRD list: discovery is the attribute-keys rows).
 const CORRELATION: Partial<Record<Agent, string[]>> = { claude: ['session.id', 'prompt.id', 'event.sequence', 'app.entrypoint'], codex: ['conversation.id', 'session.id', 'thread.id', 'turn.id'] };
 // Attribute keys that carry content when present with a real value (prompts, responses, tool arguments/results).
-const CONTENT_KEYS = /^(prompt|response|completion|content|output|input|message|text|body|arguments|tool_input|tool_output|tool_parameters|tool_result|user_prompt|assistant_response)$/i;
+const CONTENT_KEYS = /^(prompt|response|completion|content|output|input|message|text|body|arguments|tool_input|tool_output|tool_parameters|tool_result|user_prompt|assistant_response|prompt_text)$|(^|_)(text|content)$/i; // gate B r1 e2: prompt_text, *_text, *_content (not prompt_length)
 const REDACTED = /^(<REDACTED>|redacted|)$/i;
 const SUCCESS: Mode[] = ['hold', 'quick', 'exporter'];
 const PATHS_MAX = 400, NAMES_MAX = 200, DEADLINE_EXIT = 142; // 142 = 128 + SIGALRM: run.sh's start deadline

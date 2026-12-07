@@ -63,7 +63,7 @@ const listen = (server: Server, port: number) => new Promise<void>((resolve, rej
 const sent = (req: IncomingMessage, name: string) => req.rawHeaders.filter((_, i) => i % 2 === 1 && req.rawHeaders[i - 1]!.toLowerCase() === name);
 
 export async function startOtlpReceiver(o: {
-  registry: Pick<Registry, 'verifyToken'>; onPayload: OnPayload; candidates?: readonly number[]; log?: Logger;
+  registry: Pick<Registry, 'verifyToken' | 'current'>; onPayload: OnPayload; candidates?: readonly number[]; log?: Logger;
   limits?: { connections?: number; bodies?: number }; scheduler?: Scheduler; now?: () => number;
 }): Promise<OtlpReceiver> {
   const now = o.now ?? Date.now, scheduler = o.scheduler ?? createScheduler(OTLP_QUEUE), maxBodies = o.limits?.bodies ?? MAX_BODIES;
@@ -117,6 +117,8 @@ export async function startOtlpReceiver(o: {
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return reject(res, 400, 'malformed'); }
       if (!envelopeOk(body, signal)) return reject(res, 400, 'envelope');
       const job = scheduler.submit(reg.id, size, async () => {
+        // XAIBO-PROD-741 (GB-1 a1): revoked or re-tokened after the 200 reply but before the job ran: drop it (the report socket's check)
+        if (o.registry.current(reg.id)?.token_sha256 !== reg.token_sha256) return { status: 'accepted', code: 'ok' };
         try { await o.onPayload(reg, signal, body, receivedTs); } catch (e) { stats.gaps++; log('otlp_payload_failed', { error: errorCode(e) }); }
         return { status: 'accepted', code: 'ok' };
       });

@@ -100,7 +100,8 @@ export function compareRows(db: DatabaseSync, f: CompareFilter): CompareRow[] {
         t.costEligible++; t.micros += Math.round(rep * 1e6); t.costKnown = true;
         if (u.child > 0) t.uncertain = true; else t.costFull++;
       } else {
-        if (rep !== undefined) t.opaque = true;
+        // XAIBO-PROD-741 (GB-1 c4): its total is excluded, yet it stays in the cost population (coverage and the opaque-excluded reason)
+        if (rep !== undefined) { t.opaque = true; if (u.n === 0) t.costEligible++; }
         if (u.n > 0) { t.costEligible++; if (u.full === u.n) t.costFull++; }
         if (u.priced > 0) { t.micros += u.micros; t.costKnown = true; }
       }

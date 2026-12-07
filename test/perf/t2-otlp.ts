@@ -4,6 +4,7 @@
 // Conversation and Context so the category composition job runs in the service. Test-only; synthetic records, loopback only.
 import { addRegistration } from '../../src/service/receivers/registrations.ts';
 import { OTLP_PORTS } from '../../src/service/receivers/otlp.ts';
+import { now } from './emitter.ts';
 
 export const OTLP_EVERY_MS = 200, OTLP_RECORDS = 20, CATEGORY_EVERY_MS = 20_000;
 export const registerOtlp = (dataDir: string) => addRegistration(dataDir, { agent: 'perf-otlp', profileKey: 'perf-otlp-1', channel: 'otlp' }).token;
@@ -28,17 +29,35 @@ export async function findPort(token: string, timeoutMs = 30_000): Promise<numbe
   return null;
 }
 
-/** One batch every OTLP_EVERY_MS until endAt; every status counted (a restart mid-load answers with errors, reported, not a check). */
+/** One batch every OTLP_EVERY_MS until endAt; every status counted. okAt / failedAt: when each accepted / non-200 post ended, on
+ *  the restart window's clock (emitter now()), so otlpChecks can place them against the planned restart. After a failed post the
+ *  port is looked up again (the receiver may come back on another candidate after the restart). */
 export async function otlpLoop(port: number, token: string, endAt: number, stopped: () => boolean) {
-  const out = { batches: 0, records: 0, ok: 0, statuses: {} as Record<string, number>, ms: [] as number[] };
+  const out = { batches: 0, records: 0, ok: 0, statuses: {} as Record<string, number>, ms: [] as number[], okAt: [] as bigint[], failedAt: [] as bigint[] };
   for (let seq = 0; !stopped() && Date.now() < endAt; seq++) {
     const t = Date.now();
     let key = 'error';
     try { const r = await post(port, token, batch(seq)); key = String(r.status); out.ms.push(r.ms); if (r.status === 200) { out.ok++; out.records += OTLP_RECORDS; } } catch { /* down: counted */ }
+    if (key === '200') out.okAt.push(now());
+    else { out.failedAt.push(now()); port = (await findPort(token, 3_000)) ?? port; } // gate B review R4: re-find the port
     out.batches++;
     out.statuses[key] = (out.statuses[key] ?? 0) + 1;
     const wait = OTLP_EVERY_MS - (Date.now() - t);
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   }
   return out;
+}
+
+/** Gate B r1 e3: the --otlp run fails when its extra workload did not run. Stored: some batch accepted; every record accepted
+ *  outside the restart window stored, and never more than were accepted (review R4: those accepted inside the window may be lost
+ *  with the restart). Accepted: every failed post ended inside the planned restart window. Category jobs: at least one Context
+ *  open whose category tables rendered. */
+export function otlpChecks(s: { ok: number; records: number; okAt: bigint[]; failedAt: bigint[] } | null, storedRecords: number, restart: { from: bigint; to: bigint } | null, categoryOpens: number) {
+  const inside = (t: bigint) => restart !== null && t >= restart.from && t <= restart.to;
+  const mayLose = s ? s.okAt.filter(inside).length * OTLP_RECORDS : 0;
+  return {
+    otlpStored: s !== null && s.ok > 0 && storedRecords >= s.records - mayLose && storedRecords <= s.records,
+    otlpAccepted: s !== null && s.failedAt.every(inside),
+    categoryJobs: categoryOpens > 0,
+  };
 }

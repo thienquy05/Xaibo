@@ -52,13 +52,30 @@ export function AddAgent({ api, lastKnown, onCancel, onDone, onChanged, importRe
       if (mine !== rowsSeq.current) return null;
       setRows(out);
       return out;
-    } catch { if (mine === rowsSeq.current) setRows((x) => (Array.isArray(x) ? x : 'failed')); return null; } // keep the previous evidence on a failed refresh
+    } catch (e) {
+      if (mine !== rowsSeq.current) return null;
+      // XAIBO-PROD-741 (GB-1 E1): a service still starting is not a failure: Detecting agents… stays and the rows are asked again
+      if (e instanceof Error && e.message === 'starting') { setRows((x) => (Array.isArray(x) ? x : null)); later(() => { void loadRows(); }); return null; }
+      setRows((x) => (Array.isArray(x) ? x : 'failed')); return null; // keep the previous evidence on a failed refresh
+    }
   };
+  // XAIBO-PROD-741 (GB-1 E1): while the service is starting, Rescan (then the rows) is retried every 2 s, as AgentsList; cleared on unmount
+  const startRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const alive = useRef(true); // GB-1 review R1: a reply that lands after unmount starts no timer
+  useEffect(() => { alive.current = true; return () => { alive.current = false; if (startRetry.current) clearTimeout(startRetry.current); }; }, []);
+  const later = (fn: () => void) => { if (!alive.current) return; if (startRetry.current) clearTimeout(startRetry.current); startRetry.current = setTimeout(() => { startRetry.current = null; fn(); }, 2000); };
+  const rescanRef = useRef<() => void>(() => {});
   const rescan = () => {
+    if (startRetry.current) { clearTimeout(startRetry.current); startRetry.current = null; }
     const seq = w.seq + 1;
     send({ type: 'rescan' });
-    void api.rescan().then((result) => send({ type: 'scanned', seq, result }), () => send({ type: 'scanned', seq, result: { status: 'refused', code: 'failed' } })).then(() => loadRows());
+    void api.rescan().then((result) => result, (): RescanResult => ({ status: 'refused', code: 'failed' })).then((result) => {
+      send({ type: 'scanned', seq, result });
+      if (result.status === 'refused' && result.code === 'starting') later(() => rescanRef.current()); // the latest render's rescan (its seq)
+      else return loadRows();
+    });
   };
+  rescanRef.current = rescan;
   useEffect(() => { rescan(); }, []); // rescan on open (FR-01)
   useEffect(() => { heading.current?.focus(); }, [w.step]); // design §6.5.2: a step change focuses its heading
   const key: IntegrationKey | null = w.agent ? detailKey(Array.isArray(rows) ? rows : [], w.agent, w.profileId) : null;

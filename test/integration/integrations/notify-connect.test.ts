@@ -8,11 +8,13 @@ import assert from 'node:assert/strict';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'smol-toml';
 import { claudeContext } from '../../helpers/fake-claude.ts';
 import { createConnect, type ConnectContext } from '../../../src/service/integrations/connect.ts';
 import { readManifest } from '../../../src/service/config/transaction.ts';
 import { acquireLock } from '../../../src/service/config/lock.ts';
+import { readRegistrations } from '../../../src/service/receivers/registrations.ts';
 import type { Profile } from '../../../src/service/catalog/detect.ts';
 
 const dirs: string[] = [];
@@ -215,4 +217,23 @@ test('design review 8: Disconnect reverts newest first; a conflicted notify entr
   const out = await w.c.disconnect(w.p(CX)) as { conflicts: { route: string }[]; remaining: { route: string; reason: string }[] };
   assert.deepEqual(out.conflicts.map((x) => x.route), ['codex-notify']);
   assert.deepEqual(out.remaining.map((x) => [x.route, x.reason]), [['codex-otel', 'blocked']]);
+  // Gate B r1 b1 (XAIBO-PROD-741): the blocked telemetry entry's access is still revoked by the Disconnect
+  assert.deepEqual(readRegistrations(w.dataDir)?.filter((x) => x.channel === 'otlp'), [], 'Disconnect revoked telemetry access');
+});
+
+// Gate B r1 b2 (XAIBO-PROD-741): cleanup of a codex-notify entry the owner restored by hand retires the original notifier first, so a
+// running Codex session that cached the wrapper still reaches it.
+test('cleanup of an externally restored notify entry retires the original notifier', async () => {
+  const w = await world(), owner = {};
+  writeFileSync(w.toml, FOREIGN);
+  const pv = await w.c.previewNotify(w.p(CX), owner) as R;
+  const id = (await w.c.applyNotify(pv['previewId'] as string, owner) as R)['entry'] as string;
+  writeFileSync(w.toml, FOREIGN); // the owner restores config.toml by hand
+  const cp = w.c.previewCleanup(w.profiles, [id], owner) as R;
+  assert.equal(cp.status, 'preview');
+  assert.equal((await w.c.applyCleanup(cp['previewId'] as string, owner) as R).status, 'cleaned');
+  assert.ok(!readManifest(w.dataDir).some((e) => e.id === id), 'the record is gone');
+  const file = join(w.dataDir, 'integrations', 'notify-retired.json');
+  const retired = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as { original: unknown }[] : [];
+  assert.ok(retired.some((x) => isDeepStrictEqual(x.original, ['/Applications/Other.app/notifier', '--codex'])), 'the original is retired');
 });

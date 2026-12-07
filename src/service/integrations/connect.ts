@@ -27,11 +27,11 @@ import type { Catalog } from '../catalog/validate.ts';
 import { claudeConnectRoute, claudeOtelOffer, claudeRetentionOffer, codexNotifyOffer, codexOtelOffer, reportOps, retentionOps, type NotifyOffer, type OtelOffer, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
 import { genericOtlpAgent, installOtel, otelPlan, type OtelOptions } from './otel.ts';
 import { installNotify, notifyPlan, type NotifyOptions } from './notify.ts';
-import { readRegistrations } from '../receivers/registrations.ts';
+import { readRegistrations, removeRegistration } from '../receivers/registrations.ts';
 import { privateDir, real, REAL_PROFILE_ENABLED, writable } from '../config/bounds.ts';
 import { acquireLock, judge, lockState, type Writer } from '../config/lock.ts';
 import {
-  apply, BACKUP_NAME, ConfigError, dropEntry, plan, privateDirs, readFile, readManifest, revert, within, type Bounds, type DiffLine, type ManifestEntry, type Op, type Plan, type Route,
+  apply, BACKUP_NAME, ConfigError, dropEntry, OTEL_ROUTES, plan, privateDirs, readFile, readManifest, retireNotify, revert, within, type Bounds, type DiffLine, type ManifestEntry, type Op, type Plan, type Route,
 } from '../config/transaction.ts';
 import { owns, reconcile as scan, runsShim, XAIBO_SHIM, type Leftover, type ReconcileReport, type Target } from './reconcile.ts';
 
@@ -412,6 +412,8 @@ export function createConnect(ctx: ConnectContext) {
     const stopped = new Set<string>();
     for (const e of [...list].reverse()) {
       const at = { entry: e.id, route: e.route }, dir = path.dirname(e.target);
+      // XAIBO-PROD-741 (GB-1 b1): access is revoked for every selected telemetry entry, even one a refusal or a newer conflict leaves in place
+      if (OTEL_ROUTES.has(e.route) && e.registration) { try { removeRegistration(ctx.dataDir, e.registration); } catch { /* revert or the sweep revokes it */ } }
       const stop = (reason: string) => { out.remaining.push({ ...at, reason }); stopped.add(e.target); };
       const b = entryBounds(e, d, profiles);
       if (!b) { stop('refused'); continue; }
@@ -550,6 +552,9 @@ export function createConnect(ctx: ConnectContext) {
       // a link before the unlink could remove a UUID-named .bak there (unlink never follows the final component).
       const kept = new Set(manifest.filter((x) => !h.entries.some((e) => e.id === x.id)).map((x) => x.backup));
       for (const { id, file } of todo) {
+        // XAIBO-PROD-741 (GB-1 b2): running Codex sessions that cached the wrapper keep the original notifier (revert's retirement, best effort)
+        const e = h.entries.find((x) => x.id === id)!;
+        if (e.route === 'codex-notify') { try { retireNotify(ctx.dataDir, e); } catch { /* disclosed */ } }
         try { dropEntry(ctx.dataDir, id); } catch (err) {
           refresh();
           return { status: 'partial', removed, left, code: err instanceof ConfigError ? err.code : 'failed' };

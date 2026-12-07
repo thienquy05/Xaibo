@@ -136,6 +136,11 @@ test('content off: a canary, a real value under a content key, or an opaque log 
   assert.deepEqual(one([attr('tool_result', README)]), ['negative', 'content-detected']);
   assert.deepEqual(one([attr('assistant_response', 'OK')]), ['negative', 'content-detected']);
   assert.deepEqual(one([attr('prompt', '<REDACTED>')]), ['verified', 'observed']);
+  // gate B r1 e2: prompt_text with non-canary words is content; prompt_length and input_tokens are not
+  const prompt = (extra: object[]) => rr(set([start({ mode: 'quick', reqs: [ok(2_000, 'logs', logs(['claude_code.user_prompt'], extra))] })]), 'content-off', 'prompt').slice(0, 2);
+  assert.deepEqual(prompt([attr('prompt_text', 'plain non-canary words')]), ['negative', 'content-detected']);
+  assert.deepEqual(prompt([attr('system_content', 'plain non-canary words')]), ['negative', 'content-detected']);
+  assert.deepEqual(prompt([attr('prompt_length', '22'), attr('input_tokens', '5')]), ['verified', 'observed']);
   assert.deepEqual(one([{ key: 'tool_input', value: { arrayValue: { values: [{ intValue: 7 }, { boolValue: true }] } } }]), ['negative', 'content-detected'], 'r3-3: numbers and booleans are content');
   assert.deepEqual(one([{ key: 'tool_result', value: { intValue: '42' } }]), ['negative', 'content-detected']);
   const diag = row(set([start({ mode: 'quick', reqs: [ok(2_000, 'logs', logs(['claude_code.tool_result'], [attr('arguments', 'cat x'), attr('prompt', '<REDACTED>')]))] })]), 'content-off', 'tool');

@@ -26,7 +26,8 @@ function transcript(home: string, i: number, at: Date, model: string, replies: n
 }
 async function pickProject(page: Page) {
   const select = page.getByRole('group', { name: 'Compare filters' }).getByLabel('Project');
-  await expect(async () => { await select.focus(); await expect(select.locator('option', { hasText: 'compare-view' })).toHaveCount(1, { timeout: 1_000 }); }).toPass({ timeout: 30_000 });
+  // the options are re-read when the select takes focus; blur first, as focus() on an already focused select fires no focus event
+  await expect(async () => { await select.blur(); await select.focus(); await expect(select.locator('option', { hasText: 'compare-view' })).toHaveCount(1, { timeout: 1_000 }); }).toPass({ timeout: 30_000 });
   await expect(select.locator('option', { hasText: 'compare-view' })).toHaveCount(1, { timeout: 20_000 });
   const value = await select.locator('option', { hasText: 'compare-view' }).getAttribute('value');
   await select.selectOption(value!);
@@ -105,5 +106,31 @@ test('Compare: keyboard view, filters on Apply, metric switch, completeness, mod
   // account history stays separate
   await body.getByRole('button', { name: 'Observed quota history' }).click();
   await expect(views.getByRole('button', { name: /^Usage and history/ })).toHaveAttribute('aria-pressed', 'true');
+  await xaibo.quit(run);
+});
+
+// Gate B r1 d2 (XAIBO-PROD-741): coming back to Compare with a saved project filter queries that project once its options load; it
+// never reports the project as no longer listed (the first query reads the fetched options, not the state before the render).
+test('Compare: a saved project filter is restored after a view switch', async ({ xaibo }) => {
+  test.setTimeout(120_000);
+  const now = Date.now(), monthStart = new Date(new Date(now).getFullYear(), new Date(now).getMonth(), 1).getTime();
+  const at = new Date(Math.max(monthStart + 60_000, now - 3 * 3600_000));
+  xaibo.touchStore(() => { transcript(xaibo.home, 1, at, 'claude-opus-5-5', 2); });
+  const run = await xaibo.launch();
+  const page = await xaibo.window(run);
+  const views = page.getByRole('group', { name: 'Dashboard view' });
+  await views.getByRole('button', { name: 'Compare' }).click();
+  const body = page.locator('#view-compare');
+  const filters = page.getByRole('group', { name: 'Compare filters' });
+  await pickProject(page);
+  await filters.getByRole('button', { name: 'Apply' }).click();
+  const summary = body.locator('p.x-hint[aria-live="polite"]');
+  await expect(summary).toContainText('compare-view', { timeout: 20_000 });
+  await expect(summary).toContainText('Calculated', { timeout: 20_000 });
+  await views.getByRole('button', { name: /^Live sessions/ }).click();
+  await views.getByRole('button', { name: 'Compare' }).click();
+  await expect(summary).toContainText('compare-view', { timeout: 20_000 });
+  await expect(summary).toContainText('Calculated', { timeout: 20_000 });
+  await expect(body).not.toContainText('no longer listed');
   await xaibo.quit(run);
 });

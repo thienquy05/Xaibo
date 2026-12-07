@@ -505,7 +505,7 @@ export function restoreFile(target: string, bytes: Buffer | null, expect: string
  *  at most RETIRED_MAX, in a private file the notify runtime falls back to while a running Codex session still calls the wrapper. */
 export const RETIRED_MAX = 64, RETIRED_BYTES = 1 << 20;
 export const retiredFile = (dataDir: string) => path.join(path.dirname(privateDirs(dataDir).manifest), 'notify-retired.json');
-function retireNotify(dataDir: string, e: ManifestEntry) {
+export function retireNotify(dataDir: string, e: ManifestEntry) { // XAIBO-PROD-741 (GB-1 b2): also cleanup's, before it drops the entry
   const o = e.owned[0]!, file = retiredFile(dataDir);
   let list: unknown[] = [];
   try { const v = JSON.parse(readFile(file)?.bytes.toString('utf8') ?? '[]') as unknown; if (Array.isArray(v)) list = v; } catch { list = []; } // unreadable: start over

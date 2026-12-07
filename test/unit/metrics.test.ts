@@ -5,13 +5,13 @@
 // canary: local-metrics (EGRESS id; the bundle's localMetrics section comes from readMetrics, which skips invalid lines)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildBundle } from '../../src/main/diagnostics.ts';
 import { createPaintStats } from '../../src/renderer/paint-stats.ts';
 import { createMetricsStore, prune, type Tick } from '../../src/service/metrics/store.ts';
 import { EGRESS } from '../../src/shared/egress.ts';
-import { GAP_REASONS, METRIC_CAP, METRIC_KEYS, PAGE_MAX, parsePaintStats, readMetrics, RETAIN_BYTES, RETAIN_MS, validateSample, type MetricSample } from '../../src/shared/metrics.ts';
+import { GAP_REASONS, METRIC_CAP, METRIC_KEYS, PAGE_MAX, parsePaintStats, readDay, readMetrics, RETAIN_BYTES, RETAIN_MS, validateSample, type MetricSample } from '../../src/shared/metrics.ts';
 import { canaries } from '../helpers/canary.ts';
 import { tempDir } from '../helpers/tmp.ts';
 
@@ -528,4 +528,85 @@ test('readMetrics stops at day files older than the retention line', () => {
   const page = readMetrics(dir, { now, before: recent - 1 });
   assert.deepEqual(page.samples, []);
   assert.equal(page.skipped, 0, 'the expired file is not read');
+});
+
+// Gate B r1 c1 (XAIBO-PROD-741): a metrics dir that failed the startup private-dir check (a symlink to another dir) keeps the store
+// paused; no append writes through it.
+test('store: a symlinked metrics dir is never written through; the store is paused', { timeout: 10_000 }, () => {
+  const base = tempDir('xmetrics-'), outside = join(base, 'outside'), dir = join(base, 'metrics');
+  mkdirSync(outside, { mode: 0o700 });
+  symlinkSync(outside, dir);
+  const s = store(dir);
+  try {
+    run(s, S + 5_000, S + 20_000); // one interval
+    assert.deepEqual(readdirSync(outside).filter((n) => n.endsWith('.jsonl')), [], 'nothing written outside');
+    assert.notEqual(s.paused(), 0);
+  } finally { s.close(); }
+});
+
+// Gate B r1 c2 (XAIBO-PROD-741): same-day appends never leave the day files over RETAIN_BYTES (blocks*512).
+test('store: same-day appends past RETAIN_BYTES prune the oldest file', { timeout: 20_000 }, () => {
+  const dir = metricsDir();
+  const t = S - DAY_MS, l = line(t - 1000, t);
+  writeFileSync(join(dir, day(t) + '.jsonl'), l.repeat(Math.floor((RETAIN_BYTES - 1000) / l.length)), { mode: 0o600 });
+  assert.ok(blocks(dir, dayFiles(dir)) <= RETAIN_BYTES, 'within the cap at start');
+  const s = store(dir);
+  try {
+    run(s, S + 5_000, S + 60_000); // three same-day samples
+    assert.equal(dayFiles(dir).at(-1), day(S) + '.jsonl');
+    assert.ok(blocks(dir, dayFiles(dir)) <= RETAIN_BYTES, `day files ${blocks(dir, dayFiles(dir))} bytes, cap ${RETAIN_BYTES}`);
+  } finally { s.close(); }
+});
+
+// Gate B r1 c3 (XAIBO-PROD-741): readDay never reads an oversized day file whole: a sparse 20 MiB file is skipped, not parsed.
+test('readDay skips an oversized day file (sparse 20 MiB) without parsing it', () => {
+  const dir = metricsDir(), file = join(dir, day(S) + '.jsonl');
+  writeFileSync(file, line(S - 2 * MIN, S - MIN), { mode: 0o600 });
+  truncateSync(file, 20 * 1024 * 1024);
+  const r = readDay(file);
+  assert.deepEqual([r.samples.length, r.skipped], [0, 1]);
+});
+
+// Gate B r1 d3 (XAIBO-PROD-741): each paint callback is bound to the batch it measured (begin() at flush, painted(start, now)).
+test('createPaintStats: painted(start) times its own batch; a later batch never takes an older start', () => {
+  const p = createPaintStats() as ReturnType<typeof createPaintStats> & { begin(): unknown; painted(start: unknown, now: number): void };
+  p.pushed(0);
+  const a = p.begin();
+  p.pushed(10);
+  const b = p.begin();
+  p.painted(a, 30);
+  p.painted(b, 40);
+  assert.deepEqual(p.take(), { n: 2, sumMs: 60, maxMs: 30 });
+});
+
+// GB-1 review R3: cancel() also voids a batch already flushed: its scheduled painted(batch) records nothing; a later batch does.
+test('createPaintStats: cancel makes an already scheduled painted(batch) a no-op', () => {
+  const p = createPaintStats();
+  p.pushed(0);
+  const a = p.begin();
+  p.cancel();
+  p.painted(a, 30);
+  assert.deepEqual(p.take(), { n: 0, sumMs: 0, maxMs: 0 });
+  p.pushed(50);
+  const b = p.begin();
+  p.painted(b, 66);
+  assert.deepEqual(p.take(), { n: 1, sumMs: 16, maxMs: 16 });
+});
+
+// GB-1 review R6: the byte total may be stale after a pause (files grew meanwhile); the first successful append recounts and prunes.
+test('store: the first append after a pause recounts the day files and prunes past RETAIN_BYTES', { timeout: 20_000 }, () => {
+  const dir = metricsDir();
+  let fail = true;
+  const s = store(dir, { write: (fd, text) => { if (fail) throw Object.assign(new Error('write failed'), { code: 'EIO' }); return writeSync(fd, text); } });
+  try {
+    run(s, S + 5_000, S + 20_000); // the first sample fails: paused
+    assert.notEqual(s.paused(), 0);
+    const t = S - DAY_MS, l = line(t - 1000, t); // an older day file grows past the cap while paused
+    writeFileSync(join(dir, day(t) + '.jsonl'), l.repeat(Math.ceil((RETAIN_BYTES + 4096) / l.length)), { mode: 0o600 });
+    fail = false;
+    run(s, S + 25_000, S + 40_000); // same day: only the recount can trigger the prune
+    assert.equal(s.paused(), 0);
+    assert.ok(blocks(dir, dayFiles(dir)) <= RETAIN_BYTES, `day files ${blocks(dir, dayFiles(dir))} bytes, cap ${RETAIN_BYTES}`);
+    assert.deepEqual(dayFiles(dir), [day(S) + '.jsonl'], 'the oldest file went');
+  } finally { s.close(); }
 });
