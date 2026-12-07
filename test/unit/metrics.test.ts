@@ -3,10 +3,12 @@
 // reach disk); JSONL day files, dir 0700 / files 0600; 30 elapsed days and 16 MiB (blocks*512) oldest-first; gaps are
 // recorded (restart, interrupted, disk-full), never zero-filled; broker/guard keys are absent (unavailable, never 0).
 // canary: local-metrics (EGRESS id; the bundle's localMetrics section comes from readMetrics, which skips invalid lines)
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { buildBundle } from '../../src/main/diagnostics.ts';
 import { createPaintStats } from '../../src/renderer/paint-stats.ts';
@@ -649,4 +651,81 @@ test('readDay on a FIFO named like a day file returns skipped without blocking',
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 5_000 });
   assert.equal(r.signal, null, 'readDay blocked on the FIFO (child killed at the 5 s timeout)');
   assert.deepEqual(JSON.parse(r.stdout), { samples: [], skipped: 1 });
+});
+
+// Gate B r3 c3 (GB-3, XAIBO-PROD-743): readMetrics bounds what it actually reads, not only what it listed. The query budget (RETAIN_BYTES)
+// is charged with the bytes read, newest first, and each read is bounded at the descriptor by what is left; one scan reads each day
+// file at most once (no second read for oldest). Test seam: node:fs spies made visible to metrics.ts's named imports.
+function spyFs(o: { open?: (file: string, fd: number) => void; fstat?: (fd: number) => void }, body: () => void) {
+  const open = fs.openSync, fstat = fs.fstatSync;
+  mock.method(fs, 'openSync', ((...a: Parameters<typeof fs.openSync>) => { const fd = open(...a); if (typeof a[0] === 'string') o.open?.(a[0], fd); return fd; }) as typeof fs.openSync);
+  mock.method(fs, 'fstatSync', ((...a: Parameters<typeof fs.fstatSync>) => { const st = fstat(...a); o.fstat?.(a[0]); return st; }) as typeof fs.fstatSync);
+  syncBuiltinESMExports();
+  try { body(); } finally { mock.restoreAll(); syncBuiltinESMExports(); }
+}
+/** One valid sample line padded (JSON allows trailing whitespace) to about `bytes`. */
+const padded = (t0: number, t1: number, bytes: number) => line(t0, t1).slice(0, -1) + ' '.repeat(bytes) + '\n';
+
+test('c3: a day file that grew after listing is read only up to the budget left; an older file past the rest is skipped', () => {
+  const dir = metricsDir();
+  const at = (d: number) => S - d * DAY_MS - MIN;
+  const newest = join(dir, day(at(0)) + '.jsonl'), older = join(dir, day(at(1)) + '.jsonl');
+  writeFileSync(newest, line(at(0) - MIN, at(0)), { mode: 0o600 });
+  writeFileSync(older, padded(at(1) - MIN, at(1), 10 * 1024 * 1024), { mode: 0o600 }); // listed: small + 10 MiB, within 16 MiB
+  let grown = false;
+  let r!: ReturnType<typeof readMetrics>;
+  spyFs({ open: (file) => {
+    if (file !== newest || grown) return;
+    grown = true; // after listing, before the read: +8 MiB of an expired (kept out, never counted) sample
+    appendFileSync(newest, padded(S - 40 * DAY_MS, S - 40 * DAY_MS + MIN, 8 * 1024 * 1024));
+  } }, () => { r = readMetrics(dir, { now: S }); });
+  assert.ok(grown, 'the newest file was opened');
+  assert.deepEqual(r.samples.map((s) => s.t1), [at(0)], 'the older file is past the budget left after the grown newest one: not parsed');
+  assert.equal(r.skipped, 1, 'the older file is one skipped item');
+  assert.equal(r.oldest, at(0) - MIN, 'oldest comes only from what the budget read');
+});
+
+test('c3: a day file that grows after its descriptor check is never read past the budget left (counted skipped)', () => {
+  const dir = metricsDir();
+  const at = (d: number) => S - d * DAY_MS - MIN;
+  const newest = join(dir, day(at(0)) + '.jsonl'), older = join(dir, day(at(1)) + '.jsonl');
+  writeFileSync(newest, padded(at(0) - MIN, at(0), 10 * 1024 * 1024), { mode: 0o600 }); // read first: about 6 MiB of budget left
+  writeFileSync(older, line(at(1) - 3 * MIN, at(1) - 2 * MIN), { mode: 0o600 });
+  let fdOf: number | null = null, grown = false;
+  let r!: ReturnType<typeof readMetrics>;
+  spyFs({ open: (f, fd) => { if (f === older && !grown) fdOf = fd; },
+    // after fstat on its descriptor (size still small): +8 MiB, under the per-file cap but past the budget left, ending in a sample
+    fstat: (fd) => { if (fd !== fdOf || grown) return; grown = true; appendFileSync(older, padded(at(1) - 2 * MIN, at(1), 8 * 1024 * 1024)); } },
+  () => { r = readMetrics(dir, { now: S }); });
+  assert.ok(grown, 'the older file grew after fstat on its descriptor');
+  assert.ok(!r.samples.some((s) => s.t1 === at(1)), 'the sample past the budget left is never read');
+  assert.equal(r.skipped, 1, 'the cut file is counted skipped');
+});
+
+test('c3: the first page reads each day file once (oldest comes from the same scan)', () => {
+  const dir = metricsDir();
+  const at = (d: number) => S - d * DAY_MS - MIN;
+  for (const d of [0, 1, 2]) plant(dir, [{ t0: at(d) - MIN, t1: at(d) }]);
+  const opens = new Map<string, number>();
+  let r!: ReturnType<typeof readMetrics>;
+  spyFs({ open: (f) => { if (f.startsWith(dir)) opens.set(f, (opens.get(f) ?? 0) + 1); } }, () => { r = readMetrics(dir, { now: S }); });
+  assert.deepEqual(r.samples.map((s) => s.t1), [at(0), at(1), at(2)]);
+  assert.equal(r.oldest, at(2) - MIN);
+  assert.deepEqual([...opens.entries()].filter(([, n]) => n !== 1).map(([f, n]) => [f.slice(dir.length + 1), n]), [], 'a day file read more than once');
+});
+
+// XAIBO-PROD-743 (GB-3 review L1): the first page stops reading newest first at the limit; only to find oldest it walks oldest first
+// over the files not yet read, stopping at the first retained sample (an expired-only file at the retention line is passed over).
+test('GB-3 review L1: readMetrics(dir, {limit: 1}) opens the newest file plus only the files needed for oldest', () => {
+  const dir = metricsDir();
+  const at = (d: number) => S - d * DAY_MS - MIN;
+  for (const d of [0, 1, 2, 3]) plant(dir, [{ t0: at(d) - MIN, t1: at(d) }]);
+  const expired = S - RETAIN_MS - MIN; // same UTC day as the retention line: listed and readable, but holds no retained sample
+  plant(dir, [{ t0: expired - MIN, t1: expired }]);
+  const opened: string[] = [];
+  let r!: ReturnType<typeof readMetrics>;
+  spyFs({ open: (f) => { if (f.startsWith(dir)) opened.push(f.slice(dir.length + 1)); } }, () => { r = readMetrics(dir, { now: S, limit: 1 }); });
+  assert.deepEqual(r.samples.map((s) => s.t1), [at(0)]);
+  assert.equal(r.oldest, at(3) - MIN);
+  assert.deepEqual(opened, [day(at(0)), day(expired), day(at(3))].map((d) => d + '.jsonl'), 'newest, then oldest first up to the first retained sample');
 });

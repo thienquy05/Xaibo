@@ -221,8 +221,73 @@ test('recordOtlpLoss: a payload lost after admission increases that registration
 
 // Gate B r2 (GB-2, XAIBO-PROD-742): the boot wiring: the receiver's onLoss reaches recordOtlpLoss (a source check; a runtime queue-full
 // at boot cannot be produced deterministically).
+// Gate B r3 S1 (GB-3, XAIBO-PROD-743): the loss goes through one createLossLedger(writer) the service keeps: onLoss records into it,
+// and onPayload flushes it after each successful ingestOtlp (the next successful write).
 test('boot passes the receiver an onLoss that records the loss in the receipt', () => {
   const src = readFileSync(join(import.meta.dirname, '..', '..', '..', 'src', 'service', 'boot.ts'), 'utf8');
+  assert.ok(/createLossLedger\(\s*writer\s*\)/.test(src), 'boot.ts creates one createLossLedger(writer)');
   const call = src.slice(src.indexOf('createOtlp({'), src.indexOf('createOtlp({') + 800);
-  assert.ok(/onLoss\b[\s\S]{0,200}recordOtlpLoss\(/.test(call), 'boot.ts createOtlp({ ... }) passes an onLoss that calls recordOtlpLoss');
+  assert.ok(/onPayload\b[\s\S]{0,200}ingestOtlp\([\s\S]{0,120}\.flush\(\)/.test(call), 'onPayload flushes the ledger after a successful ingestOtlp');
+  assert.ok(/onLoss\b[\s\S]{0,200}\.record\(/.test(call), 'onLoss records the loss in the ledger');
+});
+
+// XAIBO-PROD-743 (GB-3 review L2): when the store recovers from disk full, boot flushes the loss ledger (pending losses are written
+// without waiting for the next OTLP payload).
+test('GB-3 review L2: boot flushes the loss ledger in the onDiskFull recovery branch', () => {
+  const src = readFileSync(join(import.meta.dirname, '..', '..', '..', 'src', 'service', 'boot.ts'), 'utf8');
+  const cb = src.slice(src.indexOf('onDiskFull:'), src.indexOf('onDiskFull:') + 400).split('\n')[0]!;
+  assert.ok(/else\s*\{[^}]*lossLedger\.flush\(\)/.test(cb), 'the recovery branch calls lossLedger.flush()');
+});
+
+// XAIBO-PROD-743 (GB-3 review L3): the Telemetry view reads receipts through the ledger, so a pending loss shows while the store fails.
+test('GB-3 review L3: the service passes s.otelReceipt to telemetryView', () => {
+  const src = readFileSync(join(import.meta.dirname, '..', '..', '..', 'src', 'service', 'index.ts'), 'utf8');
+  assert.ok(/\.telemetryView\([^;]{0,80}\bs\.otelReceipt\b/.test(src), 'index.ts passes s.otelReceipt to telemetryView');
+});
+
+// Gate B r3 S1 (GB-3, XAIBO-PROD-743): when the loss write itself fails (a full or failing store), the loss never vanishes: the ledger keeps
+// a pending count per registration in memory, the receipt read through the ledger includes it while pending, and the next successful
+// write (a later record, or flush() after a successful ingest) adds it to otel_receipts.dropped exactly once.
+type LossLedger = {
+  record(reg: Registration, signal: 'logs' | 'metrics' | 'traces', body: unknown, receivedTs: number): void;
+  flush(): void;
+  pending(registrationId: string): number;
+  receipt(db: unknown, registrationId: string): ReturnType<typeof readReceipt>;
+};
+test('S1: a loss whose write fails stays pending, shows in the receipt, and is written once by the next successful write', async () => {
+  const create = (otel as unknown as { createLossLedger?: (writer: unknown) => LossLedger }).createLossLedger;
+  assert.equal(typeof create, 'function', 'otel.ts exports createLossLedger(writer)');
+  const h = await setup();
+  const down = { on: false };
+  const writer = new Proxy(h.writer, { get(t, k) {
+    if (k === 'transact' && down.on) return () => { throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' }); };
+    const v = Reflect.get(t, k) as unknown;
+    return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+  } });
+  const t = Date.now() - 10_000;
+  h.ingest.ingest(reg(), 'logs', load('claude-2.1.337/logs.json'), t); // a receipt row with dropped 0
+  const ledger = create!(writer);
+  down.on = true;
+  assert.doesNotThrow(() => ledger.record(reg(), 'logs', load('claude-2.1.337/logs.json'), t + 100), 'a failing loss write never throws');
+  assert.equal(ledger.pending('reg-otel-1'), 3, 'the three lost records are pending in memory');
+  assert.equal(readReceipt(h.db, 'reg-otel-1')?.dropped, 0, 'not in the store yet');
+  assert.deepEqual(ledger.receipt(h.db, 'reg-otel-1'), { firstAt: t, lastAt: t, correlation: 'native', dropped: 3 }, 'the receipt shows the pending loss');
+  // a registration whose very first payload was lost has no receipt row: the pending loss alone is its receipt
+  ledger.record(reg('acme-agent', 'reg-acme', 'acme-1'), 'logs', load('generic/logs.json'), t + 200);
+  assert.deepEqual(ledger.receipt(h.db, 'reg-acme'), { firstAt: t + 200, lastAt: t + 200, correlation: null, dropped: 1 });
+  assert.doesNotThrow(() => ledger.flush(), 'flush on a failing store never throws');
+  assert.deepEqual([ledger.pending('reg-otel-1'), ledger.pending('reg-acme')], [3, 1], 'still pending while the store fails');
+  assert.equal(ledger.pending('reg-never'), 0);
+  down.on = false;
+  ingestOtlp(writer, reg('codex', 'reg-codex'), 'metrics', load('codex-0.160.0/metrics.json'), t + 300); // the store recovered
+  ledger.flush();
+  assert.deepEqual([ledger.pending('reg-otel-1'), ledger.pending('reg-acme')], [0, 0], 'written: nothing pending');
+  assert.equal(readReceipt(h.db, 'reg-otel-1')?.dropped, 3, 'the pending loss reached the stored receipt');
+  assert.equal(readReceipt(h.db, 'reg-acme')?.dropped, 1);
+  assert.deepEqual(ledger.receipt(h.db, 'reg-otel-1'), readReceipt(h.db, 'reg-otel-1'), 'never counted twice once written');
+  ledger.flush();
+  assert.equal(readReceipt(h.db, 'reg-otel-1')?.dropped, 3, 'a second flush writes nothing more');
+  ledger.record(reg(), 'logs', load('claude-2.1.337/logs.json'), t + 400); // a working store: written at once
+  assert.deepEqual([ledger.pending('reg-otel-1'), readReceipt(h.db, 'reg-otel-1')?.dropped], [0, 6]);
+  assert.equal(count(h.db, 'SELECT count(*) FROM otel_records WHERE registration_id = ?', 'reg-otel-1'), 3, 'nothing stored for the lost payloads');
 });

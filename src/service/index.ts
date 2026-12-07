@@ -3,7 +3,6 @@
 // answers main's commands. Logs go to their own dir so two processes never rotate one file. P1-T12: each brokered
 // port gets agent status on connect, answers listSessions after boot, and receives coalesced session deltas.
 import type { MessagePortMain } from 'electron';
-import { readReceipt } from './adapters/generic/otel.ts';
 import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import { errorCode, installCrashPolicy } from '../shared/crash.ts';
@@ -268,7 +267,7 @@ const request = accept(parsePortRequest, (req, port: MessagePortMain) => {
         const c = integrationsFor(s);
         const result: IntegrationDetailResult = c === null ? { status: 'refused', code: 'starting' } : c === 'unavailable' || !dataDir ? { status: 'refused', code: 'unavailable' }
           : answerIntegrationDetail({ db, catalog: s.catalog(), detections: s.detections, profiles: s.profiles(), home: homedir(), now: Date.now(),
-            reconcile: () => c.reconcile(s.profiles() ?? []), grantState: (agent) => s.grantState(agent), telemetry: (p) => c.telemetryView(p, (id) => readReceipt(db, id)),
+            reconcile: () => c.reconcile(s.profiles() ?? []), grantState: (agent) => s.grantState(agent), telemetry: (p) => c.telemetryView(p, (id) => s.otelReceipt(id)), // XAIBO-PROD-743 (GB-3 S1): with pending loss
             notify: (p) => c.notifyView(p, (since) => lastReceipt(db, 'codex', p.id, since, ['notify'])), // XAIBO-PROD-739: the newest notify strictly after the entry
             ...pageEvidence({ db, dataDir }) }, req.key); // XAIBO-PROD-735: first-data receipt
         port.postMessage({ v: IPC_VERSION, type: 'integrationDetail', id: req.id, result } satisfies PortMessage);

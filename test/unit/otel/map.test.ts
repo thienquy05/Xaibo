@@ -167,3 +167,18 @@ test('Claude logs: no session.id and an unknown event name is noise; a known nam
   const kept = mapOtlp('claude', 'logs', one([ev('fixture_unknown_event'), sid], { body: undefined }), NOW).records;
   assert.deepEqual(kept.map((r) => [r.name, r.nativeSession]), [['claude_code.fixture_unknown_event', S]], 'any event with a session.id is kept');
 });
+
+// Gate B r3 N1 (GB-3, XAIBO-PROD-743): every Claude log event S8 verified (docs/plans/phase0_spikes.md S8 "Events";
+// spikes/s8-otlp/evidence/s8.json) is a known event: kept and stored without a session.id, never counted as noise. An unknown name
+// without a session.id stays noise.
+test('Claude logs: every S8-verified event name without session.id is kept; an unknown name without one is still noise', () => {
+  const S8_CLAUDE_EVENTS = ['api_request', 'assistant_response', 'user_prompt', 'tool_decision', 'tool_result', 'mcp_server_connection', 'plugin_loaded', 'managed_settings_resolved'];
+  const lost = S8_CLAUDE_EVENTS.flatMap((name) => [name, 'claude_code.' + name]).filter((raw) => {
+    const m = mapOtlp('claude', 'logs', one([{ key: 'event.name', value: { stringValue: raw } }], { body: undefined }), NOW);
+    const want = 'claude_code.' + (raw.startsWith('claude_code.') ? raw.slice(12) : raw);
+    return !(m.dropped === 0 && m.records.length === 1 && m.records[0]!.name === want && m.records[0]!.nativeSession === null);
+  });
+  assert.deepEqual(lost, [], 'S8-verified events without session.id dropped as noise');
+  const noise = mapOtlp('claude', 'logs', one([{ key: 'event.name', value: { stringValue: 'fixture_unknown_event' } }], { body: undefined }), NOW);
+  assert.deepEqual([noise.records.length, noise.dropped, noise.limited], [0, 1, 0], 'an unknown name without session.id is noise');
+});

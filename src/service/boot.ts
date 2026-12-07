@@ -43,7 +43,7 @@ import { retainMissions } from './missions/report.ts';
 import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
 import { createOtlp, type SweepResult } from './receivers/otlp.ts';
-import { ingestOtlp, recordOtlpLoss } from './adapters/generic/otel.ts';
+import { createLossLedger, ingestOtlp, readReceipt } from './adapters/generic/otel.ts';
 import { sweepOtlp } from './integrations/otel.ts';
 import { heldByUs, lockState, tryLock } from './config/lock.ts';
 import { Writer, type Batch } from './store/writer.ts';
@@ -122,6 +122,8 @@ export interface Service {
   acpEnd(generation: string, lost: boolean): void;
   /** XAIBO-PROD-731 (V1B-T04b): the OTLP receiver handle (hold, sync, receiver) once boot created it, else null. */
   otlp(): ReturnType<typeof createOtlp> | null;
+  /** XAIBO-PROD-743 (GB-3 S1): a registration's telemetry receipt with any loss still pending in memory (the loss ledger). */
+  otelReceipt(registrationId: string): ReturnType<typeof readReceipt>;
   /** XAIBO-PROD-708 (D-A-15 Part B): an Agent protocol channel of this Xaibo bound this session (its kv mark); false when unknown. */
   acpMarked(agent: string, profile: string, sid: string): boolean;
   /** XAIBO V1A-T05: main's Codex app-server evidence and control facts (parent channel only); for control live, whether it bound. */
@@ -388,8 +390,10 @@ export async function boot(o: BootOptions): Promise<Service> {
       price(); feed(b); o.onCommit?.(b);
     },
     // PROD-549: on recovery the remembered gaps are written and the spool is replayed now, not at the backed-off interval
-    onDiskFull: (full) => { o.log?.log('disk_full', { full }); if (full) missionRef?.halt('journal-failed'); else { hooks?.intake.recovered(); hooks?.replayNow(); } },
+    // XAIBO-PROD-743 (GB-3 review L2): and pending OTLP losses are written now (lossLedger is created right below; no write runs before it)
+    onDiskFull: (full) => { o.log?.log('disk_full', { full }); if (full) missionRef?.halt('journal-failed'); else { hooks?.intake.recovered(); hooks?.replayNow(); lossLedger.flush(); } },
   });
+  const lossLedger = createLossLedger(writer); // XAIBO-PROD-743 (GB-3 S1): one per service; a failed loss write stays pending
   // XAIBO-PROD-632 (V1M-T01, review M8): a full store halts mission authority too; runs that were running pause at startup.
   const missions: MissionStore = createMissionStore({ db, writer, readOnly, now: clock, onHalt: (reason) => o.log?.log('mission_halt', { reason }) });
   const launchWorktrees = createLaunchWorktreeStore({ db, writer, readOnly, now: clock });
@@ -573,8 +577,9 @@ export async function boot(o: BootOptions): Promise<Service> {
       try { return sweepOtlp(o.dataDir) === null ? 'blocked' : 'ran'; } finally { lock.release(); }
     };
     // XAIBO-PROD-742 (GB-2 2): a payload lost after admission is counted in that registration's receipt (best effort, never throws)
-    otlp = createOtlp({ dataDir: o.dataDir, onPayload: (reg, signal, body, ts) => { ingestOtlp(writer, reg, signal, body, ts); },
-      onLoss: (reg, signal, body, ts) => { try { recordOtlpLoss(writer, reg, signal, body, ts); } catch { /* a full or closed store: the gap is already counted */ } }, sweep, ...(o.log ? { log: o.log } : {}) });
+    // XAIBO-PROD-743 (GB-3 S1): through the loss ledger: a loss whose write fails stays pending; each successful ingest retries it
+    otlp = createOtlp({ dataDir: o.dataDir, onPayload: (reg, signal, body, ts) => { ingestOtlp(writer, reg, signal, body, ts); lossLedger.flush(); },
+      onLoss: (reg, signal, body, ts) => { lossLedger.record(reg, signal, body, ts); }, sweep, ...(o.log ? { log: o.log } : {}) });
     void otlp.sync();
     // P5-T07 (review H3): row and file work a purge committed but did not finish (a crash, a stop, a busy backup) is
     // redone off readiness (review M: ingest never waits for its row batches); G5a-2: again shortly after each UTC
@@ -683,6 +688,7 @@ export async function boot(o: BootOptions): Promise<Service> {
     setAutonomy: (x) => (readOnly ? { ok: false, problems: [{ code: 'read-only' }] } : writeAutonomy(writer, x)),
     kinds: () => catalog?.sessionKinds ?? [],
     otlp: () => otlp ?? null,
+    otelReceipt: (id) => lossLedger.receipt(db, id),
     terminal: (m) => { if (facets.apply(m)) o.onTick?.([sessionKey(m.agent, m.profile, m.sid)]); },
     acp: (m) => {
       const r = acpIntake.command(m);

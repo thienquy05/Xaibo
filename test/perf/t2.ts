@@ -342,7 +342,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
     const otlpPort = otlpToken ? await findPort(otlpToken) : null;
     if (otlpToken && otlpPort === null) throw new Error('--otlp: the receiver did not answer on any candidate port');
     let otlpStats: Awaited<ReturnType<typeof otlpLoop>> | null = null;
-    let categoryOpens = 0;
+    const categoryOkAt: bigint[] = []; // gate B r3 e3: when each composition answered successfully (emitter now() clock)
     const categoryLoop = async () => {
       const section = (name: RegExp) => launched.page.getByRole('group', { name: 'Session section' }).getByRole('button', { name }).first().click({ timeout: 5000 });
       while (!stopped && Date.now() < loadEndAt) {
@@ -350,7 +350,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
         // an open counts once the composition job answered successfully, not on the click (gate B r1 e3): the success-only estimate note
         // (ContextSection status 'ready'); a failed job still renders the category tables (composition not loaded), so they never count (r2)
         try { await section(/^Context/); await launched.page.getByRole('region', { name: 'Context' }).getByText('Estimates are UTF-8 bytes / 4', { exact: false }).waitFor({ timeout: 10_000 });
-          categoryOpens++; await sleep(3000); await section(/^Conversation/); } catch { /* reported as the count; checked as categoryJobs */ }
+          categoryOkAt.push(now()); await sleep(3000); await section(/^Conversation/); } catch { /* reported as the count; checked as categoryJobs */ }
       }
     };
     const stopOnFail = (e: unknown) => { stopped = true; throw e; };
@@ -450,7 +450,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
         retentionM2: during.m2.n >= RETENTION_MIN.m2 && during.m2.p95 <= B.m2,
       } : { corpusKept: retention.every((x) => x.sessions === 0 && x.trash === 0) }),
       ...(u ? u.checks : {}),
-      ...(otlpToken ? otlpChecks(otlpStats as Awaited<ReturnType<typeof otlpLoop>> | null, storedOtlp, w, categoryOpens) : {}),
+      ...(otlpToken ? otlpChecks(otlpStats as Awaited<ReturnType<typeof otlpLoop>> | null, storedOtlp, w, categoryOkAt, { from: startNs, to: startNs + BigInt(p.seconds) * 1_000_000_000n }) : {}),
     };
     const sorted = [...sizes].sort((a, b) => a - b);
     return {
@@ -476,7 +476,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
       // V1B-T11 (--otlp): what the producer sent and got, the records stored, and the category job opens
       ...(otlpToken ? { otlp: { port: otlpPort, batches: (otlpStats as { batches: number } | null)?.batches ?? 0, ok: (otlpStats as { ok: number } | null)?.ok ?? 0,
         statuses: (otlpStats as { statuses: Record<string, number> } | null)?.statuses ?? {}, postMs: stats((otlpStats as { ms: number[] } | null)?.ms ?? []),
-        storedRecords: storedOtlp, categoryOpens } } : {}),
+        storedRecords: storedOtlp, categoryOpens: categoryOkAt.length, categoryOkS: categoryOkAt.map((t) => Math.round(Number(t - startNs) / 1e8) / 10) } } : {}),
       checks, pass: Object.values(checks).every(Boolean), env: await environment(launched.app),
       ...(u ? { m4WindowClosed: await Promise.race([m4Short(), sleep(120_000).then(() => null)]).catch(() => null) } : {}), // null: main unreachable
     };

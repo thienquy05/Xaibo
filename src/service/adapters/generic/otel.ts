@@ -82,7 +82,9 @@ const CODEX_LOGS = new Set(['codex.api_request', 'codex.user_prompt', 'codex.too
 const CODEX_METRICS = new Set(['codex.turn.token_usage']);
 const GENERIC_METRICS = new Set(['gen_ai.client.token.usage', 'gen_ai.client.operation.duration']);
 // XAIBO-PROD-742 (GB-2 3): the log events Claude Code documents; a Claude log with neither one of these nor a session.id is noise
-const CLAUDE_LOGS = new Set(['claude_code.user_prompt', 'claude_code.tool_result', 'claude_code.api_request', 'claude_code.api_error', 'claude_code.tool_decision']);
+// XAIBO-PROD-743 (GB-3 N1): every S8-verified Claude event name is known (kept without a session.id, never noise)
+const CLAUDE_LOGS = new Set(['claude_code.user_prompt', 'claude_code.tool_result', 'claude_code.api_request', 'claude_code.api_error', 'claude_code.tool_decision',
+  'claude_code.assistant_response', 'claude_code.mcp_server_connection', 'claude_code.plugin_loaded', 'claude_code.managed_settings_resolved']);
 const SESSION_KEY: Record<string, string> = { claude: 'session.id', codex: 'conversation.id' };
 const sessionOf = (agent: string, attrs: { [k: string]: Json }) => {
   const key = SESSION_KEY[agent], s = key ? attrs[key] : undefined;
@@ -196,18 +198,55 @@ export function ingestOtlp(writer: Writer, reg: Registration, signal: OtlpSignal
  *  dropped, so the Telemetry row says content is incomplete. Counts only, never content; first/last and the day budget are untouched on
  *  an existing receipt. */
 export function recordOtlpLoss(writer: Writer, reg: Registration, signal: OtlpSignal, body: unknown, receivedTs: number): void {
+  writeLoss(writer, reg, lossCount(signal, body), receivedTs, receivedTs);
+}
+
+function lossCount(signal: OtlpSignal, body: unknown): number {
   const [rk, sk, ik] = ENVELOPE[signal];
   const items = list(isObj(body) ? body[rk] : undefined).flatMap((res) => list(res[sk])).flatMap((sc) => list(sc[ik]));
-  const n = !isObj(body) || !Array.isArray(body[rk]) ? 1
+  return !isObj(body) || !Array.isArray(body[rk]) ? 1
     : signal === 'metrics' ? items.reduce((a, r) => a + POINTS.reduce((b, k) => b + list(isObj(r[k]) ? r[k]['dataPoints'] : undefined).length, 0), 0) : items.length;
+}
+
+function writeLoss(writer: Writer, reg: Registration, n: number, firstTs: number, lastTs: number): void {
   if (n <= 0) return;
   writer.transact((db) => {
     db.prepare(`INSERT INTO otel_receipts (registration_id, agent, profile_key, first_ts, last_ts, day, day_bytes, uncorrelated_logs, correlated_logs, dropped)
       VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?) ON CONFLICT (registration_id) DO UPDATE SET dropped = dropped + excluded.dropped`)
-      .run(reg.id, reg.agent, reg.profile_key, receivedTs, receivedTs, localDay(receivedTs), n);
+      .run(reg.id, reg.agent, reg.profile_key, firstTs, lastTs, localDay(lastTs), n);
   });
 }
 
+/** XAIBO-PROD-743 (GB-3 S1): a loss whose own write fails (a full or failing store) never vanishes: it stays pending in memory per
+ *  registration, the receipt read through the ledger includes it, and the next successful write (a later record, or flush() after a
+ *  successful ingest) adds the whole pending count to otel_receipts.dropped once. record and flush never throw. ponytail: pending is
+ *  in memory only, so a service stop while the store is failing loses it; persist it if that is ever seen. */
+export function createLossLedger(writer: Writer) {
+  const pend = new Map<string, { reg: Registration; n: number; first: number; last: number }>();
+  const write = (id: string) => {
+    const p = pend.get(id);
+    if (!p) return;
+    try { writeLoss(writer, p.reg, p.n, p.first, p.last); pend.delete(id); } catch { /* still pending: the next write retries */ }
+  };
+  return {
+    record(reg: Registration, signal: OtlpSignal, body: unknown, receivedTs: number): void {
+      try {
+        const n = lossCount(signal, body);
+        if (n <= 0) return;
+        const p = pend.get(reg.id);
+        pend.set(reg.id, p ? { reg, n: p.n + n, first: Math.min(p.first, receivedTs), last: Math.max(p.last, receivedTs) } : { reg, n, first: receivedTs, last: receivedTs });
+        write(reg.id);
+      } catch { /* never throws */ }
+    },
+    flush(): void { for (const id of [...pend.keys()]) write(id); },
+    pending: (registrationId: string): number => pend.get(registrationId)?.n ?? 0,
+    receipt(db: DatabaseSync, registrationId: string): ReturnType<typeof readReceipt> {
+      const r = readReceipt(db, registrationId), p = pend.get(registrationId);
+      if (!p) return r;
+      return r ? { ...r, dropped: r.dropped + p.n } : { firstAt: p.first, lastAt: p.last, correlation: null, dropped: p.n };
+    },
+  };
+}
 /** XAIBO-PROD-735 (V1B-T05c): a registration's first-data receipt for the Telemetry row: first and last receipt, and correlation from
  *  stored log records only (diff review M1): 'missing' once one lacked a native session id, 'native' when all had one, null with no log
  *  record (no claim). Null when nothing arrived. ponytail (diff review L3): a store that cannot answer also reads as nothing yet; add a

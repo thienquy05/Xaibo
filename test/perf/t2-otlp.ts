@@ -50,14 +50,20 @@ export async function otlpLoop(port: number, token: string, endAt: number, stopp
 
 /** Gate B r1 e3: the --otlp run fails when its extra workload did not run. Stored: some batch accepted; every record accepted
  *  outside the restart window stored, and never more than were accepted (review R4: those accepted inside the window may be lost
- *  with the restart). Accepted: every failed post ended inside the planned restart window. Category jobs: at least one Context
- *  open whose category tables rendered. */
-export function otlpChecks(s: { ok: number; records: number; okAt: bigint[]; failedAt: bigint[] } | null, storedRecords: number, restart: { from: bigint; to: bigint } | null, categoryOpens: number) {
+ *  with the restart). Accepted: every failed post ended inside the planned restart window. Category jobs (gate B r3 e3): a successful
+ *  composition (categoryOkAt, on the emitter now() clock) outside the restart window in each third of the load window, so one early
+ *  success followed by failures never qualifies. */
+export function otlpChecks(s: { ok: number; records: number; okAt: bigint[]; failedAt: bigint[] } | null, storedRecords: number, restart: { from: bigint; to: bigint } | null,
+  categoryOkAt: bigint[], load: { from: bigint; to: bigint }) {
   const inside = (t: bigint) => restart !== null && t >= restart.from && t <= restart.to;
   const mayLose = s ? s.okAt.filter(inside).length * OTLP_RECORDS : 0;
+  const third = (load.to - load.from) / 3n;
   return {
     otlpStored: s !== null && s.ok > 0 && storedRecords >= s.records - mayLose && storedRecords <= s.records,
     otlpAccepted: s !== null && s.failedAt.every(inside),
-    categoryJobs: categoryOpens > 0,
+    categoryJobs: third > 0n && [0n, 1n, 2n].every((i) => {
+      const from = load.from + i * third, to = i === 2n ? load.to : from + third;
+      return categoryOkAt.some((t) => t >= from && t <= to && !inside(t));
+    }),
   };
 }
