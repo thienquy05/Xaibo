@@ -129,12 +129,16 @@ function spoolDir(): string | null {
 }
 
 /** Appends one buffer to a regular, single-link file of our own; true once fully written. */
-function append(file: string, data: Buffer): boolean {
+function append(file: string, data: Buffer, again = true): boolean {
   const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
   try {
     const st = fstatSync(fd);
     // a short write leaves a torn line; replay skips it
-    return st.isFile() && own(st) && st.nlink === 1 && writeSync(fd, data) === data.length;
+    if (!(st.isFile() && own(st) && st.nlink === 1 && writeSync(fd, data) === data.length)) return false;
+    // a spool replay took and removed this file between our open and write (a stall past its grace): the record is in an
+    // unlinked inode, so append it once more under the plain name. ponytail: a removal between our write and this fstat
+    // (microseconds after the replay's own size check) is still lost; a lock shared with the replay if that is ever seen.
+    return fstatSync(fd).nlink === 1 || (again && append(file, data, false));
   } finally {
     closeSync(fd);
   }

@@ -215,6 +215,27 @@ test('EC-46/EC-63: stdin held open past the deadline under a stall -> a truncate
   assert.match(p.envelope.delivery_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 });
 
+// Gate B (hooksOnce, perf diagnosis): a spool replay takes (renames) and, after its grace, removes a spool file; a forwarder that
+// opened the plain name before the rename and wrote only after the removal (stalled past the grace) wrote into an unlinked inode:
+// the record was gone with no gap. A test-side preload removes the file between the forwarder's open and its write.
+test('EC-11: a replay that removes the spool file between the forwarder open and write does not lose the record', () => {
+  const dir = dataDir();
+  const tmp = dataDir();
+  const pre = join(tmp, 'remove-before-write.cjs');
+  writeFileSync(pre, `const fs = require('node:fs'); const open = fs.openSync, write = fs.writeSync; const spoolFds = new Map(); let removed = false;
+fs.openSync = function (p, ...a) { const fd = open.call(fs, p, ...a); if (/spool\\/\\d{4}-\\d{2}-\\d{2}\\.jsonl$/.test(String(p))) spoolFds.set(fd, String(p)); return fd; };
+fs.writeSync = function (fd, ...a) { const p = spoolFds.get(fd); if (p && !removed) { removed = true; const taken = p.replace(/\\.jsonl$/, '.replay-00000000-0000-4000-8000-000000000000.jsonl'); fs.renameSync(p, taken); fs.unlinkSync(taken); fs.writeFileSync(${JSON.stringify(join(tmp, 'removed'))}, ''); } return write.call(fs, fd, ...a); };
+require('node:module').syncBuiltinESMExports();\n`);
+  const r = spawnSync(process.execPath, ['--require', pre, FWD, 'hook', 'claude', 'p1'], { input: JSON.stringify(PAYLOAD), env: { PATH: process.env.PATH ?? '', XAIBO_DATA_DIR: dir }, timeout: 10_000 });
+  assert.equal(r.status, 0);
+  assert.ok(existsSync(join(tmp, 'removed')), 'the preload never removed the spool file: no spool append through fs.openSync/writeSync');
+  const lines = spooled(dir);
+  assert.equal(lines.length, 1, 'the record must be spooled again, not left in the removed file');
+  const p = parseEnvelope(lines[0]);
+  assert.ok(p.ok);
+  assert.deepEqual(p.envelope.payload, PAYLOAD);
+});
+
 /** Report mode: a registration (synthetic id) whose token hash matches a private token file. */
 function reportArgs(dir: string) {
   const id = '00000000-0000-4000-8000-0000000f0e01';
