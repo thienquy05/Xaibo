@@ -39,7 +39,8 @@ test('EC-31: the first free candidate wins; a holder is skipped and keeps listen
   } finally { holder.close(); }
 });
 
-test('documented limitation: a 127.0.0.1 bind succeeds over a wildcard holder of the same port (holder untouched)', { skip }, async () => {
+// macOS-only: Linux refuses a specific bind over a wildcard holder of the same port (EADDRINUSE), so there it cannot happen (PR #35 CI)
+test('documented limitation: a 127.0.0.1 bind succeeds over a wildcard holder of the same port (holder untouched)', { skip: skip || (process.platform !== 'darwin' && 'macOS-only bind behaviour') }, async () => {
   const port = await freePort();
   const holder = await hold(port, '0.0.0.0');
   try {

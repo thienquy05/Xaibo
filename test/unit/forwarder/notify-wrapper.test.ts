@@ -132,7 +132,10 @@ test('SIGTERM to the wrapper is forwarded to the original and mirrored', { timeo
 });
 
 test('capture failures still run the original: no service, malformed, oversized, non-object, missing type', () => {
-  for (const arg of ['{not json', '"x".repeat', JSON.stringify({ ...NOTE, pad: 'x'.repeat(300 * 1024) }), '[1,2]', JSON.stringify({ 'thread-id': 't' })]) {
+  // the oversized case only where one argument can exceed the 256 KiB cap: Linux refuses any single argument over 128 KiB
+  // (MAX_ARG_STRLEN) at spawn, so there the wrapper can never receive one (PR #35 CI)
+  const big = process.platform === 'darwin' ? [JSON.stringify({ ...NOTE, pad: 'x'.repeat(300 * 1024) })] : [];
+  for (const arg of ['{not json', '"x".repeat', ...big, '[1,2]', JSON.stringify({ 'thread-id': 't' })]) {
     const s = setup();
     const r = notify(s, [KEY, arg]);
     assert.equal(r.status, 0, arg.slice(0, 20));
