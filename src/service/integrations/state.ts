@@ -5,7 +5,7 @@
 // observation record codexHookStatus keeps (as the coverage banners do; code review M1).
 import type { DatabaseSync } from 'node:sqlite';
 import { CONNECT_LIMITS, GAP_REASONS, INTEGRATION_PAGE_MAX, REMOVAL_LIMIT, type IntegrationDetailResult, type IntegrationFact, type IntegrationKey, type IntegrationPageResult, type IntegrationRow,
-  type IntegrationState, type GrantState } from '../../shared/ipc.ts';
+  type IntegrationState, type GrantState, type NotifyView, type TelemetryView } from '../../shared/ipc.ts';
 import { CLAUDE_HOOK_EVENTS, claudeHookPolicy } from '../adapters/claude/hooks.ts';
 import { CODEX_HOOK_EVENTS } from '../adapters/codex/hooks.ts';
 import { codexHookStatus } from '../adapters/codex/setup.ts';
@@ -105,6 +105,10 @@ export interface PageDeps {
   trustSteps(p: Profile): string[];
   /** XAIBO-PROD-597 (P6-T08a slice B): an imported agent's grant state (no paths); absent or null for bundled agents. */
   grantState?(agent: string): GrantState | 'unavailable' | null;
+  /** XAIBO-PROD-732 (V1B-T04c): the profile's telemetry view (Connect.telemetryView); absent: null. */
+  telemetry?(p: Profile): TelemetryView | null;
+  /** XAIBO-PROD-739 (V1B-T06c2): a Codex profile's notify wrapper view (Connect.notifyView); absent: null. */
+  notify?(p: Profile): NotifyView | null;
 }
 
 const order = (k: IntegrationKey) => k.agent + '|' + (k.profileId ?? ''); // agent ids hold no '|'
@@ -188,7 +192,8 @@ export function answerIntegrationDetail(d: PageDeps, key: IntegrationKey): Integ
     // a boundary can carry a file's fractional mtime (Codex's change boundary): rounded up, so an earlier receipt never counts
     const at = p ? d.installedAt(p) : null;
     return { status: 'ready', observedAt: d.now, value: { row, profiles, entries, trustSteps, boundary: at === null ? null : Math.ceil(at),
-      compatibility: compatibility(d.catalog, key.agent, row.version).slice(0, 16), grants: d.grantState?.(key.agent) ?? null } }; // XAIBO-PROD-591, 597
+      compatibility: compatibility(d.catalog, key.agent, row.version).slice(0, 16), grants: d.grantState?.(key.agent) ?? null, // XAIBO-PROD-591, 597
+      telemetry: p && d.telemetry ? d.telemetry(p) : null, notify: p && d.notify ? d.notify(p) : null } }; // XAIBO-PROD-732, 739
   } catch {
     return { status: 'refused', code: 'failed' };
   }

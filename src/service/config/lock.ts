@@ -56,6 +56,14 @@ function holder(f: string): Held {
 }
 
 /** `writer` defaults to 'external', the class an in-app clear never touches. */
+/** XAIBO-PROD-732 (V1B-T04c E2E finding): the tokens of the locks this process holds now. */
+const mine = new Set<string>();
+/** Whether this process holds the operation lock (an in-process writer), whatever the stamp probe can tell: the OTLP sweep reads its
+ *  own apply's lock as busy, never blocked (without it a missing ps stamp made a held lock lock-unknown and closed the receiver). */
+export function heldByUs(dataDir: string): boolean {
+  try { const t = contentOf(lockFile(dataDir))?.['token']; return typeof t === 'string' && mine.has(t); } catch { return false; }
+}
+
 export function acquireLock(dataDir: string, writer: Writer = 'external'): Lock {
   privateDirs(dataDir); // 0700, own uid, no symlink
   const f = lockFile(dataDir), token = randomUUID(), start = ownStamp();
@@ -71,8 +79,10 @@ export function acquireLock(dataDir: string, writer: Writer = 'external'): Lock 
     throw e;
   }
   closeSync(fd);
+  mine.add(token);
   return {
     release() {
+      mine.delete(token);
       try { if (contentOf(f)?.['token'] === token) unlinkSync(f); } catch { /* left in place */ }
     },
   };

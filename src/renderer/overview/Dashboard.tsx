@@ -3,7 +3,7 @@
 // coverage notices, the live-set summary and the active view. Quantity semantics come from the pure modules
 // (totals.ts, queue.ts, usage/presentation.ts); while the collector is not running every live label reads "Last known".
 // Service-supplied strings go through visible() (EC-55).
-import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useMemo, useEffect, useReducer, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { uuid, type AgentStatus, type Banner, type HistoryCursor, type IntegrationKey, type LedgerFilter, type LiveStatus, type SessionRow, type UsageProfile, type UsageRecord, type UsageScope } from '../../shared/ipc.ts';
 import { METHOD_TEXT, provenanceLines } from '../usage/sign-in-view.ts';
 import { LoadingLine, RetryNotice } from '../components/RetryNotice.tsx';
@@ -12,6 +12,7 @@ import { retryIdle, retryStep, type Retry } from '../retry.ts';
 import { rovingKey } from '../components/virtual-list-model.ts';
 import { Coverage } from '../Coverage.tsx';
 import { MonthlyChart, type LedgerSnap, type MonthlyApi } from '../history/MonthlyChart.tsx';
+import { CompareView, type CompareApi, type CompareSnap } from '../compare/Compare.tsx';
 import { AgentStrip } from '../Health.tsx';
 import { clock, costText, formatTime, recordLabel, type LiveSetState } from '../model.ts';
 import { IconButton } from '../components/IconButton.tsx';
@@ -33,9 +34,11 @@ export interface UsageApi {
   history(scope: number, stream: string, from: number, to: number, cursor: HistoryCursor | null): Promise<{ records: UsageRecord[]; next: HistoryCursor | null }>;
   /** P5-T17b: the monthly usage ledger (optional where a caller has no service, e.g. render tests). */
   monthly?: MonthlyApi;
+  /** XAIBO-PROD-723 (V1B-T07b): Compare rows and its Project options (Agent Map roots); absent, Compare says unavailable. */
+  compare?: CompareApi['compare']; projects?: CompareApi['projects'];
 }
-export type View = 'live' | 'attention' | 'usage';
-const VIEWS: View[] = ['live', 'attention', 'usage'];
+export type View = 'live' | 'attention' | 'usage' | 'compare';
+const VIEWS: View[] = ['live', 'attention', 'usage', 'compare'];
 
 /** The local clock, re-read every `ms` while mounted (countdowns, Since); never a request to anything. */
 function useNow(ms: number): number {
@@ -57,6 +60,8 @@ export function Dashboard(p: {
   onMonthSessions?: (month: string, filter: LedgerFilter, snap: LedgerSnap) => void; ledgerRestore?: LedgerSnap | null;
   /** XAIBO-PROD-437: the selected view lives in the app, so it survives an area switch and Return to Dashboard. */
   view: View; onView: (v: View) => void;
+  /** XAIBO-PROD-723: the Compare filters, applied scope and metric, kept by the app across view and area switches. */
+  compareSnap?: CompareSnap | null; onCompareSnap?: (s: CompareSnap) => void;
   /** XAIBO-PROD-437 review M1: the record Return to Dashboard restores (its row stays mounted in the Live list). */
   focusId: number | null;
   /** XAIBO-PROD-657 (DD3-01): mission runs from the strip's list read (stale = last known; more = older runs not read) and their Needs you link. */
@@ -80,9 +85,14 @@ export function Dashboard(p: {
     live: 'Live sessions',
     attention: needsLabel(p.live.loaded, waiting, p.live.more, lastKnown) + mText, // XAIBO-PROD-694: no zero count
     usage: 'Usage and history',
+    compare: 'Compare',
   };
   const onKey = (e: KeyboardEvent, i: number) => rovingKey(e, i, VIEWS.length, buttons.current);
   const showLive = () => { setView('live'); requestAnimationFrame(() => document.getElementById('view-live-heading')?.focus()); };
+  // XAIBO-PROD-723: Compare's Observed quota history opens the existing Usage and history view (its own scope and range)
+  const showUsage = () => { setView('usage'); requestAnimationFrame(() => document.getElementById('view-usage-heading')?.focus()); };
+  const { compare, projects, monthly } = p.api;
+  const compareApi = useMemo<CompareApi | null>(() => (compare ? { compare, projects, models: monthly ? () => monthly({ agent: null, model: null }, null, 1).then((x) => x.models) : undefined } : null), [compare, projects, monthly]);
   return (
     <div className="x-dashboard">
       <div className="x-dashboard-head">
@@ -98,7 +108,8 @@ export function Dashboard(p: {
       </div>
       <Coverage banners={p.banners} agents={p.agents} />
       {p.live.loaded && p.liveFailed ? <RetryNotice thing="live sessions" verb="refresh" retry={liveRetry} onRetry={p.onRetryLive} /> : null}
-      {p.live.loaded ? <LiveSummary s={summary} rows={p.live.rows} series={series} lastKnown={lastKnown} /> : (
+      {/* XAIBO-PROD-723 (design §6.16.1): live-set tiles stay out of Compare (their scope differs); collection health stays */}
+      {view === 'compare' ? null : p.live.loaded ? <LiveSummary s={summary} rows={p.live.rows} series={series} lastKnown={lastKnown} /> : (
         <section aria-labelledby="summary-heading" className="x-summary">
           <h2 id="summary-heading">Live-session set</h2>
           {p.liveFailed ? <RetryNotice thing="live sessions" retry={liveRetry} onRetry={p.onRetryLive} /> : <LoadingLine text="Loading live sessions…" />}
@@ -107,6 +118,8 @@ export function Dashboard(p: {
       <div className="x-dashboard-panels">
         <section id={`view-${view}`} aria-labelledby={`view-${view}-heading`} className="x-view-body">
           {view === 'live' ? <LiveView live={p.live} lastKnown={lastKnown} focusId={p.focusId} onOpen={p.onOpen} />
+            : view === 'compare' ? (compareApi ? <CompareView api={compareApi} name={name} agents={(p.agents ?? []).map((a) => a.agent)} snap={p.compareSnap ?? null}
+                onSnap={(s) => p.onCompareSnap?.(s)} onQuota={showUsage} /> : <><h2 id="view-compare-heading" tabIndex={-1}>Compare</h2><p>Compare unavailable</p></>)
             : view === 'attention' ? <AttentionView queue={queue} loaded={p.live.loaded} failed={p.liveFailed} lastKnown={lastKnown} name={name} onShowLive={showLive} onOpen={p.onOpen} missions={ms} onOpenMission={p.onOpenMission} />
               : <>
                 <UsageView api={p.api} tick={p.tick} name={name} lastKnown={lastKnown} onOpenIntegration={p.onOpenIntegration} />

@@ -92,9 +92,10 @@ test('G5-N1: a session larger than the batch bound is purged in bounded transact
   assert.ok(h.txs.filter((t) => t.rows > 0).length >= Math.ceil(total / LIMITS.rows), 'one batch per bound');
   assert.ok(paceWait(h.writer, 0) > 0, 'run 179: purge transactions are timed for the writer\'s pace');
   // review L (code): a row-bounded step that deleted fewer rows than its bound is done, with no extra empty transaction;
-  // 17 = phase (a), the sweep, the two file-work transactions, the twelve steps with nothing to delete, events' last check;
+  // 18 = phase (a), the sweep, the two file-work transactions, the thirteen steps with nothing to delete (XAIBO-PROD-733: otel_records),
+  // events' last check;
   // + 6 settle batches (round 2: 25 requests, turns and readings at 5 a batch, then the session and model keys)
-  assert.ok(h.txs.filter((t) => t.rows === 0).length <= 23, `empty transactions: ${h.txs.filter((t) => t.rows === 0).length}`);
+  assert.ok(h.txs.filter((t) => t.rows === 0).length <= 24, `empty transactions: ${h.txs.filter((t) => t.rows === 0).length}`);
   assert.ok(atLive !== undefined && atLive > 0, 'a live commit ran between batches, before the purge finished');
   assert.equal(n(h.db, 'SELECT count(*) AS n FROM events WHERE native_id = ?', 'live-1'), 1, 'the live write committed');
   assert.equal(h.rows(), 0);

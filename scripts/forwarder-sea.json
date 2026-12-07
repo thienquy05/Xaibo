@@ -3,5 +3,6 @@
   "mainFormat": "module",
   "output": ".cache/sea/xaibo-forwarder",
   "useCodeCache": false,
-  "disableExperimentalSEAWarning": true
+  "disableExperimentalSEAWarning": true,
+  "execArgvExtension": "none"
 }

@@ -636,6 +636,8 @@ export class Writer {
   /** P4-T10c2: when the oldest queued batch was enqueued, and the peak enqueue-to-flush wait since the last take. */
   #since: number | undefined;
   #peak = 0;
+  /** V1B-T12a (XAIBO-PROD-720): the peak count of queued batches since the last take. */
+  #backlog = 0;
 
   constructor(db: DatabaseSync, o: WriterOptions = {}) {
     this.#db = db;
@@ -644,6 +646,9 @@ export class Writer {
 
   /** The peak queue age (ms) since the previous call; resets it. A live commit bypasses the queue and adds nothing. */
   takeQueueAgeMs(): number { const p = this.#peak; this.#peak = 0; return p; }
+
+  /** V1B-T12a (XAIBO-PROD-720): the peak number of queued batches since the previous call; resets it. */
+  takeBacklogMax(): number { const p = this.#backlog; this.#backlog = 0; return p; }
 
   /** True from a disk-full commit until the next commit succeeds (EC-44). */
   get diskFull(): boolean { return this.#full; }
@@ -709,6 +714,7 @@ export class Writer {
   enqueue(batch: Batch, live: boolean): Promise<Batch> {
     return new Promise((resolve, reject) => {
       (live ? this.#live : this.#backfill).push({ batch, resolve, reject });
+      this.#backlog = Math.max(this.#backlog, this.#live.length + this.#backfill.length);
       this.#since ??= this.#o.now();
       this.#rows += batch.events.length;
       this.#bytes += batchBytes(batch);

@@ -1,7 +1,9 @@
 // XAIBO-PROD-104 (P1-T06): versioned IPC messages with hand-written validation; invalid messages dropped and counted.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { accept, applyRefusal, healthText, parseHealth, parsePortMessage, parsePortRequest, parseServiceCommand, parseServiceEvent, READ_ONLY_BANNER } from '../../src/shared/ipc.ts';
+import { randomUUID } from 'node:crypto';
+import { accept, applyRefusal, CATEGORY_IDS, COMPARE_METRICS, healthText, METRICS_PAGE, parseHealth, parseMetricsReply, parseMetricsRequest, parsePortMessage, parsePortRequest, parseServiceCommand, parseServiceEvent, READ_ONLY_BANNER, SERVICE_METRICS, validateSample as validateSampleIpc } from '../../src/shared/ipc.ts';
+import { validateSample as validateSampleMetrics } from '../../src/shared/metrics.ts';
 
 test('service commands: known types pass, extra fields are stripped', () => {
   for (const type of ['quit', 'wake', 'port', 'reloadPrices'] as const) assert.deepEqual(parseServiceCommand({ v: 1, type, extra: 'x' }), { v: 1, type });
@@ -351,9 +353,9 @@ test('P4-T10c1: the resync push carries nothing; extra fields are stripped', () 
 });
 
 test('P4-T10c2: metrics carry every known key as a safe non-negative integer; anything else is stripped or rejected', () => {
-  const metrics = { writerQueueAgeMs: 0, parseLagMs: 1500, walBytes: 1 << 20, watchHandles: 200, statusSessions: 500, deltaResyncs: 7, diskFull: 1 };
+  const metrics = { writerQueueAgeMs: 0, parseLagMs: 1500, walBytes: 1 << 20, watchHandles: 200, statusSessions: 500, deltaResyncs: 7, diskFull: 1, metricsPaused: 0 };
   assert.deepEqual(parseServiceEvent({ v: 1, type: 'metrics', metrics: { ...metrics, path: '/tmp/x' }, extra: 'x' }), { v: 1, type: 'metrics', metrics });
-  for (const bad of [{ walBytes: -1 }, { walBytes: 1.5 }, { walBytes: '1' }, { walBytes: 2 ** 53 }, { diskFull: null }, { parseLagMs: undefined }]) {
+  for (const bad of [{ walBytes: -1 }, { walBytes: 1.5 }, { walBytes: '1' }, { walBytes: 2 ** 53 }, { diskFull: null }, { parseLagMs: undefined }, { metricsPaused: undefined }, { metricsPaused: -1 }]) {
     assert.equal(parseServiceEvent({ v: 1, type: 'metrics', metrics: { ...metrics, ...bad } }), null, JSON.stringify(bad));
   }
   for (const bad of [null, [], 'x']) assert.equal(parseServiceEvent({ v: 1, type: 'metrics', metrics: bad }), null);
@@ -499,4 +501,143 @@ test('lockClearPreview and the lock-clear apply kind parse strictly', () => {
   assert.deepEqual(parsePortMessage({ v: 1, type: 'lockClearPreview', id: 3, result: { status: 'refused', code: 'lock-manual' } }), { v: 1, type: 'lockClearPreview', id: 3, result: { status: 'refused', code: 'lock-manual' } });
   assert.equal(parsePortMessage({ v: 1, type: 'lockClearPreview', id: 3, result: { status: 'cleared' } }), null, 'a preview request never answers an outcome');
   assert.deepEqual(applyRefusal('lock-changed'), { status: 'refused', code: 'lock-changed' });
+});
+
+// V1B-T12a (review r1 #9): the metrics-store paused flag is its own key, separate from the SQLite diskFull.
+test('V1B-T12a: SERVICE_METRICS carries metricsPaused (0/1) beside diskFull', () => {
+  assert.deepEqual([...SERVICE_METRICS], ['writerQueueAgeMs', 'parseLagMs', 'walBytes', 'watchHandles', 'statusSessions', 'deltaResyncs', 'diskFull', 'metricsPaused']);
+  const metrics = { writerQueueAgeMs: 0, parseLagMs: 0, walBytes: 0, watchHandles: 0, statusSessions: 0, deltaResyncs: 0, diskFull: 0, metricsPaused: 1 };
+  assert.deepEqual(parseServiceEvent({ v: 1, type: 'metrics', metrics }), { v: 1, type: 'metrics', metrics });
+});
+
+// V1B-T12a (review r1 #1): main forwards the renderer's paint-stage summary to the service; exact keys, numbers only.
+test('V1B-T12a: paintStats main -> service command: exact keys, finite >= 0, integer n, maxMs <= sumMs', () => {
+  const ok = { v: 1, type: 'paintStats', n: 2, sumMs: 30.5, maxMs: 20 } as const;
+  assert.deepEqual(parseServiceCommand(ok), ok);
+  assert.deepEqual(parseServiceCommand({ ...ok, n: 0, sumMs: 0, maxMs: 0 }), { ...ok, n: 0, sumMs: 0, maxMs: 0 });
+  for (const bad of [{ n: 1.5 }, { n: -1 }, { n: '2' }, { sumMs: -1 }, { maxMs: NaN }, { sumMs: Infinity }, { maxMs: 40 }, { path: '/tmp/x' }, { v: 2 }]) {
+    assert.equal(parseServiceCommand({ ...ok, ...bad }), null, JSON.stringify(bad));
+  }
+  assert.equal(parseServiceCommand({ v: 1, type: 'paintStats', n: 2, sumMs: 30.5 }), null, 'missing key');
+});
+
+// XAIBO-PROD-721 (V1B-T12b): the Diagnostics query channel renderer -> main: two exact request shapes (main fixes the page
+// size); main's reply is re-validated in the renderer (validateSample per sample, at most METRICS_PAGE samples).
+test('V1B-T12b: parseMetricsRequest: page (optional positive integer before) or export; exact keys', () => {
+  assert.equal(METRICS_PAGE, 50);
+  assert.deepEqual(parseMetricsRequest({ op: 'page' }), { op: 'page' });
+  assert.deepEqual(parseMetricsRequest({ op: 'page', before: 5 }), { op: 'page', before: 5 });
+  assert.deepEqual(parseMetricsRequest({ op: 'export' }), { op: 'export' });
+  assert.deepEqual(parseMetricsRequest({ op: 'page', before: 253_402_300_799_999 }), { op: 'page', before: 253_402_300_799_999 }); // the last ms of year 9999
+  for (const bad of [{ op: 'page', before: 0 }, { op: 'page', before: -1 }, { op: 'page', before: 253_402_300_800_000 }, { op: 'page', before: 8.64e15 + 1 }, { op: 'page', before: 1.5 }, { op: 'page', before: '5' }, { op: 'page', before: NaN },
+    { op: 'page', limit: 10 }, { op: 'export', path: '/tmp/x' }, { op: 'delete' }, {}, null, [], 'page']) {
+    assert.equal(parseMetricsRequest(bad), null, JSON.stringify(bad));
+  }
+});
+
+test('V1B-T12b: parseMetricsReply: a page of valid samples or a fixed status; anything else is null', () => {
+  assert.equal(validateSampleIpc, validateSampleMetrics, 'one validator, re-exported by shared/metrics.ts');
+  const s = { v: 1, t0: 1_000, t1: 301_000, m: { hookN: 1, hookSumMs: 2, hookMaxMs: 2 } };
+  const page = { status: 'ok', now: 400_000, samples: [s], more: false, skipped: 0, bytes: 4_096, oldest: 1_000, paused: 0 };
+  assert.deepEqual(parseMetricsReply(page), page);
+  assert.deepEqual(parseMetricsReply({ ...page, bytes: null, oldest: null, paused: null, samples: [] }), { ...page, bytes: null, oldest: null, paused: null, samples: [] });
+  for (const status of ['saved', 'canceled', 'failed', 'invalid']) assert.deepEqual(parseMetricsReply({ status }), { status });
+  for (const bad of [{ samples: [{ ...s, m: { hookN: 'x' } }] }, { samples: [{ ...s, note: 'x' }] }, { samples: Array(51).fill(s) }, { extra: 1 },
+    { paused: 3 }, { bytes: -1 }, { more: 'no' }, { now: 1.5 }, { skipped: -1 }, { status: 'done' }]) {
+    assert.equal(parseMetricsReply({ ...page, ...bad }), null, JSON.stringify(bad));
+  }
+  assert.equal(parseMetricsReply({ status: 'saved', path: '/tmp/x' }), null);
+  assert.equal(parseMetricsReply(null), null);
+});
+
+// XAIBO-PROD-722 (V1B-T07a): the Compare port request and reply: exact keys, a MapGroup or null, a bounded range; the reply
+// carries at most 16 agent rows, each with exactly the 16 metrics of fixed shape (numbers >= 0 or null, fixed enums).
+test('V1B-T07a: compare request: filter exact keys, safe-integer range 0 < from < to within 400 days, MapGroup or null', () => {
+  const filter = { agent: 'claude', model: null, group: { project: null, at: { repo: 'repo-a', worktree: null } }, from: 1_000, to: 2_000 };
+  assert.deepEqual(parsePortRequest({ v: 1, type: 'compare', id: 3, filter }), { v: 1, type: 'compare', id: 3, filter });
+  assert.deepEqual(parsePortRequest({ v: 1, type: 'compare', id: 3, filter: { ...filter, group: null, agent: null, model: 'm' } }), { v: 1, type: 'compare', id: 3, filter: { ...filter, group: null, agent: null, model: 'm' } });
+  for (const bad of [{ from: 2_000 }, { from: 0 }, { to: 1.5 }, { to: 1_000 + 401 * 86_400_000 }, { agent: 'Not An Id!' }, { model: 5 }, { group: { project: 'x', at: null } }, { extra: 1 }]) {
+    assert.equal(parsePortRequest({ v: 1, type: 'compare', id: 3, filter: { ...filter, ...bad } }), null, JSON.stringify(bad));
+  }
+  assert.equal(parsePortRequest({ v: 1, type: 'compare', id: 3 }), null);
+});
+
+// Gate B r2 (GB-2, XAIBO-PROD-742): the renderer sends local midnights, so 400 inclusive days across DST changes can be 400 days + 1 h
+// (New York 2025-10-30 00:00 EDT to 2026-12-04 00:00 EST); the shared filter check accepts it and still refuses 401 days.
+test('compare request: a 400-day local range across DST changes (400 days + 1 h) is accepted', () => {
+  const filter = { agent: null, model: null, group: null, from: Date.UTC(2025, 9, 30, 4), to: Date.UTC(2026, 11, 4, 5) };
+  assert.equal(filter.to - filter.from, 400 * 86_400_000 + 3_600_000);
+  assert.deepEqual(parsePortRequest({ v: 1, type: 'compare', id: 3, filter }), { v: 1, type: 'compare', id: 3, filter });
+  assert.equal(parsePortRequest({ v: 1, type: 'compare', id: 3, filter: { ...filter, to: filter.from + 401 * 86_400_000 } }), null);
+});
+
+test('V1B-T07a: compare reply: at most 16 rows, all 16 metrics, metric shape and enums; failed form', () => {
+  const metric = { value: 2, covered: 1, eligible: 2, basis: 'sessions', subtotal: true, uncertain: false, reason: null };
+  const metrics = Object.fromEntries(COMPARE_METRICS.map((k) => [k, metric]));
+  const ok = { v: 1, type: 'compare', id: 4, asOf: 5_000, rows: [{ agent: 'claude', metrics }] };
+  assert.deepEqual(parsePortMessage(ok), ok);
+  assert.deepEqual(parsePortMessage({ v: 1, type: 'compare', id: 4, asOf: 5_000, rows: [], failed: true }), { v: 1, type: 'compare', id: 4, asOf: 5_000, rows: [], failed: true });
+  const unavailable = { value: null, covered: null, eligible: null, basis: 'sessions', subtotal: false, uncertain: false, reason: 'not-recorded' };
+  assert.ok(parsePortMessage({ ...ok, rows: [{ agent: 'codex', metrics: { ...metrics, findings: unavailable } }] }));
+  const { findings: _f, ...missing } = metrics;
+  for (const rows of [Array(17).fill(ok.rows[0]), [{ agent: 'claude', metrics: missing }], [{ agent: 'claude', metrics: { ...metrics, extra: metric } }],
+    [{ agent: 'claude', metrics: { ...metrics, turns: { ...metric, value: -1 } } }], [{ agent: 'claude', metrics: { ...metrics, turns: { ...metric, basis: 'days' } } }],
+    [{ agent: 'claude', metrics: { ...metrics, turns: { ...metric, reason: 'guess' } } }], [{ agent: 'claude', metrics: { ...metrics, turns: { ...metric, note: 'x' } } }],
+    [{ agent: 'claude', metrics: { ...metrics, cost: { ...metric, value: Infinity } } }]]) {
+    assert.equal(parsePortMessage({ ...ok, rows }), null);
+  }
+});
+
+test('V1B-T08a: categories request: exact keys, store session id', () => {
+  assert.deepEqual(parsePortRequest({ v: 1, type: 'categories', id: 5, session: 7 }), { v: 1, type: 'categories', id: 5, session: 7 });
+  for (const bad of [{ session: -1 }, { session: 1.5 }, { session: '7' }, { session: null }, { extra: 1 }]) {
+    assert.equal(parsePortRequest({ v: 1, type: 'categories', id: 5, session: 7, ...bad }), null, JSON.stringify(bad));
+  }
+  assert.equal(parsePortRequest({ v: 1, type: 'categories', id: 5 }), null);
+});
+
+test('V1B-T08a: categories reply: exactly the 12 rows in order, integers, fixed enums; failed form; no strings beyond enums', () => {
+  const rows = CATEGORY_IDS.map((id) => ({ id, tokens: id === 'systemPrompt' ? 1000 : null, reason: id === 'systemPrompt' || id === 'messages' ? null : 'skills-incomplete' }));
+  const ok = { v: 1, type: 'categories', id: 4, session: 9, generation: 2, used: 10_000, state: 'ok', rows, remainder: { kind: 'unattributed', tokens: 9000, estimated: true } };
+  assert.deepEqual(parsePortMessage(ok), ok);
+  const failed = { v: 1, type: 'categories', id: 4, session: 9, generation: null, used: null, state: 'no-total', rows: [], remainder: null, failed: true };
+  assert.deepEqual(parsePortMessage(failed), failed);
+  const bads: object[] = [
+    { rows: rows.slice(1) }, { rows: [rows[1], rows[0], ...rows.slice(2)] }, { rows: [] },
+    { rows: rows.map((r, i) => (i === 2 ? { ...r, reason: 'other' } : r)) }, { rows: rows.map((r, i) => (i === 2 ? { ...r, tokens: -1 } : r)) },
+    { rows: rows.map((r, i) => (i === 2 ? { ...r, tokens: 1.5 } : r)) }, { rows: rows.map((r, i) => (i === 2 ? { ...r, text: 'secret' } : r)) },
+    { state: 'other' }, { remainder: { kind: 'other', tokens: 1, estimated: true } }, { remainder: { kind: 'residual', tokens: 1, estimated: 'yes' } },
+    { generation: -1 }, { used: 'x' }, { extra: 1 }, { failed: false }, { failed: true }, { remainder: null }, { state: 'mismatch' },
+  ];
+  for (const bad of bads) assert.equal(parsePortMessage({ ...ok, ...bad }), null, JSON.stringify(bad));
+});
+
+test('V1B-T09a: inspector request: exact keys, a uuid profile id', () => {
+  const profile = randomUUID();
+  assert.deepEqual(parsePortRequest({ v: 1, type: 'inspector', id: 5, profile }), { v: 1, type: 'inspector', id: 5, profile });
+  for (const bad of [{ profile: 'p1' }, { profile: null }, { profile: 7 }, { extra: 1 }, { session: 3 }]) {
+    assert.equal(parsePortRequest({ v: 1, type: 'inspector', id: 5, profile, ...bad }), null, JSON.stringify(bad));
+  }
+});
+
+test('V1B-T09a: inspector reply: bounded items, fixed facet enums, gaps and placeholder; failed form', () => {
+  const profile = randomUUID();
+  const item = { kind: 'server', name: 'docs', configured: { state: 'observed', source: 'user-config', scope: 'profile', at: 10 },
+    loaded: { state: 'unknown', reason: 'runtime-unverified' }, called: { state: 'unknown', reason: 'no-invocation-mapping' } };
+  const ok = { v: 1, type: 'inspector', id: 4, profile, agent: 'claude', readAt: 10, items: [item], gaps: [{ source: 'claude-skills', reason: 'unreadable' }], placeholder: null, truncated: false };
+  assert.deepEqual(parsePortMessage(ok), ok);
+  const agy = { ...ok, agent: 'agy', items: [], gaps: [], placeholder: { configured: 'no-inventory', loaded: 'no-runtime-inventory', called: 'no-invocation-mapping' } };
+  assert.deepEqual(parsePortMessage(agy), agy);
+  const failed = { v: 1, type: 'inspector', id: 4, profile, agent: null, readAt: null, items: [], gaps: [], placeholder: null, truncated: false, failed: true };
+  assert.deepEqual(parsePortMessage(failed), failed);
+  const bads: object[] = [
+    { items: [{ ...item, kind: 'plugin' }] }, { items: [{ ...item, name: '' }] }, { items: [{ ...item, name: 'n'.repeat(129) }] }, { items: [{ ...item, name: 'a\x00b' }] },
+    { items: [{ ...item, configured: { state: 'observed', source: 'prompt', scope: 'profile', at: 1 } }] }, { items: [{ ...item, configured: { state: 'observed', source: 'user-config', scope: 'session', at: 1 } }] },
+    { items: [{ ...item, configured: { state: 'observed', source: 'user-config', scope: 'profile', at: -1 } }] }, { items: [{ ...item, loaded: { state: 'unknown', reason: 'other' } }] },
+    { items: [{ ...item, loaded: { state: 'unknown', reason: 'runtime-unverified', text: 'x' } }] }, { items: [{ ...item, extra: 1 }] },
+    { items: Array.from({ length: 201 }, () => item) }, { gaps: [{ source: 'other', reason: 'unreadable' }] }, { gaps: [{ source: 'claude-skills', reason: 'other' }] },
+    { placeholder: { configured: 'other', loaded: 'no-inventory', called: 'no-inventory' } }, { agent: 'Bad Agent!' }, { readAt: 'x' }, { truncated: 'no' },
+    { extra: 1 }, { failed: false }, { failed: true }, { profile: 'p1' },
+  ];
+  for (const bad of bads) assert.equal(parsePortMessage({ ...ok, ...bad }), null, JSON.stringify(bad));
 });

@@ -89,6 +89,7 @@ Procedure: P0-T04 (`guard.ts snapshot|compare`), P0-T05 (runner, deny wrapper, n
 | S12 Capacity/latency | required (capacity) | Pass-narrowed (owner: personal profile, D-P0-24) | §7.1 layout C; batch 100 rows/50 ms/1 MiB; per-file watch + 5 s scan | FR-02, Q8, Q19, App. E #20/#26 (proposed) | [S12](#s12--capacitylatency-feasibility) |
 | S13 Passive usage/context/cost | required; no qualifying tee returns to owner | Pass-narrowed (C8 partial) | SEA statusLine tee; Claude account scope unverified; Codex salted-hash account marker | FR-51, §5.11, §5.12, App. E #22 | [S13](#s13--passive-usage-context-and-cost) |
 | S14 Sign-in signals | required before P6-T01a (FR-54); a negative result is valid | Pass-narrowed (owner approved, D-P6-15): Claude subscription only, others not-run | Claude 2.1.332 statusLine `rate_limits` windows present and repeatable under subscription, but not shown to discriminate; no explicit method field | FR-54, S-38, EC-109/110 | [S14](#s14--sign-in-signals) |
+| S8 OTLP producers | required before T03..T06 (v1-B setup record) | Pass-narrowed (owner accepted, D-B-08) | Claude 2.1.337 and Codex 0.160.0 deliver OTLP/HTTP JSON logs and metrics to the loopback receiver under the SEC2 checks; no re-send on failure; Codex sends content with `log_user_prompt = false` | S-19, SEC2, §5.5, EC-30/31/77/89, App. E #9/#10/#15/#21 | [S8](#s8--otlphttp-json-producers-v1b-s8-t1-2026-12-05) |
 
 ## 2. Per-spike sections
 
@@ -867,6 +868,75 @@ Longest sequence 182 characters (agy, with `msg`); keys `state`, `kind`, `app`, 
 **2.5 Findings for the product (owner decides).** (1) Claude 2.1.334 and agy 1.5.6 report only after the probe is answered; with T11's probe answering off, Xaibo sees no reports from either. (2) Candidate production allowlist (FR-55: only tested version/response pairs): Claude 2.1.334 and agy 1.5.6 with the minimal reply; answering left Claude's own output unchanged. (3) Turn states seen after the probe answer (2.4b): Claude `working`/`done`; agy `working`/`done` and `blocked:kind=permission`. Owner decided to answer for both (D-A-15). (4) Codex and Gemini have no OSC 7501 support on these versions.
 
 **Optional S2 Claude TUI case:** partly covered here: Claude 2.1.334's TUI started, took the trust Enter and quit cleanly in a node-pty PTY outside the S2 app; its rendering in the S2 app (xterm) was not run.
+
+### S8 — OTLP/HTTP JSON producers (V1B-S8-T1, 2026-12-05)
+
+**2.1 Question and refs.** Which OTLP/HTTP JSON contract do the pinned Claude and Codex versions actually deliver to a loopback receiver: config syntax, signal paths, auth header, Host/Origin, payload shapes, batching, behaviour on 5xx/4xx/receiver down, exporter preservation, cost-field status, content with the content switches off, and Codex surface coverage? Plan V1B-S8-T1 and the v1-B setup record "Entry and producers" (D-B-01); PRD S-19, SEC2, §5.5 OTel rows, EC-30/31/77/89, App. E #9/#10/#15/#21, D-13. Design: Codex, with Claude's review R1–R4; Codex first review of the implementation r1–r6 reject, r7 approve.
+
+**2.2 Criteria**
+
+| ID | Criterion | Status | Evidence |
+|---|---|---|---|
+| S8-C1 | Candidate config accepted and delivering | pass | Claude user-settings `env` and Codex `[otel]` delivered on every success start; no config error |
+| S8-C2 | Signal paths | pass for logs and metrics; traces not configured | `/v1/logs`, `/v1/metrics` both agents (Codex app-server: logs only in the window) |
+| S8-C3 | Token header delivered | pass | every request carried the run token |
+| S8-C4 | Exact loopback Host, no Origin | pass | no Host or Origin rejection on any request |
+| S8-C5 | JSON media type, body within 1,000,000 bytes | pass | no media or size rejection |
+| S8-C6 | Payload shapes: envelopes, event and metric names, attribute keys, correlation | pass | `evidence/s8.json` rows and key paths |
+| S8-C7 | Timing: first receipt, batch gap, receipt near exit | pass-narrowed | first receipt under 5 s for both signals; log batches under 5 s apart; metrics once per start (periodic interval not measured) |
+| S8-C8 | Behaviour on 503 / 400 / receiver down | pass (observed) | no re-send of a rejected batch and nothing after recovery; every start completed |
+| S8-C9 | Existing-exporter preservation (EC-30) | not established | Claude `console,otlp`: OTLP arrived and Claude metric/event names appeared in its output, but not in a recognized console record shape; Codex: one exporter key, not run |
+| S8-C10 | Cost fields are agent estimates (D-13); provider-billed amount | pass | Claude `cost_usd`, `cost_usd_micros`, `claude_code.cost.usage` (estimates); Codex none; no verified billed amount for either |
+| S8-C11 | Content absent with the content switches off | Claude pass; **Codex fail** | Claude prompt/response/tool events carry redacted values only; Codex prompt text, tool `arguments`/`output` and `prompt` values arrive with `log_user_prompt = false` |
+| S8-C12 | Surface coverage | pass-narrowed | Claude CLI; Codex exec and app-server; Codex IDE not-run (UNVERIFIED); Gemini deferred; agy no telemetry contract |
+| S8-C13 | Endpoint range (eight loopback candidates, first free) | pass | first candidate bound in both blocks; occupied-prefix and all-busy cases in synthetic tests |
+| S8-C14 | Safety and privacy of the run | pass | guard MATCH around every start; profile config restored byte-identical; recorded supervisors confirmed gone after each start; evidence holds names and key paths only |
+
+**2.3 Method.** `spikes/s8-otlp/` (README runbook): a `node:http` receiver on 127.0.0.1 with the SEC2 checks and scripted 503 / 400 / down windows; a pure evaluator (`criteria.ts`) that keeps names and key paths only; a collector that edits only the sentinel disposable profiles, refuses symlinks and restores the config byte for byte after the agent processes are confirmed gone; `run.sh` with a guard snapshot/compare, a deadline and an 8 MiB per-file cap per start. Candidate config names were first checked against the installed binaries' strings. The owner ran `run.sh claude` and `run.sh codex` (2026-12-05) on the signed-in subscription profiles: Claude hold (tool prompt), quick, 503, 400, down, console+otlp exporter; Codex exec tool prompt, quick, 503, 400, down, plus one app-server turn through `spikes/s6/app-server-probe.ts basic`. Prompts: "Reply with the single word OK." and, for the first start, "Read README.txt using a file-reading tool, then reply with the single word OK." Raw captures stay local (`.cache/spike-results/s8/raw`) and hold account identifiers; only the owner ran the reducer.
+
+**2.4 Evidence** (Claude 2.1.337; Codex 0.160.0)
+
+| | Claude CLI | Codex exec | Codex app-server |
+|---|---|---|---|
+| Config (UNVERIFIED before the run, now delivering) | `env`: `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_LOGS_EXPORTER`/`OTEL_METRICS_EXPORTER=otlp`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`; content switches unset | `[otel]` `log_user_prompt = false`, `exporter` and `metrics_exporter` = `{ otlp-http = { endpoint, protocol = "json", headers } }` | same config |
+| Events | `claude_code.` + `api_request`, `assistant_response`, `user_prompt`, `tool_decision`, `tool_result`, `mcp_server_connection`, `plugin_loaded`, `managed_settings_resolved` | `codex.` + `api_request`, `conversation_starts`, `sse_event`, `startup_phase`, `tool_decision`, `tool_result`, `turn_ttft`, `user_prompt`, `websocket_connect`, `websocket_request` | as exec without the tool events |
+| Metrics | `claude_code.` + `token.usage`, `cost.usage`, `session.count`, `active_time.total` | many `codex.*` (startup, MCP, plugins, skills, rollout, SQLite, websocket, turn and tool timings), incl. `codex.turn.token_usage` | none in the window |
+| Usage attributes | `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens` (+ 5m/1h), `cost_usd`, `model`, `ttft_ms`, `duration_ms` | `input_token_count`, `output_token_count`, `cached_token_count`, `cache_write_token_count`, `reasoning_token_count`, `tool_token_count`, `model`, `ttft_ms` | same as exec |
+| Correlation | `session.id`, `prompt.id` (strings), `event.sequence` (int), `tool_use_id`, `request_id`; `app.entrypoint` absent | `conversation.id`, `call_id` | `conversation.id` |
+| Identity attributes | `user.email`, `user.account_uuid`, `user.account_id`, `user.id`, `organization.id` | `user.email`, `user.account_id`, `host.name` | same as exec |
+| Sign-in hints (S14 follow-up) | `anthropic.plan`, `anthropic.provider` | `auth_mode`, `auth.mode` | same as exec |
+| Content off | prompt, response, tool: verified (redacted values only) | **detected**: prompt text, `arguments`, `output`, `prompt` (`input` possibly a metric attribute) | **detected**: `prompt` |
+
+- Failure modes (both agents): a batch answered 503 or 400 was never re-sent and no later batch arrived in the window; after a 30 s outage nothing was delivered on recovery. Every start still completed normally.
+- Start 1 for Claude: the throwaway project sits under the repo, so Claude showed "Allow external CLAUDE.md file imports?" (the repo `CLAUDE.md` imports `AGENTS.md`) and the session closed early; its batch-gap timing therefore describes a short session, and the periodic metric interval stays unmeasured. A re-run would move the project outside the repo.
+- block-end flagged new processes in both blocks: macOS services and browser helpers, none from the spike; the recorded supervisors were confirmed gone after every start.
+
+**2.5 Decision.** Owner approved 2026-12-05 with the recommended choices (record_decision 6275; D-B-08): **Pass-narrowed.** Verified default-off producer contracts: Claude 2.1.337 CLI (logs and metrics) and Codex 0.160.0 exec/app-server (logs; metrics on exec) with the config above. Owner choices (recommended option taken for each):
+1. **Codex content.** Codex telemetry carries prompt text and tool arguments/output even with `log_user_prompt = false`. Recommended: keep received content per P1 (setup record) and say so in the Codex OTel Connect preview; alternatives: drop content-bearing attributes at ingest, or keep the Codex producer off.
+2. **Identity attributes.** Recommended: strip `user.email`, `user.account_*`, `user.id`, `organization.id` and `host.name` at ingest (never stored or shown), keeping session, prompt, conversation and call ids.
+3. **Exporter preservation (EC-30).** Recommended: detect an existing exporter for either agent and never replace it without an explicit choice; Codex is replace-only (one exporter key); Claude coexistence stays unverified.
+4. **Endpoint range.** Recommended: accept the eight-candidate, first-free range.
+
+**2.6 Consequences.** T03: the receiver answers 200 to every valid request and keeps 4xx/5xx for genuine rejections, because neither producer re-sends; gaps are disclosed as coverage. The SEC2 checks (token header, exact Host, no Origin, JSON, 1 MB) are compatible with both producers. T04: Claude user-settings `env` keys and a Codex `[otel]` text block (explicit `metrics_exporter`, so no fall-through to the statsig default). T05: map the event and metric names above; usage from `api_request` token attributes (Claude) and `codex.api_request` / `codex.turn.token_usage` (Codex), never added to overlapping native usage; correlation by `session.id`/`prompt.id`/`event.sequence` and `conversation.id`; `app.entrypoint` is not available. Traces, the Claude metric interval, Claude exporter coexistence and Codex IDE coverage stay UNVERIFIED; a version change re-runs S8.
+
+### O-T06-1 — Codex notify contract (V1B-T06, 2026-12-06)
+
+Owner choice "Live check first" (D-B-12 O-T06-1, D-B-13). `spikes/notify-check` (commit `a7250ff`; independent review PASS WITH FIXES, 6 fixes before the run): the disposable codex-a profile's root `notify` set to a recorder through the Phase 0 runner, guard snapshot before and **MATCH** after, profile config restored byte-identical. 1 prompt (`codex exec`, "Reply with the single word OK."); the TUI start was not needed. Evidence: `spikes/notify-check/evidence/notify.json` (key names, enum, JSON types, booleans only).
+
+| Fact (Codex 0.160.0, exec) | Result |
+|---|---|
+| notify runs on a completed turn | yes, once |
+| Appended arguments | exactly one, a JSON object |
+| `type` | `agent-turn-complete` |
+| Keys | `client`, `cwd`, `input-messages` (array), `last-assistant-message`, `thread-id`, `turn-id`, `type` (all strings except input-messages); `client` is not in the documented list |
+| `thread-id` | UUID that names the session's rollout file (= the session id Xaibo ingests) |
+| `turn-id` | present |
+| `cwd` | a string; equality with the launch directory **unverified**: Codex's own workdir line was the project, but the recorder's case-preserving realpath comparison failed (most likely a case-only path difference) |
+| Environment | inherited from Codex (the runner's variables reached the notifier) |
+| stdin | not a TTY |
+| Codex sandbox around notify | none observed (the recorder wrote outside the workspace) |
+
+Not run: the TUI, app-server and IDE surfaces (same core; unverified); notify types other than `agent-turn-complete`. Consequence: the V1B-T06b mapping (notify `agent-turn-complete` -> turn end, thread id as the session) is verified for exec and stays; T06c ships with the status effect. A Codex version change re-runs this check.
 
 ## 3. Cross-spike decisions
 

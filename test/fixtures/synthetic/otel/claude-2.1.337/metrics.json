@@ -1,0 +1,150 @@
+{
+ "resourceMetrics": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "claude-code"
+      }
+     },
+     {
+      "key": "user.email",
+      "value": {
+       "stringValue": "IDENTITY-CANARY-EMAIL"
+      }
+     },
+     {
+      "key": "user.account_uuid",
+      "value": {
+       "stringValue": "IDENTITY-CANARY-UUID"
+      }
+     },
+     {
+      "key": "user.account_id",
+      "value": {
+       "stringValue": "IDENTITY-CANARY-ACCOUNT"
+      }
+     },
+     {
+      "key": "user.id",
+      "value": {
+       "stringValue": "IDENTITY-CANARY-USER"
+      }
+     },
+     {
+      "key": "organization.id",
+      "value": {
+       "stringValue": "IDENTITY-CANARY-ORG"
+      }
+     }
+    ]
+   },
+   "scopeMetrics": [
+    {
+     "scope": {
+      "name": "com.anthropic.claude_code",
+      "version": "2.1.337"
+     },
+     "metrics": [
+      {
+       "name": "claude_code.token.usage",
+       "unit": "tokens",
+       "sum": {
+        "aggregationTemporality": 1,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1767225600000000000",
+          "timeUnixNano": "1767225605000000000",
+          "asDouble": 10,
+          "attributes": [
+           {
+            "key": "session.id",
+            "value": {
+             "stringValue": "00000000-0000-4000-8000-000000001000"
+            }
+           },
+           {
+            "key": "type",
+            "value": {
+             "stringValue": "input"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "claude-fixture-model"
+            }
+           },
+           {
+            "key": "user.email",
+            "value": {
+             "stringValue": "IDENTITY-CANARY-EMAIL"
+            }
+           },
+           {
+            "key": "user.account_uuid",
+            "value": {
+             "stringValue": "IDENTITY-CANARY-UUID"
+            }
+           },
+           {
+            "key": "user.account_id",
+            "value": {
+             "stringValue": "IDENTITY-CANARY-ACCOUNT"
+            }
+           },
+           {
+            "key": "user.id",
+            "value": {
+             "stringValue": "IDENTITY-CANARY-USER"
+            }
+           },
+           {
+            "key": "organization.id",
+            "value": {
+             "stringValue": "IDENTITY-CANARY-ORG"
+            }
+           }
+          ]
+         }
+        ]
+       }
+      },
+      {
+       "name": "claude_code.cost.usage",
+       "unit": "USD",
+       "sum": {
+        "aggregationTemporality": 1,
+        "isMonotonic": true,
+        "dataPoints": [
+         {
+          "startTimeUnixNano": "1767225600000000000",
+          "timeUnixNano": "1767225605000000000",
+          "asDouble": 0.001,
+          "attributes": [
+           {
+            "key": "session.id",
+            "value": {
+             "stringValue": "00000000-0000-4000-8000-000000001000"
+            }
+           },
+           {
+            "key": "model",
+            "value": {
+             "stringValue": "claude-fixture-model"
+            }
+           }
+          ]
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

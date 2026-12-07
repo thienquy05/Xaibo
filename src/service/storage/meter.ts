@@ -15,7 +15,7 @@ export type { StorageCategory }; // XAIBO-PROD-527: shared with the renderer
 const USAGE = new Set(['usage', 'usage_history', 'usage_scopes', 'usage_snapshots', 'context_snapshots', 'cost_estimates', 'monthly_quota_peaks',
   'monthly_sessions', 'monthly_usage', 'settled_contributions']);
 const CONTENT = new Set(['sessions', 'events', 'turns', 'tool_calls', 'subagents', 'session_links', 'cwd_history', 'source_files', 'quarantine',
-  'report_content', 'status_evidence', 'hook_gaps']);
+  'report_content', 'status_evidence', 'hook_gaps', 'otel_records']); // XAIBO-PROD-733: received telemetry may hold content
 /** A table's category (indexes count with their table). */
 export const categoryOf = (table: string): StorageCategory => (table === 'event_fts' || table.startsWith('event_fts_') ? 'search' : USAGE.has(table) ? 'usage'
   : table === 'price_revisions' ? 'prices' : CONTENT.has(table) ? 'content' : 'other');
@@ -68,6 +68,7 @@ export function measure(dataDir: string): StorageReport {
   const files = {
     database: fileSize(file, null), wal: fileSize(`${file}-wal`, 0),
     contentChunks: dirSize(path.join(dataDir, 'content-chunks')), spool: dirSize(path.join(dataDir, 'spool')), backups: dirSize(path.join(dataDir, 'backups')),
+    metrics: dirSize(path.join(dataDir, 'metrics')), // V1B-T12a (XAIBO-PROD-720): the local metrics day files
   };
   const parts = Object.values(files);
   return {

@@ -42,7 +42,13 @@ import { createLaunchWorktreeStore, type LaunchWorktreeStore } from './worktrees
 import { retainMissions } from './missions/report.ts';
 import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
+import { createOtlp, type SweepResult } from './receivers/otlp.ts';
+import { createLossLedger, ingestOtlp, readReceipt } from './adapters/generic/otel.ts';
+import { sweepOtlp } from './integrations/otel.ts';
+import { heldByUs, lockState, tryLock } from './config/lock.ts';
 import { Writer, type Batch } from './store/writer.ts';
+import type { Stage } from './metrics/store.ts';
+import { METRIC_CAP } from '../shared/metrics.ts';
 import { loadScopeSalt } from './usage/snapshots.ts';
 import { answerSignIn, mutationGate } from './usage/sign-in-state.ts';
 import type { SignInReplyCode, SignInRequest, SignInView } from '../shared/ipc.ts';
@@ -114,6 +120,10 @@ export interface Service {
   acp(m: Extract<ServiceCommand, { type: 'acp' }>): 'bound' | 'accepted' | 'refused';
   /** XAIBO-PROD-701: main's Agent protocol channel of that generation ended (lost: not by End). */
   acpEnd(generation: string, lost: boolean): void;
+  /** XAIBO-PROD-731 (V1B-T04b): the OTLP receiver handle (hold, sync, receiver) once boot created it, else null. */
+  otlp(): ReturnType<typeof createOtlp> | null;
+  /** XAIBO-PROD-743 (GB-3 S1): a registration's telemetry receipt with any loss still pending in memory (the loss ledger). */
+  otelReceipt(registrationId: string): ReturnType<typeof readReceipt>;
   /** XAIBO-PROD-708 (D-A-15 Part B): an Agent protocol channel of this Xaibo bound this session (its kv mark); false when unknown. */
   acpMarked(agent: string, profile: string, sid: string): boolean;
   /** XAIBO V1A-T05: main's Codex app-server evidence and control facts (parent channel only); for control live, whether it bound. */
@@ -124,7 +134,11 @@ export interface Service {
   /** Current coverage banners (hook-only gaps, disk full, hooks blocked, awaiting trust). */
   coverage(): Banner[];
   /** P4-T10c2: content-free metrics; the `*Ms` peaks reset on each call (the service entry adds deltaResyncs). */
-  metrics(): Omit<ServiceMetrics, 'deltaResyncs'>;
+  metrics(): Omit<ServiceMetrics, 'deltaResyncs' | 'metricsPaused'>; // V1B-T12a: the service entry adds metricsPaused
+  /** V1B-T12a (XAIBO-PROD-720): the local metrics stages since the previous call (reset on each call): hook emitted -> commit
+   *  (live deliveries), file mtime -> commit (parseLagOf rules), the writer's backlog peak; accepted deliveries and committed
+   *  records are cumulative since start. Read in the same 5 s tick as metrics(). */
+  stages(): { hook: Stage; file: Stage; backlog: number; accepted: number; committed: number };
   /** Validates and stores a manual executable path, then re-detects that agent; false if refused. */
   setPath(agent: string, file: string): Promise<boolean>;
   /** XAIBO-PROD-590 (P6-T08 slice A; EC-79, FR-01): re-detects agents and re-syncs profiles without a restart. */
@@ -256,6 +270,9 @@ export async function boot(o: BootOptions): Promise<Service> {
     priceFrom(from, notify);
   };
   let hooks: Hooks | undefined;
+  // XAIBO-PROD-728 (V1B-T03): the loopback OTLP receiver, listening only while an OTLP-channel registration exists; T04 calls
+  // otlp.sync() after its consented commit. XAIBO-PROD-733 (V1B-T05a): each queued payload is stored by createOtelIngest.
+  let otlp: ReturnType<typeof createOtlp> | undefined;
   // P3-T10: the status engine (P3-T08/T09) over durable hook deliveries and live-window file records.
   const clock = o.now ?? Date.now;
   // P3-T11: the approved project label (FR-10, D-P3-10): the session's overlay project name (XAIBO-PROD-504), else null.
@@ -358,16 +375,25 @@ export async function boot(o: BootOptions): Promise<Service> {
   // P4-T10c2: the peak parse lag (parseLagOf) over committed batches that carry records; the writer's queue age uses its
   // own monotonic clock (review L2).
   let parseLag = 0;
+  // V1B-T12a: O(1) per delivery or batch (two adds and a max), never any I/O on the dispatch path (EC-100)
+  const stage0 = (): Stage => ({ n: 0, sumMs: 0, maxMs: 0 });
+  // V1B-T12a (XAIBO-PROD-720, review): a duration past the max cap (a bad timestamp: received_ts may be 0) is dropped, not summed; the hook and file
+  // stages share this path and the same cap.
+  const observe = (s: Stage, ms: number) => { if (ms > METRIC_CAP.hookMaxMs) return; s.n++; s.sumMs += ms; s.maxMs = Math.max(s.maxMs, ms); };
+  let hookStage = stage0(), fileStage = stage0(), accepted = 0, committedRecords = 0;
   let missionRef: MissionStore | undefined; // code review L10: the mission store, once created (onDiskFull may fire only after)
   const writer = new Writer(db, {
     onCommit: (b) => {
       const lag = b.file && b.events.length ? parseLagOf(clock(), b.file.mtime) : null;
-      if (lag !== null) parseLag = Math.max(parseLag, lag);
+      if (lag !== null) { parseLag = Math.max(parseLag, lag); observe(fileStage, lag); }
+      committedRecords += b.events.length;
       price(); feed(b); o.onCommit?.(b);
     },
     // PROD-549: on recovery the remembered gaps are written and the spool is replayed now, not at the backed-off interval
-    onDiskFull: (full) => { o.log?.log('disk_full', { full }); if (full) missionRef?.halt('journal-failed'); else { hooks?.intake.recovered(); hooks?.replayNow(); } },
+    // XAIBO-PROD-743 (GB-3 review L2): and pending OTLP losses are written now (lossLedger is created right below; no write runs before it)
+    onDiskFull: (full) => { o.log?.log('disk_full', { full }); if (full) missionRef?.halt('journal-failed'); else { hooks?.intake.recovered(); hooks?.replayNow(); lossLedger.flush(); } },
   });
+  const lossLedger = createLossLedger(writer); // XAIBO-PROD-743 (GB-3 S1): one per service; a failed loss write stays pending
   // XAIBO-PROD-632 (V1M-T01, review M8): a full store halts mission authority too; runs that were running pause at startup.
   const missions: MissionStore = createMissionStore({ db, writer, readOnly, now: clock, onHalt: (reason) => o.log?.log('mission_halt', { reason }) });
   const launchWorktrees = createLaunchWorktreeStore({ db, writer, readOnly, now: clock });
@@ -522,6 +548,7 @@ export async function boot(o: BootOptions): Promise<Service> {
     synced = true;
     hooks = await startHooks({
       dataDir: o.dataDir, db, writer, ...(o.log ? { log: o.log } : {}),
+      onAccepted: (ms) => { accepted++; if (ms !== null) observe(hookStage, ms); }, // V1B-T12a
       publish: (e, durable) => {
         // only attributed deliveries (a synced profile of the same agent) drive status (security review L1)
         if (!durable || !engine || e.session_id === null || !profiles.some((p) => p.id === e.profile_key && p.agent === e.agent)) return;
@@ -536,6 +563,24 @@ export async function boot(o: BootOptions): Promise<Service> {
       },
     });
     if (stopped) { void hooks.close(); return; }
+    // XAIBO-PROD-730 (V1B-T04a): an otlp registration no applied otel entry names (an interrupted apply) is revoked before any
+    // listen decision, under the service lock; a held lock or an unreadable manifest keeps the receiver closed (review H1)
+    const sweep = (): SweepResult => { // XAIBO-PROD-731 (T04b review r1 #1): a live holder is busy (state kept), anything else blocked
+      let lock = tryLock(o.dataDir, 'service');
+      if (!lock) {
+        if (heldByUs(o.dataDir)) return 'busy'; // XAIBO-PROD-732: our own apply's lock, whatever the stamp probe says
+        const s = lockState(o.dataDir); // diff review L3: released in between: try once more; still held is busy
+        if (s !== 'free') return s === 'busy' ? 'busy' : 'blocked';
+        lock = tryLock(o.dataDir, 'service');
+        if (!lock) return 'busy';
+      }
+      try { return sweepOtlp(o.dataDir) === null ? 'blocked' : 'ran'; } finally { lock.release(); }
+    };
+    // XAIBO-PROD-742 (GB-2 2): a payload lost after admission is counted in that registration's receipt (best effort, never throws)
+    // XAIBO-PROD-743 (GB-3 S1): through the loss ledger: a loss whose write fails stays pending; each successful ingest retries it
+    otlp = createOtlp({ dataDir: o.dataDir, onPayload: (reg, signal, body, ts) => { ingestOtlp(writer, reg, signal, body, ts); lossLedger.flush(); },
+      onLoss: (reg, signal, body, ts) => { lossLedger.record(reg, signal, body, ts); }, sweep, ...(o.log ? { log: o.log } : {}) });
+    void otlp.sync();
     // P5-T07 (review H3): row and file work a purge committed but did not finish (a crash, a stop, a busy backup) is
     // redone off readiness (review M: ingest never waits for its row batches); G5a-2: again shortly after each UTC
     // midnight (today's spool file a purge still owes)
@@ -642,6 +687,8 @@ export async function boot(o: BootOptions): Promise<Service> {
     missionDenied: () => { const d = env.PATH ? deniedRootsFrom(env) : null; return d ? [o.dataDir, ...d] : null; },
     setAutonomy: (x) => (readOnly ? { ok: false, problems: [{ code: 'read-only' }] } : writeAutonomy(writer, x)),
     kinds: () => catalog?.sessionKinds ?? [],
+    otlp: () => otlp ?? null,
+    otelReceipt: (id) => lossLedger.receipt(db, id),
     terminal: (m) => { if (facets.apply(m)) o.onTick?.([sessionKey(m.agent, m.profile, m.sid)]); },
     acp: (m) => {
       const r = acpIntake.command(m);
@@ -679,6 +726,11 @@ export async function boot(o: BootOptions): Promise<Service> {
       try { walBytes = statSync(path.join(o.dataDir, 'xaibo.db-wal')).size; } catch { /* no WAL yet */ }
       return { writerQueueAgeMs: writer.takeQueueAgeMs(), parseLagMs, walBytes, watchHandles: adapters.reduce((n, a) => n + a.watched(), 0),
         statusSessions: engine?.cached() ?? 0, diskFull: writer.diskFull ? 1 : 0 };
+    },
+    stages: () => {
+      const out = { hook: hookStage, file: fileStage, backlog: writer.takeBacklogMax(), accepted, committed: committedRecords };
+      hookStage = stage0(); fileStage = stage0();
+      return out;
     },
     async setPath(agent, file) {
       await Promise.race([detection, done.catch(() => undefined)]); // detection, not the whole backfill
@@ -740,6 +792,7 @@ export async function boot(o: BootOptions): Promise<Service> {
       scheduler.stop();
       clearTimeout(nightly);
       void hooks?.close();
+      void otlp?.close();
       for (const a of adapters) a.stop();
       engine?.close();
       writer.flush();

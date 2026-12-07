@@ -468,7 +468,7 @@ export function answerSlice(db: DatabaseSync, req: PortRequest & { type: 'slice'
 // are given only where answerSlice can serve their text. Unknown stays null.
 export const EVIDENCE_MAX = 100_000;
 const SAFE = 9007199254740991; // node:sqlite throws on integers past 2^53; such a stored time is unknown (review L7)
-const safeTs = (col: string) => `CASE WHEN ${col} BETWEEN -${SAFE} AND ${SAFE} THEN ${col} END`; // re-review: abs() raises on -2^63
+export const safeTs = (col: string) => `CASE WHEN ${col} BETWEEN -${SAFE} AND ${SAFE} THEN ${col} END`; // re-review: abs() raises on -2^63
 type Sess = { agent: string; profile_id: string; native_session_id: string; last_activity: number | null };
 const sessionOf = (db: DatabaseSync, id: number) =>
   db.prepare(`SELECT agent, profile_id, native_session_id, ${safeTs('last_activity')} AS last_activity FROM sessions s WHERE id = ? AND ${notPurging(db)}`).get(id) as Sess | undefined;
@@ -483,7 +483,7 @@ const callIdOf = (id: string | null) => (id !== null && id !== '' && id.length <
  *  history could show a stale state (e.g. `requested` whose answer lies beyond the cut), so callers report unknown.
  *  Review M2: the size is checked before the sorted read, so an oversized history is never sorted.
  *  ponytail: re-read per page request; reuse the engine's in-memory entries if Tools paging over long sessions is slow. */
-function sessionEvidence(db: DatabaseSync, s: Sess): ConfEv[] | null {
+export function sessionEvidence(db: DatabaseSync, s: Sess): ConfEv[] | null { // XAIBO-PROD-722: also Compare (compare.ts)
   // V1A-T04 review L2: owned-channel rows (rank -1) need the engine's open/lost rules; T05 decides how they feed these views
   const WHERE = 'agent = ? AND profile_id = ? AND native_session_id = ? AND rank >= 0';
   const size = db.prepare(`SELECT count(*) AS n, total(octet_length(ev)) AS bytes FROM (SELECT ev FROM status_evidence WHERE ${WHERE} LIMIT ${EVIDENCE_MAX + 1})`)

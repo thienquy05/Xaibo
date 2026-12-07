@@ -96,8 +96,10 @@ export function codexHookStatus(o: CodexHookOptions & { db: DatabaseSync }): Cod
   const before = entry.seen ?? { hash: fingerprint(entry.owned.map((x) => x.value)), since: Date.parse(entry.at) };
   let seen = before;
   const now = declared(file, entry) ?? 'unreadable';
-  const last = (o.db.prepare("SELECT max(received_ts) AS t FROM hook_delivery WHERE agent = 'codex' AND profile_key = ?")
-    .get(o.profileKey) as { t: number | null }).t;
+  // XAIBO-PROD-739 (T06c2 design review 1, diff review 3): only Codex hook events are trust evidence; a notify wrapper delivery is not
+  // (Codex runs notify whatever its hook trust), nor anything a later writer of hook_delivery adds
+  const last = (o.db.prepare("SELECT max(received_ts) AS t FROM hook_delivery WHERE agent = 'codex' AND profile_key = ? AND event IN (SELECT value FROM json_each(?))")
+    .get(o.profileKey, JSON.stringify(CODEX_HOOK_EVENTS)) as { t: number | null }).t;
   if (now !== seen.hash) {
     // past every delivery already stored (an old mtime cannot revive them) and past the change itself when known
     let at = 0;

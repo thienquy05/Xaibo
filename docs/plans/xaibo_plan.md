@@ -70,7 +70,7 @@ Open audit items, placed where an agent will meet them. Each phase setup task (P
 |---|---|---|
 | Phase 6 / 7 setup | B23 Phase 6/7 choices; B6 VS Code/Desktop visibility, daemon attach, PTY visibility (capability rows); B7 Claude cleanup age basis; D30 real-profile enablement vs frozen gate SHA (Gate 6) | Codex design / phase entry |
 | v1-A setup | A21 plan ranks embedded PTY evidence above hooks vs FR-55; B11 S2/ACP pre-feature evidence; B12 S15 and clone-cost evidence; B24 v1-A/B/C defaults; D6 ignored-file enumeration and selection, cap, clone vs copy (the engine part, traversal, symlinks, aliases and races, moved to v1-M T04 at V1M-T00); D3 interactive S-39 and S-40 tasks (D-P5-01; the engine task is V1M-T04) | resolved at V1A-T00 (2026-12-01, D-A-01; plan v1-A "Phase setup record") |
-| v1-B setup | B9 Codex cache-write, agy reasoning/cache, prices; B11 S8/category evidence | Codex design / phase entry |
+| v1-B setup | B9 Codex cache-write, agy reasoning/cache, prices; B11 S8/category evidence | resolved at V1B-T00 (2026-12-04, D-B-01; plan v1-B "Phase setup record") |
 | v1-C / v2 setup | D13 MCP control extension versioning for S-42 (run grants already specified) | Codex design |
 | v1-D / public release | B25 OS builds, CI, license, signing, encryption | phase entry |
 | v1-E setup | A9 sign-in change detection while polling is stopped; B13 broker provider/method matrix and terms reviews (owner + S16); D9 agent-interface broker invocation contract; D10 source `broker` in the normalized schema; D11 cancellation states (CRED7, CRED10 fixed) | Codex design / owner |
@@ -3037,6 +3037,111 @@ Marked at the owner's Gate M approval (2026-12-01, gate SHA `48fd3ee`; evidence,
 **Maps.** S-16, S-17, S-18, S-19, S-33; FR-35, FR-46–FR-48, §5.11 categories, §5.12, §6.5, §6.9 Compare; SEC2 (OTLP); P2 lint exception for the receiver; US-10; D-7, D-13; App. E #9, #10, #15, #21, #25; M9 (OTLP).
 **Entry criteria.** v1-A gate passed (OQ-V1B-5); design deltas for Compare, inspector and OTel/notify opt-ins approved (V1B-T02).
 
+**Status.** Phase setup V1B-T00 drafted by Claude, designed and first-reviewed by Codex (approve with changes, all 12 findings accepted), approved by the owner 2026-12-04 (D-B-01). Where task text below predates this record, this record wins.
+
+#### Phase setup record (V1B-T00, 2026-12-04)
+
+**Baseline and entry.**
+- Branch `feat/v1b-otlp-compare` from `master` `d6ccac0` (PR #34 merge: v1-A post-gate cleanup); merge-base `d6ccac0`; drafting HEAD `d6ccac0`; worktree clean apart from this record's doc edits. Review baseline `d6ccac0` (also `.handoff/v1b-baseline`).
+- Entry: v1-A gate approved 2026-12-03 on `aaadca2` (D-A-19), PR #33; cleanup PR #34 merged (the progress file's "PR pending" is corrected in the T00 commit). OQ-V1B-5 sequential order holds. Owner start of v1-B 2026-12-04.
+
+**Entry and producers.** S8 evidence work and T02 design drafting may proceed after T00 approval. Owner acceptance of S8 precedes dependent production implementation. Approved T02 deltas precede implementation of Compare, categories, inspector, diagnostics and OTel/notify opt-in UI.
+
+Claude, Codex and generic producers remain separate default-off opt-ins, enabled only for their verified version/config/auth/mapping contracts. Generic support includes synthetic mechanism tests and a documented producer contract; it does not claim every producer is qualified. Gemini is deferred by default unless the owner starts disposable API-key/Vertex qualification; S8 alone does not waive relevant S11 requirements. Without verified token-header support, do not enable it. agy receives source/document discovery only; no telemetry enablement or inherited Gemini contract. Negative/not-run checks remain explicit gate dispositions.
+
+S8 records pinned versions, config syntax, signal paths, auth/Host behavior, retry/flush behavior, exporter preservation, generic convention versions, content/session coverage, and Codex exec/app-server/IDE coverage separately. Unavailable IDE coverage remains unverified. Provider-billed amounts are record-only; D-13 remains unchanged.
+
+**Installs.**
+**Confirmed defaults.** Install only owner-approved, exactly pinned `smol-toml`, recording license and using the project-local cache. No OTLP/protobuf, tokenizer or chart dependency. Use a fixed range of eight candidate loopback endpoints subject to S8 acceptance; show only `<port>` in public documentation. First free wins; never kill a holder; changed exporter endpoints require a previewed consented transaction.
+Version and license are read at install time (the npm registry is blocked from the agent sandbox).
+
+**Production-path inventory (reuse; a gap is new work in the named task).**
+- **Listener / P2 lint.** First production TCP listener; the only listener today is the Unix socket `src/service/receivers/socket.ts:279` (0600). `eslint.config.js` `NET` list (:10) + `netPaths`, `NET_RE` (:28); per-file exceptions `SOCKET_MODULES` (:9, :59-63), `TEE_MODULE` (:13, :65-69). Gap (T03): one override allowing only `node:http` server APIs in `src/service/receivers/otlp.ts`; HTTP *client* APIs (`http.request`, `fetch`) stay forbidden there too (syntax rule). Spikes are lint-ignored (`eslint.config.js:2`), so the S8 spike needs no override.
+- **Registrations.** `src/service/receivers/registrations.ts` (one registration = agent+profile+token hash, `registrations.json` 0600; `addRegistration` :93). OTLP binding (§5.5, EC-89) reuses this: an OTLP opt-in creates a registration; the receiver resolves identity from the token, never from `service.name`. Gap: registrations are only written by the dev CLI today; T04 writes them inside the FR-32 transaction.
+- **Status/merge.** Engine already accepts `{source:'otel'}` and ignores it for status (`status/engine.ts:50`, `:431`); tool-call merge ranks otel last (`normalize.ts:8`). Gap (T05): nothing produces otel observations.
+- **Config transactions (FR-32).** `src/service/config/transaction.ts` (`ROUTES` :21, 7 routes, JSON-pointer ops only, `apply` :372), lock `config/lock.ts`, Connect preview/apply-if-equal/undo `integrations/connect.ts`, reconcile `integrations/reconcile.ts:76`, Claude `adapters/claude/setup.ts` (statusLine tee `teePlan` :516 is the model for an env-key plan). Codex `adapters/codex/setup.ts` header says "Xaibo never writes config.toml" (:6): v1-B is the first `config.toml` writer. Gap (T04/T06): a text route for `config.toml` (marker-delimited insertion + `smol-toml` parse check + byte-identical round trip), OTel routes for Claude env keys, Codex `[otel]`, notify.
+- **Forwarder runtime.** `src/forwarder/forwarder.ts` (hook, report modes), `statusline-tee.ts` (own SEA), `scripts/build-forwarder.sh` + two SEA configs, shims `xaibo-hook`/`xaibo-report`. Gap (T06): notify-wrapper mode. Proposal: a third entry mode of the existing forwarder SEA plus a `xaibo-notify` shim, not a third ~138 MB binary (Codex decides).
+- **Usage/cost.** `usage/tokens.ts` (Codex uncached = input − cached :37; cache-write 'relation-unverified'), `usage/ledger.ts` (worker), `usage/prices.ts` (`loadPrices` :82), `usage/cost.ts` (`priceUsage` sliced :99, `sessionCost` :183). T07 Compare reuses these; no second normalization.
+- **Metrics source.** `ServiceMetrics` (`shared/ipc.ts:57-60`, `service/index.ts:424-431`) covers only part of FR-59; T12 adds the missing production instrumentation.
+- **Context.** `usage/context.ts` (`contextStep`, basis reported|unavailable); renderer `workspace/context/format.ts:47` already renders `~est` for basis 'inferred'; `CATEGORY_ROWS` :82 all "Unavailable"; `ContextSection.tsx:49` "arrive in v1-B" note. Gap (T08): category worker, 'inferred' rows, note removed.
+- **Workers / EC-100.** `service/worker.ts:9` `runWorker(url, data, timeoutMs)` (ledger, clear), `storage/meter.ts:91`; sliced pricing `boot.ts:220`. T07/T08 run as `runWorker` jobs.
+- **Diagnostics / egress.** `main/diagnostics.ts` (`buildBundle` :25, `foldMetrics` :52 from `ServiceMetrics` `shared/ipc.ts:60`), `shared/sanitize.ts:20`, `shared/egress.ts:4` (7 entries; header "MCP, OTLP and export join when they ship"), `test/unit/egress-coverage.test.ts`. Gap: OTLP egress entry (T10); FR-59 store and view (T12, new).
+- **Charts.** `renderer/overview/charts.ts` geometry (`barGeometry` :21, `historyGeometry` :30) + hand-written SVG in `Dashboard.tsx`. T07 reuses the geometry helpers.
+- **Compare, inspector.** Nothing exists (P7-T10 deferred here, OQ-P7-4).
+- **Spikes.** `spikes/s8-otlp/` does not exist; `phase0_spikes.md` has no S8 section (row "S8 OTLP (pre-v1-B) not run").
+
+
+**Carried items (plan §1a) resolved here.**
+- **B9.** B9 keeps Codex cache-write unavailable until its relation is tested. agy cache-read consumption remains observed under §5.9, while reasoning and estimated cost remain unavailable under the current contract. Price revisions require evidence-backed entries and provenance, not fixture convenience. Compare reuses existing accounting and geometry, bounded worker queries, per-metric coverage and the below-80% badge, with no imputation, overlapping costs or opaque-total prorating.
+- **B11.** S8 as in "Entry and producers" above. **B11 / T08 categories.** Use `spikes/s13/evidence/s13.json` §categories as the recorded starting inventory. Claude request-shape, tool deltas, attachments and skill/agent listings are partial; Codex base instructions are present, world-state evidence partial, and observed tool definitions absent. Buffer inputs are absent for both. Implement only version-tested evidence, preserve context-generation ordering, deduplicate overlapping material and label incomplete rows/counts accordingly. Additional semantics require a recorded S13 evidence delta before use. Apply UTF-8 bytes/4 with `~est`; residual only with sufficient coverage, otherwise Unattributed used; over-total omits composition; deferred definitions remain outside occupied context. Remove the blanket future-feature note while retaining specific unavailable reasons.
+- **C14 / D4.** S-44 (FR-59, EC-118, Q34, US-28) is placed in v1-B by PRD v1.3 (approved, D-P3-15) but had no plan task: new V1B-T12 below. S-39..S-43 and S-45 do not touch v1-B.
+
+**Defaults.**
+- **OQ-V1B-1..4.** Eight candidate loopback endpoints, subject to S8 acceptance; first free wins; never kill a holder; a changed endpoint is a previewed, consented transaction; public docs show `<port>` only. OQ-V1B-2/3 as in "Entry and producers". OQ-V1B-4 record only; D-13 unchanged.
+
+**Registrations and lifecycle.** Each OTLP opt-in has its own locally approved agent/profile registration and random token, created locally for that installation. Authenticate a bounded registration ID and token through the existing registry; payload fields never choose identity. Store only the token hash in the registry and any required token material in private files. Reinstalling one opt-in rotates only its token; Disconnect revokes it without affecting other registrations. T04 extends the single-writer/operation-lock and pending/applied recovery model across registration creation, token provisioning and config writes. Failed or interrupted Apply cannot leave an authorized orphan registration. The service listens only while an applied, valid OTLP opt-in exists and stops when the last is revoked. Startup reconciles pending transactions before admitting telemetry.
+
+**Receiver request rules.** Bind only the IPv4 loopback address. Accept POST on exactly `/v1/logs`, `/v1/metrics` and `/v1/traces`, without query strings or alternate path encodings. Require exactly one Host matching the configured numeric loopback endpoint; add the literal localhost form only if S8 demonstrates a need. Reject any Origin header, duplicate authentication/Host headers, ambiguous framing and unsupported content encodings. Accept the JSON media type case-insensitively, optionally with UTF-8 charset; reject other parameters and media types with 415. Enforce a 1,000,000-byte streamed body limit, including chunked requests; oversized input terminates admission and closes the connection without draining an unbounded body. Authenticate before JSON parsing. Invalid JSON or invalid supported-signal structure returns a fixed content-free 400. Unsupported methods and paths return fixed 405/404 responses. Successful responses follow the S8-verified OTLP/HTTP JSON acknowledgement contract and are sent only after bounded intake acceptance.
+
+T03 specifies and tests finite header, header-time, body-time, idle, connection, queue and per-registration limits before implementation. Exhaustion returns a content-free refusal; no unbounded buffering or exporter retry amplification. Fair scheduling includes the existing socket intake. Responses never echo input. Test malformed framing, oversized chunked bodies, invalid JSON, slow senders, revocation and retry/dedup behavior alongside EC-77.
+
+**Content (P1, EC-89).** Exporter content flags remain off by default using only S8-verified settings. A verified native transcript/report channel supplies full source-exposed content where available. The receiver must not discard source-exposed prompts, responses, thinking or tool I/O that nevertheless arrive: retain supported content in private local history with provenance, subject to ordinary history retention and P1 permissions. Authentication headers and transport credentials are never content records. No raw request envelope enters logs, metrics, diagnostics or error responses. Missing, unsupported or truncated content is explicitly reported as incomplete; exporter enablement never implies complete content coverage. Generic producers lacking a verified content channel receive an incomplete-content warning.
+
+**Correlation and precedence (T05).** Bind agent/profile through the authenticated registration and correlate sessions/requests only through S8-verified native identities. Never correlate by timestamp proximity. Without reliable conversation identity, retain telemetry uncorrelated with an explicit coverage flag. Deduplicate exporter retries and join logical tool calls by verified native call IDs. Usage precedence per request is eligible OTel request usage > native transcript/rollout usage > eligible producer summary for missing coverage; never add overlapping sources. Preserve raw usage fields and per-component coverage; unsupported semantics remain unavailable. OTel never drives lifecycle status. Existing tool-field precedence remains separate.
+
+**TOML transactions (T04/T06).** Parse the original and proposed documents with `smol-toml`; never serialize the full document. Locate complete syntactic assignments/table regions, including multiline values and quoted/dotted keys; never find them with a line-only replacement. Insert an absent root `notify` assignment in the document’s root region before the first actual table header. Replace an existing root notify value only through the previewed wrapper transaction, preserving its original argv and exact source bytes privately.
+
+Detect an existing semantic `otel` configuration, including dotted, inline and nested-table forms. Default to Keep existing and make no change. Explicit replacement edits only the previewed exporter/settings spans, preserves unrelated values and comments, creates no duplicate table, and sets `metrics_exporter` explicitly. Unsupported or ambiguous layouts refuse Apply with a reason. Never append another `[otel]` declaration over existing configuration.
+
+Verify that parsed before/after values differ only at approved keys. Retain FR-32 confinement, pre-hash/identity checks, locking, private backup, durable pending manifest and failure recovery. Unchanged Disconnect restores original bytes. After unrelated user edits, restore only independently verified unchanged owned spans, preserving those edits; ambiguous or changed spans remain conflicts. Test absent/existing notify, multiline arrays, quoted/dotted keys, existing/nested/inline otel, comments, line endings, independent OTel/notify removal and crash recovery.
+
+**Notify runtime (T06).** Add a notify entry mode to the existing forwarder SEA, exposed through a stable `xaibo-notify` shim; add no third SEA binary. Dispatch this mode before hook/report timers, output suppression and exit handlers are installed. Keep its implementation self-contained in the packaged SEA build. Permit child-process execution only for the notify mode’s manifest-validated original argv; retain the network-client prohibition and regress existing hook/report behavior.
+
+Read the original argv from the matching private transaction manifest, never from the notification JSON. Spawn it directly with shell disabled, preserving argv order and appending the original JSON argument byte-for-byte exactly once. Preserve inherited invocation semantics, output, exit code and signal behavior. Bound only Xaibo’s added capture work; do not kill or time-limit the foreign notifier to meet the hook deadline. Capture failure, malformed/oversized capture input or unavailable service must still invoke the original notifier. With no original notifier, contribute no output and exit successfully. Verify packaging/shim deployment, manifest conflicts, capture failures and original notifier behavior.
+
+- **Compare (T07).** Bounded indexed queries in a `runWorker` job; reuse tokens/cost/ledger and the `charts.ts` geometry; each metric with its own coverage; badge below 80%; no imputation, overlapping costs or opaque-total prorating; account-scope quota histories kept separate; label "observed workload, not a quality benchmark". Closes OQ-P7-4.
+
+**Inspector evidence (T09).** Keep configured, loaded/connected and called/activated as independently evidenced facets with source, scope and observation time. An invocation does not prove current connection health; missing evidence does not prove absence.
+
+**Claude:** approved user/plugin configuration and validated skill manifests establish configured state only. Version-tested request-shape/tool-definition deltas or explicit runtime inventories may establish loaded definitions; a tool listing alone does not establish a live MCP connection. Correlated native tool-use records establish MCP calls or Skill activation only when the invocation schema/name mapping is verified.
+
+**Codex:** parsed user `mcp_servers` and verified skill configuration/manifests establish configured state. `world_state.state.host_skills.body` is partial inventory evidence, not activation proof. Use explicit, version-tested runtime MCP status/tool inventories where actually collected; an app-server schema declaration alone is not observed runtime evidence. Verified native MCP/skill invocation records establish calls/activation.
+
+**agy:** the current contract establishes no complete configured/loaded skill or MCP inventory. Show Unknown except where a separately verified configuration or invocation mapping supplies the corresponding facet; inherit no Gemini semantics.
+
+**Gemini:** disabled/unverified until the relevant S11 checks. **Generic:** only explicitly validated catalog/report mappings establish a facet. Prompt text and name-prefix guesses prove nothing. Tests use isolated homes; app reads stay within approved profile/config roots and never read credential stores.
+
+**New and changed tasks.**
+**V1B-T12 — Local metrics (S-44, FR-59, EC-118).** Extend the existing content-free metrics path with the missing production instrumentation for M1/M2 stage latencies, queue age/backlog, memory/CPU, event rates and fixed error codes. Existing ServiceMetrics provides only part of this contract; perf-trace-only values are not a production source. Broker request status/latency and guard latency remain explicitly unavailable until their phases.
+
+Persist timestamped, schema-allowlisted numeric values and fixed enums in private app data. Reject arbitrary strings and unknown fields before persistence; hash any necessary identifiers locally and store no prompts, paths, titles, secrets or raw errors. Retain at most 30 elapsed days and 16 MiB, including bounded storage overhead; prune on startup and during operation. Keep sampling, writes and pruning bounded so metrics cannot stall dispatch. The diagnostics view shows units, intervals, provenance, gaps and unavailable fields through bounded typed IPC. Owner-initiated export uses the existing sanitized diagnostics bundle; never upload.
+
+Scope includes instrumentation, IPC validation, persistence/recovery, retention/storage accounting, diagnostics projection/view, bundle integration and egress registry/tests. Test forbidden/unknown fields, canaries before storage, invalid numeric values, rollover, byte cap, restart, disk-full behavior, unavailable fields and sanitized export; add E2E/visual checks for the view. Class: new-feature, subject to harness classification. Core depends on T00; view depends on approved T02; T11 depends on complete T12.
+
+- **V1B-T02** adds the diagnostics view to its deltas. **V1B-T10** adds the `EGRESS` OTLP entry (receiver error responses, logs, diagnostics) and covers metrics egress.
+- **Order.** T00 → S8-T1 (owner live block) ∥ T02 (Codex design, browser-checked mock, owner approves) → owner accepts S8 → T03 → T10 → T04 → T05 → T06; T12 core after T00; T07, T08, T09 and the T12 view after T02 → T11 gate. Classes: T03, T04, T06 `security-change`; T05, T07, T08, T09, T12 `new-feature` (harness classification decides).
+
+**Shared security boundaries.**
+First production TCP listener: IPv4 loopback only, off by default, authentication and Host/Origin/content-type/size/deadline checks before any parse; lint exception limited to server APIs in one file, HTTP clients stay forbidden everywhere; M6 = 0 non-loopback (the audit records attempts, including receiver startup and failure paths); receiver errors, logs and metrics content-free through `sanitize()`; payloads never select another registration's identity; no exporter replaced without an explicit choice; no agent config write outside a previewed, reversible FR-32 transaction; no model, quota or usage API call (FR-44).
+
+**Gate (T11) and traceability.**
+**T11 additions.** Require T12/EC-118 storage, retention, export and diagnostics evidence; FR-46 scope/history rules; FR-47 context-generation/category rules; FR-48 estimate/provenance rules; P1 content completeness; and unchanged D-7 hook transport. Map App. E #9/#10/#15/#21 to owner-accepted S8 outcomes and #25 to T08 evidence, preserving unresolved coverage. Verify EC-100 M1/M2/M4/M5/M7/M14/M16 under applicable OTLP, category, metrics and fault load; measure notify capture overhead separately from foreign notifier runtime. Preserve existing owner-deferred scale dispositions and do not report unrun tiers as passed. M6 audits attempts, startup and failure paths; M9 covers every new OTLP/metrics egress surface. Gate order remains Codex review, Claude review, owner approval.
+
+| Item | Task | Check |
+|---|---|---|
+| S-19, SEC2, EC-77, EC-31, App. E #10 | S8-T1, T03 | U + I; bind address asserted |
+| EC-30, §7.6 Claude env / Codex `[otel]`, round trip | T04 | I |
+| EC-89, §5.5, §6.8, P1, App. E #9/#21 | S8-T1, T05 | I (synthetic) |
+| S-18, EC-29 | T06 | U |
+| S-16, US-10, §6.5, §6.9 Compare, FR-46, FR-48, D-13, App. E #15 | T07 | U + E |
+| S-33, FR-47, §5.11 categories, EC-98, App. E #25, EC-100 regression | T08 | U + I |
+| S-17, FR-35 | T09 | U + E |
+| M9, EC-35 (OTLP, metrics) | T10 | U |
+| S-44, FR-59, EC-118, US-28, Q34 | T12 | U + E (view) |
+| M1, M2, M4, M5, M7, M14, M16 under OTLP, category, metrics and fault load (EC-100); M6 | T11 | gate |
+
+**Owner decisions (2026-12-04, D-B-01).** The owner approved this record ("approve"), with its defaults: Gemini OTLP deferred in v1-B, V1B-T12 as written. Still open: the exact `smol-toml` version and license (presented at install), the S8 live block time, standing OK for later v1-B units.
+
 **V1B-S8-T1 — S8 OTLP spike** (SG) — tiny loopback JSON receiver in `spikes/s8-otlp/` (`node:http`), temp profiles for Claude (user-settings `env`), Codex (`[otel]`, `protocol = "json"`, explicit `metrics_exporter`), Gemini (telemetry settings); owner signs in. Verify actual config syntax, auth header support, signal paths, payload shapes, flush behaviour, existing-exporter preservation, that dollar fields are agent estimates (D-13); whether a verified provider-billed amount exists locally (App. E #15); Gemini token-header support. Test first (S): criteria checklist script. Done: S8 section in `phase0_spikes.md` (payload schemas only). Owner: reviews S8 before `src/` work.
 
 **V1B-T02 — Design deltas** — Codex designs Compare, the inspector, the OTel and notify opt-in rows; Claude reviews; owner approves.
@@ -3075,16 +3180,18 @@ Marked at the owner's Gate M approval (2026-12-01, gate SHA `48fd3ee`; evidence,
 
 **V1B-T10 — OTLP egress canaries (M9)** — additional U test: canaries in OTLP payloads never appear in logs, diagnostics bundles or receiver error responses (all through `sanitize()`; EC-35 registry extended). Files: `test/unit/egress/otlp-canary.test.ts`. Deps: V1B-T03.
 
-**V1B-T11 — v1-B gate** — GS.
+**V1B-T12 — Local metrics (S-44, FR-59, EC-118)** — `new-feature`; full text in the Phase setup record above. Deps: V1B-T00 (core), V1B-T02 (view).
+
+**V1B-T11 — v1-B gate** — GS. Deps include V1B-T12.
 
 **v1-B gate checklist**
-- [ ] S8 passed and recorded.
-- [ ] EC-29 (U (v1)), EC-30 (I (v1)), EC-31 (I (v1)), EC-77 (U + I (v1)), EC-89 (I, v1-B), EC-98 (U + I, v1-B) pass.
-- [ ] Egress canaries cover OTLP (M9); inspector evidence rules tested.
-- [ ] Compare E2E green with baselines.
-- [ ] Config round trip byte-identical for OTel and notify transactions.
-- [ ] Receiver binds loopback only (bind address asserted); M6 = 0.
-- [ ] GS complete; license recorded for `smol-toml`.
+- [x] S8 passed and recorded. (S8 Pass-narrowed D-B-08; S8-C11 evidence re-run open as DL-B9, owner.)
+- [x] EC-29 (U (v1)), EC-30 (I (v1)), EC-31 (I (v1)), EC-77 (U + I (v1)), EC-89 (I, v1-B), EC-98 (U + I, v1-B) pass. (EC-29 notify tests (V1B-T06a..T06c2) and the live contract check on Codex 0.160.0 exec (D-B-13); EC-30 OTel setup tests (V1B-T04a..T04c); EC-31, EC-77 receiver tests (V1B-T03); EC-89 OTLP ingest tests (V1B-T05a); EC-98 category composition tests (V1B-T08a/b); on the gate SHA `c9e0439`: `npm test` 3908 and `test:electron` 1358 with 0 fail, E2E 129/129 incl. the integrations telemetry and notify rows; `gateB.md`.)
+- [x] Egress canaries cover OTLP (M9); inspector evidence rules tested. (`test/unit/egress/otlp-canary.test.ts` and EGRESS `otlp` (V1B-T10); inspector evidence rules in the V1B-T09a tests (D-B-07).)
+- [x] Compare E2E green with baselines. (Compare E2E and visual baselines (V1B-T07b) in the full E2E 129/129 on the packaged app, `c9e0439`.)
+- [x] Config round trip byte-identical for OTel and notify transactions. (V1B-T04a and V1B-T06a transaction safety nets and tests.)
+- [x] Receiver binds loopback only (bind address asserted); M6 = 0. (Bind address asserted in the V1B-T03 tests (D-B-09); `gate-audit`, `gate-audit --pty`, `gate-audit --missions` and `helper-audit` with the notify cases (40 cases): Xaibo processes 0 non-loopback attempts; `gateB.md`.)
+- [x] GS complete; license recorded for `smol-toml`. (Codex rounds 1-9 (round 9 approve) with fixes GB-1..GB-8 (GB-7 reverted by GB-8), Claude second review, owner approval 2026-12-07 on `c9e0439` with dispositions DL-B1..DL-B10 (D-B-17); `smol-toml` 1.9.1 BSD-3-Clause (D-B-02) in `gateB.md`; TP usage and M4 misses dispositioned (DL-B1..DL-B4).)
 
 **Metrics.** M9 (OTLP canaries), M6; M1, M2, M14, M16 on T0 and T2 with OTLP ingestion and category jobs enabled (EC-100 conditions); M4, M5 with the receiver idle.
 **Risks.** First network listener: DNS-rebinding/browser POST (EC-77) is the main threat; keep the lint exception narrow. Replacing a user's exporter breaks their telemetry → never without explicit choice. Category estimates read as exact `/context` output (§11) → `~est`, no accuracy claim. Codex OTel coverage of exec/app-server/IDE sessions unverified (App. E #9).

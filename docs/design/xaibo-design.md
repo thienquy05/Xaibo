@@ -12,6 +12,8 @@ Design delta 4 (v1-A) **approved by the owner 2026-12-01**; §6.15 and the marke
 
 Design delta 5 **Simplify rev 2 — approved by the owner 2026-12-01**. §1.3 and marked DD5 amendments replace earlier presentation prose; delta 4 follows DD5. The owner kept visible ownership words on every row: FR-23 is unchanged; no icon-only ownership. Review mock: `.handoff/ui-simplify-mock.html`.
 
+Design delta 6 **approved by the owner 2026-12-04**. §6.16 and the marked DD6 amendments cover v1-B usage insight, telemetry opt-ins and diagnostics. Codex authors; Claude reviews without editing design content; the owner approves. Review mock: `.handoff/v1b-t02-mock.html`.
+
 This document specifies the original Xaibo interface for implementation. The approved baseline is recorded in the Gate D record; later delta status is listed above. Binding sources: PRD v1.3 §§3.1, 4.1–4.3, 5.11–5.12, 6.1–6.5, 6.9 and 9.3; the implementation plan's Phase D and Phase 4; later owner-approved decisions where newer. **The newest owner approval wins.** Ordinarily the approved PRD overrides the brief/design; owner decision **D-PD-01 (2026-11-14)** explicitly supersedes the original screen list and its FR-49 navigation interpretation: exactly Dashboard, Session, Agent Map and Settings, with no separate usage/context/cost area. **D-PD-02 (2026-11-14)** makes Agent Map repository-first, with integrations in a separate Agents list on that screen; **D-PD-03 (2026-11-14)** names the Session sections Conversation, Timeline, Tools, Subagents, Files, Context and Cost. All other PRD and original-brief constraints remain binding. These amendments are owner changes, not Gate D approval. A further conflict returns to design review rather than becoming an implementation guess. The current `src/renderer/*.tsx` supplies data and evidence constraints, not a layout to preserve.
 
 Xaibo is a local macOS Electron observer with one window and a tray icon for Claude Code, Codex, Antigravity CLI (`agy`) and contract-reporting custom agents. It records session activity, lifecycle and evidence confidence, available usage and quota, context and estimated cost, and searchable local history; it connects through previewed reversible configuration and launches or resumes in an external terminal. It serves one owner on one machine. Passive collection uses zero network and zero tokens; the approved later opt-in usage broker is a separately disclosed exception, absent from MVP. Partial data is normal: unavailable, estimated, stale and unknown are explicit information, never disguised as zero.
@@ -421,6 +423,8 @@ The remaining main region has 24 px padding normal/wide, 16 px narrow, centered 
 
 **Proposed DD5 amendment — §1.3:** Use §1.3 for all rows and quantities. Live session cards open through the card/title hit region; remove every repeated filled Open session. Details and More are sibling icons. Show title, agent/project, lifecycle, non-default confidence/health, model and last activity; path/origin/retention go to Details. Keep ownership words under Q1. No confirmed suffix, Coverage — or end-of-records text. Summary quantities retain names, denominator/partial warnings and source/time; measured zero is still zero. Segmented Live sessions / Needs attention / Usage and history uses tint selection. No primary is necessary here. Rev 2 adds §5 metric icon chips; no invented comparison deltas. Set path… uses a folder icon with its old accessible name; integration remains an explicit action.
 
+**DD6 amendment — approved by the owner 2026-12-04 (§6.16.1):** append Compare after Usage and history in the local view controls. Compare keeps collection health and coverage notices, replaces the active body and omits the four live-set tiles; the order below continues to apply to the other views. Preserve each view’s filters, selection and scroll anchor.
+
 Dashboard order: h1 and wrapping local view controls **Live sessions**, **Needs attention [n]**, **Usage and history** → coverage notices → four shared fact tiles → active view. Live sessions starts selected. Only the active view mounts/fetches charts. Keep count, Last known/time, focus, bounded paging and restoration semantics. Four tiles use 4/2/1 columns at ≥1200 / 800–1199 / <800; system UI 28 px values, exact text and coverage. Slim categorical microbars describe the loaded deduplicated live set, never a time trend. Loading/error has no bars. Panels use tonal surfaces, 12 px radii, 24 px gaps, decorative 1 px dividers and no shadows. No greeting, performance score or inferred total.
 
 Usage and history has one selected scope/stream/window history panel beside its continuous quota arc (1.85:1 at wide widths; stack below 800). Scope selection never merges readings or curves; existing scope labels/readings remain available. The lower row contains current-state summary, Agents and monthly empty state; stack naturally at narrow widths. Live/attention retain the available main monitoring space; Agents follows those lists. The chart → source and evidence contract is:
@@ -525,22 +529,24 @@ Order: current model · effort → percentage + abbreviated used/window tokens �
 
 Meter uses a single solid accent used segment, neutral unoccupied segment with line outline, not a colored category grid. If percentage/domain is invalid/unavailable, replace meter with `Context meter unavailable` and reason; retain individually evidenced token values. Any out-of-domain reading shows its exact number with a warning and no falsely valid meter. Used/window must belong to one eligible generation. Compaction invalidates old occupancy: show Awaiting next usage, no old meter. Eligible post-compaction postTokens can appear as `Interim after compaction` with source/estimate qualification, never a new guessed window. Model/window change starts a new generation; no old numerator with a new denominator. Claude transcript-only window and % remain unavailable until tee window evidence; agy context unavailable; Gemini stays runtime-disabled until S11, then only its tested estimate rules apply. The bundled model window cannot fill a missing Claude window.
 
-| Group / row order (D2) | Value and count rules |
-|---|---|
-| Used context: 1 Messages | MVP Unavailable — composition estimates arrive in v1-B. Later labels reserved: Messages/residual ~est, Unattributed used; do not implement estimates now. |
-| 2 System prompt | Same unavailable explanation unless eligible measured category data exists. |
-| 3 Memory files | Tokens plus evidence/completeness-qualified file count only when supplied; no configured→loaded inference. |
-| 4 Skills | Tokens/count where evidenced; otherwise unavailable. |
-| 5 MCP server instructions | Explicitly separate from tool schemas. |
-| 6 System tool definitions | Token value and inventory completeness; no assumed total. |
-| 7 MCP tool definitions | Tokens, evidenced tool count, completeness/generation. |
-| 8 Custom agents | Tokens, evidenced custom-agent count and completeness. |
-| Outside used context: 9 Compaction buffer | Unavailable unless version-tested inputs/formula or eligible measurement; estimate uses ~est. |
-| 10 Free space | Derived only with used, window and buffer known; otherwise `Unavailable — compaction buffer unavailable` (or exact missing input). Meter's unoccupied portion is labeled `Unoccupied; buffer unknown` when applicable, never `usable before compaction`. |
-| Deferred definitions: 11 Deferred MCP tool definitions | Separate table outside used total; unavailable reason/count completeness. |
-| 12 Deferred system tool definitions | Same; never included in current used composition. |
+**DD6 amendment — approved by the owner 2026-12-04 (§6.16.2).** Replaces the reserved v1-B rows and blanket future-feature explanation; the meter/generation contract above remains. All rows stay present, with a specific reason for each unavailable field. Category evidence is generation-bound, ordered and deduplicated; UTF-8 bytes / 4 is a heuristic, never billable tokens or a promised accuracy.
 
-Rows always remain present. A single section explanation may describe v1-B, but each unavailable value also references it accessibly. Estimated tokens prefix ~est, exact counts stay integers; observed/partial inventories say so. Later composition must follow PRD byte/4, disjoint coverage and generation rules; if sums exceed used, show `Composition mismatch`, omit composition graphics, keep reported total, never rescale into agreement. This is a reserved extension, not MVP parsing work.
+| Group / row order (D2) | v1-B value and evidence rules |
+|---|---|
+| Used context: 1 Messages | `Messages/residual ~est` only with sufficient non-message coverage and compatible used total. Otherwise `Unattributed used` remainder, explicitly qualified `~est` when derived from estimates; neither is measured messages. |
+| 2 System prompt | `~est [tokens]` from eligible current request text; otherwise `unavailable — current system text incomplete`. |
+| 3 Memory files | `~est [tokens]` plus `Exact [n] files`, `Observed [n] files` or `Partial [n] files`; otherwise `unavailable — loaded memory evidence incomplete`. Configuration alone is insufficient. |
+| 4 Skills | `~est [tokens]` and evidence-qualified count; otherwise `unavailable — loaded skill text incomplete`. Activation remains a separate inspector fact. |
+| 5 MCP server instructions | Separate from schemas; `~est [tokens]` or `unavailable — server instructions not observed`. |
+| 6 System tool definitions | `~est [tokens]` plus inventory completeness, or `unavailable — system definitions incomplete`. |
+| 7 MCP tool definitions | `~est [tokens]` and exact/observed/partial tool count, or `unavailable — tool definitions not observed`. |
+| 8 Custom agents | `~est [tokens]` and exact/observed/partial count, or `unavailable — agent definitions incomplete`. |
+| Outside used context: 9 Compaction buffer | `unavailable — buffer inputs not observed` under current evidence; only a version-tested formula with all inputs may yield `~est [tokens]`. |
+| 10 Free space | Only used/window/buffer together permit a derived value; propagate `~est` if any input estimated. Otherwise `unavailable — compaction buffer unavailable` or exact missing input. Meter may say `Unoccupied; buffer unknown`, never usable before compaction. |
+| Deferred definitions: 11 Deferred MCP tool definitions | Separate ledger, excluded from occupied context; qualified count and `~est` size only with eligible evidence, otherwise `unavailable — deferred inventory incomplete`. |
+| 12 Deferred system tool definitions | Same separate ledger and reason; deferred and loaded copies never both enter used context. |
+
+A count is Exact only for the complete relevant inventory in this generation; Observed names the seen subset without claiming completeness, Partial names known omissions. Configured counts never become loaded counts. Unavailable row sizes do not become zero. If a non-overlapping known subset fits used context, show those estimates with Unattributed used and visible incomplete rows. Without a compatible used total, retain eligible individual rows but omit composition/remainder. If estimates exceed used, show **Composition mismatch**, omit the entire composition graphic and residual, keep the reported meter/total and retain source rows in Details as diagnostic estimates outside the composition. Never normalize, clamp or fabricate agreement. Deferred sizes are not included in the sum. Specific evidence limits and state handling: §6.16.2/.6.
 
 #### 6.3.2 Estimated cost
 
@@ -685,20 +691,21 @@ An absent or uncertain mutation result uses §5.1 **Outcome unavailable**, not p
 
 ### 6.12 Later surfaces: notes only (A12)
 
-No layouts or MVP navigation entries for the following. Each requires a small Codex design delta, Claude review and owner approval before implementation if existing components are insufficient (OQ-X12).
+No new MVP navigation entries for these later capabilities. Linked deltas supply their later-phase layouts; otherwise these remain notes only. Each delta requires Codex authorship, Claude review and owner approval before implementation (OQ-X12).
 
 | Later capability | Binding note / reusable patterns |
 |---|---|
-| Compare S-16 | Label `observed workload, not a quality benchmark`; reuse filters, numeric tables, coverage and chart; account quotas separate. |
-| Skills/MCP inspector S-17 | Configured / Loaded / Called / Unknown are evidence levels; text mentions do not establish activation; use evidence disclosures. |
+| Compare S-16 | DD6 §6.16.1: Dashboard local Compare view, filters, per-metric completeness and reused charts. |
+| Skills/MCP inspector S-17 | DD6 §6.16.3: independent configured, loaded/connected and called/activated facets with source/scope/time, never an evidence ladder. |
 | Embedded terminal S-20 / app-server S-22 / ACP S-30 | Proposed DD4 §6.15: attached terminal, owned protocol requests, authority/disconnect and Quit. External remains default; ACP requires verified per-operation capabilities. Awaiting owner approval. |
 | Worktrees S-39 / terminal status S-40 | Proposed DD4 §6.15.5/§6.15.7: write/copy/removal previews and inferred facet. Engine evidence does not qualify interactive copy or OSC reporting. Awaiting owner approval. |
 | MCP grant UI S-21 | Reuse scope fieldset and confirmation; disclosure that agent/provider may receive results and masking is best effort; no grant layout now. |
 | Usage broker S-41 | Off by default, per-profile/provider disclosure names host, credential source, data, interval and global off action. CRED applies; key entry one-shot broker channel and displayed only as a 4-character suffix; no key input layout now. |
-| Local diagnostics S-44 | Content-free local metrics, masked owner export only; reuse detail tables and error blocks. |
+| Local diagnostics S-44 | DD6 §6.16.5: Settings diagnostics, V1B-T12 retention/size, unavailable future rows and existing owner-started masked bundle. |
+| Telemetry S-19 / Codex notify S-18 | DD6 §6.16.4: independent default-off profile opt-ins, exporter preservation, diff/port consent and reversible removal. |
 | Orchestrator S-42 | Owner grants/limits, stop threshold is not a hard budget; control/kill switch design later, no MVP control addition. |
 | Guard hook S-43 | Separate opt-in, selected risky tools, reason, deadline/fail-open; reporting stays silent; no rules editor now. |
-| Context composition v1-B | Reserve category row space for Messages/residual ~est and Unattributed used (§6.3.1); no heuristic composition parser in MVP. |
+| Context composition v1-B | DD6 §6.3.1/§6.16.2: evidence-bound estimates, specific unavailable reasons, mismatch and separate deferred definitions. |
 
 ### 6.13 Empty/loading/error/stale/unavailable/estimate contract (B1–B6)
 
@@ -963,6 +970,124 @@ Authoring checks: local HTML parser assertions confirm ten frames/two themes, re
 
 Implementation acceptance: §2.4 both themes/all baseline sizes, 200% text, 320 CSS px and combined text spacing; terminal Tab capture and Command+Escape exit; separator keyboard resizing; show/hide/section/session/window focus restoration; accessible output reading without stream flooding; CJK/emoji widths; selection; authority loss/disconnect/late/duplicate requests; slot/resume races; child exit vs lifecycle; truncation and display-only replay; one Cancel-default warning before teardown, repeated Quit and descendant cleanup; complete write/copy/removal previews and refused/partial cases. EC-68/69/88/111/112 and app egress canaries remain implementation checks, not mock evidence. Resource metrics with one PTY do not certify eight. Claude diff-only review then owner approval precede implementation/baselines; this authoring task does not run app, agents, sudo or network.
 
+### 6.16 Usage insight, telemetry opt-ins and diagnostics (v1-B; design delta 6)
+
+**Approved by the owner 2026-12-04.** Codex designs; Claude reviews the diff without editing design content; owner approves. Binding: plan v1-B Phase setup record V1B-T00 (2026-12-04, D-B-01), PRD S-16..S-19/S-33/S-44, FR-35/46..48/59, §5.11/5.12/6.5/6.9/7.6, US-10/17/18/28, EC-29/30/31/89/98/118. T00 overrides older task wording. Revision 2 applies all 15 Claude r1 findings; none rejected. Scope: T04/T06 opt-in UI, T07 Compare, T08 categories, T09 inspector and T12 view. This proposal neither accepts S8 nor enables a producer. Static review mock: `.handoff/v1b-t02-mock.html`, five labeled scenes × light/dark, each 960×640, entirely synthetic. Controls illustrate states; they do not configure agents or export data.
+
+**Reach and presentation.** No new top-level destination: keep the five shipped areas including Missions (§6.14). Compare is a Dashboard view; context stays in Session; inspector stays in the selected Agent Map profile; diagnostics stays in Settings. Reuse §1.3/§2–5: system-controlled light/dark, system fonts, flat navy/white, 8 px controls/12 px panels, 1 px decorative dividers, no shadows or pixel UI beyond the logo. Universal actions use the shared IconButton with real installed Lucide nodes, contextual accessible names and focus/hover tooltips. Charts alone are hand-written SVG; no new icon, chart, tokenizer or TOML dependency is authorized by design. DD6 mock tooltips appear only on hover/focus of the ⓘ icon, with no always-visible bubble or explanatory caption; this supersedes the static-tooltip specimen convention in §1.3/§8.1 for DD6 only. Primary copy uses **Telemetry**, **Data completeness**, **Conversation available**, **Tools and skills**; OTLP/HTTP JSON, OTel and MCP protocol details may appear in secondary technical evidence. Every displayed estimate carries `~est` or `~$`; unknown numerical values read `unavailable` with a reason, never a blank or zero. Inspector knowledge facets use the required **Unknown**.
+
+#### 6.16.1 Compare: one local Dashboard view
+
+Append **Compare** to the existing Dashboard view group after Usage and history; no new global link, nested tab bar or leaderboard. This single additional local choice makes US-10 directly reachable without burying four filters in the quota view. The active Compare body replaces other Dashboard bodies; only its bounded query/chart mounts. Preserve each view's filters, cursor/selection and scroll anchor on switching or return from Session. Keep collection health; omit live-set tiles inside Compare because their scope differs. The fixed visible sentence under Compare is **observed workload, not a quality benchmark**.
+
+Order: heading/qualifier → compact fieldset **Compare filters** (Agent, Model, Project, Time range) → selection summary/as-of → one selected-metric chart → metric table. Default all agents/models/projects and current calendar month to date in the displayed local zone; Time range offers that preset or explicit start/end with offset in Details. A missing date or end before start retains input and disables Apply with associated error. Native selects/date fields, one **Apply** primary and secondary **Reset**; changes query only on Apply. Reset restores defaults, retains focus and announces result range. Do not add automatic ranking, scores, percentage improvements or a quality/efficiency implication.
+
+Use a semantic table with agent rows, or agent/model/project grouped rows for the applied scope; no simultaneous multi-series plot. A labeled **Metric** select chooses one metric for single-series vertical bars. Reuse `overview/charts.ts` geometry, monthly ledger bar/value/table patterns and ledger/tokens/cost accounting. One shared metric table supplies all exact values, units, source/as-of and metric-specific covered/eligible counts and percentage; the selected metric is not repeated in another chart. Up to 12 comparison rows per chart page; subdivide to six/three/one marks as width requires, with explicit page controls. Larger result tables follow §5.2 bounds; worker queries are indexed, bounded `runWorker` jobs, never renderer history scans. All comparison groups stay in stable text order, not best-to-worst order.
+
+| Metric rows (PRD §6.5) | Required meaning / independent completeness |
+|---|---|
+| Sessions; Turns | Distinct eligible records in applied scope, not loaded page lengths; each has its own covered/eligible record basis. |
+| Wall time; Active time | Reported/eligible durations in seconds/minutes, active time only where reported. Missing duration is unavailable, not idle time or zero. |
+| Input (uncached); Cache read; Cache write; Output | Each token component has its own coverage %. Claude cache classes stay distinct in Details; Codex cached input is subtracted from inclusive input, not added twice; reasoning already in output is not added. Codex cache-write relation-unverified and agy reasoning remain unavailable. |
+| Estimated cost | `~$` estimate; eligible non-overlapping scope only; priced/eligible session counts, component gaps and own coverage %. Partial reads `~$[amount] known subtotal`; total unavailable stays explicit. |
+| Tool calls; Tool errors; Failed turns | Each has its own eligible evidence/denominator, not a shared “tools complete” percentage. Absence of error records is not observed zero without complete coverage. |
+| Permission requests; Permission denials | Separate metrics and coverage; an observed request does not prove a recorded response. |
+| Interventions; Findings | Independently evidenced counts and coverage; no inferred intervention from prompt wording, elapsed time or missing progress. |
+
+Every table metric and chart mark shows **Data completeness [percent]% · [covered]/[eligible] [basis]**, defined by service evidence for that metric/scope. Details spells out that eligible population, missing/unsupported records and provenance. Never reuse sessions coverage for timing, costs or errors. Unknown population → **Data completeness unavailable**, no percentage; empty eligible population → unavailable with `No eligible records`, not 100%. Below 80% adds warning icon + **Below 80%** next to that metric, including valid 0% coverage; exactly 80% has no badge. A complete observed zero value stays 0 (cost `~$0.00`). Values from a covered subset remain labeled **Observed subtotal** when appropriate, not an implied full count. No imputation.
+
+Cost follows §6.3.2/PRD §5.12: prefer compatible agent estimate for the same scope, otherwise eligible normalized tokens/local immutable prices. Source/time, basis, revision/date and Owner-set fallback remain accessible from each cost value, with partial/priced count visible. Opaque session totals cannot be prorated across model/time/project scopes; filtered portions say unavailable with that reason. Never add parent estimates to included children or overlapping sources; uncertain inclusion says **Aggregate coverage uncertain**. agy cost stays unavailable under the current contract. Category byte estimates never feed cost.
+
+**Account histories remain separate.** A secondary link **Observed quota history** returns to the existing Usage and history view, selects only an evidenced agent/scope, and restores Compare on Back. Project/model/time filters do not silently apply to account quotas; visible copy: **Account history uses its own scope and range**. Reuse the existing scoped history and quota peaks, never a copied chart in Compare. Keep account epochs, Account scope unverified, gaps, expired/reset/stale/source-time rules and 45-day account history retention. No blended quota, efficiency score or quota inferred from consumed tokens.
+
+Keyboard: Dashboard manual selector arrows/Home/End then Enter/Space; focus stays on Compare. Tab follows filters → Apply/Reset → Metric → chart page controls → table disclosures/continuation → quota-history link. SVG is one concise named image; exact units/values/completeness are in visible text/table, never hover-only. Bar selection uses the existing roving record controls, not SVG mouse-only targets; drill-through opens retained Session results with the same filters and an exact Return to Compare anchor. Expired details explain totals-only rather than offering an empty session list. At <800 px filter fields and table rows stack into named records; chart subdivisions avoid horizontal page scroll.
+
+#### 6.16.2 Current context composition
+
+The proposed §6.3.1 table replaces the blanket “arrive in v1-B” explanation. Keep reported used/window meter distinct from this **Estimated composition** ledger; the used meter never becomes a colored category mosaic. When valid, a second single-series horizontal SVG uses one separate cyan bar per disjoint category against the same reported-used scale, zero origin, neutral gaps and `~est` numeric labels. Every bar has a visible category name and ~est value, including Unattributed used, which also has its own labeled row; no stacked color legend or false precision. The ledger is the exact text alternative. Missing total or mismatch means no composition graphic.
+
+Eligible inputs are only version-tested current request-shape text/schema plus ordered inventory deltas, using S13 category evidence and recorded evidence deltas. Deduplicate overlapping system/memory/skill/instruction/definition material, honor generation/compaction ordering and exclude deferred definitions. A missing fragment makes that affected category size unavailable; other disjoint known rows may remain. Messages/residual ~est requires sufficient non-message coverage and compatible total; otherwise Unattributed used, never a guessed messages label. A remainder involving estimates stays `~est`, even when reported used is exact. Exact/Observed/Partial counts describe inventory evidence, not guaranteed active membership or activation.
+
+Current limits are visible per field: Claude request shape, tool deltas, attachments and skill/agent listings are partial; Codex base instructions may be present, world-state inventory is partial and observed tool definitions absent. Do not depict those complete in the default fixture. A separate synthetic sufficient-coverage disclosure outside both current-state panels illustrates the residual branch, not qualification of a real producer; the mismatch panel never contains a Messages/residual disclosure. Buffer inputs are absent for both; buffer and free space remain unavailable. agy context stays unavailable; Gemini stays disabled pending its own verification. §6.3.1 retains all twelve rows with specific reasons, including missing loaded definitions, unknown generation or incompatible total. An over-total case reads **Composition mismatch — estimates exceed reported used**; reported meter survives, composition and residual disappear, source estimates remain in Details for diagnosis. No rescaling. Deferred table is outside occupied context and cannot be included in cost.
+
+Tab reaches existing Details, row evidence disclosures and deferred ledger continuation only; static SVG/numbers are not new stops. Loading current occupancy and categories independently must never mix generations: pending composition reads **Loading composition…**, with generation shown. After compaction show Awaiting next usage; older category rows stay historical in Details, never current. Error offers local Retry and retains qualified historical evidence; unavailable is not a loading skeleton.
+
+#### 6.16.3 Tools and skills inspector
+
+In Agent Map → Agents → selected profile, add one **Tools and skills** disclosure below Activity received / Conversation available and before opt-ins. No new Map mode or Session section. Opening reveals a bounded semantic list and named evidence drawer; filters **All / Skills / Tool servers** are a manual selector, not new top-level navigation. An optional **Session evidence** select narrows runtime/invocation scope to one already correlated session/generation; profile-wide configuration remains explicitly labeled Profile configuration. Never imply a cross-session configuration inventory is loaded in the selected session.
+
+Each item has three independent labeled facets: **Configured**, **Loaded** (skill/definition) or **Connected** (server), **Called** (tool) or **Activated** (skill). Each facet is `Observed` with its own source, scope and observation time, or **Unknown — [reason]**. These are not a progression or a single badge: a call may be observed while current connection is Unknown; missing evidence never means absent/disconnected. Show configured evidence separately even after a call. Details may distinguish loaded tool definitions from actual connection health; a listing alone never earns Connected. Static facets have no button styling. Primary scope copy is **This profile** or **Selected session**; keep source and observed time beside each facet, with generation identifiers and full mapping evidence in Details. Named per-item Details uses §1.3's drawer/focus restoration and §5.2 paging.
+
+| Agent | Honest evidence contract |
+|---|---|
+| Claude | Approved user/plugin config and validated manifests establish Configured only. Version-tested request/tool-definition deltas or explicit runtime inventory may establish Loaded. Connected needs explicit runtime connection evidence. Correlated native tool-use/Skill records establish Called/Activated only with verified schema/name mapping. |
+| Codex | Parsed user `mcp_servers` and verified skill config/manifests establish Configured. `world_state.state.host_skills.body` is partial inventory, not activation. Actually collected, version-tested runtime inventory/status may establish Loaded/Connected; an app-server schema declaration is not a runtime observation. Only verified native invocation mapping establishes Called/Activated. |
+| agy | **Unknown — no verified inventory evidence** for configured/loaded/connected facets under current contract; invocation also Unknown unless independently mapped and verified. No inherited Gemini semantics. |
+| Gemini | **Unknown — Gemini qualification deferred** for every inspector facet; no active inspector claims until relevant S11 checks. |
+| Generic | Only explicitly validated catalog/report mappings establish the matching facet; otherwise Unknown with a reason. |
+
+No prompt, response text, skill name mention or guessed tool prefix proves configuration, loading, health or activation. Approved profile/config roots only; no credential-store reads, agent commands, remote catalog or active health probes. Time stamps mean observed then, not healthy now; stale runtime evidence is **Last observed [time] · Stale**, not current Connected. Empty list says **No eligible inventory observations**, with source gaps, never “No tools installed”. Initial loading and read failure preserve facet-level Unknown and source reasons (§6.16.6).
+
+#### 6.16.4 Integration and Connect opt-ins
+
+Extend §6.5.2 inside each selected agent/profile panel and Add agent prerequisites/coverage step. **Connect never selects or enables optional rows.** After base Connect, each row opens its own preview transaction; completing Connect returns to the panel with them still Off. Clause applies equally to a generic producer with a validated contract. Existing Claude statusLine tee stays a separate default-off row.
+
+| Row / initial state | Visible explanation / action |
+|---|---|
+| Claude Telemetry · Off | Local usage and timing; qualification/version/auth gaps visible. **Preview** only when S8-verified. |
+| Codex Telemetry · Off | Local usage and timing; **IDE unavailable** remains visible when unverified. CLI exec/app-server distinctions and qualification evidence go in Details. |
+| Generic Telemetry · Off | **Content incomplete** unless a verified content channel exists; validated contract, profile binding and version go in Details; never implies every producer is qualified. |
+| Codex notify · Off | **Existing notifier preserved** only when an original notifier was detected; otherwise **Optional activity capture**. Independent preview, not enabled by Telemetry or Connect. |
+| Gemini Telemetry · unavailable | **Gemini qualification deferred**. Reason only, with no action; no sign-in/start-qualification action in this delta. |
+| agy Telemetry · unavailable | **No verified telemetry contract**. Reason only, with no action; source/document discovery does not enable telemetry. |
+
+No instant toggle writes configuration. Off row uses a secondary Preview action (accessible `Preview [agent] telemetry` / `Preview Codex notify`). One open modal owns the single primary **Apply selected changes**; background actions are inert. After Apply show **Configured · waiting for first data** until eligible receipt, separately from conversation completeness and session lifecycle. Never invoke a model or active quota call to test it. Unknown outcome uses §5.1 Close/reconciliation; no blind repeat. Pending/failed apply does not leave an authorized orphan registration.
+
+**Current telemetry destination (existing exporter).** Detect all semantic existing configurations, including dotted/inline/nested TOML. Default radio **Keep current telemetry destination** makes no exporter/config/registration change and leaves Xaibo telemetry Off; closing retains the outcome **Kept current telemetry destination**. **Apply selected changes** is disabled with adjacent **No changes selected** until an actual supported change is selected; no no-op Apply transaction is recorded. Alternative **Send this profile’s telemetry to Xaibo** must be explicitly selected. Before Apply state **Existing export destination will stop receiving this profile’s telemetry.** Preview exact affected settings/owned spans and before/after destinations (credentials masked; sensitive token/header material replaced by placeholders), content flags and consequences. No implicit fan-out, second `[otel]` block, wholesale rewrite or silent merge. Codex technical diff sets `metrics_exporter` explicitly. Unsupported/ambiguous layouts read **Cannot safely edit this configuration** and disable Apply; no “try anyway”.
+
+**Receiver value and consent.** Receiver state, port and technical errors go in Details; the panel shows only **Port changed — review configuration** when applicable. Details facts: **Local receiver: Off / Starting / Listening / Unavailable**; **Port: [value]**, plus observation time and safe fixed error code/reason. Port is a plain value, never a suggested live public-doc number: use `<port>` in docs/mock. Local Details may show actual IPv4 loopback endpoint at runtime, no token. Eight candidate endpoints, first free, never stop another process. If a configured endpoint changes, show **Port changed — review configuration** and fresh before/after endpoint diff for every affected selected exporter; no endpoint config update until explicit consent. Waiting opt-ins remain incomplete; base socket hooks continue unaffected. Receiver listens only while at least one valid applied telemetry registration exists; Off after the last revocation. One producer's Off does not imply receiver Off if others remain enabled.
+
+**Binding and content.** Preview names the agent, selected profile, producer version/verified signal contract and private local registration being created; identity comes from its registration/token, never producer `service.name`. Credentials are provisioned privately, never revealed in UI diff/copy/export. Reinstall rotates only that opt-in token; Disconnect revokes only that registration. Show **Activity received**, **Conversation available** and **Session correlation** as independent facts. **Content incomplete — [missing/unsupported/truncated channel]** and **Session correlation unavailable — reliable identity missing** remain visible. No time-proximity joins, no telemetry-driven lifecycle. Content flags default Off; one helper line: **Telemetry does not complete conversation history.** Details explains that conversation comes from verified local sources. Source-exposed content that nevertheless arrives is retained privately under ordinary history policy; metrics, diagnostics and errors stay content-free. Technical Details names logs/metrics/traces and specific verified content limits, never promises completeness from a receipt.
+
+**Codex notify.** Preview root `notify` insertion/replacement and marker-owned span, preserving original command as structured arguments; no shell string, no notification JSON text in UI/log/export. When an original notifier exists, one helper line **Existing notifier preserved, even if capture fails.** Secondary technical detail: original arguments, input, output and exit result preserved; original JSON appended byte-for-byte once, inherited invocation/output/exit/signal semantics, foreign runtime not time-limited by Xaibo. Reuse existing forwarder SEA notify mode/stable shim; no third binary or runtime install. TOML preview/parse validation never reserializes the full file, preserves unrelated comments and inserts a missing root assignment before table headers.
+
+**Removal/conflict.** Telemetry row offers **Preview removal** independently from notify; profile Disconnect previews every owned change separately. **Existing history remains available.** Unchanged configuration restores original bytes; after unrelated edits restore only independently verified unchanged owned spans and preserve those edits. Changed or ambiguous spans show **Configuration conflict — your changes were kept** with exact local affected spans and disabled destructive overwrite. **Access removed; configuration needs review** distinguishes revocation from unresolved cleanup; receiver/token state never claims restored exporter health. Removing Telemetry does not remove notify, tee or another profile's registration; removing notify restores its original argv only when safe. Full Uninstall remains the existing separate preview/action. Cancel restores row trigger; success focuses profile panel heading/receipt; conflict stays in modal with Close and a fresh preview path, no force button.
+
+#### 6.16.5 Settings diagnostics (V1B-T12)
+
+Place **Diagnostics** as a ruled read-only section directly after Storage in Settings. Summary shows latest sample time, retention/storage and a secondary **View diagnostics** link that opens the existing Settings main body as a temporary detail view with Back to settings. Preserve Settings edit state/anchor; no sixth global destination, telemetry preference or new bundle mechanism. On opening focus Diagnostics heading; Back restores the exact section link (section heading fallback). Detail order: heading/Back → interval and as-of → health/gap notice → metric tables → retention/size and export. One primary **Export masked bundle**, invoking the existing owner-started sanitized diagnostics bundle/save action; no upload, scheduler or automatic export. Cancellation returns to Export; success/failure stays there with safe result and existing outcome handling. Never export merely by opening the view.
+
+| Table group | Displayed metric / unit / provenance |
+|---|---|
+| Collection latency | **Hook to screen** and **File to screen** separately; internal IDs M1/M2 and fixed stage names in Details, milliseconds, sample counts, interval start/end and observed source. Show supplied summaries (e.g. p50/p95 only when actually computed); no averages invented from a current sample. |
+| Queue | Oldest queue age in ms; backlog in events; separate intake/dispatch sources when supplied. |
+| Process resources | Memory in MiB (exact bytes in Details), CPU % with process and sampling basis/interval; no app/system conflation. |
+| Events and errors | Accepted/processed event rates in events/s over the displayed interval; fixed error-code counts in events with source. No raw error messages or payload strings. |
+| Usage broker | Request status and latency in ms: **unavailable — not available yet**. |
+| Guard | Decision latency in ms: **unavailable — not available yet**. |
+
+Each row has Value, Unit, Interval, Source and Completeness/gap. A measured zero is 0 with valid interval; no samples is **unavailable — no samples in interval**. Unknown interval/source makes the affected statistic unavailable. Gaps explicitly list missing interval and known safe reason (restart, disk full, pruned or collection interruption); do not fill with zero, interpolate or flatten intervals. Historical samples keep their original times. Query range defaults to latest available interval, with bounded previous/next interval paging through retained samples; `Load more` uses §5.2 page limits and typed IPC, never a raw log viewer. Service loss retains **Last known · [time]**, and a failed query offers local Retry without deleting current table.
+
+Retention line: **Local metrics · up to 30 days · 16 MiB maximum** plus measured size or unavailable. Details gives elapsed-day semantics, storage overhead and retained sample range. These caps are conjunctive: size pruning may remove data sooner; Keep/Never do not extend metrics. Startup/ongoing bounded pruning, schema allowlisting before private persistence and numeric validation are T12 obligations, not UI filtering. No prompts, paths, titles, secrets, raw errors or arbitrary strings; needed identifiers are locally hashed, not displayed as identity claims. Disk-full reads **Metrics recording paused — disk full** with last retained interval and gap; do not suggest deleting native stores. Masked export reuses sanitize/bundle egress, never a new telemetry upload. “Content-free” means excluded before storage, not masked only at export.
+
+#### 6.16.6 States, acceptance and owner disposition
+
+| Surface | Empty / loading / error | Stale / unavailable / estimates |
+|---|---|---|
+| Compare | No observations in this range, distinct from No matching groups; Loading comparison only in region; query error retains filters/last result plus Retry. | Last calculated time; each metric independently unavailable/completeness/below-80%; estimates/subtotals never silently become totals. |
+| Context | Loading composition independently; unavailable generation/used total suppresses graphic; failed categories preserve reported occupancy and Retry. | Compaction awaits next usage; missing categories specific; mismatch omits composition; ~est sizes, qualified counts, deferred separate. |
+| Inspector | No eligible inventory observations, not empty installed set; Loading evidence; read failure keeps prior facets qualified and Retry. | Each facet source/scope/time; stale runtime never current health; Unknown does not mean absent; no estimated activation. |
+| Opt-in / removal | Off until explicit preview/apply; Applying changes… locks duplicates; receipt wait is not Connected; invalid config/conflict/lost-result states §5.1. | Unsupported/unverified rows disabled with reason; port change needs consent; separate incomplete content/correlation; no estimated receipt. |
+| Diagnostics | No samples in interval; Loading metrics; failed query Retry; failed export retains table and safe reason. | Last known/time, visible gaps/unavailable future rows; measured values/units only, ~ if a source itself supplies an estimate. |
+
+All inherit §6.13, §5.4 focus restoration, one batched polite announcer and independent collection health. No update steals focus, reorders the selected comparison group or rewinds context generation. Native disclosures use Enter/Space; Close/Escape restores exact invoker. Modal exporter/port/remove previews use native dialog, Cancel initially focused for every telemetry/notify preview, including first install, replacement, port change, conflict and removal, full diff available before consent, no implicit Return approval. Standard fields follow §5.1 errors/associations. At narrow widths use a single column with full wording and labeled records, retain all metrics through paging; ≥32 px targets, 2 px focus/neutral gap, 200% text, 320 CSS px and combined §2.4 text spacing remain implementation acceptance. Production follows system theme; fixed light/dark frames are review harness only.
+
+**Authoring/implementation boundary.** Static HTML has no scripts, remote assets, external requests or real-machine data. Inline CSS/SVG is for this standalone review file only; production keeps bundled same-origin CSS, `default-src 'self'`, existing renderer policy and zero non-loopback/model calls. No CSP loosening is proposed. **Authoring checks:** ten 960×640 frames, balanced HTML, unique IDs/resolved references, no scripts/external resource references, inline-style CSP hash, scoped synthetic-data pattern checks and 36 reused contrast-pair calculations pass. `git diff --check` passes. **Rendered review r1 (Claude, 2026-12-04):** Playwright Chromium loaded the mock via `page.setContent` with its own CSP; all ten scenes (five × light/dark) rendered at 960×640 with no console/CSP errors or external requests. Full-height `.handoff/v1b-t02-full-*.png` screenshots inspected for revision 2. That result covers r1, not the revised mock; revision-2 checks and render limits follow. Static mock controls cannot certify keyboard restoration, screen-reader announcements, receiver/config security or metrics persistence. T07/T08/T09/T12 implementation needs their U/I/E and both-theme visual checks, including EC-29/30/31/89/98/118 and egress canaries; no package installation, agents, live data or config write is part of T02.
+
+**Revision-2 checks (Codex, 2026-12-04):** HTML structure, ten paired frames, unique IDs/references, offline resource rules, refreshed style CSP hash, 36 reused contrast pairs and targeted whitespace/diff checks pass. Revision-2 browser verification is blocked: Playwright MCP returned `MCP tool call requires approval, but approval policy is never`; installed local Chrome closed during launch. No revision-2 rendered fit, tooltip interaction, keyboard or screen-reader pass is claimed. The r1 screenshots are review evidence only. Later, Claude’s revision-2 render in Chromium (Playwright) passed with no console/CSP errors (progress V1B-T02); the blocked Codex attempt above stays as dated history.
+
+**Owner open points (resolved: approved by the owner 2026-12-04, D-B-03).** Approve or revise the local Compare placement, profile inspector disclosure and Settings diagnostics placement as one design delta after Claude's diff-only review. No setup-record exception is requested; source qualification, implementation and acceptance checks remain outstanding. S8 producer/version/auth/content/IDE qualification, fuller S13 category evidence and T12 instrumentation remain prerequisites, never design promises. Gemini remains deferred; broker/guard rows remain unavailable. Approval does not waive any unrun or negative evidence.
+
 ## 7. Formats and fixed labels
 
 ### 7.1 Formatting contract (D1, D3)
@@ -987,7 +1112,7 @@ UI language is English. Numeric formatting uses `en-US` grouping/decimal punctua
 
 Live relative/countdown text updates do not announce every second; source/state transitions announce through one batched polite region. Suspend/resume recomputes local countdown and service freshness, never requests quota. `~est` is the visible suffix/prefix for estimated token/context values; do not use it for cost (which already uses ~$ and Estimated cost). Exact measurements are not relabeled estimated because they are old; they become stale.
 
-### 7.2 Fixed-label placement and accessible copy (C1–C34; proposed DD4/DD5 labels)
+### 7.2 Fixed-label placement and accessible copy (C1–C34; DD4/DD5 and DD6 labels)
 
 All labels below are literal, case and ellipsis included. `[value]`, `[model]`, `[effort]`, `[time]` and `[date]` are substitutions, not on-screen brackets. Proposed DD5 icon and label dispositions at the end of this subsection supersede older visible placement instructions after approval. Every named component follows §5 states; baseline uses semantic foreground on neutral; proposed DD5 rev 2 status pills use matching §2 tint/foreground. Static text is its own accessible text unless an expansion is given. No additional tooltip is required to discover it.
 
@@ -1023,9 +1148,9 @@ All labels below are literal, case and ellipsis included. `[value]`, `[model]`, 
 | C28 | R1 Possibly inactive; R2 Repeated tool; R3 Repeated error; R4 Possible loop; R5 Long-running tool; expected inactivity; long-running tool | Finding disclosure after status, §3.3; finding/warning | Show evidence for [rule and visible wording]; alternatives retain rule ID |
 | C29 | Untitled | Primary row/header title when no native title; ink, ordinary weight | Untitled, [agent], [project], open session (button only) |
 | C30 | Prices as of … | Each applied price revision and Settings current table; muted | Prices as of [date], revision [revision] |
-| C31 | observed workload, not a quality benchmark | Later Compare disclosure note §6.12; no layout now | Same words; later mandatory visible qualifier |
+| C31 | observed workload, not a quality benchmark | DD6: visible below Compare heading, §6.16.1 | Same literal words, always readable |
 | C32 | Starting… | Provisional Session launch record, hourglass/muted | Starting [agent], awaiting session evidence |
-| C33 | Messages/residual ~est; Unattributed used | Reserved later Context ledger labels §6.3.1; no MVP values | Estimated residual messages; Unattributed used context; later quantity/coverage |
+| C33 | Messages/residual ~est; Unattributed used | DD6: Context ledger §6.3.1/§6.16.2 | Estimated residual messages, approximately [tokens]; Unattributed used context, [estimate state], [tokens]; source/generation and limits |
 | C34 | Project | OS notification project slot and attention approved-label slot until confirmation; ink | Project (never derive notification label from path/title) |
 
 Proposed DD4 additions (v1-A only); exact visible wording is also the accessible text, with destination identity included in control names where needed:
@@ -1062,6 +1187,43 @@ Proposed DD4 additions (v1-A only); exact visible wording is also the accessible
 | Kept DD4 safety/authority | Ownership unavailable — awaiting session evidence; Control unavailable — connection lost / authority stale; Terminal running/exited; Earlier output truncated; Terminal report · inferred; Command+Escape leaves terminal input; Permission requested / Input requested; Response sent and all expired/disconnected/rejected/unknown outcomes; may be partial; Worktree may be partial; Branch retained; Quit with live terminals?; Cancel; Quit Xaibo. |
 | Kept other consent/operational labels | Collection: [state]; Health: Detached / Ownership: Detached; Waiting for permission; Controlled here; unavailable; Applying changes…; Outcome unavailable and closing consequence; disabled-with-reason text; Allow once / Deny / Send answer; Create worktree / Remove worktree; Purge; concurrency title and silence warning; Stop/Stop failed/Stop result unavailable. |
 
+DD6 fixed labels (v1-B; approved by the owner 2026-12-04). Visible words are also accessible text; bracketed fields expand to their full unit/source/time, not a truncated abbreviation.
+
+| Label / pattern | Placement / accessible copy |
+|---|---|
+| Data completeness [percent]% · [covered]/[eligible] [basis]; Below 80% | Every Compare metric/chart mark; accessible `Data completeness for [metric], [percent] percent, [covered] of [eligible] [basis]`; warning also reads Below 80%. |
+| Data completeness unavailable; No eligible records; Observed subtotal | Affected Compare cell, with exact missing population/reason. Never announced as zero or total. |
+| Account history uses its own scope and range | Beside Compare's Observed quota history link; same literal accessible text. |
+| Estimated composition; Composition mismatch — estimates exceed reported used | Context ledger/graphic or its replacement; accessible description names reported used and source-estimate sum when known. |
+| Exact [n] [items]; Observed [n] [items]; Partial [n] [items] | Context inventory counts; exact only with complete generation inventory; accessible words retained, not an exact active count. |
+| Configured; Loaded; Connected; Called; Activated; Unknown — [reason] | Independent inspector facets, accessible `[item], [facet]: [value]; source [source], scope [scope], observed [absolute time]`; unknown time is unavailable. |
+| Telemetry; Codex notify; Off; Configured · waiting for first data | Integration row and receipt outcome, always agent/profile-scoped; no Connected claim from config alone. |
+| Keep current telemetry destination; Send this profile’s telemetry to Xaibo | Explicit radio choices; Keep current telemetry destination is default; no change disables Apply with No changes selected. Replacement described by `Existing export destination will stop receiving this profile’s telemetry.` |
+| Local receiver: [state]; Port: [value]; Port changed — review configuration | State/value in Details; only the changed-port warning in the panel. Public artifacts use `<port>`; accessible port expands actual local value only at runtime. |
+| Content incomplete; Session correlation unavailable — reliable identity missing | Distinct visible content/identity gaps, each with source/time/reason. |
+| Gemini qualification deferred; No verified telemetry contract | Adjacent disabled Gemini/agy row reasons; no tooltip-only limitation. |
+| Cannot safely edit this configuration; Configuration conflict — your changes were kept | Preview failure/conflict, safe reason and exact local spans before any write. |
+| Access removed; configuration needs review | Removal with incomplete safe cleanup; neither a full Disconnect-success claim nor continued authorization. |
+| Diagnostics; Export masked bundle | Settings view/action; accessible export name `Export masked bundle`; no upload. |
+| Local metrics · up to 30 days · 16 MiB maximum | Diagnostics retention line with measured size; elapsed days, overhead and sample range in Details; units expanded accessibly. |
+| unavailable — no samples in interval; Metrics recording paused — disk full | Diagnostics missing data/recording gap; interval and last-known time remain visible. |
+| unavailable — not available yet | Dedicated diagnostics rows with units intact, no fake zeros. |
+| Compare; Compare filters; Metric | Dashboard view choice, filter fieldset legend and metric select; accessible Compare / Compare filters / Metric, expanded to Comparison metric when needed. |
+| Observed quota history | Secondary Compare link; accessible Observed quota history for [agent/scope]. |
+| Tools and skills; All / Skills / Tool servers | Profile disclosure and manual inspector filter selector; same accessible names and selected state. |
+| Session evidence; Profile configuration; This profile; Selected session | Inspector scope select and scope labels; accessible names preserve words, selected scope and full session identity in Details. |
+| Preview [agent] telemetry; Preview Codex notify; Preview removal | Independent row preview actions; visible Preview / Preview removal; full contextual accessible names start with visible words. |
+| Kept current telemetry destination; No changes selected | Keep outcome and adjacent disabled Apply reason; same accessible text. |
+| Off / Starting / Listening / Unavailable | Local receiver states in Details; accessible Local receiver: [state], with source/time and reason. |
+| Session correlation | Profile preview fact label; accessible Session correlation: [value], including missing-identity reason. |
+| Existing notifier preserved; Optional activity capture | Notify row helper, first only when original notifier detected; same accessible text. Never instruct the owner to run a notifier. |
+| Existing history remains available | Removal preview; same accessible text before consent. |
+| View diagnostics; Back to settings | Settings section link and diagnostics return action; accessible names identical to visible words. |
+| Last known · [time]; Last observed [time] · Stale | Retained diagnostics samples and stale inspector evidence; accessible absolute time with offset plus Last known / Last observed and Stale. |
+| Loading composition…; Loading comparison; Loading evidence; Loading metrics | Affected context/Compare/inspector/diagnostics region only; same accessible status, batched polite announcement. |
+| No observations in this range; No matching groups; No eligible inventory observations | Distinct Compare empty states and inspector empty state; same accessible text with source-gap reasons. |
+| Hook to screen; File to screen | Diagnostics metric rows; identical accessible metric names, M1/M2 and stage definitions in Details. |
+
 ## 8. Accessibility and pair inventory
 
 ### 8.1 Applied screen requirements
@@ -1096,6 +1258,16 @@ Dashboard view, Session section, Session list mode and Agent Map mode are progra
 Apply §2.4's four text-spacing test overrides together in both themes, including 320 CSS px and 200% text. All content/actions remain available without overlap or clipping; navigation, dialog footer, records and virtual text remeasure and preserve focus/anchor. Use the existing same-origin stylesheet/CSSOM route; these overrides never become default tokens.
 
 Proposed DD4 accessibility additions: named terminal region/input and keyboard separator; visible escape help; plain-text accessible output with opt-in bounded announcements; labeled protocol fields and untrusted action region; native main-owned Quit modal with Cancel default; worktree checkboxes/measurement descriptions and dialog restoration as §5.4/§6.15. No color-only ownership/process/request state. Preserve request and reading anchors on updates; no auto-focus into input. Production screen-reader and keyboard behavior require implemented-app verification.
+
+DD6 applied requirements (approved by the owner 2026-12-04):
+
+| Surface | Semantics and accessible facts | Focus / reflow acceptance |
+|---|---|---|
+| Compare | Dashboard view button; named filter fieldset/Metric select; single named SVG + semantic table, per-metric units/coverage/badge, estimated costs and quota link. | Manual selector; Apply/Reset/metric/page/table order; return from Session/quota restores exact anchor; stacked records and chart subdivision at narrow widths. |
+| Current context | Reported meter separate from Estimated composition SVG/ledger; exact integer accessible totals, ~est category sizes, independent count qualifiers, deferred table and mismatch reason. | No focusable decorative marks; generation updates preserve row anchor; mismatch/missing total removes no focused control without heading fallback. |
+| Tools and skills | Named profile disclosure; three separate facet labels with source/scope/time, Unknown reasons; list with contextual Details icons. | Enter/Space disclosure, manual facet filters, drawer heading and Close/Escape return; paged rows wrap, no state conveyed by color alone. |
+| Telemetry / notify | Native row/choice labels; Off separate from receiver/receipt; disabled reasons, existing-exporter radio default, masked exact config/port diff and consequences before consent. | Preview → Cancel-first native dialog → scoped outcome; stale preview invalidates Apply; narrow diff wraps, controls and gaps remain reachable. |
+| Diagnostics | Named Settings detail; table captions/headers include unit/interval/source/gaps; unavailable broker/guard; explicit owner export. | Back restores Settings link; paging/Retry/export keeps invoker; no sample live-region flood; labeled records at narrow widths. |
 
 ### 8.2 Closed pair inventory (F7)
 
@@ -1185,6 +1357,8 @@ Terminal pair inventory (approved by the owner 2026-12-01): both ANSI banks use 
 
 Only the listed terminal pairs are permitted; all backgrounds normalize to tint, inverse overrides ANSI, and selection overrides inverse. No dim/blink or arbitrary RGB pairs. ANSI meaning also appears in output text. Calculations close the palette; runtime xterm/menu qualification remains required.
 
+**DD6 pair reuse:** no new pair or color. Compare/context marks use opaque cyan on canvas/surface/tint, axes/empty-zero outlines use line with a neutral gap; labels use ink/muted. Below-80%, content/port/conflict/mismatch warnings use warning-fg/warning-tint, Unknown uses muted/tint, selected filters accent-fg/accent-tint, primary export/Apply surface/accent. Per-theme minima from the inventory remain 5.21/5.13:1 text and 3.66/3.79:1 meaningful UI. Semantic fills are decorative with explicit words; do not put ink/muted text inside semantic tints or overlay cyan/line data. Validate each actual rendered pair, focus offset and disabled native control in implementation; decorative dividers carry no scale/state information.
+
 ### 8.3 Implementation verification boundary
 
 Phase 4 must parse the literal token values and test every pair in both themes, all 21 lifecycle/confidence mappings and keyboard/focus logic before TSX per plan. Playwright verifies roles/names, exact integer accessible values, no unqualified live on collection loss, all restoration targets, each narrow layout and rendered focus clearance. Synthetic long-content and 50-session runs measure performance; virtualization is a design constraint, not proof of M5/M12/M13/M14. Browser/console/visual checks and owner baseline approval happen on implemented screens, not on this Markdown. No new axe, font, chart or styling dependency is implied; proposed DD5 rev 2 uses only the already approved Lucide installation (D-A-04).
@@ -1245,9 +1419,9 @@ Each original brief ID and each amendment requirement has an explicit destinatio
 | C28 | §3.3, §7.2 C28 |
 | C29 | §6.1, §6.3, §7.2 C29 |
 | C30 | §6.3.2, §6.6, §7.2 C30 |
-| C31 | §6.12, §7.2 C31, later note only |
+| C31 | DD6 §6.16.1, §7.2 C31, visible Compare qualifier |
 | C32 | §6.7, §7.2 C32 |
-| C33 | §6.3.1, §6.12, §7.2 C33, later note only |
+| C33 | DD6 §6.3.1/§6.16.2, §7.2 C33, residual/unattributed evidence rules |
 | C34 | §6.2, §6.10, §7.2 C34 |
 | D1 | §7.1 token abbreviation/exact text |
 | D2 | §6.3.1 category order/grouping |
@@ -1325,6 +1499,19 @@ DD5 traceability (approved by the owner 2026-12-01):
 | DD5-R2 D-A-04 | §2/§3/§4/§5/§6/§8.2/§10; Lucide map, five semantic tint pairs, success/danger filled actions, measured-only delta badges; nine scenes × both themes |
 | DD5-Q1 FR-23 | §1.3, §6.9, §7.2, §10.3; owner kept visible ownership words 2026-12-01; FR-23 unchanged; no icon-only ownership |
 
+DD6 traceability (**approved by the owner 2026-12-04**):
+
+| ID / binding scope | Design and mock coverage / implementation evidence still required |
+|---|---|
+| DD6-01 S-16, US-10, PRD §6.5/6.9, FR-46/48 | §6.16.1/.6; Compare mixed coverage, own percentages, below-80%, unavailable vs 0, all metric rows, ~$/subtotal; bounded T07 unit/E2E/keyboard checks. |
+| DD6-02 S-33, FR-47, US-17, EC-98 | §6.3.1/§6.16.2; valid partial composition/unattributed, sufficient residual specimen and mismatch, counts, missing buffer, deferred table; T08 dedup/generation/latency tests. |
+| DD6-03 S-17, FR-35 | §6.16.3; independent Claude/Codex facets and agy Unknown, evidence/time; T09 no-text-inference and mapped-invocation tests. |
+| DD6-04 S-19, EC-30/31/89, PRD §7.6 | §6.16.4; separate default-off Claude/Codex/generic, existing exporter/default, replacement consequence, port consent, Gemini deferred; S8 acceptance and T03/T04/T05 transaction/security/coverage checks. |
+| DD6-05 S-18, EC-29 | §6.16.4; independent Codex notify preview, original argv/input/output/exit/signal preservation and removal/conflict; T06 runtime/packaging/failure tests. |
+| DD6-06 S-44, FR-59, US-28, EC-118 | §6.16.5; units/intervals/source/gaps, unavailable broker/guard, 30 days/16 MiB, owner-started existing masked export; T12 persistence/allowlist/canaries/export and view E2E. |
+| DD6-07 US-18, PRD §5.12, D-13 | §6.16.1, §6.3.2; own priced coverage, immutable revision/source, no overlapping cost/prorating/category-derived billing. |
+| DD6-08 DD5, FR-50, accessibility, B1–B6 | §6.12/6.16.6/7.2/8; five scenes × two 960×640 themes, shared icons/native controls/hand-written SVG, no dependency or new navigation; implemented-app reflow/focus/screen-reader checks outstanding. |
+
 ## 10. Originality and open points
 
 ### 10.1 Originality statement (G1)
@@ -1388,6 +1575,8 @@ All examples are synthetic: example-app, home-relative `~/projects/example-app`,
 
 | Point / explicit gap | Proposed default / boundary |
 |---|---|
+| DD6 proposal / review | §6.16 and marked §6.3.1/6.12/7/8/9 amendments approved by the owner 2026-12-04 (D-B-03) after Claude diff-only review. Five paired 960×640 scenes in `.handoff/v1b-t02-mock.html`; no setup-record exception requested. |
+| DD6 verification | Claude’s r1 Chromium render: ten 960×640 light/dark scenes, no console/CSP errors or external requests; full-height screenshots inspected in revision 2. See §6.16.6 for revision-2 verification and limits. S8/S13/T12 evidence and implemented-app checks remain required. |
 | DD5 proposal / review | Simplify rev 2 approved by the owner 2026-12-01. Only design prose and self-contained synthetic mock change; no implementation/baseline update. |
 | DD5-Q1 ownership words | Owner kept visible ownership words on every row 2026-12-01; FR-23 unchanged; no icon-only ownership. Headers and Details retain full words. |
 | DD5 verification | Static HTML structure/token/resource checks and whitespace checks pass; 18 fixed 1280×800 specimens (9 scenes × 2 themes), one exposed tooltip each, real Lucide nodes matched against installed modules, and all seven new contrast pairs recomputed in both themes. An offline file-only Playwright visual check was blocked before execution because the tool requires approval and session policy forbids approval. No app, live agent, sudo or network was run. Rendered fit, keyboard/screen-reader/reflow and implementation acceptance remain unverified. |

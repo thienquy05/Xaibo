@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { deployShim } from '../src/service/adapters/claude/setup.ts';
+import { notifyArgv } from '../src/service/integrations/notify.ts';
 import { teeCommand } from '../src/forwarder/statusline-tee.ts';
 import { addRegistration, openRegistry } from '../src/service/receivers/registrations.ts';
 import { createReportIntake } from '../src/service/receivers/report.ts';
@@ -30,17 +31,21 @@ const RECORDER = path.join(REPO, 'scripts', 'net-recorder.ts');
 const CONTROL = path.join(REPO, 'spikes', 's10', 'control.ts');
 const ORIGINAL = "printf 'synthetic status %s' ok";
 const ORIGINAL_OUT = 'synthetic status ok';
+// XAIBO-PROD-737 (V1B-T06b): the Codex notify wrapper's original notifier (an argv, no shell); it prints the appended notification
+const NOTIFY_ORIGINAL = ['/usr/bin/printf', 'synthetic notify %s'];
+const NOTE = JSON.stringify({ type: 'agent-turn-complete', 'thread-id': 'audit-thread', 'turn-id': 'audit-turn', cwd: '/tmp/xaibo-fixture/audit' });
 const SID = '00000000-0000-4000-8000-0000000f1630';
 const HOOK = JSON.stringify({ hook_event_name: 'PreToolUse', session_id: SID, cwd: '/tmp/xaibo-fixture/audit', tool_name: 'Bash', tool_use_id: 'a1' });
 const STATUS = JSON.stringify({ session_id: SID, model: { id: 'synthetic-model', display_name: 'Synthetic' }, cost: { total_cost_usd: 0.1 } });
 const report = () => JSON.stringify({ v: 1, session_id: SID, producer_id: 'audit-producer', producer_seq: 1, event: 'turn.start', source_ts: '2026-01-01T00:00:00.000Z', payload: {} });
 const MALFORMED = 'this is { not json';
 
-type Helper = 'hook' | 'report' | 'tee';
+type Helper = 'hook' | 'report' | 'tee' | 'notify';
 type Mode = 'up' | 'down' | 'hung' | 'enospc' | 'cap' | 'malformed' | 'capture-fail';
 const CASES: [Helper, Mode][] = [
   ...(['up', 'down', 'hung', 'enospc', 'cap', 'malformed'] as const).flatMap((m) => [['hook', m], ['report', m]] as [Helper, Mode][]),
   ...(['up', 'down', 'hung', 'capture-fail'] as const).map((m) => ['tee', m] as [Helper, Mode]),
+  ...(['up', 'down', 'hung', 'capture-fail'] as const).map((m) => ['notify', m] as [Helper, Mode]),
 ];
 
 interface Out { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
@@ -73,25 +78,28 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
   let undo: Undo = async () => undefined;
   const record = `${dir}-net.jsonl`;
   try {
-    const bin = path.dirname(deployShim(dir, { hook: path.join(RESOURCES, 'xaibo-hook'), forwarder: path.join(RESOURCES, 'xaibo-forwarder'), statusline: path.join(RESOURCES, 'xaibo-statusline') }));
+    const bin = path.dirname(deployShim(dir, { hook: path.join(RESOURCES, 'xaibo-hook'), forwarder: path.join(RESOURCES, 'xaibo-forwarder'), statusline: path.join(RESOURCES, 'xaibo-statusline'),
+      notify: path.join(RESOURCES, 'xaibo-notify') }));
     const { registration, token } = addRegistration(dir, { agent: 'claude', profileKey: 'p1' });
     const tokenFile = path.join(dir, 'producer.token');
     writeFileSync(tokenFile, token, { mode: 0o600 });
     writeFileSync(path.join(dir, 'integrations', 'manifest.json'), JSON.stringify({ v: 1, entries: [{ route: 'claude-tee', state: 'applied',
-      owned: [{ pointer: '/statusLine/command', value: teeCommand(dir, 'p1'), old: ORIGINAL }] }] }), { mode: 0o600 });
+      owned: [{ pointer: '/statusLine/command', value: teeCommand(dir, 'p1'), old: ORIGINAL }] },
+      { route: 'codex-notify', state: 'applied', owned: [{ pointer: '/notify', value: notifyArgv(dir, 'p1'), old: NOTIFY_ORIGINAL }] }] }), { mode: 0o600 });
     if (mode === 'up' || mode === 'malformed' || mode === 'capture-fail') {
       const reports = createReportIntake({ db: h.db, writer: h.writer, dataDir: dir });
       server = await startSocketServer({ dataDir: dir, onEnvelope: (e) => { envelopes++; return h.intake.deliver(e); }, reports: { registry: openRegistry(dir), intake: reports } });
     } else undo = await fault(mode as 'down' | 'hung' | 'enospc' | 'cap', dir);
     const input = mode === 'malformed' || mode === 'capture-fail' ? MALFORMED : helper === 'hook' ? HOOK : helper === 'tee' ? STATUS : report();
-    const args = helper === 'hook' ? ['hook', 'claude', 'p1'] : helper === 'report' ? [registration.id, tokenFile] : [dir, 'p1'];
+    const note = mode === 'capture-fail' ? MALFORMED : NOTE; // notify: the notification is the last argument, stdin is unused
+    const args = helper === 'hook' ? ['hook', 'claude', 'p1'] : helper === 'report' ? [registration.id, tokenFile] : helper === 'notify' ? ['p1', note] : [dir, 'p1'];
     // Commands of this case. Seatbelt: the shim as agents run it; for hooks also the forwarder directly, because the hook
     // shim runs it without exec and exits 0, so a kill of the forwarder would be invisible through the shim (review H1).
     const commands: [string, string[], Record<string, string>][] = layer === 'seatbelt'
-      ? [[path.join(bin, helper === 'hook' ? 'xaibo-hook' : helper === 'report' ? 'xaibo-report' : 'xaibo-statusline'), args, {}],
+      ? [[path.join(bin, helper === 'hook' ? 'xaibo-hook' : helper === 'report' ? 'xaibo-report' : helper === 'notify' ? 'xaibo-notify' : 'xaibo-statusline'), args, {}],
         ...(helper === 'hook' ? [[path.join(bin, 'xaibo-forwarder'), args, { XAIBO_DATA_DIR: dir }] as [string, string[], Record<string, string>]] : [])]
       : [[SEA_NODE, ['--import', RECORDER, path.join(REPO, 'src', 'forwarder', helper === 'tee' ? 'statusline-tee.ts' : 'forwarder.ts'),
-        ...(helper === 'report' ? ['report'] : []), ...args], { XAIBO_DATA_DIR: dir, XAIBO_NET_RECORD: record }]];
+        ...(helper === 'report' ? ['report'] : helper === 'notify' ? ['notify'] : []), ...args], { XAIBO_DATA_DIR: dir, XAIBO_NET_RECORD: record }]];
     const runAll = async () => {
       const outs: Out[] = [];
       for (const [file, a, env] of commands) outs.push(await exec('/usr/bin/sandbox-exec', ['-f', layer === 'seatbelt' ? PROFILE : logOnly, file, ...a], input, env));
@@ -131,12 +139,13 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
       report: { up: reportRows === n, down: spooled === n, hung: spooled === n, enospc: stillFull === true && codeLine('spool'),
         cap: spooled === 0 && overflow === n && codeLine('spool'), malformed: codeLine('malformed') },
       tee: { up: envelopes === n, down: true, hung: (undo.connections?.() ?? 0) >= n, 'capture-fail': envelopes === 0 },
+      notify: { up: envelopes === n, down: true, hung: (undo.connections?.() ?? 0) >= n, 'capture-fail': envelopes === 0 },
     };
     const codeCase = helper === 'report' && (mode === 'enospc' || mode === 'cap' || mode === 'malformed');
     const found = layer === 'channel' ? attempts(record) : [];
     const fails = outs.flatMap((out, i) => [
       out.signal && `run ${i} killed (${out.signal})`, (codeCase ? out.code !== 2 : out.code !== 0) && `run ${i} exit ${out.code}`,
-      (helper === 'tee' ? out.stdout !== ORIGINAL_OUT : out.stdout !== '') && `run ${i} stdout`, !codeCase && out.stderr !== '' && `run ${i} stderr`,
+      (helper === 'tee' ? out.stdout !== ORIGINAL_OUT : helper === 'notify' ? out.stdout !== `synthetic notify ${note}` : out.stdout !== '') && `run ${i} stdout`, !codeCase && out.stderr !== '' && `run ${i} stderr`,
     ]).concat([!expected[helper][mode] && 'path not proven to run', found.length > 0 && `${found.length} recorded attempts`]).filter(Boolean) as string[];
     return { helper, mode, layer, fails, attempts: outs.filter((o) => o.signal === 'SIGKILL').length + found.length };
   } finally {
@@ -164,7 +173,7 @@ async function controls(logOnly: string, scratch: string) {
   return res;
 }
 
-for (const f of [SEA_NODE, path.join(RESOURCES, 'xaibo-forwarder'), path.join(RESOURCES, 'xaibo-statusline')]) {
+for (const f of [SEA_NODE, path.join(RESOURCES, 'xaibo-forwarder'), path.join(RESOURCES, 'xaibo-statusline'), path.join(RESOURCES, 'xaibo-notify')]) {
   if (!existsSync(f)) throw new Error(`missing ${path.relative(REPO, f)} (npm run dist:mac; official Node in .cache)`);
 }
 const scratch = path.join(REPO, '.cache', 'helper-audit');

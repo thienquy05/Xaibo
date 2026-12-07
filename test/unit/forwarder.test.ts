@@ -215,6 +215,50 @@ test('EC-46/EC-63: stdin held open past the deadline under a stall -> a truncate
   assert.match(p.envelope.delivery_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 });
 
+// Gate B (hooksOnce, perf diagnosis): a spool replay takes (renames) and, after its grace, removes a spool file; a forwarder that
+// opened the plain name before the rename and wrote only after the removal (stalled past the grace) wrote into an unlinked inode:
+// the record was gone with no gap. A test-side preload removes the file between the forwarder's open and its write.
+test('EC-11: a replay that removes the spool file between the forwarder open and write does not lose the record', () => {
+  const dir = dataDir();
+  const tmp = dataDir();
+  const pre = join(tmp, 'remove-before-write.cjs');
+  writeFileSync(pre, `const fs = require('node:fs'); const open = fs.openSync, write = fs.writeSync; const spoolFds = new Map(); let removed = false;
+fs.openSync = function (p, ...a) { const fd = open.call(fs, p, ...a); if (/spool\\/\\d{4}-\\d{2}-\\d{2}\\.jsonl$/.test(String(p))) spoolFds.set(fd, String(p)); return fd; };
+fs.writeSync = function (fd, ...a) { const p = spoolFds.get(fd); if (p && !removed) { removed = true; const taken = p.replace(/\\.jsonl$/, '.replay-00000000-0000-4000-8000-000000000000.jsonl'); fs.renameSync(p, taken); fs.unlinkSync(taken); fs.writeFileSync(${JSON.stringify(join(tmp, 'removed'))}, ''); } return write.call(fs, fd, ...a); };
+require('node:module').syncBuiltinESMExports();\n`);
+  const r = spawnSync(process.execPath, ['--require', pre, FWD, 'hook', 'claude', 'p1'], { input: JSON.stringify(PAYLOAD), env: { PATH: process.env.PATH ?? '', XAIBO_DATA_DIR: dir }, timeout: 10_000 });
+  assert.equal(r.status, 0);
+  assert.ok(existsSync(join(tmp, 'removed')), 'the preload never removed the spool file: no spool append through fs.openSync/writeSync');
+  const lines = spooled(dir);
+  assert.equal(lines.length, 1, 'the record must be spooled again, not left in the removed file');
+  const p = parseEnvelope(lines[0]);
+  assert.ok(p.ok);
+  assert.deepEqual(p.envelope.payload, PAYLOAD);
+});
+
+// Gate B r6 (GB-5, XAIBO-PROD-745): Codex round 6 interleavings. Replay takes a file by renaming it, reads it, and later removes
+// it; a record written into a taken file after that read is gone. The forwarder must append once more whenever its file was taken.
+function raceRun(unlink: boolean) {
+  const dir = dataDir(), tmp = dataDir(), pre = join(tmp, 'race.cjs');
+  writeFileSync(pre, `const fs = require('node:fs'); const open = fs.openSync, fstat = fs.fstatSync; const fds = new Map(); let done = false;
+const take = (fd) => { const p = fds.get(fd); if (!p || done) return; done = true; const t = p.replace(/\\.jsonl$/, '.replay-00000000-0000-4000-8000-000000000000.jsonl'); fs.renameSync(p, t); if (${unlink}) fs.unlinkSync(t); fs.writeFileSync(${JSON.stringify(join(tmp, 'taken'))}, ''); };
+fs.openSync = function (p, ...a) { const fd = open.call(fs, p, ...a); if (/spool\\/\\d{4}-\\d{2}-\\d{2}\\.jsonl$/.test(String(p))) fds.set(fd, String(p)); return fd; };
+fs.fstatSync = function (fd, ...a) { take(fd); return fstat.call(fs, fd, ...a); };
+require('node:module').syncBuiltinESMExports();\n`);
+  const r = spawnSync(process.execPath, ['--require', pre, FWD, 'hook', 'claude', 'p1'], { input: JSON.stringify(PAYLOAD), env: { PATH: process.env.PATH ?? '', XAIBO_DATA_DIR: dir }, timeout: 10_000 });
+  assert.equal(r.status, 0);
+  assert.ok(existsSync(join(tmp, 'taken')), 'the preload never took the spool file');
+  const spool = join(dir, 'spool');
+  const plain = readdirSync(spool).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f));
+  const lines = plain.flatMap((f) => readFileSync(join(spool, f), 'utf8').split('\n').filter(Boolean));
+  assert.equal(lines.length, 1, 'the record must be appended again under the plain spool name');
+  const p = parseEnvelope(JSON.parse(lines[0]!) as unknown);
+  assert.ok(p.ok);
+  assert.deepEqual(p.envelope.payload, PAYLOAD);
+}
+test('EC-11 r6: a replay that takes and removes the spool file before the forwarder\'s first fstat does not lose the record', () => raceRun(true));
+test('EC-11 r6: a replay that took the spool file before the write and removes it only after the forwarder\'s check does not lose the record', () => raceRun(false));
+
 /** Report mode: a registration (synthetic id) whose token hash matches a private token file. */
 function reportArgs(dir: string) {
   const id = '00000000-0000-4000-8000-0000000f0e01';
@@ -297,4 +341,20 @@ test('shim: exits 0 silently when the forwarder fails, cannot launch or crashes'
     assert.equal(r.status, 0, JSON.stringify(forwarder));
     assert.equal(r.stdout.length + r.stderr.length, 0);
   }
+});
+
+// Gate B r8 (XAIBO-PROD-748, revert of GB-7): every file a spool write leaves behind has a name replay and purge process (FR-11);
+// a staging file abandoned by a failure would hold session content outside purge.
+test('EC-11 r8: a taken spool write whose recovery fails leaves no file outside the replay and purge names', () => {
+  const dir = dataDir(), tmp = dataDir(), pre = join(tmp, 'take-fail.cjs');
+  writeFileSync(pre, `const fs = require('node:fs'); const open = fs.openSync, fstat = fs.fstatSync, rename = fs.renameSync; const fds = new Map(); let done = false;
+fs.openSync = function (p, ...a) { const fd = open.call(fs, p, ...a); if (/spool\\/\\d{4}-\\d{2}-\\d{2}\\.jsonl$/.test(String(p))) fds.set(fd, String(p)); return fd; };
+fs.fstatSync = function (fd, ...a) { const p = fds.get(fd); if (p && !done) { done = true; const t = p.replace(/\\.jsonl$/, '.replay-00000000-0000-4000-8000-000000000000.jsonl'); rename.call(fs, p, t); fs.unlinkSync(t); fs.writeFileSync(${JSON.stringify(join(tmp, 'taken'))}, ''); } return fstat.call(fs, fd, ...a); };
+fs.renameSync = function () { throw Object.assign(new Error('simulated failure'), { code: 'EIO' }); };
+require('node:module').syncBuiltinESMExports();\n`);
+  const r = spawnSync(process.execPath, ['--require', pre, FWD, 'hook', 'claude', 'p1'], { input: JSON.stringify(PAYLOAD), env: { PATH: process.env.PATH ?? '', XAIBO_DATA_DIR: dir }, timeout: 10_000 });
+  assert.equal(r.status, 0);
+  assert.ok(existsSync(join(tmp, 'taken')), 'the preload never took the spool file');
+  const left = readdirSync(join(dir, 'spool')).filter((f) => !/^\d{4}-\d{2}-\d{2}\.(replay-[0-9a-f-]{36}\.)?jsonl$/.test(f) && !/^overflow\.(log|saturated)$|^overflow\.taken-[0-9a-f-]{36}\.log$/.test(f));
+  assert.deepEqual(left, [], 'a file outside the replay and purge names holds session content');
 });

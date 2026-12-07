@@ -73,7 +73,7 @@ test('formatBytes: decimal units, three significant digits, never 1000 of a unit
 
 const report: StorageReport = {
   measuredAt: new Date(2026, 10, 19, 14, 1).getTime(),
-  files: { database: 896_000_000, wal: 41_000_000, contentChunks: 437_000_000, spool: 2_100_000, backups: null },
+  files: { database: 896_000_000, wal: 41_000_000, contentChunks: 437_000_000, spool: 2_100_000, backups: null, metrics: 3_400_000 },
   total: 1_420_000_000,
   database: { bytes: 896_000_000, categories: { content: 520_000_000, search: 241_000_000, usage: 84_000_000, prices: 300_000, other: 19_000_000, free: 32_000_000 } },
 };
@@ -82,8 +82,8 @@ test('storageView: parts as shares of the reported total; unmeasured parts Unava
   const v = storageView(report);
   assert.equal(v.total, '1.42 GB');
   assert.equal('measured' in v, false, 'the time line is storageWhen()');
-  assert.deepEqual(v.disk.map((r) => r.label), ['Database', 'Write-ahead log', 'Content files', 'Spool', 'Backups']);
-  assert.deepEqual(v.disk.map((r) => r.text), ['896 MB', '41 MB', '437 MB', '2.1 MB', 'Unavailable']);
+  assert.deepEqual(v.disk.map((r) => r.label), ['Database', 'Write-ahead log', 'Content files', 'Spool', 'Backups', 'Local metrics']); // V1B-T12a: one DISK row
+  assert.deepEqual(v.disk.map((r) => r.text), ['896 MB', '41 MB', '437 MB', '2.1 MB', 'Unavailable', '3.4 MB']);
   assert.equal(v.disk[0].share, 896 / 1420 * 100);
   assert.equal(v.disk[4].share, null);
   assert.deepEqual(v.inside?.map((r) => r.label), ['Sessions and content', 'Search index', 'Usage, context and cost', 'Prices', 'Other', 'Free space (reusable)']);
@@ -100,7 +100,7 @@ test('storageView: no report, no total or no database breakdown read Unavailable
   assert.equal(partial.inside, null);
   assert.ok(partial.disk.every((r) => r.share === null), 'no share without a measured total');
   assert.equal(partial.disk[0].text, '896 MB'); // the measured part itself is still shown
-  const zero = storageView({ ...report, total: 0, files: { database: 0, wal: 0, contentChunks: 0, spool: 0, backups: 0 }, database: null });
+  const zero = storageView({ ...report, total: 0, files: { database: 0, wal: 0, contentChunks: 0, spool: 0, backups: 0, metrics: 0 }, database: null });
   assert.ok(zero.disk.every((r) => r.share === null), 'no division by a zero total');
 });
 

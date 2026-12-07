@@ -50,13 +50,16 @@ export type ServiceCommand = { v: 1; type: 'quit' | 'wake' | 'port' | 'reloadPri
   | { v: 1; type: 'owned'; agent: 'codex'; profile: string; session: string; gen: string; seq: number; ts: number; evs: OwnedEv[] }
   | { v: 1; type: 'control'; agent: 'codex'; profile: string; session: string; gen: string; live: boolean; /** live false only (review L-4): false = released (End), absent or true = lost */ lost?: boolean }
   /** XAIBO-PROD-702 (V1A-T09): one interactive worktree ask from main's worktree flow (parent channel only); ask.id is main's command id. */
-  | { v: 1; type: 'worktree'; id: number; ask: { id: string; op: string } & Record<string, unknown> };
+  | { v: 1; type: 'worktree'; id: number; ask: { id: string; op: string } & Record<string, unknown> }
+  /** V1B-T12a (XAIBO-PROD-720, review r1 #1): the renderer's paint-stage summary of one 5 s window, checked and forwarded by main. */
+  | { v: 1; type: 'paintStats'; n: number; sumMs: number; maxMs: number };
 /** service -> main; notify (P3-T11, EC-59) carries only the agent display name, the approved project label (null until
  *  one exists, FR-10) and the wait state. */
 export type NotifyState = 'waiting-for-permission' | 'needs-input';
 /** P4-T10c2 (PRD §7.4): content-free service metrics, numbers only. `*Ms` peaks cover the interval since the previous
- *  report; deltaResyncs counts since service start; diskFull is 0 or 1. */
-export const SERVICE_METRICS = ['writerQueueAgeMs', 'parseLagMs', 'walBytes', 'watchHandles', 'statusSessions', 'deltaResyncs', 'diskFull'] as const;
+ *  report; deltaResyncs counts since service start; diskFull is 0 or 1; V1B-T12a: metricsPaused (0/1; XAIBO-PROD-721: 2 = paused, disk full) is the local metrics
+ *  store's own paused flag, separate from the SQLite diskFull. */
+export const SERVICE_METRICS = ['writerQueueAgeMs', 'parseLagMs', 'walBytes', 'watchHandles', 'statusSessions', 'deltaResyncs', 'diskFull', 'metricsPaused'] as const;
 export type ServiceMetrics = Record<(typeof SERVICE_METRICS)[number], number>;
 export type ServiceEvent =
   | { v: 1; type: 'ready'; readOnly: ReadOnlyReason | null }
@@ -446,11 +449,24 @@ function ownedEv(e: unknown, gen: unknown): e is OwnedEv {
   }
 }
 
+/** V1B-T12a (XAIBO-PROD-720): a paint-stage summary: exact keys, finite >= 0, n an integer <= 1e6, maxMs <= sumMs when n > 0. */
+export function parsePaintStats(x: unknown): { n: number; sumMs: number; maxMs: number } | null {
+  if (!exactKeys(x, ['n', 'sumMs', 'maxMs'])) return null;
+  const { n, sumMs, maxMs } = x;
+  const ok = (y: unknown): y is number => typeof y === 'number' && Number.isFinite(y) && y >= 0;
+  return Number.isInteger(n) && ok(n) && n <= 1e6 && ok(sumMs) && ok(maxMs) && (n === 0 || maxMs <= sumMs) ? { n, sumMs, maxMs } : null;
+}
+
 export function parseServiceCommand(x: unknown): ServiceCommand | null {
   const m = envelope(x);
   if (!m) return null;
   if (oneOf(['quit', 'wake', 'port', 'reloadPrices'] as const, m.type)) return { v: 1, type: m.type };
   if (m.type === 'suspend') return Number.isFinite(m.at) && (m.at as number) > 0 ? { v: 1, type: 'suspend', at: m.at as number } : null;
+  if (m.type === 'paintStats') { // V1B-T12a: exact keys, numbers only
+    const { v: _v, type: _t, ...rest } = m;
+    const p = exactKeys(m, ['v', 'type', 'n', 'sumMs', 'maxMs']) ? parsePaintStats(rest) : null;
+    return p ? { v: 1, type: 'paintStats', ...p } : null;
+  }
   if (m.type === 'grantOffer') {
     const request = parseGrantRequest(m.request);
     return exactKeys(m, ['v', 'type', 'id', 'request']) && count(m.id) && request ? { v: 1, type: 'grantOffer', id: m.id, request } : null;
@@ -792,7 +808,7 @@ export type StorageCategory = (typeof STORAGE_CATEGORIES)[number];
 export interface StorageReport {
   measuredAt: number;
   /** Bytes on disk per part; null = unavailable. */
-  files: { database: number | null; wal: number | null; contentChunks: number | null; spool: number | null; backups: number | null };
+  files: { database: number | null; wal: number | null; contentChunks: number | null; spool: number | null; backups: number | null; /** V1B-T12a */ metrics: number | null };
   total: number | null;
   /** page_count x page_size and its DBSTAT breakdown (tables with their indexes); null = unavailable. */
   database: { bytes: number; categories: Record<StorageCategory, number> } | null;
@@ -812,6 +828,53 @@ export interface LedgerQuota { month: string; scope: number; label: string | nul
 /** older/newer: the `end` month of the previous/next page, null at either end. */
 export interface LedgerPage { months: LedgerMonth[]; quota: LedgerQuota[]; older: string | null; newer: string | null; agents: string[]; models: string[] }
 export interface LedgerFilter { agent: string | null; model: string | null }
+
+/** XAIBO-PROD-722 (V1B-T07a; design §6.16.1, PRD §6.5, US-10): Compare. One row per agent; each metric carries its own value
+ *  (wall/active time in seconds, cost in USD), covered/eligible counts on its basis, Observed subtotal and Aggregate coverage
+ *  uncertain flags, and a fixed reason when unavailable (null value, never 0). */
+export const COMPARE_METRICS = ['sessions', 'turns', 'wallTime', 'activeTime', 'input', 'cacheRead', 'cacheWrite', 'output', 'cost', 'toolCalls',
+  'toolErrors', 'failedTurns', 'permissionRequests', 'permissionDenials', 'interventions', 'findings'] as const;
+export type CompareMetricId = (typeof COMPARE_METRICS)[number];
+export const COMPARE_REASONS = ['no-eligible', 'none-covered', 'not-recorded', 'unsupported', 'not-attributable', 'opaque-excluded', 'priced-none'] as const;
+export type CompareReason = (typeof COMPARE_REASONS)[number];
+export const COMPARE_BASES = ['sessions', 'turns', 'requests', 'calls'] as const;
+export interface CompareMetric { value: number | null; covered: number | null; eligible: number | null; basis: (typeof COMPARE_BASES)[number]; subtotal: boolean; uncertain: boolean; reason: CompareReason | null }
+export interface CompareFilter { agent: string | null; model: string | null; group: MapGroup | null; from: number; to: number }
+export interface CompareRow { agent: string; metrics: Record<CompareMetricId, CompareMetric> }
+export const COMPARE_ROWS = 16, COMPARE_RANGE_MS = 400 * 86_400_000;
+/** XAIBO-PROD-724 (V1B-T08a; PRD §5.11 categories, design §6.3.1): the 12 category rows in design order, the fixed reasons a
+ *  row is unavailable, and the estimated composition of one session's current context generation. Numbers and enums only. */
+export const CATEGORY_IDS = ['messages', 'systemPrompt', 'memoryFiles', 'skills', 'mcpInstructions', 'systemTools', 'mcpTools', 'customAgents',
+  'compactionBuffer', 'freeSpace', 'deferredMcpTools', 'deferredSystemTools'] as const;
+export type CategoryId = (typeof CATEGORY_IDS)[number];
+export const CATEGORY_REASONS = ['incompatible-total', 'unknown-generation', 'system-incomplete', 'version-untested', 'memory-incomplete', 'skills-incomplete',
+  'instructions-not-observed', 'system-defs-incomplete', 'tool-defs-not-observed', 'agents-incomplete', 'buffer-not-observed', 'buffer-unavailable',
+  'deferred-incomplete'] as const;
+export type CategoryReason = (typeof CATEGORY_REASONS)[number];
+/** tokens: ~est (UTF-8 bytes / 4), null = unavailable with reason; messages carries the residual, or null with no reason when
+ *  row 1 shows the Unattributed remainder. */
+export interface CategoryRow { id: CategoryId; tokens: number | null; reason: CategoryReason | null }
+export interface CategoryRemainder { kind: 'residual' | 'unattributed'; tokens: number; estimated: boolean }
+export const CATEGORY_STATES = ['ok', 'mismatch', 'no-total'] as const;
+export type CategoryState = (typeof CATEGORY_STATES)[number];
+/** XAIBO-PROD-726 (V1B-T09a; S-17, FR-35, design §6.16.3): the Tools and skills inspector. Each facet is observed (fixed
+ *  source, profile scope, time) or unknown (fixed reason); names are config keys or manifest names shown as data; gaps name
+ *  a source that could not be read. Enums and bounded names only, never a config value. */
+export const INSPECTOR_KINDS = ['skill', 'server'] as const;
+export const INSPECTOR_SOURCES = ['user-config', 'skill-manifest', 'tool-call'] as const;
+export const INSPECTOR_REASONS = ['runtime-unverified', 'no-runtime-status', 'no-invocation-mapping', 'no-inventory', 'no-runtime-inventory', 'gemini-deferred',
+  'no-validated-mapping'] as const;
+export const INSPECTOR_GAP_SOURCES = ['claude-user-config', 'claude-skills', 'codex-config'] as const;
+export const INSPECTOR_GAP_REASONS = ['too-large', 'unreadable', 'location-unverified'] as const;
+export const INSPECTOR_ITEMS = 200, INSPECTOR_NAME_MAX = 128;
+export type InspectorReason = (typeof INSPECTOR_REASONS)[number];
+export type InspectorFacet = { state: 'observed'; source: (typeof INSPECTOR_SOURCES)[number]; scope: 'profile'; at: number } | { state: 'unknown'; reason: InspectorReason };
+export interface InspectorItem { kind: (typeof INSPECTOR_KINDS)[number]; name: string; configured: InspectorFacet; loaded: InspectorFacet; called: InspectorFacet }
+export interface InspectorGap { source: (typeof INSPECTOR_GAP_SOURCES)[number]; reason: (typeof INSPECTOR_GAP_REASONS)[number] }
+export interface InspectorPlaceholder { configured: InspectorReason; loaded: InspectorReason; called: InspectorReason }
+/** A shown name: 1..128 characters, no control, format (bidi, zero-width, tag), line/paragraph separator or lone surrogate. */
+export const inspectorName = (x: unknown): x is string => typeof x === 'string' && x.length >= 1 && x.length <= INSPECTOR_NAME_MAX
+  && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}]/u.test(x); // security reviews: invisible look-alikes too
 /** P5-T16: cleared; read-only = the store refused writes; failed = the transaction did not commit (nothing changed). */
 export const CLEAR_USAGE_RESULTS = ['cleared', 'read-only', 'failed'] as const;
 /** XAIBO-PROD-595: a catalog import's outcome, broadcast to the windows: the agent id, or fixed codes and pointers only. */
@@ -823,8 +886,10 @@ export type ClearUsageResult = (typeof CLEAR_USAGE_RESULTS)[number];
 /** XAIBO-PROD-558 (P6-T03 part 1b; design review L1/L2): Connect replies, bounded; never an op, a plan or a foreign value
  *  (diff lines carry Xaibo's values and a replaced value's type + 12-hex hash only). An over-bound reply is refused by the
  *  service (too-large), never truncated. */
-const CONNECT_TYPES = ['connectPreview', 'connectApply', 'teePreview'] as const; // XAIBO-PROD-580: a tee-on preview is a Connect preview
-export const CONNECT_ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'codex-hooks', 'agy-hooks', 'report-setup'] as const;
+// XAIBO-PROD-580: a tee-on preview is a Connect preview; XAIBO-PROD-732 (V1B-T04c): telemetry previews and applies answer the Connect shapes
+const CONNECT_TYPES = ['connectPreview', 'connectApply', 'teePreview', 'telemetryPreview', 'telemetryApply', 'notifyPreview', 'notifyApply'] as const; // XAIBO-PROD-739: notify too
+// XAIBO-PROD-730 (V1B-T04a): the otel routes appear in reconcile, removal and Uninstall items (the UI rows are T04c)
+export const CONNECT_ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'codex-hooks', 'agy-hooks', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify'] as const; // XAIBO-PROD-736
 export type ConnectRoute = (typeof CONNECT_ROUTES)[number];
 export const CONNECT_LIMITS = { steps: 3, diff: 64, value: 16_384, text: 8_192, trust: 8, entries: 8, list: 256 } as const;
 export interface ConnectSelections { retention: boolean; tee: boolean }
@@ -862,6 +927,12 @@ export type LockClearReply = { status: 'cleared' } | ConnectRefused;
 export type PortRequest = { v: 1; type: 'listSessions'; id: number; cursor: Cursor | null; limit: number }
   /** P5-T17a: the ledger page of at most `limit` (1..12) observed months ending at `end` (null = the latest). */
   | { v: 1; type: 'monthly'; id: number; filter: LedgerFilter; end: string | null; limit: number }
+  /** XAIBO-PROD-722 (V1B-T07a): the Compare rows for one filter (design §6.16.1). */
+  | { v: 1; type: 'compare'; id: number; filter: CompareFilter }
+  /** XAIBO-PROD-724 (V1B-T08a): the estimated category composition of one session (store id). */
+  | { v: 1; type: 'categories'; id: number; session: number }
+  /** XAIBO-PROD-726 (V1B-T09a): the Tools and skills inspector of one profile. */
+  | { v: 1; type: 'inspector'; id: number; profile: string }
   /** P5-T16: Clear usage history (Settings, after the owner's confirmation). */
   | { v: 1; type: 'clearUsage'; id: number }
   /** XAIBO-PROD-590: rescan agents and profiles without a restart; no argument (the service decides what is scanned). */
@@ -914,17 +985,32 @@ export type PortRequest = { v: 1; type: 'listSessions'; id: number; cursor: Curs
    *  removal preview of the profile's tee entry alone (removalApply). */
   | { v: 1; type: 'teePreview'; id: number; profileId: string }
   | { v: 1; type: 'teeRemovalPreview'; id: number; profileId: string }
+  /** XAIBO-PROD-732 (V1B-T04c): OTel telemetry by profile id: a preview (replace: the owner's explicit choice to replace an existing
+   *  exporter), its apply by preview id, and the removal preview of the profile's telemetry entry alone (removalApply). */
+  | { v: 1; type: 'telemetryPreview'; id: number; profileId: string; replace: boolean }
+  | { v: 1; type: 'telemetryApply'; id: number; previewId: string }
+  | { v: 1; type: 'telemetryRemovalPreview'; id: number; profileId: string }
+  /** XAIBO-PROD-739 (V1B-T06c2): the Codex notify wrapper by profile id: a preview, its apply by preview id (never a confirmed flag: main's
+   *  confirmation alone runs a real profile's apply), and the removal preview of the profile's notify entry alone (removalApply). */
+  | { v: 1; type: 'notifyPreview'; id: number; profileId: string }
+  | { v: 1; type: 'notifyApply'; id: number; previewId: string }
+  | { v: 1; type: 'notifyRemovalPreview'; id: number; profileId: string }
   /** XAIBO-PROD-613: a preview of clearing the stale operation lock (nothing else is sent; main alone confirms kind lock-clear). */
   | { v: 1; type: 'lockClearPreview'; id: number }
   /** XAIBO-PROD-622: Remove provisional row (no reply: the provisional push follows). */
   | { v: 1; type: 'removeProvisional'; key: string };
 export type PortMessage =
   | { v: 1; type: (typeof CONNECT_TYPES)[number]; id: number; result: ConnectReply }
-  | { v: 1; type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview'; id: number; result: RemovalReply }
+  | { v: 1; type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview' | 'notifyRemovalPreview'; id: number; result: RemovalReply }
   | { v: 1; type: 'cleanupPreview' | 'cleanupApply'; id: number; result: CleanupReply }
   | { v: 1; type: 'lockClearPreview'; id: number; result: LockClearPreviewReply }
   // P5-T17a: failed = the store could not answer (the renderer offers Retry), never an empty ledger
   | ({ v: 1; type: 'monthly'; id: number; failed?: true } & LedgerPage)
+  /** XAIBO-PROD-722: failed = no answer (busy, timeout or the store): rows empty, the renderer offers Retry. */
+  | { v: 1; type: 'compare'; id: number; asOf: number; rows: CompareRow[]; failed?: true }
+  /** XAIBO-PROD-724: generation/used identify the reading the rows belong to; failed = no answer (rows empty, Retry). */
+  | { v: 1; type: 'categories'; id: number; session: number; generation: number | null; used: number | null; state: CategoryState; rows: CategoryRow[]; remainder: CategoryRemainder | null; failed?: true }
+  | { v: 1; type: 'inspector'; id: number; profile: string; agent: string | null; readAt: number | null; items: InspectorItem[]; gaps: InspectorGap[]; placeholder: InspectorPlaceholder | null; truncated: boolean; failed?: true }
   | { v: 1; type: 'clearUsage'; id: number; result: ClearUsageResult }
   | { v: 1; type: 'agentRescan'; id: number; result: RescanResult }
   | { v: 1; type: 'grantRevoke'; id: number; result: RevokeResult }
@@ -1149,6 +1235,28 @@ export function parseContext(x: unknown): ContextReading | undefined {
 
 // XAIBO-PROD-417: cost breakdown reply; exact key sets at every level, fixed names, finite non-negative numbers.
 export const exactKeys = (x: unknown, keys: string[]): x is Msg => isObj(x) && Object.keys(x).length === keys.length && keys.every((k) => Object.hasOwn(x, k));
+/** XAIBO-PROD-726: one inspector facet, item, gap or placeholder. */
+function parseFacet(x: unknown): InspectorFacet | null {
+  if (exactKeys(x, ['state', 'source', 'scope', 'at']) && x.state === 'observed' && oneOf(INSPECTOR_SOURCES, x.source) && x.scope === 'profile' && count(x.at)) {
+    return { state: 'observed', source: x.source, scope: 'profile', at: x.at };
+  }
+  return exactKeys(x, ['state', 'reason']) && x.state === 'unknown' && oneOf(INSPECTOR_REASONS, x.reason) ? { state: 'unknown', reason: x.reason } : null;
+}
+function parseInspectorItem(x: unknown): InspectorItem | null {
+  if (!exactKeys(x, ['kind', 'name', 'configured', 'loaded', 'called']) || !oneOf(INSPECTOR_KINDS, x.kind) || !inspectorName(x.name)) return null;
+  const configured = parseFacet(x.configured), loaded = parseFacet(x.loaded), called = parseFacet(x.called);
+  return configured && loaded && called ? { kind: x.kind, name: x.name, configured, loaded, called } : null;
+}
+const parseInspectorGap = (x: unknown): InspectorGap | null =>
+  (exactKeys(x, ['source', 'reason']) && oneOf(INSPECTOR_GAP_SOURCES, x.source) && oneOf(INSPECTOR_GAP_REASONS, x.reason) ? { source: x.source, reason: x.reason } : null);
+const parsePlaceholder = (x: unknown): InspectorPlaceholder | null =>
+  (exactKeys(x, ['configured', 'loaded', 'called']) && oneOf(INSPECTOR_REASONS, x.configured) && oneOf(INSPECTOR_REASONS, x.loaded) && oneOf(INSPECTOR_REASONS, x.called)
+    ? { configured: x.configured, loaded: x.loaded, called: x.called } : null);
+/** XAIBO-PROD-724: one category row at its fixed position. */
+function parseCategoryRow(r: unknown, id: CategoryId): CategoryRow | null {
+  if (!exactKeys(r, ['id', 'tokens', 'reason']) || r.id !== id || !(r.tokens === null || count(r.tokens)) || !(r.reason === null || oneOf(CATEGORY_REASONS, r.reason))) return null;
+  return { id, tokens: r.tokens, reason: r.reason };
+}
 const usd = (x: unknown): x is number | null => x === null || (typeof x === 'number' && Number.isFinite(x) && x >= 0);
 export const COST_CODE = /^[a-z0-9_-]{1,48}$/;
 const code = (x: unknown) => (typeof x === 'string' && COST_CODE.test(x) ? x : null);
@@ -1302,7 +1410,7 @@ function parseStorage(x: unknown): StorageReport | null | undefined {
   if (x === null) return null;
   if (!exactKeys(x, ['measuredAt', 'files', 'total', 'database']) || !finite(x.measuredAt) || !bytesOrNull(x.total)) return undefined;
   const f = x.files;
-  if (!exactKeys(f, ['database', 'wal', 'contentChunks', 'spool', 'backups']) || !Object.values(f).every(bytesOrNull)) return undefined;
+  if (!exactKeys(f, ['database', 'wal', 'contentChunks', 'spool', 'backups', 'metrics']) || !Object.values(f).every(bytesOrNull)) return undefined;
   const d = x.database;
   if (d !== null && !(exactKeys(d, ['bytes', 'categories']) && count(d.bytes) && exactKeys(d.categories, [...STORAGE_CATEGORIES])
     && Object.values(d.categories).every(count))) return undefined;
@@ -1318,6 +1426,27 @@ export const MAX_MODEL = 256, MAX_LEDGER_AGENTS = 64, MAX_LEDGER_MODELS = 256, M
 const modelOk = (x: unknown): x is string => text(x, MAX_MODEL);
 function parseLedgerFilter(x: unknown): LedgerFilter | null {
   return exactKeys(x, ['agent', 'model']) && (x.agent === null || agentOk(x.agent)) && (x.model === null || modelOk(x.model)) ? { agent: x.agent, model: x.model } : null;
+}
+function parseCompareFilter(x: unknown): CompareFilter | null {
+  if (!exactKeys(x, ['agent', 'model', 'group', 'from', 'to']) || !(x.agent === null || agentOk(x.agent)) || !(x.model === null || modelOk(x.model))) return null;
+  const group = groupOrNull(x.group), { from, to } = x;
+  // XAIBO-PROD-742 (GB-2 6): the renderer sends local midnights, so 400 local days can be 400 days + 1 h across DST changes
+  return group !== undefined && Number.isSafeInteger(from) && Number.isSafeInteger(to) && (from as number) > 0 && (from as number) < (to as number)
+    && (to as number) - (from as number) <= COMPARE_RANGE_MS + 3_600_000 ? { agent: x.agent, model: x.model, group, from: from as number, to: to as number } : null;
+}
+const nonNeg = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0;
+function parseCompareMetric(x: unknown): CompareMetric | null {
+  if (!exactKeys(x, ['value', 'covered', 'eligible', 'basis', 'subtotal', 'uncertain', 'reason'])) return null;
+  const { value, covered, eligible, basis, subtotal, uncertain, reason } = x;
+  return (value === null || nonNeg(value)) && (covered === null || count(covered)) && (eligible === null || count(eligible)) && oneOf(COMPARE_BASES, basis)
+    && typeof subtotal === 'boolean' && typeof uncertain === 'boolean' && (reason === null || oneOf(COMPARE_REASONS, reason))
+    ? { value, covered, eligible, basis, subtotal, uncertain, reason } : null;
+}
+function parseCompareRow(x: unknown): CompareRow | null {
+  if (!exactKeys(x, ['agent', 'metrics']) || !agentOk(x.agent) || !exactKeys(x.metrics, [...COMPARE_METRICS])) return null;
+  const metrics = {} as Record<CompareMetricId, CompareMetric>;
+  for (const k of COMPARE_METRICS) { const m = parseCompareMetric((x.metrics as Msg)[k]); if (!m) return null; metrics[k] = m; }
+  return { agent: x.agent, metrics };
 }
 function parseLedgerMonth(x: unknown): LedgerMonth | null {
   if (!exactKeys(x, ['month', 'monthToDate', 'detail', 'observed', 'sessions', 'turns', 'tokens', 'cost', 'priceRevisions'])) return null;
@@ -1413,10 +1542,10 @@ function removalPreview(x: unknown): RemovalPreview | null {
     && (i.profileId === null || uuid(i.profileId)) && oneOf(RECONCILE_STATES, i.state) && (i.reason === null || connectCode(i.reason))) ? x as unknown as RemovalPreview : null;
 }
 /** XAIBO-PROD-576: a preview request answers a preview or a refusal; an apply answers an outcome, a fresh preview or a refusal. */
-export function parseRemovalReply(type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview', x: unknown): RemovalReply | null {
+export function parseRemovalReply(type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview' | 'notifyRemovalPreview', x: unknown): RemovalReply | null {
   if (refusal(x)) return x as ConnectRefused;
   if (type === 'removalPreview') return removalPreview(x);
-  if (type === 'teeRemovalPreview') { const p = removalPreview(x); return p && p.profileId !== null ? p : null; } // always one profile
+  if (type === 'teeRemovalPreview' || type === 'telemetryRemovalPreview' || type === 'notifyRemovalPreview') { const p = removalPreview(x); return p && p.profileId !== null ? p : null; } // always one profile
   if (isObj(x) && x.status === 'needs-preview') {
     return exactKeys(x, ['status', 'preview']) && (refusal(x.preview) || removalPreview(x.preview)) ? x as unknown as RemovalReply : null;
   }
@@ -1450,6 +1579,13 @@ export function parsePortRequest(x: unknown): PortRequest | null {
   if (m?.type === 'cleanupPreview') return exactKeys(m, ['v', 'type', 'id', 'profileId']) && count(m.id) && uuid(m.profileId) ? { v: 1, type: 'cleanupPreview', id: m.id, profileId: m.profileId } : null;
   if (m?.type === 'teePreview' || m?.type === 'teeRemovalPreview') return exactKeys(m, ['v', 'type', 'id', 'profileId']) && count(m.id) && uuid(m.profileId) ? { v: 1, type: m.type, id: m.id, profileId: m.profileId } : null;
   if (m?.type === 'lockClearPreview') return exactKeys(m, ['v', 'type', 'id']) && count(m.id) ? { v: 1, type: 'lockClearPreview', id: m.id } : null;
+  // XAIBO-PROD-732: exact keys; replace strictly boolean
+  if (m?.type === 'telemetryPreview') return exactKeys(m, ['v', 'type', 'id', 'profileId', 'replace']) && count(m.id) && uuid(m.profileId) && typeof m.replace === 'boolean' ? { v: 1, type: 'telemetryPreview', id: m.id, profileId: m.profileId, replace: m.replace } : null;
+  if (m?.type === 'telemetryApply') return exactKeys(m, ['v', 'type', 'id', 'previewId']) && count(m.id) && uuid(m.previewId) ? { v: 1, type: 'telemetryApply', id: m.id, previewId: m.previewId } : null;
+  if (m?.type === 'telemetryRemovalPreview') return exactKeys(m, ['v', 'type', 'id', 'profileId']) && count(m.id) && uuid(m.profileId) ? { v: 1, type: 'telemetryRemovalPreview', id: m.id, profileId: m.profileId } : null;
+  // XAIBO-PROD-739: exact keys (no confirmed flag can ride along)
+  if (m?.type === 'notifyPreview' || m?.type === 'notifyRemovalPreview') return exactKeys(m, ['v', 'type', 'id', 'profileId']) && count(m.id) && uuid(m.profileId) ? { v: 1, type: m.type, id: m.id, profileId: m.profileId } : null;
+  if (m?.type === 'notifyApply') return exactKeys(m, ['v', 'type', 'id', 'previewId']) && count(m.id) && uuid(m.previewId) ? { v: 1, type: 'notifyApply', id: m.id, previewId: m.previewId } : null;
   if (m?.type === 'removalApply' || m?.type === 'cleanupApply') return exactKeys(m, ['v', 'type', 'id', 'previewId']) && count(m.id) && uuid(m.previewId) ? { v: 1, type: m.type, id: m.id, previewId: m.previewId } : null;
   if (m?.type === 'history') {
     const filter = parseFilter(m.filter), cursor = parseHistoryKey(m.cursor);
@@ -1534,6 +1670,12 @@ export function parsePortRequest(x: unknown): PortRequest | null {
       && Number.isSafeInteger(m.limit) && (m.limit as number) >= 1 && (m.limit as number) <= INTEGRATION_PAGE_MAX
       ? { v: 1, type: 'integrationPage', id: m.id, cursor, direction: m.direction, limit: m.limit as number } : null;
   }
+  if (m?.type === 'categories') return exactKeys(m, ['v', 'type', 'id', 'session']) && count(m.id) && count(m.session) ? { v: 1, type: 'categories', id: m.id, session: m.session } : null;
+  if (m?.type === 'inspector') return exactKeys(m, ['v', 'type', 'id', 'profile']) && count(m.id) && uuid(m.profile) ? { v: 1, type: 'inspector', id: m.id, profile: m.profile } : null;
+  if (m?.type === 'compare') {
+    const filter = parseCompareFilter(m.filter);
+    return exactKeys(m, ['v', 'type', 'id', 'filter']) && count(m.id) && filter ? { v: 1, type: 'compare', id: m.id, filter } : null;
+  }
   if (m?.type === 'monthly') {
     const filter = parseLedgerFilter(m.filter);
     return count(m.id) && filter && monthOrNull(m.end) && Number.isSafeInteger(m.limit) && (m.limit as number) >= 1 && (m.limit as number) <= LEDGER_MONTHS
@@ -1550,10 +1692,10 @@ export function parsePortMessage(x: unknown): PortMessage | null {
   if (oneOf(CONNECT_TYPES, m.type)) {
     const result = parseConnectReply(m.result);
     // unit 6a review L1: a preview request answers a preview or a refusal, never an outcome
-    if (m.type !== 'connectApply' && result && result.status !== 'preview' && result.status !== 'refused') return null;
+    if (m.type !== 'connectApply' && m.type !== 'telemetryApply' && m.type !== 'notifyApply' && result && result.status !== 'preview' && result.status !== 'refused') return null;
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: m.type, id: m.id, result } : null;
   }
-  if (m.type === 'removalPreview' || m.type === 'removalApply' || m.type === 'teeRemovalPreview') {
+  if (m.type === 'removalPreview' || m.type === 'removalApply' || m.type === 'teeRemovalPreview' || m.type === 'telemetryRemovalPreview' || m.type === 'notifyRemovalPreview') {
     const result = parseRemovalReply(m.type, m.result);
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: m.type, id: m.id, result } : null;
   }
@@ -1686,6 +1828,35 @@ export function parsePortMessage(x: unknown): PortMessage | null {
   if (m.type === 'storage') {
     const report = parseStorage(m.report), failed = failedOf(true); // a failed refresh still carries the last report
     return count(m.id) && report !== undefined && failed ? { v: 1, type: 'storage', id: m.id, report, ...failed } : null;
+  }
+  if (m.type === 'inspector') { // XAIBO-PROD-726: a failed reply carries no evidence at all
+    const failed = m.failed === true;
+    const keys = ['v', 'type', 'id', 'profile', 'agent', 'readAt', 'items', 'gaps', 'placeholder', 'truncated'];
+    if (!(exactKeys(m, keys) || (failed && exactKeys(m, [...keys, 'failed'])))) return null;
+    const items = all(m.items, INSPECTOR_ITEMS, parseInspectorItem), gaps = all(m.gaps, INSPECTOR_GAP_SOURCES.length, parseInspectorGap);
+    const placeholder = m.placeholder === null ? null : parsePlaceholder(m.placeholder);
+    if (!count(m.id) || !uuid(m.profile) || !items || !gaps || (m.placeholder !== null && !placeholder) || typeof m.truncated !== 'boolean') return null;
+    const ok = failed ? m.agent === null && m.readAt === null && !items.length && !gaps.length && placeholder === null && !m.truncated
+      : typeof m.agent === 'string' && AGENT_ID.test(m.agent) && count(m.readAt);
+    return ok ? { v: 1, type: 'inspector', id: m.id, profile: m.profile, agent: m.agent as string | null, readAt: m.readAt as number | null, items, gaps, placeholder,
+      truncated: m.truncated, ...(failed ? { failed: true as const } : {}) } : null;
+  }
+  if (m.type === 'categories') {
+    const failed = m.failed === true, n = failed ? 0 : CATEGORY_IDS.length;
+    const rows = Array.isArray(m.rows) && m.rows.length === n ? m.rows.map((r: unknown, i) => parseCategoryRow(r, CATEGORY_IDS[i]!)) : null;
+    const rem = m.remainder;
+    const remOk = rem === null || (exactKeys(rem, ['kind', 'tokens', 'estimated']) && (rem.kind === 'residual' || rem.kind === 'unattributed') && count(rem.tokens) && typeof rem.estimated === 'boolean');
+    const keys = ['v', 'type', 'id', 'session', 'generation', 'used', 'state', 'rows', 'remainder'];
+    if (!(exactKeys(m, keys) || (failed && exactKeys(m, [...keys, 'failed']))) || !rows || rows.some((r) => r === null) || !remOk) return null;
+    if (!count(m.id) || !count(m.session) || !(m.generation === null || count(m.generation)) || !(m.used === null || count(m.used)) || !oneOf(CATEGORY_STATES, m.state)) return null;
+    if (!failed && (m.state === 'ok') !== (rem !== null)) return null; // review: a remainder exists exactly for a valid composition
+    return { v: 1, type: 'categories', id: m.id, session: m.session, generation: m.generation, used: m.used, state: m.state, rows: rows as CategoryRow[],
+      remainder: rem === null ? null : { kind: rem.kind as CategoryRemainder['kind'], tokens: rem.tokens as number, estimated: rem.estimated as boolean }, ...(failed ? { failed: true as const } : {}) };
+  }
+  if (m.type === 'compare') {
+    const rows = all(m.rows, COMPARE_ROWS, parseCompareRow), failed = m.failed === true; // a failed reply carries no rows
+    const keysOk = exactKeys(m, ['v', 'type', 'id', 'asOf', 'rows']) || (failed && rows?.length === 0 && exactKeys(m, ['v', 'type', 'id', 'asOf', 'rows', 'failed']));
+    return keysOk && count(m.id) && count(m.asOf) && rows ? { v: 1, type: 'compare', id: m.id, asOf: m.asOf, rows, ...(failed ? { failed: true as const } : {}) } : null;
   }
   if (m.type === 'monthly') {
     const months = all(m.months, LEDGER_MONTHS, parseLedgerMonth), quota = all(m.quota, MAX_LEDGER_QUOTA, parseLedgerQuota);
@@ -1932,26 +2103,88 @@ export interface IntegrationDetail {
   compatibility: string[];
   /** XAIBO-PROD-597 (P6-T08a slice B): an imported agent's grant state per item (no paths); null for bundled agents. */
   grants: GrantState | 'unavailable' | null;
+  /** XAIBO-PROD-732 (V1B-T04c): the profile's OTel telemetry (Claude and Codex profiles; null otherwise): enums, an entry id and the
+   *  receiver's port only, never a path or a value. Optional for older fixtures; the service always sends it. */
+  telemetry?: TelemetryView | null;
+  /** XAIBO-PROD-739 (V1B-T06c2): a Codex profile's notify wrapper (null otherwise). Optional for older fixtures; the service always sends it. */
+  notify?: NotifyView | null;
+}
+export const TELEMETRY_OFFERS = ['unverified', 'connected', 'policy', 'unknown', 'absent'] as const;
+export const TELEMETRY_ENTRY_STATES = ['configured', 'port-changed', 'access-removed', 'unknown'] as const;
+export interface TelemetryView {
+  offer: { state: (typeof TELEMETRY_OFFERS)[number] } | { state: 'existing'; layout: 'supported' | 'unsupported'; contentOn: boolean };
+  receiver: { state: 'off' | 'listening' | 'unavailable'; port: number | null };
+  entry: { id: string; state: (typeof TELEMETRY_ENTRY_STATES)[number] } | null;
+  /** XAIBO-PROD-735 (V1B-T05c): the current registration's first-data receipt: times and correlation from stored log records ('missing':
+   *  one lacked a native session id; 'native': all had one; null: no log record). null: none yet; only with an entry. Optional for older
+   *  fixtures; the service always sends it. */
+  data?: { firstAt: number; lastAt: number; correlation: 'native' | 'missing' | null; dropped?: number } | null;
+}
+/** XAIBO-PROD-738 (V1B-T06c1): a Codex profile's notify wrapper view (Connect.notifyView): the offer, the applied entry (original: an
+ *  existing notifier is kept) and the newest notify receipt after it. Enums, an id, a boolean and a time; never argv or notification text.
+ *  Parsed by parseNotify (XAIBO-PROD-739). */
+export interface NotifyView {
+  offer: { state: 'unverified' | 'connected' | 'conflict' | 'unknown' | 'absent' } | { state: 'existing'; layout: 'supported' | 'unsupported' };
+  entry: { id: string; state: 'configured'; original: boolean } | null;
+  data: IntegrationRow['receipt'];
+}
+function parseTelemetry(t: unknown): TelemetryView | null | undefined {
+  if (t === null) return null;
+  if (!exactKeys(t, ['offer', 'receiver', 'entry']) && !exactKeys(t, ['offer', 'receiver', 'entry', 'data'])) return undefined;
+  const o = t.offer, r = t.receiver, e = t.entry, d = 'data' in t ? t.data : null;
+  // XAIBO-PROD-741 (GB-1 a2): dropped (records Xaibo's limits dropped) is optional for older fixtures; the service always sends it
+  const data = d === null ? null : (exactKeys(d, ['firstAt', 'lastAt', 'correlation']) || (exactKeys(d, ['firstAt', 'lastAt', 'correlation', 'dropped']) && count(d.dropped)))
+    && count(d.firstAt) && count(d.lastAt) && d.firstAt <= d.lastAt && (d.correlation === null || oneOf(['native', 'missing'] as const, d.correlation))
+    ? { firstAt: d.firstAt, lastAt: d.lastAt, correlation: d.correlation as 'native' | 'missing' | null, ...('dropped' in d ? { dropped: d.dropped as number } : {}) } : undefined;
+  if (data === undefined || (data !== null && e === null)) return undefined; // diff review nit: a receipt only with an entry
+  const offer = exactKeys(o, ['state']) && oneOf(TELEMETRY_OFFERS, o.state) ? { state: o.state }
+    : exactKeys(o, ['state', 'layout', 'contentOn']) && o.state === 'existing' && oneOf(['supported', 'unsupported'] as const, o.layout) && typeof o.contentOn === 'boolean'
+      ? { state: 'existing' as const, layout: o.layout, contentOn: o.contentOn } : undefined;
+  const receiver = exactKeys(r, ['state', 'port']) && oneOf(['off', 'listening', 'unavailable'] as const, r.state) && (r.port === null || (count(r.port) && r.port >= 1 && r.port <= 65535))
+    ? { state: r.state, port: r.port as number | null } : undefined;
+  const entry = e === null ? null : exactKeys(e, ['id', 'state']) && uuid(e.id) && oneOf(TELEMETRY_ENTRY_STATES, e.state) ? { id: e.id, state: e.state } : undefined;
+  return offer && receiver && entry !== undefined ? { offer, receiver, entry, data } : undefined;
+}
+/** XAIBO-PROD-739 (V1B-T06c2, design review 5): strict; a receipt only with an entry and only a notify hook delivery; an entry may sit
+ *  beside any offer (a Codex upgrade makes the offer unverified while the entry stays). */
+function parseNotify(n: unknown): NotifyView | null | undefined {
+  if (n === null) return null;
+  if (!exactKeys(n, ['offer', 'entry', 'data'])) return undefined;
+  const o = n.offer, e = n.entry, d = n.data;
+  const offer: NotifyView['offer'] | undefined = exactKeys(o, ['state']) && oneOf(['unverified', 'connected', 'conflict', 'unknown', 'absent'] as const, o.state) ? { state: o.state }
+    : exactKeys(o, ['state', 'layout']) && o.state === 'existing' && oneOf(['supported', 'unsupported'] as const, o.layout) ? { state: 'existing', layout: o.layout } : undefined;
+  const entry = e === null ? null : exactKeys(e, ['id', 'state', 'original']) && uuid(e.id) && e.state === 'configured' && typeof e.original === 'boolean'
+    ? { id: e.id, state: 'configured' as const, original: e.original } : undefined;
+  const data = d === null ? null : exactKeys(d, ['source', 'event', 'receivedAt']) && d.source === 'hook' && d.event === 'notify' && count(d.receivedAt)
+    ? { source: 'hook' as const, event: 'notify', receivedAt: d.receivedAt } : undefined;
+  if (!offer || entry === undefined || data === undefined || (data !== null && entry === null)) return undefined;
+  return { offer, entry, data };
 }
 export type IntegrationDetailResult = { status: 'ready'; observedAt: number; value: IntegrationDetail } | { status: 'refused'; code: (typeof DETAIL_REFUSALS)[number] };
 function parseIntegrationDetail(x: unknown): IntegrationDetailResult | undefined {
   if (exactKeys(x, ['status', 'code']) && x.status === 'refused') return oneOf(DETAIL_REFUSALS, x.code) ? { status: 'refused', code: x.code } : undefined;
   if (!exactKeys(x, ['status', 'observedAt', 'value']) || x.status !== 'ready' || !count(x.observedAt)) return undefined;
   const v = x.value;
-  if (!exactKeys(v, ['row', 'profiles', 'entries', 'trustSteps', 'boundary', 'compatibility', 'grants'])) return undefined;
-  const row = parseIntegrationRow(v.row), grants = parseGrants(v.grants);
+  const KEYS = ['row', 'profiles', 'entries', 'trustSteps', 'boundary', 'compatibility', 'grants'];
+  // XAIBO-PROD-739 (design review 5): telemetry and notify each optional (older fixtures)
+  if (!isObj(v) || !exactKeys(v, [...KEYS, ...(['telemetry', 'notify'] as const).filter((k) => k in v)])) return undefined;
+  const row = parseIntegrationRow(v.row), grants = parseGrants(v.grants), telemetry = 'telemetry' in v ? parseTelemetry(v.telemetry) : null;
+  const notify = 'notify' in v ? parseNotify(v.notify) : null;
   const ok = row && bounded(v.profiles, REMOVAL_LIMIT) && v.profiles.every((p) => exactKeys(p, ['id', 'label']) && uuid(p.id) && text(p.label, 512))
     && bounded(v.entries, REMOVAL_LIMIT) && v.entries.every((e) => exactKeys(e, ['entry', 'route', 'state', 'reason']) && uuid(e.entry) && route(e.route)
       && oneOf(RECONCILE_STATES, e.state) && (e.reason === null || connectCode(e.reason)))
     && bounded(v.trustSteps, CONNECT_LIMITS.trust) && v.trustSteps.every(longText) && (v.boundary === null || count(v.boundary))
-    && bounded(v.compatibility, 16) && v.compatibility.every((l) => text(l, 256)) && grants !== undefined;
+    && bounded(v.compatibility, 16) && v.compatibility.every((l) => text(l, 256)) && grants !== undefined && telemetry !== undefined && notify !== undefined;
   if (!ok) return undefined;
   // code review L3: the fields agree: trust steps only while awaiting trust; a profile-less row has no entries or boundary; the
   // row's own profile is listed
   const pid = row.key.profileId, d = v as unknown as IntegrationDetail;
+  // XAIBO-PROD-732 (diff review NIT-1): a telemetry view only on a profile row; XAIBO-PROD-735: generic profiles too, never agy or Gemini
+  if (telemetry && (pid === null || row.key.agent === 'agy' || row.key.agent === 'gemini')) return undefined;
+  if (notify && (pid === null || row.key.agent !== 'codex')) return undefined; // XAIBO-PROD-739: a Codex profile row only
   if ((d.trustSteps.length && row.state !== 'awaiting-trust') || (pid === null && (d.entries.length || d.boundary !== null))
     || (pid !== null && !d.profiles.some((p) => p.id === pid))) return undefined;
-  return { status: 'ready', observedAt: x.observedAt, value: { row, profiles: d.profiles.map((p) => ({ ...p })), entries: d.entries.map((e) => ({ ...e })), trustSteps: [...d.trustSteps], boundary: d.boundary, compatibility: [...d.compatibility], grants } };
+  return { status: 'ready', observedAt: x.observedAt, value: { row, profiles: d.profiles.map((p) => ({ ...p })), entries: d.entries.map((e) => ({ ...e })), trustSteps: [...d.trustSteps], boundary: d.boundary, compatibility: [...d.compatibility], grants, telemetry: telemetry ?? null, notify: notify ?? null } };
 }
 function parseIntegrationPage(x: unknown): IntegrationPageResult | undefined {
   if (exactKeys(x, ['status', 'code']) && x.status === 'refused') return oneOf(INTEGRATION_REFUSALS, x.code) ? { status: 'refused', code: x.code } : undefined;
@@ -2030,7 +2263,7 @@ function parseGrantResult(r: unknown): GrantOfferResult | GrantConfirmResult | n
 // of a real-class apply. The renderer asks main with a kind and a preview id only (ApplyAsk, invoke 'confirm-apply'); main alone
 // sends applyOffer/applyConfirm (the renderer port has neither); the offer's items are labelled from a closed set and carry
 // values main quotes; a confirmed apply answers with the request's own reply shape, through its own bound check.
-const APPLY_KINDS = ['connect', 'removal', 'cleanup', 'lock-clear'] as const; // XAIBO-PROD-613: lock-clear
+const APPLY_KINDS = ['connect', 'removal', 'cleanup', 'lock-clear', 'telemetry', 'notify'] as const; // XAIBO-PROD-613: lock-clear; XAIBO-PROD-732: telemetry; XAIBO-PROD-739: notify
 export type ApplyKind = (typeof APPLY_KINDS)[number];
 export interface ApplyAsk { kind: ApplyKind; previewId: string }
 const APPLY_LABELS = ['agent', 'profile', 'folder', 'scope', 'file', 'change', 'value', 'retention', 'tee', 'helper', 'entries', 'real-entries', 'records', 'backups', 'manual'] as const;
@@ -2050,7 +2283,7 @@ export function parseApplyAsk(x: unknown): ApplyAsk | null {
   return exactKeys(x, ['kind', 'previewId']) && oneOf(APPLY_KINDS, x.kind) && uuid(x.previewId) ? { kind: x.kind, previewId: x.previewId } : null;
 }
 const applyReply = (kind: ApplyKind, r: unknown): ApplyReply | null =>
-  (kind === 'connect' ? parseConnectReply(r) : kind === 'removal' ? parseRemovalReply('removalApply', r) : kind === 'cleanup' ? parseCleanupReply('cleanupApply', r)
+  (kind === 'connect' || kind === 'telemetry' || kind === 'notify' ? parseConnectReply(r) : kind === 'removal' ? parseRemovalReply('removalApply', r) : kind === 'cleanup' ? parseCleanupReply('cleanupApply', r)
     : refusal(r) ? r as ConnectRefused : exactKeys(r, ['status']) && r.status === 'cleared' ? { status: 'cleared' } : null);
 function parseApplyResult(x: unknown): ApplyOfferResult | ApplyConfirmResult | null {
   if (exactKeys(x, ['status', 'code']) && x.status === 'refused') return oneOf(APPLY_REFUSALS, x.code) ? { status: 'refused', code: x.code } : null;
@@ -2089,4 +2322,60 @@ function parseGrants(g: unknown): GrantState | 'unavailable' | null | undefined 
   if (!ok) return undefined;
   const v = g as unknown as GrantState;
   return { roots: v.roots.map((r) => ({ ...r })), probes: v.probes.map((p) => ({ ...p })), setup: v.setup && { ...v.setup } };
+}
+
+// V1B-T12a (XAIBO-PROD-720) local metrics schema; XAIBO-PROD-721 (V1B-T12b review #14): moved here from shared/metrics.ts
+// (which re-exports it) so the renderer can re-validate main's Diagnostics replies without node imports.
+export const METRIC_KEYS = ['hookN', 'hookSumMs', 'hookMaxMs', 'fileN', 'fileSumMs', 'fileMaxMs', 'paintN', 'paintSumMs', 'paintMaxMs',
+  'queueAgeMaxMs', 'backlogMax', 'rssBytes', 'heapUsedBytes', 'cpuUserUs', 'cpuSystemUs', 'accepted', 'committed',
+  'err_ENOSPC', 'err_EDQUOT', 'err_EACCES', 'err_EPERM', 'err_ENOENT', 'err_EMFILE', 'err_SQLITE_BUSY', 'err_OTHER'] as const;
+export type MetricKey = (typeof METRIC_KEYS)[number];
+const MS = 86_400_000, SUM_MS = 1e12, BYTES = 2 ** 40, COUNT = 1e9, CPU_US = 1e12;
+/** Upper bound per key: the store clamps to it, the validator rejects above it. */
+export const METRIC_CAP: Record<MetricKey, number> = Object.fromEntries(METRIC_KEYS.map((k) => [k,
+  k.endsWith('SumMs') ? SUM_MS : k.endsWith('Ms') ? MS : k.endsWith('Bytes') ? BYTES : k.endsWith('Us') ? CPU_US : COUNT])) as Record<MetricKey, number>;
+export const METRIC_GAP_REASONS = ['restart', 'disk-full', 'interrupted'] as const;
+export type MetricGapReason = (typeof METRIC_GAP_REASONS)[number];
+export type MetricSample = { v: 1; t0: number; t1: number; m: Partial<Record<MetricKey, number>>; gap?: { from: number; to: number; reason: MetricGapReason } };
+
+const METRIC_KEY_SET = new Set<string>(METRIC_KEYS);
+/** The whole sample, or null on any wrong key, type, value or shape (never a partial sample). */
+export function validateSample(x: unknown): MetricSample | null {
+  if (!isObj(x) || !(exactKeys(x, ['v', 't0', 't1', 'm']) || exactKeys(x, ['v', 't0', 't1', 'm', 'gap']))) return null;
+  const { t0, t1, m, gap } = x;
+  if (x.v !== 1 || !safeInt(t0) || !safeInt(t1) || t0 >= t1 || !isObj(m)) return null;
+  const out: MetricSample = { v: 1, t0, t1, m: {} };
+  for (const [k, n] of Object.entries(m)) {
+    if (!METRIC_KEY_SET.has(k) || typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n > METRIC_CAP[k as MetricKey]) return null;
+    out.m[k as MetricKey] = n;
+  }
+  if (gap !== undefined) {
+    if (!isObj(gap) || !exactKeys(gap, ['from', 'to', 'reason']) || !safeInt(gap.from) || !safeInt(gap.to) || gap.from >= gap.to || gap.to > t0
+      || !(METRIC_GAP_REASONS as readonly unknown[]).includes(gap.reason)) return null;
+    out.gap = { from: gap.from, to: gap.to, reason: gap.reason as MetricGapReason };
+  }
+  return out;
+}
+
+/** XAIBO-PROD-721 (V1B-T12b; design §6.16.5, §5.2): the Diagnostics query channel renderer -> main. Main fixes the page size. */
+export const METRICS_PAGE = 50;
+export type MetricsRequest = { op: 'page'; before?: number } | { op: 'export' };
+/** paused: the metrics store's reason from the latest service report (0 recording, 1 paused, 2 paused: disk full); null before one. */
+export type MetricsPage = { status: 'ok'; now: number; samples: MetricSample[]; more: boolean; skipped: number; bytes: number | null; oldest: number | null; paused: 0 | 1 | 2 | null };
+export type MetricsReply = MetricsPage | { status: 'saved' | 'canceled' | 'failed' | 'invalid' };
+export function parseMetricsRequest(x: unknown): MetricsRequest | null {
+  if (exactKeys(x, ['op']) && (x.op === 'page' || x.op === 'export')) return { op: x.op };
+  // review r2 #5, security review L3: at most the last ms of year 9999, so the reader's YYYY-MM-DD day cut-off holds
+  return exactKeys(x, ['op', 'before']) && x.op === 'page' && Number.isSafeInteger(x.before) && (x.before as number) > 0 && (x.before as number) <= 253_402_300_799_999
+    ? { op: 'page', before: x.before as number } : null;
+}
+export function parseMetricsReply(x: unknown): MetricsReply | null {
+  if (exactKeys(x, ['status'])) return oneOf(['saved', 'canceled', 'failed', 'invalid'] as const, x.status) ? { status: x.status } : null;
+  if (!exactKeys(x, ['status', 'now', 'samples', 'more', 'skipped', 'bytes', 'oldest', 'paused']) || x.status !== 'ok') return null;
+  const { now, samples, more, skipped, bytes, oldest, paused } = x;
+  const count = (y: unknown): y is number => Number.isSafeInteger(y) && (y as number) >= 0;
+  if (!count(now) || !Array.isArray(samples) || samples.length > METRICS_PAGE || typeof more !== 'boolean' || !count(skipped)
+    || !(bytes === null || count(bytes)) || !(oldest === null || count(oldest)) || !(paused === null || paused === 0 || paused === 1 || paused === 2)) return null;
+  const valid = samples.map(validateSample);
+  return valid.every((s): s is MetricSample => s !== null) ? { status: 'ok', now, samples: valid, more, skipped, bytes, oldest, paused } : null;
 }

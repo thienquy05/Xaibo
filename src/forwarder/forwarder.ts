@@ -11,12 +11,20 @@
 // one kept; the frame is sent with the registration hello, and on a transient failure the exact frame (never the token)
 // is spooled for the service's replay. A permanent failure exits 2 with one code-only stderr line and leaves nothing;
 // stdout stays empty; the whole run is bounded (2 s). Same-uid spool forgery is the hook spool's trust domain (accepted).
+// Notify mode (XAIBO-PROD-737, V1B-T06b) is the Codex notify wrapper behind the xaibo-notify shim; see notifyMain below.
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, writeSync, type Stats } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync, writeSync, type Stats } from 'node:fs';
 import net from 'node:net';
+import { constants as osConstants } from 'node:os';
 import path from 'node:path';
+import sea from 'node:sea';
+import { Writable } from 'node:stream';
+import { isDeepStrictEqual } from 'node:util';
 
 const t0 = performance.now();
+// Notify mode installs none of the hook/report deadline, crash handlers or output suppression below (setup record "Notify runtime").
+const NOTIFY = process.argv[2] === 'notify';
 const REPORT = process.argv[2] === 'report';
 // S3: 100 ms total minus the SEA's startup p95. ponytail: a timer cannot fire during a blocking syscall, so a stalled
 // disk can still overrun; a kill watchdog in the shim would cost a process spawn per hook (not adopted, review 379 #10).
@@ -62,14 +70,16 @@ const fail = (code: string) => {
 // a payload larger than the pipe buffer can need more turns; under a stall the hook then spools it truncated via
 // onDeadline (evidence, not lost) and a report fails 'stdin' (exit 2, never silent).
 const late = (fn: () => void) => () => setImmediate(() => setImmediate(fn));
-// Report mode: a deadline before the event is armed is reported (exit 2), never a silent 0 with nothing sent (G3i-1).
-setTimeout(late(() => (REPORT && !unsettled ? fail('stdin') : finish())), DEADLINE_MS);
 // Report mode: an error before the event is ready to spool is reported (exit 2), never a silent 0 (review M1).
 const crash = () => (REPORT && !unsettled ? fail('internal') : finish());
-process.on('uncaughtException', crash);
-process.on('unhandledRejection', crash);
-// hook output reaches the model; a report producer gets only the one code line written by fail()
-for (const s of REPORT ? [process.stdout] : [process.stdout, process.stderr]) s.write = (() => true) as typeof s.write;
+if (!NOTIFY) {
+  // Report mode: a deadline before the event is armed is reported (exit 2), never a silent 0 with nothing sent (G3i-1).
+  setTimeout(late(() => (REPORT && !unsettled ? fail('stdin') : finish())), DEADLINE_MS);
+  process.on('uncaughtException', crash);
+  process.on('unhandledRejection', crash);
+  // hook output reaches the model; a report producer gets only the one code line written by fail()
+  for (const s of REPORT ? [process.stdout] : [process.stdout, process.stderr]) s.write = (() => true) as typeof s.write;
+}
 
 interface Envelope {
   v: 1; delivery_id: string; agent: string; profile_key: string; event: string; session_id: string | null;
@@ -119,12 +129,20 @@ function spoolDir(): string | null {
 }
 
 /** Appends one buffer to a regular, single-link file of our own; true once fully written. */
-function append(file: string, data: Buffer): boolean {
+function append(file: string, data: Buffer, again = true): boolean {
   const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
   try {
     const st = fstatSync(fd);
-    // a short write leaves a torn line; replay skips it
-    return st.isFile() && own(st) && st.nlink === 1 && writeSync(fd, data) === data.length;
+    // a short write leaves a torn line; replay skips it. nlink 0: a replay already took and removed it (handled below)
+    if (!(st.isFile() && own(st) && st.nlink <= 1 && writeSync(fd, data) === data.length)) return false;
+    // XAIBO-PROD-745/746 (GB-5, GB-6): a replay takes a file by renaming it before it reads it, so a write that lands before the
+    // take is read, and one after it may never be. When the plain name no longer holds the inode we wrote to (taken, removed or
+    // replaced), append once more under the plain name; a record read twice is deduped by its delivery id. ponytail: one retry;
+    // a second take inside it (a forwarder stalled past the replay grace twice) is lost, the stalled-forwarder residual that
+    // spool-replay.ts GRACE_MS accepts; a lock shared with the replay if it is ever observed (XAIBO-PROD-748: GB-7's staging
+    // file was reverted because an abandoned one held content outside purge).
+    const now = lstat(file);
+    return (!!now && now.ino === st.ino && now.dev === st.dev) || (again && append(file, data, false));
   } finally {
     closeSync(fd);
   }
@@ -185,8 +203,7 @@ function socketPath(): string | null {
 }
 
 /** Sends hello + msg and hands the first ack (or null: error, timeout, no budget) to `done`, exactly once. */
-function exchange(sock: string, hello: object, msg: object, done: (ack: Record<string, unknown> | null) => void) {
-  const budget = DEADLINE_MS - elapsed() - SPOOL_RESERVE_MS;
+function exchange(sock: string, hello: object, msg: object, done: (ack: Record<string, unknown> | null) => void, budget = DEADLINE_MS - elapsed() - SPOOL_RESERVE_MS) {
   if (budget <= 0) { done(null); return; }
   const c = net.connect(sock);
   let settled = false;
@@ -333,4 +350,136 @@ function main() {
   onDeadline = () => complete(false);
 }
 
-main();
+// --- notify mode ----------------------------------------------------------------------------------------------------
+// XAIBO-PROD-737 (V1B-T06b; EC-29; plan v1-B setup record "Notify runtime"; design .handoff/v1b-t06-design.md r1 §3, §6, §7).
+// `xaibo-forwarder notify <profile key> <trailing args>`, exec'd by the xaibo-notify shim (XAIBO_DATA_DIR from the shim's location)
+// as the root notify of a Codex profile; Codex appends the notification JSON. Ported from the reviewed statusLine tee runtime
+// (statusline-tee.ts): the data dir and integrations/ must be our own dirs and integrations/ private, and a SEA must sit in that data
+// dir's bin; the original notifier is the `old` of the codex-notify manifest entry (applied or pending) whose owned /notify value is
+// exactly our argv, else of the newest matching record in notify-retired.json (a removal while Codex still runs the wrapper), and
+// never anything from the notification. It is spawned without a shell, argv order kept and every trailing argument appended once,
+// stdio and environment inherited (minus XAIBO_DATA_DIR, O-T06-2), never killed or time-limited by Xaibo; SIGTERM/SIGINT/SIGHUP are
+// forwarded and its exit code mirrored, or its signal re-raised, else 128 + n. Spawn failure exits 127 (not found) or 126. An original
+// that resolves to the notify shim or this forwarder (path, symlink or PATH) is never run (T06a review L4). ponytail: a script that
+// itself invokes the shim still recurses; that is the owner's own configuration, as with any self-calling notifier.
+// Capture, in parallel and optional: the last argument as a JSON object (<= 256 KiB) with a string type gives one minimal envelope
+// (agent codex, event notify; type, thread-id, turn-id, cwd only, never input-messages or last-assistant-message) sent once over the
+// private socket within 50 ms, never spooled; every failure is silent. process.stdout/stderr are never created (tee review H1).
+const NOTIFY_SEND_MS = 50;
+const NOTIFY_MANIFEST_MAX = 4 << 20; // as the FR-32 engine's file cap
+const NOTIFY_RETIRED_MAX = 1 << 20; // RETIRED_BYTES in transaction.ts
+const FORWARD = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** As toml-notify's notify value check: 1..64 strings of 1..4096 characters. */
+const isArgv = (v: unknown): v is string[] => Array.isArray(v) && v.length >= 1 && v.length <= 64
+  && v.every((s) => typeof s === 'string' && s.length >= 1 && s.length <= 4096 && !s.includes('\0'));
+const ownDir = (p: string, priv: boolean) => { const st = lstat(p); return !!st && st.isDirectory() && own(st) && (!priv || (st.mode & 0o077) === 0); };
+/** The same file by device and inode: symlinks, case variants (case-insensitive APFS) and hard links alike (review M1, L3). */
+const sameFile = (a: string, b: string) => { try { const x = statSync(a), y = statSync(b); return x.dev === y.dev && x.ino === y.ino; } catch { return false; } };
+/** A well-formed string (no lone surrogates, as the tee's str) of at most `max` characters; else null (review nit 6). */
+const wstr = (x: unknown, max: number) => { const s = str(x, max); return s !== null && s.isWellFormed() ? s : null; };
+
+/** A regular private file of our own, read without following links or blocking on a FIFO; else null (the tee's readPrivate). */
+function readPrivate(file: string, max: number): Buffer | null {
+  let fd: number;
+  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return null; }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || !own(st) || (st.mode & 0o077) !== 0 || st.size > max) return null;
+    const buf = Buffer.alloc(st.size + 1);
+    let n = 0;
+    for (let r = 1; r > 0 && n < buf.length; n += r) r = readSync(fd, buf, n, buf.length - n, null);
+    return n > st.size ? null : buf.subarray(0, n); // grew while read: not a whole file
+  } catch { return null; } finally { closeSync(fd); }
+}
+
+function trustedDataDir(): boolean {
+  if (!path.isAbsolute(dataDir) || !ownDir(dataDir, false) || !ownDir(path.join(dataDir, 'integrations'), true)) return false;
+  try { return !sea.isSea() || realpathSync(path.dirname(process.execPath)) === realpathSync(path.join(dataDir, 'integrations', 'bin')); } catch { return false; }
+}
+
+function notifyOriginal(key: string): string[] | null {
+  const argv = [path.join(dataDir, 'integrations', 'bin', 'xaibo-notify'), key]; // notifyArgv (integrations/notify.ts)
+  // review M1: Xaibo wrote the argv with its logical data dir, the shim gives the physical one (a symlinked temp
+  // dir or home): the same key and the same shim file is ours too
+  const ours = (v: unknown) => isDeepStrictEqual(v, argv)
+    || (Array.isArray(v) && v.length === 2 && v[1] === key && typeof v[0] === 'string' && path.isAbsolute(v[0]) && sameFile(v[0], argv[0]!));
+  const read = (name: string, max: number): unknown => {
+    const b = readPrivate(path.join(dataDir, 'integrations', name), max);
+    try { return b && JSON.parse(b.toString('utf8')); } catch { return null; }
+  };
+  const m = read('manifest.json', NOTIFY_MANIFEST_MAX);
+  for (const e of isObj(m) && m['v'] === 1 && Array.isArray(m['entries']) ? m['entries'] as unknown[] : []) {
+    // pending too: apply records it before the rename (the tee's review M2)
+    if (!isObj(e) || e['route'] !== 'codex-notify' || (e['state'] !== 'applied' && e['state'] !== 'pending') || !Array.isArray(e['owned'])) continue;
+    const o = (e['owned'] as unknown[]).find((x) => isObj(x) && x['pointer'] === '/notify' && ours(x['value']));
+    if (isObj(o)) return isArgv(o['old']) ? o['old'] : null; // no old: an absent notify was replaced
+  }
+  const retired = read('notify-retired.json', NOTIFY_RETIRED_MAX);
+  const r = Array.isArray(retired) ? (retired as unknown[]).findLast((x) => isObj(x) && ours(x['argv'])) : undefined;
+  return isObj(r) && isArgv(r['original']) ? r['original'] : null;
+}
+
+/** True when argv[0], found as execvp finds it (a name without a slash: the first executable file on PATH), is our shim or forwarder
+ *  (same device and inode: a symlink, case variant or hard link too, review L3). */
+function selfChained(file: string): boolean {
+  const bin = path.join(dataDir, 'integrations', 'bin');
+  const dirs = file.includes('/') ? [''] : (process.env['PATH'] ?? '/usr/bin:/bin').split(':');
+  for (const d of dirs) {
+    const p = file.includes('/') ? path.resolve(file) : path.resolve(d || '.', file);
+    try { if (!statSync(p).isFile()) continue; accessSync(p, constants.X_OK); } catch { continue; }
+    return sameFile(p, path.join(bin, 'xaibo-notify')) || sameFile(p, path.join(bin, 'xaibo-forwarder'));
+  }
+  return false;
+}
+
+function notifyCapture(key: string, arg: string | undefined): Promise<void> {
+  if (arg === undefined || Buffer.byteLength(arg) > STDIN_CAP) return Promise.resolve();
+  let n: unknown;
+  try { n = JSON.parse(arg); } catch { return Promise.resolve(); }
+  const type = isObj(n) ? wstr(n['type'], 128) : null;
+  const sock = type ? socketPath() : null;
+  const token = sock ? readToken(path.join(dataDir, 'run', 'token')) : null;
+  if (!isObj(n) || !type || !sock || !token) return Promise.resolve();
+  const session = wstr(n['thread-id'], 256), cwd = wstr(n['cwd'], 4096);
+  const payload = { hook_event_name: 'notify', type, session_id: session, turn_id: wstr(n['turn-id'], 256), cwd };
+  const e = { v: 1, delivery_id: randomUUID(), agent: 'codex', profile_key: key, event: 'notify', session_id: session, cwd, received_ts: Date.now(), payload };
+  return new Promise((done) => { exchange(sock, { v: 1, token }, e, () => done(), NOTIFY_SEND_MS); });
+}
+
+function notifyMain() {
+  // Before anything can touch them (tee review H1): fd 1 and 2 belong to the original.
+  const sink = new Writable({ write: (_c, _e, cb) => cb() });
+  for (const name of ['stdout', 'stderr']) Object.defineProperty(process, name, { configurable: true, get: () => sink });
+  let child: ReturnType<typeof spawn> | null = null;
+  process.on('uncaughtException', () => { if (!child) process.exit(0); }); // never printed; a running original is still mirrored
+  process.on('unhandledRejection', () => {});
+  for (const s of FORWARD) process.on(s, () => { if (child) child.kill(s); else process.exit(128 + osConstants.signals[s]); });
+
+  const [key = '', ...rest] = process.argv.slice(3);
+  const ok = PROFILE.test(key) && trustedDataDir();
+  let captured = Promise.resolve();
+  // review L2: a throwing read (EIO on run/token) must not reach uncaughtException before the original runs
+  try { if (ok) captured = notifyCapture(key, rest.at(-1)); } catch { /* capture is optional */ }
+  const original = ok ? notifyOriginal(key) : null;
+  // the capture settles within its own 50 ms; the timer keeps the loop alive until the exit below
+  const leave = (then: () => void) => { void Promise.race([captured, new Promise((r) => setTimeout(r, NOTIFY_SEND_MS))]).then(then); };
+  if (!original || selfChained(original[0]!)) { leave(() => process.exit(0)); return; }
+
+  const env = { ...process.env };
+  delete env['XAIBO_DATA_DIR'];
+  try {
+    child = spawn(original[0]!, [...original.slice(1), ...rest], { stdio: 'inherit', env });
+  } catch { leave(() => process.exit(126)); return; }
+  // could not start (ENOENT: not found; anything else, as a shell's 126, cannot execute); a failed kill of a running one is no reason to leave
+  child.on('error', (err: NodeJS.ErrnoException) => { if (child!.pid === undefined) leave(() => process.exit(err.code === 'ENOENT' ? 127 : 126)); });
+  child.on('exit', (code, signal) => leave(() => {
+    if (!signal) process.exit(code ?? 0);
+    for (const s of FORWARD) process.removeAllListeners(s);
+    // SIGUSR1 would start the inspector and Node ignores SIGPIPE: those take the 128 + n fallback directly
+    if (signal !== 'SIGUSR1' && signal !== 'SIGPIPE') process.kill(process.pid, signal);
+    setTimeout(() => process.exit(128 + osConstants.signals[signal]), 50);
+  }));
+}
+
+if (NOTIFY) notifyMain(); else main();

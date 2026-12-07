@@ -57,6 +57,16 @@ test('allows node:net (Unix socket) in the sanctioned socket module only (P3-T02
   assert.ok((await ruleIds("import http from 'node:http';\nvoid http;\n", 'src/forwarder/forwarder.ts')).includes('no-restricted-imports'));
 });
 
+test('the forwarder may import only spawn from node:child_process (XAIBO-PROD-737, notify mode)', async () => {
+  const fwd = 'src/forwarder/forwarder.ts';
+  assert.deepEqual(await ruleIds("import { spawn } from 'node:child_process';\nvoid spawn;\n", fwd), []);
+  for (const code of ["import { exec } from 'node:child_process';\nvoid exec;\n", "import { spawn, execFile } from 'node:child_process';\nvoid spawn; void execFile;\n",
+    "import cp from 'node:child_process';\nvoid cp;\n", "import { spawn } from 'child_process';\nvoid spawn;\n"]) {
+    assert.ok((await ruleIds(code, fwd)).includes('no-restricted-imports'), code);
+  }
+  assert.ok((await ruleIds("import { spawn } from 'node:child_process';\nvoid spawn;\n", 'src/service/receivers/socket.ts')).includes('no-restricted-imports'), 'the socket module keeps the ban');
+});
+
 test('clean sample has no findings', async () => {
   const code = "import { readFile } from 'node:fs/promises';\nimport { app } from 'electron';\n" +
     "export const network = 1;\nexport async function f(p: string) { void app; return readFile(p, 'utf8'); }\n";

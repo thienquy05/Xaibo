@@ -1,6 +1,6 @@
 // XAIBO-PROD-415 (P4-T06b; PRD FR-47, US-17; design §6.3.1, C21): the Context section rendered from synthetic
 // readings without a browser or service. A meter appears only for an in-range reading; exact integers are spoken;
-// the three category tables are always present and unavailable until v1-B.
+// the three category tables are always present (XAIBO-PROD-725: specific reasons; Loading composition before the answer).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -41,13 +41,22 @@ test('in-range reading: model, abbreviated value, exact spoken text, meter with 
   assert.doesNotMatch(html, /Context meter unavailable/);
 });
 
-test('category tables: three, in design order, every value Unavailable with the v1-B explanation', () => {
+test('XAIBO-PROD-725: before the composition answers, Loading composition with the generation and no rows of another reading', () => {
   const html = render(row(), read());
+  assert.match(html, /<h4>Estimated composition<\/h4>/);
+  assert.match(html, /Loading composition… · Generation 1/);
+  assert.doesNotMatch(html, /<caption>/);
+  assert.doesNotMatch(html, /role="alert"/, 'no failure flash before the first answer');
+});
+
+test('XAIBO-PROD-725: nothing to ask (agy): three tables in design order, every row with its specific reason, no future-feature note', () => {
+  const html = render(row({ agent: 'agy' }), read());
   assert.deepEqual([...html.matchAll(/<caption>([^<]+)<\/caption>/g)].map((m) => m[1]), ['Used context', 'Outside used context', 'Deferred definitions']);
-  assert.equal([...html.matchAll(/aria-hidden="true">Unavailable</g)].length, 12);
-  assert.match(html, /Composition estimates arrive in v1-B/);
-  assert.match(html, /<th scope="row">Free space<\/th><td><span aria-hidden="true">Unavailable<\/span><span class="x-sr-only">Unavailable — compaction buffer unavailable<\/span>/);
+  assert.equal([...html.matchAll(/aria-hidden="true">Unavailable — /g)].length, 12);
+  assert.doesNotMatch(html, /v1-B/);
+  assert.match(html, /<th scope="row">Free space<\/th><td><span aria-hidden="true">Unavailable — compaction buffer unavailable<\/span><span class="x-sr-only">Unavailable — compaction buffer unavailable<\/span>/);
   assert.doesNotMatch(html, /usable before compaction/i);
+  assert.doesNotMatch(html, /x-composition|Loading composition/);
 });
 
 test('awaiting next usage, agy, transcript-only and out of range: no meter, the reason instead', () => {

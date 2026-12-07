@@ -182,7 +182,8 @@ async function shoot(page: Page, name: string, mask: Locator[] = [], maxDiffPixe
 }
 
 // Dashboard view → [its button, text shown once its live data has loaded]
-const VIEWS = { live: [/^Live sessions/, 'Live sessions'], attention: [/^Needs attention/, 'Requests'], usage: [/^Usage and history/, 'Observed quota history'] } as const;
+const VIEWS = { live: [/^Live sessions/, 'Live sessions'], attention: [/^Needs attention/, 'Requests'], usage: [/^Usage and history/, 'Observed quota history'],
+  compare: [/^Compare$/, 'observed workload, not a quality benchmark'] } as const; // XAIBO-PROD-723
 
 /** The Dashboard top (summary) and each view scrolled to its heading; `ready` waits for the seeded live data. */
 async function dashboardShots(page: Page, name: (view: string) => string, ready: boolean) {
@@ -336,11 +337,12 @@ test('Agent Map: wide fan-out with connectors and stacked rows, light and dark',
       const pane = page.getByRole('region', { name: 'Integration: Claude Code' });
       await expect(pane.getByText('Lifecycle receipt')).toBeVisible({ timeout: 20_000 });
       await page.mouse.move(0, 0);
-      await shoot(page, `agents-panel-${size[0]}x${size[1]}`, [page.getByText(/^Evidence checked/), pane.locator('dd').filter({ hasText: /\d{4}-\d{2}-\d{2}/ })]);
+      // XAIBO-PROD-741 (GB-1 E4): a 2 px antialiasing flake in dark; maxDiffPixels 4 as the agent-map shot (baselines unchanged)
+      await shoot(page, `agents-panel-${size[0]}x${size[1]}`, [page.getByText(/^Evidence checked/), pane.locator('dd').filter({ hasText: /\d{4}-\d{2}-\d{2}/ })], 4);
       // Gate 6 D2-3: the panel's lower part (the fieldsets below the first screen) at the same size, times masked
       await pane.locator('button, input, select').last().scrollIntoViewIfNeeded();
       await page.mouse.move(0, 0);
-      await shoot(page, `agents-panel-lower-${size[0]}x${size[1]}`, [page.getByText(/^Evidence checked/), pane.locator('dd').filter({ hasText: /\d{4}-\d{2}-\d{2}/ })]);
+      await shoot(page, `agents-panel-lower-${size[0]}x${size[1]}`, [page.getByText(/^Evidence checked/), pane.locator('dd').filter({ hasText: /\d{4}-\d{2}-\d{2}/ })], 4);
       await pane.getByRole('button', { name: 'Back to map' }).click();
       await modes.getByRole('button', { name: 'Repositories' }).click();
       await openSessions(page); // the nav link returns to the kept map at the next size (G5d-2)

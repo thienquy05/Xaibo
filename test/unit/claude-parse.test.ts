@@ -79,6 +79,17 @@ test('EC-04: unknown types are stored raw and counted; drift above 5% only', () 
   assert.equal(drift(0, 0), false);
 });
 
+test('XAIBO-PROD-740 (V1B-T11 step 0): Claude 2.1.337 api-request-route records are known, so a short 2.1.337 session is not drift', () => {
+  const r = parseLine(line({ type: 'api-request-route', sessionId: 'synthetic-session', timestamp: '2026-01-01T00:00:00.000Z' }), { ...ctx, offset: 0 });
+  assert.ok(r?.ok);
+  assert.equal(r.record.kind, 'api-request-route');
+  // the disposable profile's 2.1.337 sessions: 3 of 32 lines (9.4 %) are api-request-route; known, they never count toward EC-04
+  const kinds = [...Array(29).fill('assistant'), ...Array(3).fill('api-request-route')].map((type, i) => parseLine(line({ type, uuid: 'u' + i }), { ...ctx, offset: i }));
+  const unknown = kinds.filter((k) => k?.ok && k.record.kind === 'unknown').length;
+  assert.equal(unknown, 0);
+  assert.equal(drift(kinds.length, unknown), false);
+});
+
 test('EC-08: file order wins over timestamps; all three timestamps kept; bad durations are null', () => {
   const stamps = ['2026-01-01T00:00:03.000Z', '2026-01-01T00:00:01.000Z', '2026-01-01T00:00:02.000Z'];
   const recs = stamps.map((t, i) => {

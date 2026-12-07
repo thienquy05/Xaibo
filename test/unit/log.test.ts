@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendQuiet, createLogger, hashId, loadInstallSecret } from '../../src/shared/log.ts';
 import { canaries } from '../helpers/canary.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 const temp = () => join(mkdtempSync(join(tmpdir(), 'xlog-')), 'logs');
 const secret = Buffer.alloc(32, 7);
@@ -101,4 +102,30 @@ test('a log or trace line that cannot be written is dropped, never thrown (disk 
   writeFileSync(join(rot, 'xaibo.log.1', 'x'), ''); // rotation cannot remove it
   assert.doesNotThrow(() => small.log('second_line_that_needs_rotation', { n: 2 }));
   assert.ok(statSync(join(rot, 'xaibo.log')).size <= 64, 'a failed rotation drops the line: the file stays bounded');
+});
+
+// V1B-T12a (review r1 #8): err_<CODE> metrics are counted in one place, the service Logger: an optional onError(code) hook
+// runs once per entry that carries an error field, with that code; it never sees content (a non-code error string is
+// not a code-shaped argument), and entries without an error field never call it.
+test('V1B-T12a: onError(code) is called once per entry with an error field, with the code only', () => {
+  const dir = join(tempDir('xlog-'), 'logs');
+  const calls: string[] = [];
+  const log = createLogger({ dir, secret, now: () => 0, onError: (code) => calls.push(code) });
+  log.log('append_failed', { error: 'ENOSPC', bytes: 12 });
+  log.log('tick', { n: 1 });
+  log.log('commit_failed', { error: 'SQLITE_BUSY' });
+  log.log('append_failed', { error: 'ENOSPC' });
+  assert.deepEqual(calls, ['ENOSPC', 'SQLITE_BUSY', 'ENOSPC']);
+  const c = canaries();
+  const before = calls.length;
+  const values = Object.values(c);
+  for (const v of values) log.log('parse_error', { error: v });
+  const extra = calls.slice(before);
+  assert.equal(extra.length, values.length, 'exactly one call per entry'); // V1B-T12a (XAIBO-PROD-720, review)
+  extra.forEach((code, i) => assert.ok(code === 'OTHER' || code === values[i], 'OTHER or the code itself'));
+  for (const code of extra) {
+    assert.match(code, /^[A-Za-z0-9_.:-]{1,64}$/, 'a code, never content');
+    for (const v of Object.values(c)) assert.ok(!code.includes(v), 'a canary reached onError');
+  }
+  assert.doesNotThrow(() => createLogger({ dir, secret }).log('x_failed', { error: 'EIO' }), 'the hook is optional');
 });

@@ -206,6 +206,9 @@ function steps(who: Identity): Step[] {
     ...['report_content', 'report_delivery'].map((t): Step => (db, _id, regs, lim) =>
       run(db, limited(t, 'registration_id IN (SELECT value FROM json_each(?)) AND native_session_id = ?'), regs, who.native, lim.rows)),
     (db, _id, _r, lim) => run(db, limited('hook_delivery', 'agent = ? AND profile_key = ? AND native_session_id = ?'), who.agent, who.profile, who.native, lim.rows),
+    // XAIBO-PROD-733 (V1B-T05a, review r1 F7): received telemetry correlated to the session (otel_records_session). ponytail: bounded
+    // by rows only; a record is at most OTEL_RECORD_BYTES (64 KiB), so a batch stays within ~32 MiB
+    (db, _id, _r, lim) => run(db, limited('otel_records', 'agent = ? AND profile_key = ? AND native_session_id = ?'), who.agent, who.profile, who.native, lim.rows),
     (db, _id, _r, lim) => run(db, limited('hook_gaps', 'agent = ? AND native_session_id = ?'), who.agent, who.native, lim.rows), // gaps carry no profile
     // review M4: evidence stored before migration 011 has profile ''
     (db, _id, _r, lim) => run(db, limited('status_evidence', "agent = ? AND profile_id IN (?, '') AND native_session_id = ?"), who.agent, who.profile, who.native, lim.rows),

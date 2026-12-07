@@ -3,7 +3,7 @@
 import { StrictMode, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { type CatalogImportResult, parseHealth, parseStartupReply } from '../shared/ipc.ts';
+import { type CatalogImportResult, parseHealth, parseMetricsReply, parseStartupReply, type MetricsRequest } from '../shared/ipc.ts';
 import type { AgentStatus, Banner, GrantAsk, Health, IntegrationKey, LedgerFilter, ProvisionalRow, RevokeTarget, SessionRow, StartupRequest } from '../shared/ipc.ts';
 import { askGrant } from './agent-map/grants-view.ts';
 import { askLockClear, confirmedApply } from './agent-map/integration-dialog.ts';
@@ -13,6 +13,7 @@ import { createClient, parseVisible, type Client, type PortLike } from './client
 import { HealthStatus } from './Health.tsx';
 import { Icon } from './status/StatusBadge.tsx';
 import { createCoalescer } from './data/coalesce.ts';
+import { createPaintStats } from './paint-stats.ts';
 import { createHolds, reloadWindow, singleFlight } from './data/pages.ts';
 import { applyDelta, applyLiveDelta, applyPage, bandText, collectorStep, restoreFocus, emptyCollector, emptyList, emptyLiveSet, lastKnownLabel, liveSetNeedsRefill, PAGE, type ListState, type LiveSetState } from './model.ts';
 import { Dashboard, type UsageApi, type View } from './overview/Dashboard.tsx';
@@ -22,6 +23,8 @@ import { retryIdle, retryStep } from './retry.ts';
 import { firstUsablePage, LONG_FRAME, watchLongFrames } from './perf-marks.ts';
 import { parseReveal } from './settings/prices-view.ts';
 import { Settings, type SettingsApi } from './settings/Settings.tsx';
+import type { CompareSnap } from './compare/Compare.tsx';
+import { keyOf, nodeText, ROOT_PAGE as MAP_ROOT_PAGE } from './agent-map/tree.ts';
 import type { BrowseApi } from './history/SessionBrowser.tsx';
 import { AgentMap, type MapSnapshot } from './agent-map/AgentMap.tsx';
 import { Workspace } from './workspace/Workspace.tsx';
@@ -35,7 +38,7 @@ import { Missions, RunStrip } from './missions/Missions.tsx';
 import { isLive, parseList, STOPPING, stopText, stripRuns, type MissionItem } from './missions/model.ts';
 import './styles/tokens.css';
 
-declare global { interface Window { xaibo?: { setAgentPath(agent: string): void; importCatalog?(): void; paintAck(delta: number): void; revealPriceOverride?(): Promise<unknown>; startup?(request: StartupRequest): Promise<unknown>; grant?(request: unknown): Promise<unknown>; confirmApply?(request: unknown): Promise<unknown>; launch?(request: unknown): Promise<unknown>; worktree?(request: unknown): Promise<unknown>; mission?(request: unknown): Promise<unknown>; pty?(request: unknown): Promise<unknown>; onPty?(fn: (m: unknown) => void): () => void;
+declare global { interface Window { xaibo?: { setAgentPath(agent: string): void; importCatalog?(): void; paintAck(delta: number): void; /** V1B-T12a */ paintStats?(stats: { n: number; sumMs: number; maxMs: number }): void; revealPriceOverride?(): Promise<unknown>; startup?(request: StartupRequest): Promise<unknown>; /** XAIBO-PROD-721 */ metrics?(request: MetricsRequest): Promise<unknown>; grant?(request: unknown): Promise<unknown>; confirmApply?(request: unknown): Promise<unknown>; launch?(request: unknown): Promise<unknown>; worktree?(request: unknown): Promise<unknown>; mission?(request: unknown): Promise<unknown>; pty?(request: unknown): Promise<unknown>; onPty?(fn: (m: unknown) => void): () => void;
   /** XAIBO-PROD-709 */ owned?(request: unknown): Promise<unknown>; onOwned?(fn: (m: unknown) => void): () => void;
   /** XAIBO-PROD-710 */ acp?(request: unknown): Promise<unknown>; onAcp?(fn: (m: unknown) => void): () => void } } }
 
@@ -158,24 +161,35 @@ function App() {
     const resync = singleFlight(() => reload(client.current));
     // P4-T02: deltas are coalesced per session and committed once per frame. P3-T10 perf trace: delta ids arrive only
     // under XAIBO_PERF_TRACE=1 and are acked after rAF plus one frame, so the ack follows the paint that shows them.
+    // V1B-T12a (XAIBO-PROD-720, review r1 #1): first push of a frame -> the paint after flush (the same double rAF), summed and
+    // sent every 5 s while the document is visible; counts only, no per-delta tagging.
+    // V1B-T12a (XAIBO-PROD-720, review): recorded and sent only while main says shown and the page is visible (page visibility does not follow
+    // hide() on macOS, and hidden time would count as paint time); a resync or visibility change cancels the pending push.
+    // Window visibility comes from main; shown at start.
+    let shown = true;
+    const visibleNow = () => shown && document.visibilityState === 'visible';
+    const paint = createPaintStats();
+    const onPageVisibility = () => paint.cancel();
+    document.addEventListener('visibilitychange', onPageVisibility);
     const deltas = createCoalescer<SessionRow>({
-      max: DELTA_MAX, schedule: (cb) => requestAnimationFrame(cb), resync,
+      max: DELTA_MAX, schedule: (cb) => requestAnimationFrame(cb), resync: () => { paint.cancel(); resync(); }, // the dropped batch never paints
       flush: (rows, tags) => {
         holds.push(rows);
         flushSync(() => {
           setList((s) => applyDelta(s, rows)); setLiveSet((s) => applyLiveDelta(s, rows)); setTick((t) => t + 1);
           setChanges((c) => ({ ...c, rows, n: c.n + 1 })); // XAIBO-PROD-424: the open conversation follows these
         });
-        if (tags.length) requestAnimationFrame(() => requestAnimationFrame(() => { for (const t of tags) window.xaibo?.paintAck(t); }));
+        const batch = paint.begin(); // XAIBO-PROD-741 (GB-1 d3): this flush's start, bound to its own paint callback
+        requestAnimationFrame(() => requestAnimationFrame(() => { paint.painted(batch, performance.now()); for (const t of tags) window.xaibo?.paintAck(t); }));
       },
     });
-    const sessions = (rows: SessionRow[], delta?: number) => rows.forEach((r, i) => deltas.push(r.id, r, i === 0 ? delta : undefined));
-    // Window visibility comes from main (page visibility does not follow hide() on macOS); shown at start.
-    let shown = true;
+    const sessions = (rows: SessionRow[], delta?: number) => { if (rows.length && visibleNow()) paint.pushed(performance.now()); rows.forEach((r, i) => deltas.push(r.id, r, i === 0 ? delta : undefined)); };
+    const paintTimer = setInterval(() => { if (!visibleNow()) return; const s = paint.take(); if (s.n) window.xaibo?.paintStats?.(s); }, 5000);
     const visible = () => shown;
     const onVisible = (on: boolean) => {
       if (on === shown) return;
       shown = on;
+      paint.cancel();
       const c = client.current;
       if (!c) return;
       c.setLive(on);
@@ -199,7 +213,7 @@ function App() {
       if (h) setHealth(h);
     };
     window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+    return () => { window.removeEventListener('message', onMessage); document.removeEventListener('visibilitychange', onPageVisibility); clearInterval(paintTimer); };
   }, []);
 
   useEffect(() => { onListCommit(list.rows.length); }, [list.rows.length]);
@@ -241,6 +255,7 @@ function App() {
     const gone = () => Promise.reject(new Error('no service connection')), notSent = { status: 'refused', code: 'unavailable' } as const;
     return { ...browseApi, integrationPage: (cursor: IntegrationKey | null, limit: number) => client.current?.integrationPage(cursor, limit) ?? gone(),
       integrationDetail: (key: IntegrationKey) => client.current?.integrationDetail(key) ?? gone(),
+      inspector: (profile: string) => client.current?.inspector(profile) ?? gone(), // XAIBO-PROD-727
       connectPreview: (profileId: string, retention: boolean) => client.current?.connectPreview(profileId, retention) ?? gone(),
       // XAIBO-PROD-601: a real profile's apply answered needs-confirmation goes to main's native confirmation (ids only)
       connectApply: (previewId: string) => (client.current ? confirmedApply('connect', previewId, () => client.current!.connectApply(previewId), window.xaibo?.confirmApply) : Promise.resolve(notSent)),
@@ -257,6 +272,14 @@ function App() {
       grant: (a: GrantAsk) => askGrant(window.xaibo?.grant, a),
       revoke: (agent: string, t: RevokeTarget) => client.current?.grantRevoke(agent, t) ?? Promise.resolve('unavailable' as const),
       teeRemovalPreview: (profileId: string) => client.current?.teeRemovalPreview(profileId) ?? gone(),
+      // XAIBO-PROD-732: telemetry; a real profile's apply goes to main's native confirmation (kind telemetry, ids only)
+      telemetryPreview: (profileId: string, replace: boolean) => client.current?.telemetryPreview(profileId, replace) ?? gone(),
+      telemetryApply: (previewId: string) => (client.current ? confirmedApply('telemetry', previewId, () => client.current!.telemetryApply(previewId), window.xaibo?.confirmApply) : Promise.resolve(notSent)),
+      telemetryRemovalPreview: (profileId: string) => client.current?.telemetryRemovalPreview(profileId) ?? gone(),
+      // XAIBO-PROD-739: Codex notify; a real profile's apply goes to main's native confirmation (kind notify, ids only)
+      notifyPreview: (profileId: string) => client.current?.notifyPreview(profileId) ?? gone(),
+      notifyApply: (previewId: string) => (client.current ? confirmedApply('notify', previewId, () => client.current!.notifyApply(previewId), window.xaibo?.confirmApply) : Promise.resolve(notSent)),
+      notifyRemovalPreview: (profileId: string) => client.current?.notifyRemovalPreview(profileId) ?? gone(),
       // XAIBO-PROD-585: without a connection a read fails and a write is unavailable (nothing was sent)
       signIn: (profileId: string, c: SignInCommand) => client.current?.signIn(profileId, c) ?? (c.op === 'read' ? gone() : Promise.resolve({ code: 'unavailable' as const, view: null })) };
   }, [browseApi]);
@@ -264,7 +287,14 @@ function App() {
     usage: () => client.current?.usageAll() ?? Promise.reject(new Error('no service')), // XAIBO-PROD-587: scopes and profiles
     history: (scope, stream, from, to, cursor) => client.current?.usageHistory(scope, stream, from, to, cursor, PAGE) ?? Promise.reject(new Error('no service')),
     monthly: (filter, end, limit) => client.current?.monthly(filter, end, limit) ?? Promise.reject(new Error('no service')),
+    // XAIBO-PROD-723 (V1B-T07b): Compare rows; its Project options are the Agent Map root groups (first page) with their labels
+    compare: (filter) => client.current?.compare(filter) ?? Promise.reject(new Error('no service')),
+    projects: async () => {
+      const page = await (client.current?.mapGroups(null, null, MAP_ROOT_PAGE) ?? Promise.reject(new Error('no service')));
+      return page.groups.map((n) => ({ key: keyOf(n.group), label: nodeText(n, (a) => a).label, group: n.group }));
+    },
   }), []);
+  const compareSaved = useRef<CompareSnap | null>(null); // XAIBO-PROD-723: Compare state across view and area switches
   // review L5: with no service connection nothing is sent, so the outcome is known: not cleared
   const settingsApi = useMemo<SettingsApi>(() => {
     const none = () => Promise.reject(new Error('no service connection'));
@@ -279,6 +309,8 @@ function App() {
       reveal: async () => parseReveal(await (window.xaibo?.revealPriceOverride?.() ?? 'failed')),
       // XAIBO-PROD-569: main's answer is parsed here too; anything malformed or no bridge is unavailable (null)
       startup: async (request) => parseStartupReply(await (window.xaibo?.startup?.(request) ?? null)),
+      // XAIBO-PROD-721 (V1B-T12b): Diagnostics reads go to main (no service hop); main's reply is re-validated here
+      metrics: async (request) => parseMetricsReply(await (window.xaibo?.metrics?.(request) ?? null)),
     };
   }, []);
   // P4-T05d: the Session workspace's page requests go to the current client (a restart brings a new one).
@@ -431,7 +463,7 @@ function App() {
           : area === 'map' ? <AgentMap api={mapApi} importResult={catalogImport} onImport={() => window.xaibo?.importCatalog?.()} agents={agents ?? []} lastKnown={lastKnown} tick={tick} onOpen={openFromMap}
             saved={mapSaved.current} restoreId={mapReturn} onSave={(m) => { mapSaved.current = m; }} open={openIntegration} onReturnDashboard={integrationReturn ? returnFromIntegration : undefined} />
           : area === 'dashboard'
-          ? <Dashboard live={liveSet} liveFailed={liveFailed} liveRetry={liveRetry} onRetryLive={retryLive} lastKnown={lastKnown} agents={agents} banners={banners} api={api} tick={tick}
+          ? <Dashboard compareSnap={compareSaved.current} onCompareSnap={(s) => { compareSaved.current = s; }} live={liveSet} liveFailed={liveFailed} liveRetry={liveRetry} onRetryLive={retryLive} lastKnown={lastKnown} agents={agents} banners={banners} api={api} tick={tick}
             onSetPath={(agent) => window.xaibo?.setAgentPath(agent)} onOpen={openSession} view={dashView} onView={(v) => { setLedgerRestore(null); setDashView(v); }} focusId={focusId}
             onMonthSessions={openMonth} ledgerRestore={ledgerRestore} onOpenIntegration={(key, invoker) => toIntegration(key, invoker)}
             missions={window.xaibo?.mission ? { items: missionItems, stale: missionStale, more: missionMore } : undefined} onOpenMission={openMissionNeeds} />

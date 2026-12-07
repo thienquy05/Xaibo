@@ -18,19 +18,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isProfileKey } from '../../shared/hook-protocol.ts';
-import { APPLY_ITEMS, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type RemovalItem } from '../../shared/ipc.ts';
+import { APPLY_ITEMS, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type RemovalItem, type NotifyView, type TelemetryView } from '../../shared/ipc.ts';
 import { agyHooksFile, checkAgyInstall } from '../adapters/agy/setup.ts';
 import { deployShim, installPlugin, PLUGIN_REF, pluginHooks, previewPlugin, teePlan, uninstallPlugin, type PluginOptions, type PluginPreview } from '../adapters/claude/setup.ts';
 import { codexHookOps, codexTrustSteps, shimPath } from '../adapters/codex/setup.ts';
 import type { Detection, Profile } from '../catalog/detect.ts';
 import type { Catalog } from '../catalog/validate.ts';
-import { claudeConnectRoute, claudeRetentionOffer, reportOps, retentionOps, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
+import { claudeConnectRoute, claudeOtelOffer, claudeRetentionOffer, codexNotifyOffer, codexOtelOffer, reportOps, retentionOps, type NotifyOffer, type OtelOffer, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
+import { genericOtlpAgent, installOtel, otelPlan, type OtelOptions } from './otel.ts';
+import { installNotify, notifyPlan, type NotifyOptions } from './notify.ts';
+import { readRegistrations, removeRegistration } from '../receivers/registrations.ts';
 import { privateDir, real, REAL_PROFILE_ENABLED, writable } from '../config/bounds.ts';
 import { acquireLock, judge, lockState, type Writer } from '../config/lock.ts';
 import {
-  apply, BACKUP_NAME, ConfigError, dropEntry, plan, privateDirs, readFile, readManifest, revert, within, type Bounds, type DiffLine, type ManifestEntry, type Op, type Plan, type Route,
+  apply, BACKUP_NAME, ConfigError, dropEntry, OTEL_ROUTES, plan, privateDirs, readFile, readManifest, retireNotify, revert, within, type Bounds, type DiffLine, type ManifestEntry, type Op, type Plan, type Route,
 } from '../config/transaction.ts';
-import { reconcile as scan, runsShim, XAIBO_SHIM, type Leftover, type ReconcileReport, type Target } from './reconcile.ts';
+import { owns, reconcile as scan, runsShim, XAIBO_SHIM, type Leftover, type ReconcileReport, type Target } from './reconcile.ts';
 
 export interface ConnectContext {
   dataDir: string;
@@ -39,8 +42,9 @@ export interface ConnectContext {
   /** Disposable roots a profile must be strictly below (bounds.ts writable). */
   allowed: string[];
   claudeManagedDir: string;
-  /** The bundled helpers deployShim copies (xaibo-report sits beside `hook`). */
-  helpers: { hook: string; forwarder: string; statusline: string };
+  /** The bundled helpers deployShim copies (xaibo-report sits beside `hook`). XAIBO-PROD-738: notify, the Codex notify shim (optional so
+   *  contexts without notify support stay valid; a notify preview refuses helpers-unavailable without it). */
+  helpers: { hook: string; forwarder: string; statusline: string; notify?: string };
   /** Part 2b: the bundled catalog (connectRoutes; null when it failed to load: Claude unverified), the live detection per agent
    *  and the login PATH the plugin CLI runs with (null: refused). */
   catalog: Catalog | null;
@@ -58,7 +62,11 @@ export interface ConnectContext {
   realRoots?: Record<string, string[]> | null;
   /** Test only (XAIBO-PROD-599, review L8): overrides REAL_PROFILE_ENABLED. The service's connectContext() never sets it. */
   realProfiles?: boolean;
+  /** XAIBO-PROD-731 (V1B-T04b, review r1 #5): the OTLP receiver, read per call (boot creates it after Connect may exist); null or
+   *  absent: telemetry is refused receiver-unavailable. */
+  otlp?: () => OtlpHandle | null;
 }
+export interface OtlpHandle { hold(): Promise<{ port: number; release(): void }>; sync(): Promise<void>; receiver(): { port: number } | null }
 /** teeOnly (XAIBO-PROD-580, R6): the claude-tee step alone (the separate tee); never set from a renderer selection. */
 export interface Selections { retention: boolean; tee: boolean; teeOnly?: boolean }
 /** cli (the plugin step only): the detected version, the argv with the plugin folder as `<plugin-dir>` (review H2) and what
@@ -94,8 +102,9 @@ const uid = process.getuid?.();
 export function targetOf(p: Profile): Target | null {
   let root: string;
   try { root = realpathSync.native(p.root); } catch { return null; }
-  if (p.agent === 'claude') return { dir: root, file: path.join(root, 'settings.json'), routes: ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee'] };
-  if (p.agent === 'codex') return { dir: root, file: path.join(root, 'hooks.json'), routes: ['codex-hooks'] };
+  // XAIBO-PROD-731: claude-otel writes the same settings.json; codex-otel writes config.toml beside hooks.json (same folder, same bounds)
+  if (p.agent === 'claude') return { dir: root, file: path.join(root, 'settings.json'), routes: ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'claude-otel'] };
+  if (p.agent === 'codex') return { dir: root, file: path.join(root, 'hooks.json'), routes: ['codex-hooks'], config: path.join(root, 'config.toml') };
   // agy's catalog root is <home>/.gemini/antigravity-cli, its hooks file <home>/.gemini/config/hooks.json (default origin only)
   if (p.agent === 'agy' && p.origin === 'default' && path.basename(root) === 'antigravity-cli' && path.basename(path.dirname(root)) === '.gemini') {
     const home = path.dirname(path.dirname(root));
@@ -178,7 +187,7 @@ export function createConnect(ctx: ConnectContext) {
     if (e.route === 'claude-plugin') return null;
     for (const p of profiles) {
       const t = targetOf(p);
-      const b = t && t.file === e.target && t.routes.includes(e.route) ? realBounds(p, t) : null;
+      const b = t && owns(t, e) ? realBounds(p, t) : null;
       if (b) return b;
     }
     return null;
@@ -209,6 +218,8 @@ export function createConnect(ctx: ConnectContext) {
   /** Xaibo's own data dir is never a report-setup target (review: deniedRootsFrom lists agent roots only). */
   const reportDenied = (d: string[]) => [...d, real(ctx.dataDir)];
   const previews = new Map<string, Held>();
+  /** XAIBO-PROD-731: the receiver follows every config change; a failed sync waits for the receiver's own retry. */
+  const syncOtlp = async () => { try { await ctx.otlp?.()?.sync(); } catch { /* the receiver retries */ } };
   const recorded = (file: string, routes: Route[]) => readManifest(ctx.dataDir).some((e) => e.target === file && routes.includes(e.route));
 
   /** Selections, profile key and helper paths are captured here, never taken from an apply request (review L1). */
@@ -336,7 +347,7 @@ export function createConnect(ctx: ConnectContext) {
   async function locked<T>(writer: Writer, fn: () => T | Promise<T>): Promise<T | Refused> {
     let lock;
     try { lock = acquireLock(ctx.dataDir, writer); } catch (e) { return refused(e instanceof ConfigError ? e.code : 'failed'); } // nothing written yet (code review L-b)
-    try { return await fn(); } finally { lock.release(); }
+    try { return await fn(); } finally { lock.release(); await syncOtlp(); } // XAIBO-PROD-731: after the lock, so the sweep can run
   }
   async function applyLocked(previewId: string, owner: unknown, confirmed: boolean): Promise<ConnectResult> {
     const h = previews.get(previewId);
@@ -401,6 +412,8 @@ export function createConnect(ctx: ConnectContext) {
     const stopped = new Set<string>();
     for (const e of [...list].reverse()) {
       const at = { entry: e.id, route: e.route }, dir = path.dirname(e.target);
+      // XAIBO-PROD-741 (GB-1 b1): access is revoked for every selected telemetry entry, even one a refusal or a newer conflict leaves in place
+      if (OTEL_ROUTES.has(e.route) && e.registration) { try { removeRegistration(ctx.dataDir, e.registration); } catch { /* revert or the sweep revokes it */ } }
       const stop = (reason: string) => { out.remaining.push({ ...at, reason }); stopped.add(e.target); };
       const b = entryBounds(e, d, profiles);
       if (!b) { stop('refused'); continue; }
@@ -441,7 +454,7 @@ export function createConnect(ctx: ConnectContext) {
     if (!denied) return refused('bounds-unavailable');
     const t = targetFor(p);
     if (!t) return refused('unverified');
-    return locked('external', () => revertAll(readManifest(ctx.dataDir).filter((e) => e.target === t.file && t.routes.includes(e.route)), denied, [p]));
+    return locked('external', () => revertAll(readManifest(ctx.dataDir).filter((e) => owns(t, e)), denied, [p]));
   }
 
   /** Every recorded entry, including profiles no longer detected; history and the shim stay (FR-34; orphan shim: P6-T05).
@@ -454,6 +467,8 @@ export function createConnect(ctx: ConnectContext) {
     for (const [id, c] of cleanups) if (c.owner === owner) cleanups.delete(id); // part 2 review C7
     for (const [id, r] of removals) if (r.owner === owner) removals.delete(id); // XAIBO-PROD-576 plan review L5
     for (const [id, l] of lockClears) if (l.owner === owner) lockClears.delete(id); // XAIBO-PROD-613
+    for (const [id, t] of telemetry) if (t.owner === owner) telemetry.delete(id); // XAIBO-PROD-731
+    for (const [id, n] of notifies) if (n.owner === owner) notifies.delete(id); // XAIBO-PROD-738 (design review 1)
   };
 
   /** XAIBO-PROD-562 (P6-T04 part 1, EC-26): the read-only reconcile over the current profiles; the IPC reads (P6-T10) run their
@@ -537,6 +552,9 @@ export function createConnect(ctx: ConnectContext) {
       // a link before the unlink could remove a UUID-named .bak there (unlink never follows the final component).
       const kept = new Set(manifest.filter((x) => !h.entries.some((e) => e.id === x.id)).map((x) => x.backup));
       for (const { id, file } of todo) {
+        // XAIBO-PROD-741 (GB-1 b2): running Codex sessions that cached the wrapper keep the original notifier (revert's retirement, best effort)
+        const e = h.entries.find((x) => x.id === id)!;
+        if (e.route === 'codex-notify') { try { retireNotify(ctx.dataDir, e); } catch { /* disclosed */ } }
         try { dropEntry(ctx.dataDir, id); } catch (err) {
           refresh();
           return { status: 'partial', removed, left, code: err instanceof ConfigError ? err.code : 'failed' };
@@ -574,7 +592,7 @@ export function createConnect(ctx: ConnectContext) {
     if (r.status === 'blocked') return refused(r.code); // L3: busy, stale-lock, bounds-unavailable or manifest as they are
     let manifest: ManifestEntry[];
     try { manifest = readManifest(ctx.dataDir); } catch { return refused('manifest'); }
-    const entries = t ? manifest.filter((e) => e.target === t.file && (route ? e.route === route : t.routes.includes(e.route))) : manifest;
+    const entries = t ? manifest.filter((e) => owns(t, e) && (!route || e.route === route)) : manifest;
     if (!entries.length) return refused('not-connected');
     // L4: never stored when it could not cross the wire. ponytail (diff review L4): more than 256 recorded entries refuses Full
     // Uninstall (a few per profile today); page it if that ever happens
@@ -687,7 +705,7 @@ export function createConnect(ctx: ConnectContext) {
     // ponytail: the lstat-checked path is then unlinked by name; a replacement in that microsecond window needs the stale file
     // removed by hand first (acquire is O_EXCL), so only a concurrent manual removal could race it
     try { unlinkSync(lockPath()); } catch { return refused('lock-changed'); }
-    previews.clear(); removals.clear(); cleanups.clear(); // every held integration preview: made under the old lock state
+    previews.clear(); removals.clear(); cleanups.clear(); telemetry.clear(); notifies.clear(); // every held integration preview: made under the old lock state
     return { status: 'cleared' };
   }
 
@@ -701,7 +719,7 @@ export function createConnect(ctx: ConnectContext) {
       const bound: LockEvidence = { dir: l.dir, dev: l.dev, ino: l.ino, mode: l.mode, digest: l.digest, rec: l.rec };
       return { items: [['scope', 'Every integration in this Xaibo data folder'], ['file', lockPath()]], digest: JSON.stringify(bound), owner: l.owner,
         // review LOW: the clear already happened; a failing read-only reconcile must not turn it into unknown
-        run: async () => { const r = clearLock(previewId); if (r.status === 'cleared' && denied) { try { reconcile(profiles); } catch { /* the panel's next read reconciles */ } } return r; } };
+        run: async () => { const r = clearLock(previewId); if (r.status === 'cleared') await syncOtlp(); if (r.status === 'cleared' && denied) { try { reconcile(profiles); } catch { /* the panel's next read reconciles */ } } return r; } };
     }
     if (!denied) return refused('bounds-unavailable');
     const d = denied, at = now();
@@ -722,6 +740,35 @@ export function createConnect(ctx: ConnectContext) {
       const digest = JSON.stringify({ p, sel: h.sel, report: h.report, trust: h.trust, retention: h.retention, plugin: h.plugin?.pp ?? null,
         steps: h.steps.map((s) => ({ route: s.route, target: s.plan.target, owned: s.plan.owned, created: s.plan.created, preHash: s.plan.preHash, dev: s.plan.dev, ino: s.plan.ino, mode: s.plan.mode })) });
       return { items, digest, owner: h.owner, run: () => locked(h.plugin ? 'external' : 'service', () => applyLocked(previewId, h.owner, true)) };
+    }
+    if (kind === 'telemetry') { // XAIBO-PROD-732 (review r1 #3): never a telemetry value in main's dialog but the endpoint
+      const h = telemetry.get(previewId);
+      if (!h) return refused('preview-invalid');
+      if (at > h.expiresAt) return refused('preview-expired');
+      if (!h.real && !nowReal(h.profile)) return refused('not-real');
+      const p = h.profile, port = Number(/http:\/\/127\.0\.0\.1:(\d+)/.exec(JSON.stringify(h.plan.owned.map((o) => o.value)))?.[1] ?? NaN);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return refused('failed'); // diff review LOW-1: never confirm an endpoint Xaibo can't name
+      const items: [ApplyLabel, string][] = [['agent', p.agent], ['profile', p.id], ['folder', p.root], ['file', h.plan.target],
+        ['change', `${h.plan.route}: ${h.plan.preHash === null ? 'create' : 'modify'}, ${h.plan.owned.length} owned`], ['value', `http://127.0.0.1:${port}`]];
+      if (h.replace) items.push(['change', "Replaces the existing exporter; its destination stops receiving this profile's telemetry."]);
+      const digest = JSON.stringify({ p, replace: h.replace, offer: h.offer, route: h.plan.route, target: h.plan.target, owned: h.plan.owned, created: h.plan.created,
+        preHash: h.plan.preHash, dev: h.plan.dev, ino: h.plan.ino, mode: h.plan.mode, port });
+      return { items, digest, owner: h.owner, run: () => applyTelemetry(previewId, h.owner, true) };
+    }
+    if (kind === 'notify') { // XAIBO-PROD-739 (V1B-T06c2, design review 9): what is written, never the original notifier's argv
+      const h = notifies.get(previewId);
+      if (!h) return refused('preview-invalid');
+      if (at > h.expiresAt) return refused('preview-expired');
+      if (!h.real && !nowReal(h.profile)) return refused('not-real');
+      const p = h.profile, value = h.plan.owned[0]?.value;
+      if (h.plan.owned.length !== 1 || !Array.isArray(value)) return refused('failed');
+      const items: [ApplyLabel, string][] = [['agent', p.agent], ['profile', p.id], ['folder', p.root], ['file', h.plan.target],
+        ['change', `${h.plan.route}: ${h.plan.preHash === null ? 'create' : 'modify'}, 1 owned`], ['value', `/notify = ${JSON.stringify(value)}`]];
+      if (h.offer.state === 'existing') items.push(['change', 'Wraps the existing notifier; it keeps running even if capture fails.']);
+      // the digest binds the whole previewed plan (its kept original included); main never shows it
+      const digest = JSON.stringify({ p, offer: h.offer, route: h.plan.route, target: h.plan.target, owned: h.plan.owned, created: h.plan.created,
+        preHash: h.plan.preHash, dev: h.plan.dev, ino: h.plan.ino, mode: h.plan.mode });
+      return { items, digest, owner: h.owner, run: () => applyNotify(previewId, h.owner, true) };
     }
     if (kind === 'removal') {
       const r = removals.get(previewId);
@@ -764,5 +811,235 @@ export function createConnect(ctx: ConnectContext) {
     return { status: 'done', reply: await x.run() };
   }
 
-  return { previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear };
+  // XAIBO-PROD-731 (V1B-T04b; EC-30, §6.16.4, D-B-10; design .handoff/v1b-t04-design.md "T04b plan" r1): OTel telemetry through
+  // Connect. Previews in their own map (review r1 #4; TTL, single use, owner-bound, one per profile, max 32). The offer and the
+  // bounds come before any read (r1 #3); a preview holds the receiver for its port and releases it; apply refuses a real-class
+  // preview (main's confirmation kind for telemetry is T04c), then under the service lock rechecks the owner, expiry, live bounds and
+  // class and the offer (r1 #2), holds the port and installs the previewed plan (a moved port or changed file: a fresh preview, r1 #9);
+  // the hold is released only after the lock and the sync (r1 #1). Replies carry the entry id only (carried L5). The telemetry row's
+  // removal is the route-scoped previewRemoval; Disconnect and Uninstall include otel entries (owns); revert() revokes.
+  type TelHeld = { profile: Profile; replace: boolean; plan: Plan; offer: OtelOffer; owner: unknown; expiresAt: number; real: boolean };
+  const telemetry = new Map<string, TelHeld>();
+  type TelBase = { t: Target; bounds: Bounds; file: string; offer: OtelOffer };
+  function otelBase(p: Profile): TelBase | Refused {
+    if (!denied) return refused('bounds-unavailable');
+    if (p.agent !== 'claude' && p.agent !== 'codex') return refused('unsupported');
+    const t = targetOf(p);
+    if (!t) return refused('unverified');
+    const bounds = boundsFor(p, t);
+    if (!bounds) return refusal(); // before any read
+    const file = p.agent === 'claude' ? t.file : t.config!;
+    let manifest: ManifestEntry[];
+    try { manifest = readManifest(ctx.dataDir); } catch { return refused('manifest'); }
+    if (manifest.some((e) => e.route === 'report-setup' && e.target === file)) return refused('duplicate'); // r1 #8
+    const d = ctx.detection(p.agent), version = d?.state === 'detected' ? d.version : null;
+    const offer = p.agent === 'claude' ? claudeOtelOffer(t.dir, ctx.claudeManagedDir, version, manifest) : codexOtelOffer(t.dir, version, manifest);
+    return { t, bounds, file, offer };
+  }
+  const otelOpts = (p: Profile, b: TelBase, port: number, replace: boolean): OtelOptions => ({
+    dataDir: ctx.dataDir, agent: p.agent as 'claude' | 'codex', profileKey: isProfileKey(p.id) ? p.id : fail('ops'), dir: b.t.dir, bounds: b.bounds, port, replace,
+    ...(ctx.afterRename ? { afterRename: ctx.afterRename } : {}),
+  });
+  /** Read-only: the offer, the receiver and the applied entry (configured, port-changed only while listening, access-removed). */
+  function telemetryState(p: Profile) {
+    const b = otelBase(p);
+    if ('status' in b) return b;
+    const rx = ctx.otlp?.() ?? null, live = rx?.receiver() ?? null;
+    const receiver = !rx ? { state: 'unavailable' as const, port: null } : live ? { state: 'listening' as const, port: live.port } : { state: 'off' as const, port: null };
+    const route = p.agent === 'claude' ? 'claude-otel' : 'codex-otel';
+    let e: ManifestEntry | undefined;
+    try { e = readManifest(ctx.dataDir).find((x) => x.route === route && x.target === b.file && x.state === 'applied'); } catch { return refused('manifest'); }
+    let entry: { id: string; route: Route; state: 'configured' | 'port-changed' | 'access-removed' | 'unknown'; registration?: string } | null = null;
+    if (e) {
+      const regs = readRegistrations(ctx.dataDir); // diff review L4: unreadable is unknown, never access-removed
+      const access = !!e.registration && !!regs?.some((g) => g.id === e!.registration);
+      const port = Number(/http:\/\/127\.0\.0\.1:(\d+)/.exec(JSON.stringify(e.owned.map((o) => o.value)))?.[1] ?? NaN);
+      entry = { id: e.id, route, state: regs === null ? 'unknown' : !access ? 'access-removed' : live && Number.isFinite(port) && port !== live.port ? 'port-changed' : 'configured',
+        ...(e.registration ? { registration: e.registration } : {}) }; // XAIBO-PROD-735: the receipt's key (diff review L4: one manifest read)
+    }
+    return { status: 'state' as const, offer: b.offer, receiver, entry };
+  }
+  async function previewTelemetry(p: Profile, replace: boolean, owner?: unknown, held = false) {
+    if (!denied) return refused('bounds-unavailable');
+    if (!held) { const state = lockState(ctx.dataDir); if (state !== 'free') return refused(state); }
+    const b = otelBase(p);
+    if ('status' in b) return b;
+    if (replace && b.offer.state !== 'existing') return refused('changed'); // XAIBO-PROD-732 review r1 #4: nothing to replace
+    if (b.offer.state === 'existing') {
+      if (!replace) return refused('existing'); // EC-30: Keep is the default and records nothing
+      if (b.offer.layout === 'unsupported') return refused('layout');
+    } else if (b.offer.state !== 'absent') return refused(b.offer.state);
+    const rx = ctx.otlp?.() ?? null;
+    if (!rx) return refused('receiver-unavailable');
+    let hold: { port: number; release(): void };
+    try { hold = await rx.hold(); } catch { return refused('receiver-unavailable'); }
+    let plan: Plan;
+    try { plan = otelPlan(otelOpts(p, b, hold.port, replace)); } catch (e) { return refused(e instanceof ConfigError ? e.code : 'failed'); } finally { hold.release(); }
+    const at = now();
+    for (const [id, h] of telemetry) if (h.expiresAt < at) telemetry.delete(id);
+    const own = [...telemetry].filter(([, h]) => h.profile.id === p.id).map(([id]) => id);
+    if (telemetry.size - own.length >= MAX_PREVIEWS) return refused('busy');
+    for (const id of own) telemetry.delete(id);
+    const previewId = randomUUID();
+    telemetry.set(previewId, { profile: p, replace, plan, offer: b.offer, owner, expiresAt: at + TTL_MS, real: !permitted(b.t) });
+    const step: StepView = { route: plan.route, target: plan.target, diff: plan.diff };
+    return { status: 'preview' as const, previewId, profileId: p.id, ttlMs: TTL_MS, step, offer: b.offer, port: hold.port };
+  }
+  /** \`confirmed\` (XAIBO-PROD-732, review r1 #2): only main's confirmation (offered('telemetry').run) passes it; it skips both real-class checks. */
+  async function applyTelemetry(previewId: string, owner?: unknown, confirmed = false) {
+    if (!denied) return refused('bounds-unavailable');
+    const pre = telemetry.get(previewId);
+    if (!confirmed && pre && pre.owner === owner && (pre.real || nowReal(pre.profile))) return refused('needs-confirmation'); // r1 #3, before the lock
+    let hold: { port: number; release(): void } | undefined;
+    try {
+      return await locked('service', async () => {
+        const h = telemetry.get(previewId);
+        telemetry.delete(previewId); // consumed on first lookup, a wrong owner included
+        if (!h || h.owner !== owner) return refused('preview-invalid');
+        if (now() > h.expiresAt) return refused('preview-expired');
+        const again = async () => ({ status: 'needs-preview' as const, preview: await previewTelemetry(h.profile, h.replace, owner, true) });
+        const b = otelBase(h.profile);
+        if ('status' in b) return b;
+        if (!confirmed && !permitted(b.t)) return refused('needs-confirmation'); // r1 #3, under the lock with the live target
+        if (!isDeepStrictEqual(b.offer, h.offer)) return again(); // r1 #2: version, policy, layout as previewed
+        const rx = ctx.otlp?.() ?? null;
+        if (!rx) return refused('receiver-unavailable');
+        try { hold = await rx.hold(); } catch { return refused('receiver-unavailable'); }
+        try { return { status: 'applied' as const, entry: installOtel(otelOpts(h.profile, b, hold.port, h.replace), h.plan).id }; } catch (e) {
+          if (e instanceof ConfigError) return e.code === 'changed' ? again() : refused(e.code);
+          throw e;
+        }
+      });
+    } finally { hold?.release(); } // r1 #1: after the lock and its sync
+  }
+
+  /** XAIBO-PROD-732 (V1B-T04c, review r1 #7): the detail's telemetry view: null for agents other than Claude and Codex; a refusal keeps
+   *  the row with an unknown (or unverified) offer. Enums, the entry id and the port only. */
+  function telemetryView(p: Profile, receipt?: (registrationId: string) => TelemetryView['data']): TelemetryView | null {
+    if (p.agent !== 'claude' && p.agent !== 'codex') return genericTelemetry(p, receipt);
+    let s: ReturnType<typeof telemetryState>;
+    try { s = telemetryState(p); } catch { s = refused('failed'); }
+    if ('code' in s) {
+      const rx = ctx.otlp?.() ?? null, live = rx?.receiver() ?? null;
+      return { offer: { state: s.code === 'unverified' ? 'unverified' : 'unknown' }, receiver: !rx ? { state: 'unavailable', port: null } : live ? { state: 'listening', port: live.port } : { state: 'off', port: null }, entry: null };
+    }
+    const o = s.offer, e = s.entry;
+    // XAIBO-PROD-735 (V1B-T05c): the first-data receipt of the applied entry's own registration; never while access is removed or unknown
+    const data = e?.registration && receipt && (e.state === 'configured' || e.state === 'port-changed') ? receipt(e.registration) : null;
+    return { offer: o.state === 'existing' ? { state: 'existing', layout: o.layout, contentOn: o.contentOn } : { state: o.state }, receiver: s.receiver,
+      entry: e ? { id: e.id, state: e.state } : null, data };
+  }
+  /** XAIBO-PROD-735 (V1B-T05c, D-B-11): a generic producer profile's view from the newest otlp registration of its agent and profile
+   *  (dev-cli --channel otlp); no offer or entry action exists (Connect never writes its configuration). agy and Gemini: none. */
+  function genericTelemetry(p: Profile, receipt?: (registrationId: string) => TelemetryView['data']): TelemetryView | null {
+    if (!genericOtlpAgent(p.agent)) return null;
+    const rx = ctx.otlp?.() ?? null, live = rx?.receiver() ?? null;
+    const receiver = !rx ? { state: 'unavailable' as const, port: null } : live ? { state: 'listening' as const, port: live.port } : { state: 'off' as const, port: null };
+    const regs = readRegistrations(ctx.dataDir);
+    if (regs === null) return { offer: { state: 'unknown' }, receiver, entry: null, data: null };
+    const reg = regs.filter((r) => r.channel === 'otlp' && r.agent === p.agent && r.profile_key === p.id).sort((a, b) => b.created_at - a.created_at)[0];
+    return { offer: { state: reg ? 'connected' : 'absent' }, receiver, entry: reg ? { id: reg.id, state: 'configured' } : null, data: reg && receipt ? receipt(reg.id) : null };
+  }
+
+  // XAIBO-PROD-738 (V1B-T06c1; EC-29, §6.16.4, D-B-12, D-B-13; plan .handoff/v1b-t06c-design.md r1): the Codex notify wrapper through
+  // Connect, as the telemetry integration above minus the receiver. Previews in their own map (TTL, single use, owner-bound, one per
+  // profile, MAX_PREVIEWS; dropped by dropOwner and clearLock, review 1). Bounds, then the offer, before any read; a report-setup entry
+  // on config.toml refuses (review 2). Real-class previews need main's confirmation (T06c2): refused before the lock (owner guard kept,
+  // review 7) and under it. Apply, under the service lock: owner, expiry, the offer as previewed, the helpers, then the file as previewed
+  // before any helper is deployed (review 3), deployShim with the notify shim (a failed copy is a refusal), installNotify (the engine
+  // refuses shim-missing). Replies carry ids, enums and booleans; the original notifier's argv never leaves (the plan diff hashes it).
+  // The row's removal is previewRemoval(..., 'codex-notify'); Disconnect and Uninstall include notify entries (owns; newest first, so a
+  // conflicted notify entry blocks an older telemetry entry on the same file, the existing rule, review 8).
+  type NotifyHeld = { profile: Profile; plan: Plan; offer: NotifyOffer; owner: unknown; expiresAt: number; real: boolean };
+  const notifies = new Map<string, NotifyHeld>();
+  type NotifyBase = { t: Target; bounds: Bounds; file: string; offer: NotifyOffer };
+  function notifyBase(p: Profile): NotifyBase | Refused {
+    if (!denied) return refused('bounds-unavailable');
+    if (p.agent !== 'codex') return refused('unsupported');
+    const t = targetOf(p);
+    if (!t?.config) return refused('unverified');
+    const bounds = boundsFor(p, t);
+    if (!bounds) return refusal(); // before any read
+    let manifest: ManifestEntry[];
+    try { manifest = readManifest(ctx.dataDir); } catch { return refused('manifest'); }
+    if (manifest.some((e) => e.route === 'report-setup' && e.target === t.config)) return refused('duplicate'); // review 2, as otelBase
+    const d = ctx.detection(p.agent), version = d?.state === 'detected' ? d.version : null;
+    return { t, bounds, file: t.config, offer: codexNotifyOffer(t.dir, version, manifest) };
+  }
+  const notifyOpts = (p: Profile, b: NotifyBase): NotifyOptions => ({ dataDir: ctx.dataDir, profileKey: isProfileKey(p.id) ? p.id : fail('ops'), dir: b.t.dir,
+    bounds: b.bounds, ...(ctx.afterRename ? { afterRename: ctx.afterRename } : {}) });
+  /** The notify shim when it and every helper deployShim copies are regular files (review 4: xaibo-report too); else null. */
+  const notifyShim = () => { const n = ctx.helpers.notify; return n && [n, ctx.helpers.hook, path.join(path.dirname(ctx.helpers.hook), 'xaibo-report'), ctx.helpers.forwarder].every(regularFile) ? n : null; };
+  /** Read-only: the offer and the applied entry (original: an existing notifier is kept), with its time for the receipt. A pending entry
+   *  makes the offer connected without an entry here, as telemetry (review 6). */
+  function notifyState(p: Profile) {
+    const b = notifyBase(p);
+    if ('status' in b) return b;
+    let e: ManifestEntry | undefined;
+    try { e = readManifest(ctx.dataDir).find((x) => x.route === 'codex-notify' && x.target === b.file && x.state === 'applied'); } catch { return refused('manifest'); }
+    return { status: 'state' as const, offer: b.offer, entry: e ? { id: e.id, state: 'configured' as const, original: 'old' in e.owned[0]! } : null, at: e ? Date.parse(e.at) : null };
+  }
+  function previewNotify(p: Profile, owner?: unknown, held = false) {
+    if (!denied) return refused('bounds-unavailable');
+    if (!held) { const state = lockState(ctx.dataDir); if (state !== 'free') return refused(state); }
+    const b = notifyBase(p);
+    if ('status' in b) return b;
+    if (b.offer.state === 'existing') { if (b.offer.layout === 'unsupported') return refused('layout'); } else if (b.offer.state !== 'absent') return refused(b.offer.state);
+    if (!notifyShim()) return refused('helpers-unavailable');
+    let plan: Plan;
+    try { plan = notifyPlan(notifyOpts(p, b)); } catch (e) { return refused(e instanceof ConfigError ? e.code : 'failed'); }
+    const at = now();
+    for (const [id, h] of notifies) if (h.expiresAt < at) notifies.delete(id);
+    const own = [...notifies].filter(([, h]) => h.profile.id === p.id).map(([id]) => id);
+    if (notifies.size - own.length >= MAX_PREVIEWS) return refused('busy');
+    for (const id of own) notifies.delete(id);
+    const previewId = randomUUID();
+    notifies.set(previewId, { profile: p, plan, offer: b.offer, owner, expiresAt: at + TTL_MS, real: !permitted(b.t) });
+    const step: StepView = { route: plan.route, target: plan.target, diff: plan.diff };
+    return { status: 'preview' as const, previewId, profileId: p.id, ttlMs: TTL_MS, step, offer: b.offer, original: b.offer.state === 'existing' };
+  }
+  /** `confirmed`: only main's confirmation (T06c2, offered('notify').run) passes it; never taken from the renderer. */
+  async function applyNotify(previewId: string, owner?: unknown, confirmed = false) {
+    if (!denied) return refused('bounds-unavailable');
+    const pre = notifies.get(previewId);
+    if (!confirmed && pre && pre.owner === owner && (pre.real || nowReal(pre.profile))) return refused('needs-confirmation'); // before the lock
+    return locked('service', () => {
+      const h = notifies.get(previewId);
+      notifies.delete(previewId); // consumed on first lookup, a wrong owner included
+      if (!h || h.owner !== owner) return refused('preview-invalid');
+      if (now() > h.expiresAt) return refused('preview-expired');
+      const again = () => ({ status: 'needs-preview' as const, preview: previewNotify(h.profile, owner, true) });
+      const b = notifyBase(h.profile);
+      if ('status' in b) return b;
+      if (!confirmed && !permitted(b.t)) return refused('needs-confirmation'); // under the lock with the live target
+      if (!isDeepStrictEqual(b.offer, h.offer)) return again();
+      const shim = notifyShim();
+      if (!shim) return refused('helpers-unavailable');
+      const pl = h.plan; // review 3: the file as previewed before any helper is deployed (an unreadable one: a fresh preview, diff review 4)
+      let cur: ReturnType<typeof readFile>;
+      try { cur = readFile(pl.target); } catch { return again(); }
+      if (!isDeepStrictEqual(cur ? { hash: sha256(cur.bytes), dev: cur.dev, ino: cur.ino, mode: cur.mode } : null, pl.preHash === null ? null : { hash: pl.preHash, dev: pl.dev, ino: pl.ino, mode: pl.mode })) return again();
+      try { deployShim(ctx.dataDir, { hook: ctx.helpers.hook, forwarder: ctx.helpers.forwarder, notify: shim }); }
+      catch (e) { return refused(e instanceof ConfigError ? e.code : 'helpers-unavailable'); } // diff review 3: a foreign bin keeps its code
+      try { return { status: 'applied' as const, entry: installNotify(notifyOpts(h.profile, b), pl).id }; } catch (e) {
+        if (e instanceof ConfigError) return e.code === 'changed' ? again() : refused(e.code);
+        throw e;
+      }
+    });
+  }
+  /** The detail's notify view: null for agents other than Codex; a refusal keeps the row with an unknown (or unverified) offer. data: the
+   *  newest notify receipt strictly after the entry (the caller's lastReceipt); null: waiting for first data (§6.16.4); a receipt that fails
+   *  is null, never a failed detail (T06c2 design review 10). */
+  function notifyView(p: Profile, receipt?: (since: number) => NotifyView['data']): NotifyView | null {
+    if (p.agent !== 'codex') return null;
+    let s: ReturnType<typeof notifyState>;
+    try { s = notifyState(p); } catch { s = refused('failed'); }
+    if ('code' in s) return { offer: { state: s.code === 'unverified' ? 'unverified' : 'unknown' }, entry: null, data: null };
+    let data: NotifyView['data'] = null;
+    if (s.entry && s.at !== null && Number.isFinite(s.at) && receipt) { try { data = receipt(s.at); } catch { data = null; } }
+    return { offer: s.offer, entry: s.entry, data };
+  }
+
+  return { previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,
+    telemetryState, telemetryView, previewTelemetry, applyTelemetry, notifyState, notifyView, previewNotify, applyNotify };
 }

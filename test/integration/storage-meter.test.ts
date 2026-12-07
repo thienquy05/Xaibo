@@ -13,6 +13,8 @@ import { purgeSession } from '../../src/service/history/purge.ts';
 import { openStore } from '../../src/service/store/db.ts';
 import { ftsPrefix, Writer } from '../../src/service/store/writer.ts';
 import { categoryOf, StorageMeter, type StorageCategory } from '../../src/service/storage/meter.ts';
+import { parsePortMessage } from '../../src/shared/ipc.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 const T = 1_700_000_000_000;
 const SECRET = Buffer.alloc(32, 7);
@@ -108,6 +110,7 @@ test('review L3: every table in the schema maps to its intended category (a new 
     mission_reviews: 'other', mission_usage: 'other', mission_integrations: 'other', mission_integration_steps: 'other', mission_escalations: 'other', mission_tier_latch: 'other', mission_defaults: 'other', mission_findings: 'other', mission_packages: 'other', mission_artifact_writes: 'other', // V1M-T08: review launches and verdicts
     mission_candidate_reviews: 'other', mission_resolutions: 'other', // V1M-T15a: candidate review launches, measured resolutions
     launch_worktrees: 'other', launch_worktree_copies: 'other', launch_worktree_launches: 'other', // V1A-T09/T10: interactive worktree manifest
+    otel_records: 'content', otel_receipts: 'other', // XAIBO-PROD-733 (V1B-T05a): received telemetry (may hold content), first/last receipt
   };
   const tables = (d.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
   for (const t of tables) {
@@ -130,7 +133,31 @@ test('missing directories read 0; a missing database is unavailable, never zero'
   assert.equal(r.files.contentChunks, 0);
   assert.equal(r.files.spool, 0);
   assert.equal(r.files.backups, 0);
+  assert.equal(r.files.metrics, 0, 'V1B-T12a: no metrics dir reads 0');
   assert.equal(r.files.database, null, 'no database file: unavailable');
   assert.equal(r.total, null, 'no synthetic total from a partial measurement');
   assert.equal(r.database, null);
+});
+
+// V1B-T12a (review r1 #7): <dataDir>/metrics is one more file-level part (files.metrics, in the total; not a
+// StorageCategory). Regular files only: a symlink is neither followed nor counted. The storage reply's parser requires
+// the key, exactly like the other parts.
+test('V1B-T12a: the meter counts <dataDir>/metrics as files.metrics, in the total; parseStorage requires the key', async () => {
+  const d = await dataDir();
+  mkdirSync(join(d.dir, 'metrics'));
+  writeFileSync(join(d.dir, 'metrics', '2026-11-17.jsonl'), Buffer.alloc(4_321, 1));
+  writeFileSync(join(d.dir, 'metrics', '2026-11-18.jsonl'), Buffer.alloc(99, 1));
+  const outside = join(tempDir('xmeter-metrics-'), 'big.jsonl');
+  writeFileSync(outside, Buffer.alloc(500_000, 1));
+  symlinkSync(outside, join(d.dir, 'metrics', '2026-11-16.jsonl'));
+  const r = await new StorageMeter(d.dir).refresh();
+  assert.equal(r.files.metrics, 4_420);
+  assert.equal(r.total, r.files.database! + r.files.wal! + 15_001 + 7_777 + 123_456 + 4_420, 'total = the file-level parts, metrics included');
+  const reply = (report: unknown) => parsePortMessage({ v: 1, type: 'storage', id: 2, report });
+  assert.ok(reply(r), 'a real report passes the parser');
+  assert.ok(reply({ ...r, files: { ...r.files, metrics: null } }), 'metrics unavailable is null');
+  const { metrics: _m, ...without } = r.files;
+  assert.equal(reply({ ...r, files: without }), null, 'the metrics key is required');
+  assert.equal(reply({ ...r, files: { ...r.files, metrics: -1 } }), null);
+  assert.equal(reply({ ...r, files: { ...r.files, metrics: '4420' } }), null);
 });

@@ -22,7 +22,8 @@ test('src/ defines isObj once (plus the SEA main copy)', () => {
     .filter((f) => /\.tsx?$/.test(f))
     .filter((f) => /\b(?:const|function)\s+isObj(?:ect)?\b/.test(readFileSync(join(src, f), 'utf8')))
     .sort();
-  assert.deepEqual(found, ['forwarder/statusline-tee.ts', 'shared/ipc.ts']);
+  // XAIBO-PROD-737: the forwarder SEA's notify mode reads the manifest, so it keeps a copy too
+  assert.deepEqual(found, ['forwarder/forwarder.ts', 'forwarder/statusline-tee.ts', 'shared/ipc.ts']);
 });
 
 test('parseEvidence: a JSON array of objects with a string k, else null', () => {

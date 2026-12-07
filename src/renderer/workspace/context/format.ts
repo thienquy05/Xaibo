@@ -2,7 +2,7 @@
 // generation's latest reading. The service keeps used and window in one generation (no old numerator over a new
 // window); this module only presents: abbreviated visible values, exact integers in accessible text, a meter only for
 // an in-range reading, Awaiting next usage after compaction, and unavailable (never 0) for anything not reported.
-import type { ContextReading } from '../../../shared/ipc.ts';
+import { CATEGORY_IDS, type CategoryId, type CategoryReason, type ContextReading, type PortMessage } from '../../../shared/ipc.ts';
 import { abbreviate } from '../../overview/totals.ts';
 import { readingLabels, STALE_MS } from '../../usage/presentation.ts';
 
@@ -76,14 +76,79 @@ export function contextView(agent: string, live: boolean, r: ContextReading | nu
 }
 
 export interface CategoryRow { group: string; name: string; value: string; label: string }
-// XAIBO-PROD-435: the spoken value only; the row header already reads the name
-const cat = (group: string, name: string, label = 'Unavailable — composition estimates arrive in v1-B'): CategoryRow => ({ group, name, value: 'Unavailable', label });
-/** §6.3.1 D2: rows always present; composition estimates are v1-B, so every value is unavailable in the MVP. */
-export const CATEGORY_ROWS: CategoryRow[] = [
-  ...['Messages', 'System prompt', 'Memory files', 'Skills', 'MCP server instructions', 'System tool definitions', 'MCP tool definitions',
-    'Custom agents'].map((n) => cat('Used context', n)),
-  cat('Outside used context', 'Compaction buffer'),
-  cat('Outside used context', 'Free space', 'Unavailable — compaction buffer unavailable'),
-  cat('Deferred definitions', 'Deferred MCP tool definitions'),
-  cat('Deferred definitions', 'Deferred system tool definitions'),
-];
+/** XAIBO-PROD-725 (V1B-T08b; design §6.3.1 DD6, §6.16.2): the T08a composition reply as the renderer client returns it. */
+export type CategoryReply = Omit<Extract<PortMessage, { type: 'categories' }>, 'v' | 'type' | 'id'>;
+const NAME: Record<CategoryId, string> = {
+  messages: 'Messages', systemPrompt: 'System prompt', memoryFiles: 'Memory files', skills: 'Skills', mcpInstructions: 'MCP server instructions',
+  systemTools: 'System tool definitions', mcpTools: 'MCP tool definitions', customAgents: 'Custom agents', compactionBuffer: 'Compaction buffer',
+  freeSpace: 'Free space', deferredMcpTools: 'Deferred MCP tool definitions', deferredSystemTools: 'Deferred system tool definitions',
+};
+const REASON: Record<CategoryReason, string> = {
+  'incompatible-total': 'incompatible total', 'unknown-generation': 'unknown generation', 'system-incomplete': 'current system text incomplete',
+  'version-untested': 'evidence not tested for this agent version', 'memory-incomplete': 'loaded memory evidence incomplete',
+  'skills-incomplete': 'loaded skill text incomplete', 'instructions-not-observed': 'server instructions not observed',
+  'system-defs-incomplete': 'system definitions incomplete', 'tool-defs-not-observed': 'tool definitions not observed',
+  'agents-incomplete': 'agent definitions incomplete', 'buffer-not-observed': 'buffer inputs not observed', 'buffer-unavailable': 'compaction buffer unavailable',
+  'deferred-incomplete': 'deferred inventory incomplete',
+};
+/** Without a reply (agy, no reading) the generation is unknown; buffer and free space keep their fixed reasons. */
+const NO_REPLY: Partial<Record<CategoryId, CategoryReason>> = { compactionBuffer: 'buffer-not-observed', freeSpace: 'buffer-unavailable' };
+const ok = (r: CategoryReply | null): r is CategoryReply => r !== null && r.failed !== true;
+const remainderHead = (r: CategoryReply) => (r.remainder?.kind === 'residual' ? 'Messages/residual' : 'Unattributed used');
+/** Rows 2–8 (used context, non-message) with a size. */
+const knownUsed = (r: CategoryReply) => r.rows.slice(1, 8).filter((x): x is typeof x & { tokens: number } => x.tokens !== null);
+
+/** §6.3.1: the 12 rows, always present; ~est sizes with exact spoken integers, row 1 the remainder, else the specific reason.
+ *  Without a reply, `missing` says why (unknown generation, or a composition that failed to load). */
+export function categoryRows(r: CategoryReply | null, missing = REASON['unknown-generation']): CategoryRow[] {
+  return CATEGORY_IDS.map((id, i): CategoryRow => {
+    const group = i < 8 ? 'Used context' : i < 10 ? 'Outside used context' : 'Deferred definitions', name = NAME[id];
+    const text = (why: string) => { const t = `Unavailable — ${why}`; return { group, name, value: t, label: t }; };
+    const gap = (reason: CategoryReason) => text(REASON[reason]);
+    if (!ok(r)) return NO_REPLY[id] ? gap(NO_REPLY[id]) : text(missing);
+    const row = r.rows[i]!;
+    if (id === 'messages' && r.remainder) {
+      const head = remainderHead(r), n = r.remainder.tokens; // a remainder involving estimates stays ~est (§6.16.2)
+      return r.remainder.estimated ? { group, name, value: `${head} ~est ${abbreviate(n)}`, label: `${head}, estimated tokens, approximately ${exact(n)}` }
+        : { group, name, value: `${head} ${abbreviate(n)}`, label: `${head}, ${exact(n)} tokens` };
+    }
+    if (row.tokens !== null) return { group, name, value: `~est ${abbreviate(row.tokens)}`, label: `Estimated tokens, approximately ${exact(row.tokens)}` };
+    return gap(row.reason ?? 'unknown-generation');
+  });
+}
+
+export interface CompositionBar { name: string; value: string; share: number }
+/** §6.16.2: one bar per known disjoint used row plus the remainder, on the reported-used scale; only for a valid composition
+ *  with at least one known size (a lone remainder is no composition). */
+export function compositionBars(r: CategoryReply | null): CompositionBar[] | null {
+  if (!ok(r) || r.state !== 'ok' || !r.remainder || !r.used) return null;
+  const known = knownUsed(r).filter((x) => x.tokens > 0);
+  if (known.length === 0) return null;
+  const used = r.used, rem = r.remainder;
+  const share = (n: number) => Math.min(100, (n * 100) / used); // review: never drawn past the reported-used scale
+  return [...known.map((x) => ({ name: NAME[x.id], value: `~est ${abbreviate(x.tokens)}`, share: share(x.tokens) })),
+    { name: remainderHead(r), value: `${rem.estimated ? '~est ' : ''}${abbreviate(rem.tokens)}`, share: share(rem.tokens) }];
+}
+export const remainderNote = (r: CategoryReply) => (r.remainder?.kind === 'residual' ? 'Remainder after complete non-message estimates' : 'Known disjoint subset; incomplete category evidence');
+/** A mismatch keeps the reported meter and lists the source estimates only as diagnostics (no used-context table). */
+export const usedTableShown = (r: CategoryReply | null) => !(ok(r) && r.state === 'mismatch');
+export function mismatchView(r: CategoryReply | null): { title: string; note: string; sources: string } | null {
+  if (!ok(r) || r.state !== 'mismatch' || r.used === null) return null;
+  const known = knownUsed(r), sum = known.reduce((s, x) => s + x.tokens, 0);
+  return { title: 'Composition mismatch — estimates exceed reported used', note: 'Composition and residual omitted. Reported total retained. No rescaling.',
+    sources: [...known.map((x) => `${NAME[x.id]} ~est ${abbreviate(x.tokens)}`), `sum ~est ${abbreviate(sum)} exceeds reported ${abbreviate(r.used)}.`].join('; ') };
+}
+/** Never mix generations: a reply belongs to the shown reading only for its session, generation and used total (a
+ *  compaction reading is no current total, so its reply carries none). */
+export function replyFits(reading: ContextReading | null, r: CategoryReply | null, session: number): boolean {
+  return reading !== null && ok(r) && r.session === session && r.generation === reading.generation && r.used === (reading.source === 'compaction' ? null : reading.used);
+}
+/** The last answer the pane got, with the request key it answered. */
+export interface CompositionSlot { key: string; reply: CategoryReply | null; failed: boolean }
+/** none: nothing to ask (agy, no reading); failed: the request for this very reading failed (Retry); ready: a reply that fits
+ *  the shown reading; else loading (asked, or a valid reply for another reading while the detail catches up, never an alert). */
+export function compositionStatus(key: string | null, slot: CompositionSlot | null, reading: ContextReading | null, session: number): 'none' | 'loading' | 'failed' | 'ready' {
+  if (key === null) return 'none';
+  if (slot?.key === key && slot.failed) return 'failed';
+  return slot && replyFits(reading, slot.reply, session) ? 'ready' : 'loading';
+}

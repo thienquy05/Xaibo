@@ -13,6 +13,7 @@ import { isObj } from '../../shared/ipc.ts';
 import { pluginEvidence } from '../adapters/claude/setup.ts';
 import type { Profile } from '../catalog/detect.ts';
 import { lockState } from '../config/lock.ts';
+import { parse as parseToml } from 'smol-toml';
 import { BACKUP_NAME, ConfigError, readFile, readManifest, segments, type ManifestEntry, type Route } from '../config/transaction.ts';
 
 export type ReconcileState = 'connected' | 'disconnected-externally' | 'drifted' | 'pending-recovery' | 'unreadable';
@@ -23,7 +24,11 @@ export interface Reconciled {
   entry: string; route: Route; profileId: string | null; state: ReconcileState; reason?: string; cleanup: Leftover[]; manual: Leftover[];
 }
 export type ReconcileReport = { status: 'ready'; entries: Reconciled[] } | { status: 'blocked'; code: 'busy' | 'stale-lock' | 'lock-unknown' | 'bounds-unavailable' | 'manifest' };
-export interface Target { dir: string; file: string; routes: Route[] }
+/** XAIBO-PROD-731 (V1B-T04b, review r1 #7): \`config\`: Codex config.toml (route codex-otel), in the same folder as \`file\`, so the same bounds. */
+export interface Target { dir: string; file: string; routes: Route[]; config?: string }
+/** Whether a recorded entry belongs to this target (its file and route, or Codex's config.toml and codex-otel). */
+export const owns = (t: Target, e: ManifestEntry): boolean => (e.target === t.file && t.routes.includes(e.route))
+  || (!!t.config && path.dirname(t.config) === path.dirname(t.file) && e.target === t.config && (e.route === 'codex-otel' || e.route === 'codex-notify')); // review 7: same folder; XAIBO-PROD-736
 
 /** Any Xaibo hook shim for `agent`, whatever its quoting (moved from connect.ts). */
 export const XAIBO_SHIM = (agent: string) => new RegExp(`xaibo-hook['"]?\\s+hook\\s+${agent}(\\s|$)`);
@@ -39,6 +44,8 @@ const INDEX = /^(0|[1-9]\d*)$/;
 const AGENT: Record<Route, string> = {
   'claude-plugin': 'claude', 'claude-settings-fallback': 'claude', 'claude-retention': 'claude', 'claude-tee': 'claude', 'codex-hooks': 'codex', 'agy-hooks': 'agy',
   'report-setup': 'report', // XAIBO-PROD-589: set ops only, so no hook-array matching (no shim is named 'report')
+  'claude-otel': 'claude', 'codex-otel': 'codex', // XAIBO-PROD-730: set values only
+  'codex-notify': 'codex', // XAIBO-PROD-736: the root notify argv, a set value
 };
 const exists = (p: string) => { try { lstatSync(p); return true; } catch { return false; } };
 const at = (doc: unknown, segs: string[]): unknown => segs.reduce<unknown>((v, k) => (Array.isArray(v) || isObj(v) ? (v as Record<string, unknown>)[k] : undefined), doc);
@@ -50,7 +57,9 @@ function values(e: ManifestEntry): ReconcileState {
   const cur = readFile(e.target);
   if (!cur) return 'disconnected-externally';
   let doc: unknown;
-  try { doc = JSON.parse(cur.bytes.toString('utf8')); } catch { throw new ConfigError('invalid-json'); }
+  // XAIBO-PROD-730: codex-otel's owned values are read from the parsed config.toml (cloned: smol-toml returns null-prototype objects)
+  if (e.route === 'codex-otel' || e.route === 'codex-notify') { try { doc = structuredClone(parseToml(cur.bytes.toString('utf8'))); } catch { throw new ConfigError('invalid-toml'); } }
+  else { try { doc = JSON.parse(cur.bytes.toString('utf8')); } catch { throw new ConfigError('invalid-json'); } }
   const shim = XAIBO_SHIM(AGENT[e.route]);
   const seen = e.owned.map((o) => {
     const segs = segments(o.pointer), last = segs.at(-1)!, parent = at(doc, segs.slice(0, -1));
@@ -87,7 +96,7 @@ export function reconcile(o: {
   try { list = readManifest(o.dataDir); } catch { return { status: 'blocked', code: 'manifest' }; }
   const targets = o.profiles.map((p) => [p, o.target(p)] as const);
   return { status: 'ready', entries: list.map((e): Reconciled => {
-    const hit = targets.find(([, t]) => t?.file === e.target && t.routes.includes(e.route));
+    const hit = targets.find(([, t]) => !!t && owns(t, e));
     const r: Reconciled = { entry: e.id, route: e.route, profileId: hit?.[0].id ?? null, state: 'unreadable', cleanup: [], manual: [] };
     if (!hit?.[1]) return { ...r, reason: 'profile-unavailable' };
     if (e.state === 'pending') return { ...r, state: 'pending-recovery' };

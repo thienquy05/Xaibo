@@ -17,12 +17,15 @@ export const now = () => process.hrtime.bigint();
 export const ms = (a: bigint, b: bigint) => Number(b - a) / 1e6;
 
 /** Runs `<shim> hook <agent> <profile>` with the payload on stdin; hrtime at spawn and at exit. */
-export function emit(shim: string, agent: string, profile: string, payload: object): Promise<{ t0: bigint; exit: bigint }> {
+export function emit(shim: string, agent: string, profile: string, payload: object): Promise<{ t0: bigint; exit: bigint; stdinEnd: bigint | null }> {
   return new Promise((resolve, reject) => {
     const t0 = now();
+    let stdinEnd: bigint | null = null; // DIAG (gate B clone): when the pipe's EOF was sent (shutdown done)
     const c = spawn(shim, ['hook', agent, profile], { stdio: ['pipe', 'ignore', 'ignore'], env: { PATH: '/usr/bin:/bin' } });
     c.on('error', reject);
-    c.on('close', () => resolve({ t0, exit: now() }));
+    c.stdin.on('finish', () => { stdinEnd = now(); });
+    c.stdin.on('error', () => undefined);
+    c.on('close', () => resolve({ t0, exit: now(), stdinEnd }));
     c.stdin.end(JSON.stringify(payload));
   });
 }

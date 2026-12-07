@@ -1,0 +1,291 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "claude-code"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "2.1.337"
+      }
+     },
+     {
+      "key": "host.arch",
+      "value": {
+       "stringValue": "arm64"
+      }
+     },
+     {
+      "key": "os.type",
+      "value": {
+       "stringValue": "darwin"
+      }
+     },
+     {
+      "key": "user.email",
+      "value": {
+       "stringValue": "IDENTITY-CANARY-EMAIL"
+      }
+     },
+     {
+      "key": "user.account_uuid",
+      "value": {
+       "stringValue": "IDENTITY-CANARY-UUID"
+      }
+     },
+     {
+      "key": "user.account_id",
+      "value": {
+       "stringValue": "IDENTITY-CANARY-ACCOUNT"
+      }
+     },
+     {
+      "key": "user.id",
+      "value": {
+       "stringValue": "IDENTITY-CANARY-USER"
+      }
+     },
+     {
+      "key": "organization.id",
+      "value": {
+       "stringValue": "IDENTITY-CANARY-ORG"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "com.anthropic.claude_code.events",
+      "version": "2.1.337"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1767225601000000000",
+       "observedTimeUnixNano": "1767225601000000000",
+       "body": {
+        "stringValue": "claude_code.user_prompt"
+       },
+       "attributes": [
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "user_prompt"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 1
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000000-0000-4000-8000-000000001000"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "prompt-fixture-1"
+         }
+        },
+        {
+         "key": "prompt_length",
+         "value": {
+          "intValue": 12
+         }
+        },
+        {
+         "key": "prompt",
+         "value": {
+          "stringValue": "<REDACTED>"
+         }
+        },
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "IDENTITY-CANARY-EMAIL"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "IDENTITY-CANARY-UUID"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "IDENTITY-CANARY-ACCOUNT"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "IDENTITY-CANARY-USER"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "IDENTITY-CANARY-ORG"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1767225602000000000",
+       "body": {
+        "stringValue": "claude_code.api_request"
+       },
+       "attributes": [
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_request"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 2
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000000-0000-4000-8000-000000001000"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "prompt-fixture-1"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-fixture-model"
+         }
+        },
+        {
+         "key": "input_tokens",
+         "value": {
+          "intValue": 10
+         }
+        },
+        {
+         "key": "output_tokens",
+         "value": {
+          "intValue": 5
+         }
+        },
+        {
+         "key": "cache_read_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cache_creation_tokens",
+         "value": {
+          "intValue": 0
+         }
+        },
+        {
+         "key": "cost_usd",
+         "value": {
+          "doubleValue": 0.001
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": 900
+         }
+        },
+        {
+         "key": "request_id",
+         "value": {
+          "stringValue": "req_fixture_1"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "stringValue": "https://IDENTITY-CANARY-USERINFO@example.invalid/v1"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1767225603000000000",
+       "body": {
+        "stringValue": "claude_code.tool_result"
+       },
+       "attributes": [
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "tool_result"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": 3
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "00000000-0000-4000-8000-000000001000"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "prompt-fixture-1"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "Read"
+         }
+        },
+        {
+         "key": "tool_use_id",
+         "value": {
+          "stringValue": "toolu_fixture_1"
+         }
+        },
+        {
+         "key": "success",
+         "value": {
+          "stringValue": "true"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "intValue": 5
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

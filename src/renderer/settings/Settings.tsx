@@ -9,7 +9,8 @@
 // with a matching aria-invalid, and are never clamped; a failed Save focuses the invalid field. Storage is passive service
 // data (one measurement per 60 s at most in the service) and never shows a disk capacity.
 import { useEffect, useId, useReducer, useRef, useState } from 'react';
-import type { IntegrationKey, UsageProfile, ClearUsageResult, PriceCheck, PriceOp, PriceView, RetentionSetting, RevealResult, SaveRetentionResult, StartupReply, StartupRequest, StorageReport } from '../../shared/ipc.ts';
+import { DiagnosticsDetail, DiagnosticsSection } from './Diagnostics.tsx';
+import type { IntegrationKey, MetricsReply, MetricsRequest, UsageProfile, ClearUsageResult, PriceCheck, PriceOp, PriceView, RetentionSetting, RevealResult, SaveRetentionResult, StartupReply, StartupRequest, StorageReport } from '../../shared/ipc.ts';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { SignInFieldset, type SignInApi } from '../usage/SignInFieldset.tsx';
 import { settingsProfiles } from '../usage/sign-in-view.ts';
@@ -32,6 +33,8 @@ export interface SettingsApi {
   reveal(): Promise<RevealResult>;
   /** XAIBO-PROD-569: Start at login through main; null = no answer or a malformed one. */
   startup(request: StartupRequest): Promise<StartupReply | null>;
+  /** XAIBO-PROD-721 (V1B-T12b): Diagnostics page or export through main; null = no answer or a malformed one. */
+  metrics(request: MetricsRequest): Promise<MetricsReply | null>;
 }
 type Phase = 'applying' | ClearUsageResult | 'unavailable' | null;
 
@@ -81,10 +84,19 @@ export function Settings({ api, readOnly, signIn, mission }: { api: SettingsApi;
   const open = () => { setSection(null); setPhase(null); dialog.current?.showModal(); };
   // a close we did not ask for while applying: the button takes focus and the section carries the transaction
   const closed = () => { if (applying.current) { setPhase(null); setSection('applying'); trigger.current?.focus(); } };
+  // XAIBO-PROD-721 (V1B-T12b; design §6.16.5): the Diagnostics detail replaces the Settings body while open; every section stays
+  // mounted (hidden), so drafts survive; Back focuses View diagnostics (the section heading if that is gone).
+  const [diag, setDiag] = useState(false);
+  const [round, setRound] = useState(0); // review r2 #7: Back remounts the summary, so it shows the latest sample
+  const view = useRef<HTMLButtonElement>(null);
+  const opened = useRef(false);
+  useEffect(() => { if (!diag && opened.current) (view.current ?? document.getElementById('diagnostics-heading'))?.focus(); }, [diag]);
   // ponytail: Clear usage history can be confirmed again after an unknown outcome; a second clear is the same request
   // (it also clears what was observed in between, which the confirmation says). Reconcile first if that ever matters.
   return (
-    <div className="x-settings">
+    <>
+    {diag ? <DiagnosticsDetail api={api} live={signIn?.live ?? true} onBack={() => { setRound((r) => r + 1); setDiag(false); }} /> : null}
+    <div className="x-settings" hidden={diag}>
       <h1 id="settings-heading" tabIndex={-1}>Settings</h1>
       <RetentionSection api={api} readOnly={readOnly} />
       <section className="x-settings-section" aria-labelledby="trash-heading">
@@ -95,6 +107,7 @@ export function Settings({ api, readOnly, signIn, mission }: { api: SettingsApi;
         <div className="x-settings-controls"><p>Auto-empty after <strong>30 days</strong></p></div>
       </section>
       <StorageSection api={api} />
+      <DiagnosticsSection key={round} api={api} viewRef={view} onOpen={() => { opened.current = true; setDiag(true); }} />
       <PricesSection api={api} />
       {signIn ? <SignInSection s={signIn} /> : null}
       <section className="x-settings-section" aria-labelledby="usage-history-heading">
@@ -122,6 +135,7 @@ export function Settings({ api, readOnly, signIn, mission }: { api: SettingsApi;
       {mission ? <AutonomySection call={mission} readOnly={readOnly} /> : null}
       {mission ? <MissionSetupSection call={mission} /> : null}
     </div>
+    </>
   );
 }
 

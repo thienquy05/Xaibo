@@ -1,0 +1,38 @@
+{
+  "check": "O-T06-1 codex notify",
+  "rows": [
+    {
+      "label": "exec",
+      "trailing": "one",
+      "type": "agent-turn-complete",
+      "keys": [
+        "client",
+        "cwd",
+        "input-messages",
+        "last-assistant-message",
+        "thread-id",
+        "turn-id",
+        "type"
+      ],
+      "shapes": {
+        "client": "string",
+        "cwd": "string",
+        "input-messages": "array",
+        "last-assistant-message": "string",
+        "thread-id": "string",
+        "turn-id": "string",
+        "type": "string"
+      },
+      "otherKeys": false,
+      "json": true,
+      "threadIdUuid": true,
+      "threadInRollout": true,
+      "turnId": true,
+      "cwdIsProject": false,
+      "procCwdIsProject": false,
+      "envSpikeRaw": true,
+      "envCodexHome": true,
+      "stdinTTY": false
+    }
+  ]
+}

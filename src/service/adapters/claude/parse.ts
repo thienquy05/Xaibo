@@ -8,7 +8,8 @@ import { utcMs } from '../../time.ts';
 // names only, so field shapes of those types are unverified and nothing is read from them, except the two title
 // records (XAIBO-PROD-507): {type:'custom-title', customTitle, sessionId} and {type:'ai-title', aiTitle, sessionId},
 // shapes read from the Claude Code 2.1.325 program code.
-export const KNOWN_TYPES = new Set(['api-request', 'api-request-blob', 'api-request-shape', 'assistant', 'atis-latch', 'attachment',
+// XAIBO-PROD-740 (V1B-T11 step 0): Claude 2.1.337 writes api-request-route (one per API request, metadata): known, never EC-04 drift
+export const KNOWN_TYPES = new Set(['api-request', 'api-request-blob', 'api-request-route', 'api-request-shape', 'assistant', 'atis-latch', 'attachment',
   'cost-state', 'last-prompt', 'mode', 'queue-operation', 'session-owner', 'system', 'tools-used', 'user',
   'agent-color', 'agent-name', 'ai-title', 'artifact-autoreact-ledger', 'artifact-comment-monitor', 'bridge-session', 'custom-title',
   'failed', 'file-history-delta', 'file-history-snapshot', 'frame-link', 'launched', 'permission-mode', 'pr-link', 'relocated',

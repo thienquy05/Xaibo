@@ -1,0 +1,96 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "acme-agent"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "acme"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1767225601000000000",
+       "body": {
+        "kvlistValue": {
+         "values": [
+          {
+           "key": "message",
+           "value": {
+            "stringValue": "hello fixture"
+           }
+          },
+          {
+           "key": "user.email",
+           "value": {
+            "stringValue": "IDENTITY-CANARY-NESTED"
+           }
+          }
+         ]
+        }
+       },
+       "attributes": [
+        {
+         "key": "meta",
+         "value": {
+          "kvlistValue": {
+           "values": [
+            {
+             "key": "user.id",
+             "value": {
+              "stringValue": "IDENTITY-CANARY-DEEP"
+             }
+            },
+            {
+             "key": "endpoint",
+             "value": {
+              "stringValue": "https://IDENTITY-CANARY-USERINFO@example.invalid/v1"
+             }
+            }
+           ]
+          }
+         }
+        },
+        {
+         "key": "list",
+         "value": {
+          "arrayValue": {
+           "values": [
+            {
+             "kvlistValue": {
+              "values": [
+               {
+                "key": "host.name",
+                "value": {
+                 "stringValue": "IDENTITY-CANARY-ARRAY"
+                }
+               },
+               {
+                "key": "ok",
+                "value": {
+                 "stringValue": "kept"
+                }
+               }
+              ]
+             }
+            }
+           ]
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

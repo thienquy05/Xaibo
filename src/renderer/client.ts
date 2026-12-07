@@ -2,7 +2,7 @@
 // pushed deltas and agent status go to their handlers; every message is validated (src/shared/ipc.ts) and invalid ones
 // are counted; an invalid reply rejects its request, so the caller can recover. A service restart brings a new port
 // and a new client; replies owed on the old one never arrive.
-import { type CatalogImportResult, type ProvisionalRow, accept, IPC_VERSION, isObj, parsePortMessage } from '../shared/ipc.ts';
+import { type CatalogImportResult, type CompareFilter, type ProvisionalRow, accept, IPC_VERSION, isObj, parsePortMessage } from '../shared/ipc.ts';
 import type { SignInCommand } from './usage/sign-in-view.ts';
 import type { CleanupReply, ConnectReply, LockClearPreviewReply, IntegrationDetailResult, IntegrationKey, IntegrationPageResult, PriceOp, RemovalReply, RetentionSetting, RevokeResult, RevokeTarget, SearchKey, SuppressedCursor } from '../shared/ipc.ts';
 import type { AgentStatus, Banner, CostDetail, Cursor, FileItem, HistoryCursor, HistoryFilter, HistoryKey, HistoryRow, LedgerFilter, MapGroup, MapNode, MCursor, ModelMarker, Named, OverlayOp, OverlayResult, Page, PortMessage, PortRequest, SessionDetail, SessionRow, SubagentItem, TCursor, ToolItem, TranscriptAt, TranscriptItem, UsageRecord } from '../shared/ipc.ts';
@@ -76,6 +76,21 @@ export function createClient(port: PortLike, push: Pushes) {
     async monthly(filter: LedgerFilter, end: string | null, limit: number) {
       const { v: _v, type: _t, id: _i, ...page } = await ask({ type: 'monthly', filter, end, limit }, 'monthly');
       return page;
+    },
+    /** XAIBO-PROD-723 (V1B-T07a/b): Compare rows for one filter (failed = busy, timeout or the store). */
+    async compare(filter: CompareFilter) {
+      const { v: _v, type: _t, id: _i, ...r } = await ask({ type: 'compare', filter }, 'compare');
+      return r;
+    },
+    /** XAIBO-PROD-725 (V1B-T08b): one session's estimated category composition (failed = busy, timeout or the store). */
+    async categories(session: number) {
+      const { v: _v, type: _t, id: _i, ...r } = await ask({ type: 'categories', session }, 'categories');
+      return r;
+    },
+    /** XAIBO-PROD-727 (V1B-T09b): one profile's Tools and skills evidence (failed = busy, timeout or the store). */
+    async inspector(profile: string) {
+      const { v: _v, type: _t, id: _i, ...r } = await ask({ type: 'inspector', profile }, 'inspector');
+      return r;
     },
     /** P5-T16: Clear usage history (after the owner's confirmation). */
     async clearUsage() { return (await ask({ type: 'clearUsage' }, 'clearUsage')).result; },
@@ -182,6 +197,14 @@ export function createClient(port: PortLike, push: Pushes) {
     /** XAIBO-PROD-581: the separate tee's previews (unit 6a). */
     async teePreview(profileId: string): Promise<ConnectReply> { return (await ask({ type: 'teePreview', profileId }, 'teePreview')).result; },
     async teeRemovalPreview(profileId: string): Promise<RemovalReply> { return (await ask({ type: 'teeRemovalPreview', profileId }, 'teeRemovalPreview')).result; },
+    /** XAIBO-PROD-732 (V1B-T04c): OTel telemetry previews and apply (a refusal is a result). */
+    async telemetryPreview(profileId: string, replace: boolean): Promise<ConnectReply> { return (await ask({ type: 'telemetryPreview', profileId, replace }, 'telemetryPreview')).result; },
+    async telemetryApply(previewId: string): Promise<ConnectReply> { return (await ask({ type: 'telemetryApply', previewId }, 'telemetryApply')).result; },
+    async telemetryRemovalPreview(profileId: string): Promise<RemovalReply> { return (await ask({ type: 'telemetryRemovalPreview', profileId }, 'telemetryRemovalPreview')).result; },
+    /** XAIBO-PROD-739 (V1B-T06c2): the Codex notify wrapper's previews and apply (a refusal is a result). */
+    async notifyPreview(profileId: string): Promise<ConnectReply> { return (await ask({ type: 'notifyPreview', profileId }, 'notifyPreview')).result; },
+    async notifyApply(previewId: string): Promise<ConnectReply> { return (await ask({ type: 'notifyApply', previewId }, 'notifyApply')).result; },
+    async notifyRemovalPreview(profileId: string): Promise<RemovalReply> { return (await ask({ type: 'notifyRemovalPreview', profileId }, 'notifyRemovalPreview')).result; },
     async overlay(op: OverlayOp): Promise<OverlayResult> { return (await ask({ type: 'overlay', op }, 'overlay')).result; },
     /** P4-T07a: the session's cost breakdown; null for an unknown session. */
     async cost(session: number): Promise<CostDetail | null> { return (await ask({ type: 'cost', session }, 'cost')).cost; },

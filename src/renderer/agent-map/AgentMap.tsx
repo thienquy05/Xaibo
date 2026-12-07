@@ -28,6 +28,7 @@ import {
 import { AgentsList, type AgentsSnapshot, type PageFetch } from './AgentsList.tsx';
 import { agentItems, agentKey, MODES, type Mode } from './integrations-state.ts';
 import { IntegrationPanel, type DetailFetch } from './IntegrationPanel.tsx';
+import type { InspectorFetch } from './ToolsAndSkills.tsx';
 import { AddAgent } from './AddAgent.tsx';
 import type { GrantApi } from './GrantsFieldset.tsx';
 import type { WriteApi } from './IntegrationDiffDialog.tsx';
@@ -46,6 +47,8 @@ export interface MapApi extends WriteApi, GrantApi {
   integrationDetail: DetailFetch;
   /** XAIBO-PROD-585: the panel's sign-in fieldset. */
   signIn: SignInApi;
+  /** XAIBO-PROD-727: the panel's Tools and skills evidence. */
+  inspector: InspectorFetch;
   /** XAIBO-PROD-593 (P6-T08 slice D): rescan agents and profiles without a restart. */
   rescan(): Promise<RescanResult>;
 }
@@ -356,7 +359,7 @@ export function AgentMap({ api, agents, lastKnown, tick, onOpen, saved = null, r
             onCancel={() => { setAdding(false); requestAnimationFrame(() => addRef.current?.focus()); }}
             onDone={(key) => { setAdding(false); setListTick((t) => t + 1); setPanel({ key, origin: agentKey(key) }); }} />
         ) : panel ? (
-          <IntegrationPanel key={panel.origin} fetchDetail={api.integrationDetail} fetchPage={api.integrationPage} write={api} signIn={api.signIn} grants={api} target={panel.key} lastKnown={lastKnown} onBack={backToMap} onReturn={panel.fromOpen ? onReturnDashboard : undefined} onChanged={() => setListTick((t) => t + 1)}
+          <IntegrationPanel key={panel.origin} fetchDetail={api.integrationDetail} fetchPage={api.integrationPage} write={api} signIn={api.signIn} grants={api} inspector={api.inspector} target={panel.key} lastKnown={lastKnown} onBack={backToMap} onReturn={panel.fromOpen ? onReturnDashboard : undefined} onChanged={() => setListTick((t) => t + 1)}
             onProfile={(id) => setPanel((p) => (p ? { ...p, key: { agent: p.key.agent, profileId: id } } : p))} />
         ) : null) : (
         <section className="x-pane x-map-detail" aria-labelledby="map-detail-heading">

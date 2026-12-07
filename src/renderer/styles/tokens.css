@@ -661,6 +661,13 @@ summary:hover { background: var(--x-tint); }
 .x-context-meta span { display: inline-flex; align-items: center; gap: 6px; }
 .x-context .x-gap { margin: 0; }
 .x-context-table { margin: 0; }
+/* XAIBO-PROD-725 (design §6.16.2): Estimated composition, one cyan bar per disjoint category on the reported-used scale */
+.x-context h4 { margin: var(--x-space-2) 0 0; font-size: var(--x-text-body); }
+.x-composition { display: block; width: 100%; max-width: 480px; height: auto; overflow: visible; }
+.x-composition text { fill: var(--x-ink); font-size: 12px; font-variant-numeric: tabular-nums; }
+.x-composition rect { fill: var(--x-chart); }
+.x-composition .x-chart-axis { stroke-width: 1; }
+.x-context details summary { cursor: pointer; }
 .x-context-table caption { text-align: left; font-weight: var(--x-weight-strong); padding: var(--x-space-2) 0; }
 .x-context-table th { width: 50%; color: var(--x-ink); white-space: normal; }
 /* P4-T07b Cost section (design §6.3.2): four-column component tables and the Price provenance list. */
@@ -757,6 +764,11 @@ button.x-agent-main:hover .x-agent-name { text-decoration: underline; }
 .x-integration h3 { margin: 0; font-size: var(--x-text-body); }
 .x-integration-list { margin: 0; padding-left: var(--x-space-4); display: grid; gap: var(--x-space-1); overflow-wrap: anywhere; }
 .x-receipt-test { display: grid; gap: var(--x-space-1); justify-items: start; }
+/* XAIBO-PROD-732 (V1B-T04c, design §6.16.4): the Integration panel's Optional sources table */
+.x-sources-table { max-width: none; margin: 0; }
+/* XAIBO-PROD-741 (GB-1 E2): every header cell wraps, so the integration panel never overflows at a narrow width */
+.x-sources-table th { white-space: normal; }
+.x-sources-table th[scope="row"] { color: var(--x-ink); }
 /* XAIBO-PROD-579: the Connection actions and the integration diff dialog (one column, wrapped lines, no horizontal scroll) */
 .x-integration-actions { display: flex; flex-wrap: wrap; gap: var(--x-space-2); }
 /* XAIBO-PROD-585: nothing in the panel is wider than its pane (a native select sizes to its longest option, e.g. a long profile
@@ -770,6 +782,17 @@ button.x-agent-main:hover .x-agent-name { text-decoration: underline; }
    Settings page; the columns may shrink below their content, so the select's max-width applies */
 .x-integration .x-map-detail-body, .x-integration .x-field { grid-template-columns: minmax(0, 1fr); }
 .x-integration .x-field { min-width: 0; max-width: 100%; }
+/* XAIBO-PROD-727 (design §6.16.3): the Tools and skills disclosure: one column of items, each with three labeled facets; static
+   facets have no control styling; Unknown in muted words (design §8.2 DD6 pair reuse) */
+.x-inspector-body { display: grid; gap: var(--x-space-2); padding-top: var(--x-space-2); min-width: 0; }
+.x-inspector-body p { margin: 0; }
+.x-inspector-list { margin: 0; padding: 0; list-style: none; display: grid; }
+.x-inspector-list > li { display: grid; gap: var(--x-space-1); padding: var(--x-space-3) 0; border-top: 1px solid var(--x-divider); overflow-wrap: anywhere; }
+.x-inspector-name { font-weight: var(--x-weight-strong); }
+.x-inspector-facets { margin-top: var(--x-space-1); }
+.x-inspector-facets dd[data-state="unknown"] { color: var(--x-muted); }
+.x-inspector-facets strong { color: var(--x-ink); }
+.x-inspector-body > .x-btn { justify-self: start; }
 .x-diff-dialog { width: min(720px, calc(100vw - 32px)); max-width: none; max-height: calc(100vh - 32px); overflow-y: auto; }
 .x-diff-dialog h3 { margin: var(--x-space-2) 0 var(--x-space-1); font-size: var(--x-text-body); }
 .x-diff-dialog .x-radios { margin-bottom: var(--x-space-3); }
@@ -996,3 +1019,59 @@ button.x-agent-main:hover .x-agent-name { text-decoration: underline; }
 .x-owned-q, .x-owned-outcome { display: flex; flex-direction: column; gap: var(--x-space-1); }
 .x-owned .x-owned-allow { color: var(--x-surface); background: var(--x-success); border-color: var(--x-success); }
 .x-owned .x-owned-allow[aria-disabled="true"] { color: var(--x-muted); border-color: var(--x-line); background: var(--x-tint); }
+
+/* XAIBO-PROD-721 (V1B-T12b; design §6.16.5, §6.16.6): the Settings Diagnostics detail. A five-column table at full width; under
+   760 px each row becomes a labeled record (single column, full wording, no horizontal scroll at 320 CSS px; the column header
+   row is dropped there, each cell carries its visible label). */
+.x-diag h2 { margin: 0 0 var(--x-space-2); font-size: var(--x-text-section); line-height: var(--x-leading-section); font-weight: var(--x-weight-strong); }
+.x-diag p { margin: 0; }
+.x-diag-status { display: grid; gap: var(--x-space-2); }
+.x-diag-head, .x-diag-row, .x-diag-retention { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--x-space-3); }
+.x-diag-row { justify-content: flex-start; }
+.x-diag-head .x-back { margin-bottom: 0; }
+.x-diag-notices { display: grid; gap: var(--x-space-2); margin: 0; padding: 0; list-style: none; }
+.x-diag-notices li { padding: var(--x-space-2) var(--x-space-3); border-radius: 8px; background: var(--x-warning-tint); color: var(--x-warning-fg); overflow-wrap: anywhere; }
+.x-diag table { width: 100%; border-collapse: collapse; font-size: var(--x-text-small); line-height: var(--x-leading-small); }
+.x-diag caption { text-align: left; font-weight: var(--x-weight-strong); padding-bottom: var(--x-space-2); }
+.x-diag th, .x-diag td { text-align: left; vertical-align: top; padding: 8px var(--x-space-3) 8px 0; border-top: 1px solid var(--x-divider); overflow-wrap: break-word; }
+.x-diag thead th { border-top: 0; color: var(--x-muted); }
+.x-diag td { font-variant-numeric: tabular-nums; }
+.x-diag td.x-un { color: var(--x-muted); }
+.x-diag-details ul { margin: var(--x-space-2) 0 0; padding-left: var(--x-space-4); display: grid; gap: var(--x-space-1); font-size: var(--x-text-small); line-height: var(--x-leading-small); }
+.x-diag-details summary { cursor: pointer; color: var(--x-accent); }
+@media (max-width: 759px) {
+  .x-diag thead { display: none; }
+  .x-diag tbody tr, .x-diag tbody th, .x-diag tbody td { display: block; }
+  .x-diag tbody tr { border-top: 1px solid var(--x-divider); padding: 6px 0; }
+  .x-diag tbody th, .x-diag tbody td { border-top: 0; padding: 2px 0; }
+  .x-diag tbody td::before { content: attr(data-label) ": "; color: var(--x-muted); }
+}
+
+/* XAIBO-PROD-723 (V1B-T07b; design §6.16.1): Dashboard > Compare. Filters wrap in one fieldset; the metric panel holds the
+   chart and the tables; below 800 px the filter fields stack and table rows read as records. */
+.x-link { padding: 0; border: 0; background: none; color: var(--x-accent); font: inherit; text-decoration: underline; cursor: pointer; }
+.x-compare-filters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--x-space-3); margin: 0 0 var(--x-space-2); padding: 0; border: 0; min-width: 0; }
+.x-compare-filters legend { padding: 0; margin-bottom: var(--x-space-1); font-size: var(--x-text-small); color: var(--x-muted); }
+.x-compare-filters .x-error { flex-basis: 100%; margin: 0; }
+.x-compare-filters label, .x-compare-head label { display: grid; gap: var(--x-space-1); font-size: var(--x-text-small); }
+.x-compare-filters select, .x-compare-filters input, .x-compare-head select { min-height: 36px; }
+.x-compare-panel { display: grid; gap: var(--x-space-3); min-width: 0; }
+.x-compare-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: var(--x-space-3); }
+.x-compare-head h3 { margin: 0; }
+.x-compare-table { width: 100%; border-collapse: collapse; font-size: var(--x-text-small); line-height: var(--x-leading-small); }
+.x-compare-table caption { text-align: left; font-weight: var(--x-weight-strong); padding-bottom: var(--x-space-2); }
+.x-compare-table th, .x-compare-table td { text-align: left; vertical-align: top; padding: 8px var(--x-space-3) 8px 0; border-top: 1px solid var(--x-divider); overflow-wrap: break-word; }
+.x-compare-table thead th { border-top: 0; color: var(--x-muted); }
+.x-compare-table td { font-variant-numeric: tabular-nums; }
+.x-compare-cov { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--x-space-2); color: var(--x-muted); }
+.x-compare-all summary { cursor: pointer; color: var(--x-accent); }
+.x-compare-all .x-compare-table { margin-top: var(--x-space-2); }
+@media (max-width: 799px) {
+  .x-compare-filters { display: grid; align-items: stretch; }
+  .x-compare-table thead { display: none; }
+  .x-compare-table tbody tr, .x-compare-table tbody th, .x-compare-table tbody td { display: block; }
+  .x-compare-table tbody tr { border-top: 1px solid var(--x-divider); padding: 6px 0; }
+  .x-compare-table tbody th, .x-compare-table tbody td { border-top: 0; padding: 2px 0; }
+  .x-compare-table tbody td::before { content: attr(data-label) ": "; color: var(--x-muted); }
+}
+.x-compare-mark { font-size: 11px; fill: var(--x-muted); }

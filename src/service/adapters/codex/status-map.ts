@@ -1,5 +1,5 @@
 // Codex status map (P3-T08, PRD §6.3, S5/S9 for 0.160.0): hook payloads and rollout lines -> normalized status evidence.
-// Hook and rollout rows only (notify rows v1-B, app-server v1-A, Q3-13). Turn ids join hook and rollout turns; tool calls
+// Hook and rollout rows, plus the notify row of the V1B-T06b wrapper (app-server v1-A, Q3-13). Turn ids join hook and rollout turns; tool calls
 // join on call_id = tool_use_id; token_count totals are cumulative, so they go under one key (latest wins, never summed).
 // Content is never copied.
 import type { Ev, Observation } from '../../status/engine.ts';
@@ -21,6 +21,8 @@ function hook(p: Record<string, unknown>, envelopeEvent: string): Ev[] {
     case 'PostToolUse': return id ? [{ k: 'tool.end', id, ...sigField(p['tool_response']) }] : [];
     case 'PermissionRequest': return [{ k: 'request', kind: 'permission', id }]; // unverified on 0.160.0 (D-P3-08)
     case 'Stop': return [{ k: 'turn.end' }];
+    // XAIBO-PROD-737 (V1B-T06b, PRD §6.3): the notify wrapper's capture, a turn complete fallback (documented contract, O-T06-1)
+    case 'notify': return p['type'] === 'agent-turn-complete' ? [{ k: 'turn.end' }] : [];
     case 'Interrupt': return [{ k: 'interrupt' }];
     case 'SubagentStart': return agent ? [{ k: 'child.start', id: agent }] : [];
     case 'SubagentStop': return agent ? [{ k: 'child.end', id: agent }] : [];

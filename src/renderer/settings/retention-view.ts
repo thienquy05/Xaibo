@@ -135,7 +135,8 @@ export function storageWhen(r: StorageReply): string {
 export interface StorageRow { key: string; label: string; text: string; share: number | null }
 export interface StorageView { total: string; disk: StorageRow[]; inside: StorageRow[] | null }
 
-const DISK = [['database', 'Database'], ['wal', 'Write-ahead log'], ['contentChunks', 'Content files'], ['spool', 'Spool'], ['backups', 'Backups']] as const;
+const DISK = [['database', 'Database'], ['wal', 'Write-ahead log'], ['contentChunks', 'Content files'], ['spool', 'Spool'], ['backups', 'Backups'],
+  ['metrics', 'Local metrics']] as const; // V1B-T12a (XAIBO-PROD-720): one DISK row
 const INSIDE = [['content', 'Sessions and content'], ['search', 'Search index'], ['usage', 'Usage, context and cost'], ['prices', 'Prices'],
   ['other', 'Other'], ['free', 'Free space (reusable)']] as const;
 

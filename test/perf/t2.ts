@@ -11,7 +11,7 @@
 // after the backfill (XAIBO_RETENTION_DELAY_MS, perf trace only), so it purges the t1mix sessions while the live load
 // runs; no service kill. M1/M2 of the events emitted while a run is under way are checked against the same budgets.
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -21,6 +21,7 @@ import { emit, installHelpers, now } from './emitter.ts';
 import { analyze, hookLookup, loadQualifies, type Emitted, type TraceLine, type Window } from './t2-analysis.ts';
 import { footprintMiB, psTree } from './m16.ts';
 import { codexTokenCount, fillVolume, FRAME_MS, frame, installTee, MALFORMED_EVERY, malformed, ORIGINAL, sh, teeMatches, timed, volume, type Timed } from './t2-usage.ts';
+import { CATEGORY_EVERY_MS, findPort, otlpChecks, otlpLoop, registerOtlp } from './t2-otlp.ts';
 
 type Profile = { sessions: number; codexShare: number; rate: number; burstRate: number; burstEverySec: number; burstSec: number; seconds: number };
 // TP (PRD §6.6): 5 live sessions at ~20 events/s with bursts to 50/s. T2: 50 live sessions at 200 events/s for 10 min.
@@ -90,7 +91,7 @@ export function seedSessions(home: string, count: number, codexShare: number) {
 
 /** usage: P4-T12b frames and checks; diskFull (with usage): the data dir on its own volume, filled once (off: the
  *  attribution run that tells the volume's write cost from the usage work). */
-export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, seconds?: number, usage = false, withDiskFull = true, withRetention = false, imageOnly = false) {
+export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, seconds?: number, usage = false, withDiskFull = true, withRetention = false, imageOnly = false, otlp = false) {
   const p = { ...PROFILES[tier], ...(seconds ? { seconds } : {}) };
   // review M7: the fault (FAULT_AT_MS or the quarter mark, fill, 20 s hold, <= 15 s clear, 5 s settle) must end before the kill at half
   if (usage && withDiskFull && p.seconds < 240) throw new Error('--usage with the disk-full fault needs --seconds >= 240 (or --no-disk-full)');
@@ -121,6 +122,9 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
     // --usage: the data dir on its own volume, so the disk-full fault fills the store's disk and nothing else
     let ownDataDir: string | undefined;
     if (usage && withDiskFull) { vol = volume(root, VOLUME_GIB); process.once('SIGINT', onSigint); ownDataDir = path.join(vol.mount, 'data'); mkdirSync(ownDataDir, { mode: 0o700 }); }
+    // V1B-T11 (--otlp): a generic OTLP registration before launch, so the receiver listens from the start
+    if (otlp && !ownDataDir) { ownDataDir = path.join(root, 'data-otlp'); mkdirSync(ownDataDir, { mode: 0o700 }); }
+    const otlpToken = otlp ? registerOtlp(ownDataDir!) : null;
     l = await launch(claude, { codex, agy: agyRoot(home), env: { XAIBO_PERF_TRACE: '1', ...(withRetention ? { XAIBO_RETENTION_DELAY_MS: String(RETENTION_START_MS) } : {}),
       ...(process.env.XAIBO_TEMP_STORE ? { XAIBO_TEMP_STORE: process.env.XAIBO_TEMP_STORE } : {}) }, // XAIBO-PROD-553 diagnostic
       ...(ownDataDir ? { dataDir: ownDataDir } : {}) });
@@ -170,6 +174,35 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
     const sizes: number[] = [];
     const fileIds: string[] = [];
     let hooksSent = 0;
+    // DIAG (gate B clone): per hook key, spool sightings, event-loop stalls of this harness, memLoop sample spans
+    const hookMeta: { index: number; sid: string; event: string; tool: string; wall: number; stdinMs: number | null; exitMs: number }[] = [];
+    const spoolSeen = new Map<string, { firstWall: number; file: string; truncated: boolean; deliveryId: string }>();
+    const spoolNoSession: { wall: number; file: string; deliveryId: string; event: string; truncated: boolean; malformed: boolean; receivedTs: number }[] = [];
+    const lagStalls: { wall: number; gapMs: number }[] = [];
+    const memSpans: { from: number; to: number }[] = [];
+    let diagStop = false;
+    const spoolWatch = async () => {
+      const dir = path.join(dataDir, 'spool');
+      while (!diagStop) {
+        await sleep(200);
+        let names: string[] = [];
+        try { names = readdirSync(dir).filter((n) => n.endsWith('.jsonl')); } catch { continue; }
+        for (const n of names) {
+          let txt = '';
+          try { txt = readFileSync(path.join(dir, n), 'utf8'); } catch { continue; }
+          for (const line of txt.split('\n')) {
+            if (!line) continue;
+            let x: { delivery_id?: string; session_id?: string | null; event?: string; truncated?: boolean; malformed?: boolean; received_ts?: number; payload?: { tool_use_id?: string } | null };
+            try { x = JSON.parse(line); } catch { continue; }
+            if (!x.delivery_id) continue;
+            if (x.session_id) { const k = `${x.session_id}|${x.event}|${x.payload?.tool_use_id}`; if (!spoolSeen.has(k)) spoolSeen.set(k, { firstWall: Date.now(), file: n, truncated: !!x.truncated, deliveryId: x.delivery_id }); }
+            else if (!spoolNoSession.some((y) => y.deliveryId === x.delivery_id)) spoolNoSession.push({ wall: Date.now(), file: n, deliveryId: x.delivery_id, event: String(x.event), truncated: !!x.truncated, malformed: !!x.malformed, receivedTs: Number(x.received_ts) });
+          }
+        }
+      }
+    };
+    const lagWatch = async () => { for (let last = Date.now(); !diagStop;) { await sleep(20); const t = Date.now(); if (t - last > 60) lagStalls.push({ wall: last, gapMs: t - last }); last = t; } };
+    const spoolWatchP = spoolWatch(), lagWatchP = lagWatch();
     const start = Date.now();
     const startNs = now(); // D-P5-20: the phase windows below (hrtime, as emitted events)
     const hrAtStart = now(); // wall clock (service log) to the hrtime of emits and trace lines
@@ -208,6 +241,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
           // resolved again after the load by the same key
           const id = resolve('claude', s.sid, event, toolUseId);
           if (id === null) unresolved.push({ index: emitted.length, sid: s.sid, event, tool: toolUseId });
+          hookMeta.push({ index: emitted.length, sid: s.sid, event, tool: toolUseId, wall: Date.now(), stdinMs: e.stdinEnd === null ? null : Number(e.stdinEnd - e.t0) / 1e6, exitMs: Number(e.exit - e.t0) / 1e6 });
           emitted.push({ kind: 'hook', id, t0: e.t0, exit: e.exit });
           continue;
         }
@@ -288,7 +322,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
       full = { from, to: now() + BigInt(RESTART_SETTLE_MS * 1e6) };
       const reopenAt = Date.now();
       await area('Session');
-      diskFull.workspaceReopened = await launched.page.getByText(`${CWD}-${sessions[0]!.sid}`).first().click({ timeout: 10_000 })
+      diskFull.workspaceReopened = await launched.page.getByText(`${path.basename(CWD)}-${sessions[0]!.sid}`).first().click({ timeout: 10_000 })
         .then(() => launched.page.getByRole('group', { name: 'Session section' }).waitFor({ timeout: 10_000 })).then(() => true, () => false);
       diskFull.reopenMs = Date.now() - reopenAt;
     };
@@ -303,6 +337,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
     const memLoop = async () => {
       while (!stopped && Date.now() < loadEndAt) {
         await sleep(10_000);
+        const memFrom = Date.now();
         const atS = Math.round((Date.now() - start) / 1000);
         if (vol) { const f = statfsSync(vol.mount); volumeFree.push({ atS, freeMiB: Math.round((f.bavail * f.bsize) / 2 ** 20) }); }
         const procs = await launched.app.evaluate(({ app: a }) => a.getAppMetrics().map((m) => ({ pid: m.pid, type: m.type, name: m.name ?? null })));
@@ -310,6 +345,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
         footprints.push(total);
         const byType: Record<string, number> = {};
         for (const m of procs) { const f = footprintMiB([m.pid]); if (f === null) continue; const k = m.name ? `${m.type}:${m.name}` : m.type; byType[k] = Math.round((byType[k] ?? 0) + f); }
+        memSpans.push({ from: memFrom - start, to: Date.now() - start });
         m5Samples.push({ atS, totalMiB: total === null ? null : Math.round(total), byType, restMiB: total === null ? null : Math.round(total - Object.values(byType).reduce((n, x) => n + x, 0)) });
       }
     };
@@ -334,9 +370,25 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
     const workspaceOpen = await launched.page.getByText(`${path.basename(CWD)}-${sessions[0]!.sid}`).first().click({ timeout: 10_000 }) // XAIBO-PROD-693: the folder label
       .then(() => launched.page.getByRole('group', { name: 'Session section' }).waitFor({ timeout: 10_000 })).then(() => true, () => false);
 
+    // V1B-T11 (--otlp): the receiver's port, OTLP batches through the load, and the category job every CATEGORY_EVERY_MS (checked: otlpChecks)
+    const otlpPort = otlpToken ? await findPort(otlpToken) : null;
+    if (otlpToken && otlpPort === null) throw new Error('--otlp: the receiver did not answer on any candidate port');
+    let otlpStats: Awaited<ReturnType<typeof otlpLoop>> | null = null;
+    const categoryOkAt: bigint[] = []; // gate B r3 e3: when each composition answered successfully (emitter now() clock)
+    const categoryLoop = async () => {
+      const section = (name: RegExp) => launched.page.getByRole('group', { name: 'Session section' }).getByRole('button', { name }).first().click({ timeout: 5000 });
+      while (!stopped && Date.now() < loadEndAt) {
+        await sleep(CATEGORY_EVERY_MS);
+        // an open counts once the composition job answered successfully, not on the click (gate B r1 e3): the success-only estimate note
+        // (ContextSection status 'ready'); a failed job still renders the category tables (composition not loaded), so they never count (r2)
+        try { await section(/^Context/); await launched.page.getByRole('region', { name: 'Context' }).getByText('Estimates are UTF-8 bytes / 4', { exact: false }).waitFor({ timeout: 10_000 });
+          categoryOkAt.push(now()); await sleep(3000); await section(/^Conversation/); } catch { /* reported as the count; checked as categoryJobs */ }
+      }
+    };
     const stopOnFail = (e: unknown) => { stopped = true; throw e; };
     const settled = await Promise.allSettled([...sessions.map(run), ...(withRetention ? [] : [kill().catch(stopOnFail)]),
-      ...(usage ? [...sessions.filter((s) => s.agent === 'claude').map(frameLoop), memLoop()] : []), ...(vol ? [fault().catch(stopOnFail)] : [])]);
+      ...(usage ? [...sessions.filter((s) => s.agent === 'claude').map(frameLoop), memLoop()] : []), ...(vol ? [fault().catch(stopOnFail)] : []),
+      ...(otlpToken && otlpPort !== null ? [otlpLoop(otlpPort, otlpToken, loadEndAt, () => stopped).then((s) => { otlpStats = s; }), categoryLoop()] : [])]);
     const failed = settled.find((x) => x.status === 'rejected');
     if (failed) throw failed.reason; // every loop has stopped: cleanup below never races a writer
     // The end of load is the last emit, not the end of a slow restart (review M5).
@@ -382,6 +434,39 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
     let stored = storedOnce();
     const hooksAccounted = () => stored.hooks.rows + stored.hooks.diskFullGaps >= stored.hooks.sent;
     for (const end = Date.now() + 30_000; (stored.records.ids < stored.records.sent || !hooksAccounted()) && Date.now() < end;) { await sleep(1000); stored = storedOnce(); }
+    diagStop = true; await Promise.all([spoolWatchP, lagWatchP]);
+    const diag = (() => {
+      resolveLate();
+      const misses = hookMeta.filter((m) => emitted[m.index]!.id === null).map((m) => {
+        const k = `${m.sid}|${m.event}|${m.tool}`;
+        const t0 = emitted[m.index]!.t0;
+        const inRestart = !!restart && t0 >= (restart as { from: bigint }).from && t0 <= (restart as { to: bigint }).to;
+        const inFull = !!full && t0 >= (full as Window).from && t0 <= (full as Window).to;
+        const deliveryRows = (reader.prepare('SELECT delivery_id, event, unattributed, received_ts, committed_ts FROM hook_delivery WHERE native_session_id = ? AND event = ? AND received_ts BETWEEN ? AND ?').all(m.sid, m.event, m.wall - 5000, m.wall + 5000) as Record<string, unknown>[]);
+        return { atMs: m.wall - start, sidIndex: sessions.findIndex((s) => s.sid === m.sid), event: m.event, tool: m.tool, stdinMs: m.stdinMs, exitMs: m.exitMs, inRestart, inFull,
+          spooled: spoolSeen.get(k) ?? null, deliveryRowsNearSameSession: deliveryRows.length,
+          noSessionRowsNear: (reader.prepare("SELECT delivery_id, event, unattributed, received_ts - ? AS atMs, committed_ts - received_ts AS commitLagMs FROM hook_delivery WHERE (native_session_id IS NULL OR unattributed IS NOT NULL OR event = 'unknown') AND received_ts BETWEEN ? AND ?").all(start, m.wall - 10000, m.wall + 10000) as Record<string, unknown>[]),
+          memSpansNear: memSpans.filter((x) => x.to >= m.wall - start - 3000 && x.from <= m.wall - start + 3000),
+          lagStallsNear: lagStalls.filter((x) => Math.abs(x.wall - m.wall) < 3000).map((x) => ({ atMs: x.wall - start, gapMs: x.gapMs })),
+          serviceLog: serviceLog(dataDir).filter((e) => Math.abs(Date.parse(e.t) - m.wall) <= 5000).map((e) => ({ ...e, atMs: Date.parse(e.t) - start })) };
+      });
+      const noSession = reader.prepare("SELECT event, unattributed, profile_key = ? AS ourProfile, received_ts - ? AS atMs, committed_ts - received_ts AS commitLagMs FROM hook_delivery WHERE native_session_id IS NULL OR unattributed IS NOT NULL OR event = 'unknown' ORDER BY received_ts").all(profile, start) as Record<string, unknown>[];
+      const gapsByReason = reader.prepare('SELECT reason, count(*) AS rows, coalesce(sum(count), 0) AS total, sum(native_session_id IS NULL) AS noSessionRows, sum(agent IS NULL) AS noAgentRows FROM hook_gaps GROUP BY reason').all() as Record<string, unknown>[];
+      const rejects: Record<string, { lines: number; total: number }> = {};
+      for (const e of serviceLog(dataDir) as ({ t: string; event: string; error?: string; dropped?: number })[]) {
+        if (e.event !== 'socket_reject') continue;
+        const r = rejects[String(e.error)] ??= { lines: 0, total: 0 };
+        r.lines++; r.total += 1 + Number(e.dropped ?? 0);
+      }
+      const replays = (serviceLog(dataDir) as Record<string, unknown>[]).filter((e) => e['event'] === 'spool_replay' || e['event'] === 'spool_replay_failed').map((e) => ({ ...e, atMs: Date.parse(String(e['t'])) - start }));
+      const stdinSlow = hookMeta.filter((m) => m.stdinMs === null || m.stdinMs > 20).map((m) => ({ atMs: m.wall - start, stdinMs: m.stdinMs, exitMs: m.exitMs, resolved: emitted[m.index]!.id !== null }));
+      const perSession = sessions.filter((s) => s.agent === 'claude').map((s) => ({ sidIndex: sessions.indexOf(s), sent: hookMeta.filter((m) => m.sid === s.sid).length,
+        rows: Number((reader.prepare('SELECT count(*) AS n FROM hook_delivery WHERE native_session_id = ?').get(s.sid) as { n: number }).n),
+        events: Number((reader.prepare("SELECT count(*) AS n FROM events e JOIN sessions x ON x.id = e.session_id WHERE x.native_session_id = ? AND e.source = 'hook'").get(s.sid) as { n: number }).n) }));
+      return { misses, unresolvedTotal: misses.length, noSessionDeliveries: noSession, gapsByReason, socketRejects: rejects, spoolReplays: replays,
+        spoolSeenKeys: spoolSeen.size, spoolNoSession: spoolNoSession.map((x) => ({ ...x, atMs: x.wall - start, receivedAtMs: x.receivedTs - start })), stdinSlow: { count: stdinSlow.length, list: stdinSlow.slice(0, 200) },
+        lagStalls: { count: lagStalls.length, over500: lagStalls.filter((x) => x.gapMs > 500).length, max: Math.max(0, ...lagStalls.map((x) => x.gapMs)) }, memSpans: memSpans.slice(0, 5), perSession, dataDir };
+    })();
     const u = usage ? await usageResult() : null;
     const retention = retentionRuns(dataDir, launched.created).map(({ atS, sessions: n, trash, quota }) => ({ atS, sessions: n, trash, quota }));
     // --retention: each run's window, from RETENTION_START_MS after its service's backfill_done to its retention_run (or the
@@ -406,6 +491,7 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
     })() : null;
 
     const w = restart as { from: bigint; to: bigint } | null;
+    const storedOtlp = otlpToken ? Number(Object.values(reader.prepare('SELECT count(*) FROM otel_records').get() ?? {})[0]) : 0;
     const checks = {
       m1: r.m1.steady.p95 <= B.m1 && r.m1.steady.n >= 100,
       m2: r.m2.steady.p95 <= B.m2 && r.m2.steady.n >= 100,
@@ -429,12 +515,14 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
         retentionM2: during.m2.n >= RETENTION_MIN.m2 && during.m2.p95 <= B.m2,
       } : { corpusKept: retention.every((x) => x.sessions === 0 && x.trash === 0) }),
       ...(u ? u.checks : {}),
+      ...(otlpToken ? otlpChecks(otlpStats as Awaited<ReturnType<typeof otlpLoop>> | null, storedOtlp, w, categoryOkAt, { from: startNs, to: startNs + BigInt(p.seconds) * 1_000_000_000n }) : {}),
     };
     const sorted = [...sizes].sort((a, b) => a - b);
     return {
       metric: 'live-load', profile: tier, profileSpec: p, seed, budgetsMs: B,
       load: { events: emitted.length, hooks: hooksSent, records: fileIds.length, eventsPerSecond: Math.round(emitted.length / p.seconds), seconds: p.seconds },
       recordBytes: { ...stats(sizes), p99: sorted[Math.max(0, Math.ceil(0.99 * sorted.length) - 1)] ?? null },
+      diag,
       m1: r.m1, m2: r.m2, m1Hops: r.hops.m1, m2Hops: r.hops.m2, unpainted: r.unpainted, steadyMisses: r.steadyMisses,
       // hooks not stored when their forwarder exited, steady ones only (restart and fault windows kept apart as in M1):
       // seconds late = delivered live after the forwarder gave up; minutes = only by a spool replay
@@ -451,6 +539,10 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
         + '(emit -> commit, steady events): file syncs flush the writer right after they enqueue, so the writer\'s own 5 s queue-age peaks stay ~0. Drain counts steady events. '
         + 'Paint ack = flushSync + 2 rAF, an upper bound.',
       ...(u ? { usage: u.report } : {}),
+      // V1B-T11 (--otlp): what the producer sent and got, the records stored, and the category job opens
+      ...(otlpToken ? { otlp: { port: otlpPort, batches: (otlpStats as { batches: number } | null)?.batches ?? 0, ok: (otlpStats as { ok: number } | null)?.ok ?? 0,
+        statuses: (otlpStats as { statuses: Record<string, number> } | null)?.statuses ?? {}, postMs: stats((otlpStats as { ms: number[] } | null)?.ms ?? []),
+        storedRecords: storedOtlp, categoryOpens: categoryOkAt.length, categoryOkS: categoryOkAt.map((t) => Math.round(Number(t - startNs) / 1e8) / 10) } } : {}),
       checks, pass: Object.values(checks).every(Boolean), env: await environment(launched.app),
       ...(u ? { m4WindowClosed: await Promise.race([m4Short(), sleep(120_000).then(() => null)]).catch(() => null) } : {}), // null: main unreachable
     };
@@ -552,6 +644,8 @@ export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, 
   } finally {
     db?.close();
     if (l) await close(l);
+    // DIAG (gate B clone): keep the data dir for inspection (synthetic data only)
+    if (l && process.env.XAIBO_PERF_KEEP) { const keep = path.join(import.meta.dirname, '..', '..', '.cache', 'perf', `keep-${Date.now()}`); try { cpSync(l.dataDir, keep, { recursive: true }); console.error(`perf: data dir kept at ${keep}`); } catch (e) { console.error(`perf: keep failed ${String(e)}`); } }
     process.off('SIGINT', onSigint);
     let detached = true;
     try { vol?.detach(); } catch { detached = false; console.error(`perf: could not detach ${vol?.mount ?? ''}; left in place (hdiutil detach -force it)`); }

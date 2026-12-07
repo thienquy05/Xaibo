@@ -34,6 +34,8 @@ export const ROUTE: Record<RemovalItem['route'], string> = {
   'claude-plugin': 'Claude plugin hooks', 'claude-settings-fallback': 'Claude settings hooks', 'claude-retention': 'Transcript retention',
   'claude-tee': 'Status-line tee', 'codex-hooks': 'Codex hooks', 'agy-hooks': 'Antigravity hooks',
   'report-setup': 'Report setup', // XAIBO-PROD-589; ponytail: the panel offers no report Connect yet (P6-T08/T12), only lists entries
+  'claude-otel': 'Claude telemetry', 'codex-otel': 'Codex telemetry', // XAIBO-PROD-730: listed in removal items; the rows are T04c (§6.16.4)
+  'codex-notify': 'Codex notify', // XAIBO-PROD-736: listed in removal items; the row is T06c
 };
 const STATE: Record<RemovalItem['state'], string> = {
   connected: 'intact', 'disconnected-externally': 'removed outside Xaibo', drifted: 'changed outside Xaibo', 'pending-recovery': 'needs recovery', unreadable: 'unreadable',
@@ -47,8 +49,6 @@ export function teeText(d: IntegrationDetail): string | null {
   const tee = d.entries.find((e) => e.route === 'claude-tee');
   return `Optional status-line tee: ${!tee ? 'off' : tee.state === 'connected' ? 'on' : STATE[tee.state]}`;
 }
-/** Review R8: the Codex notify wrapper stays visibly unavailable until its own verified transaction exists. */
-export const notifyText = (d: IntegrationDetail) => (d.row.key.agent === 'codex' ? 'Codex notify wrapper: unavailable (no verified setup yet)' : null);
 
 /** Back to map: the originating row while loaded; null = the Agents heading. ponytail: no next/previous-row fallback (rows are
  *  not removed from the panel until unit 5's actions). */
@@ -83,3 +83,78 @@ export async function focusInvoker(find: () => { focus(): void } | null, fallbac
 /** XAIBO-PROD-598 (E2E finding): a folder approval can list an imported agent's first profile (its profile-less key is then
  *  gone) and a folder revoke can remove it again; the panel moves to the agent's first listed row. */
 export const agentRow = (rows: readonly IntegrationRow[], agent: string): IntegrationKey | null => rows.find((r) => r.key.agent === agent)?.key ?? null;
+
+// XAIBO-PROD-732 (V1B-T04c; design §6.16.4, .handoff/v1b-t04-design.md "T04c plan" r1 #8): the Optional sources rows for the profile's
+// agent. Claude and Codex telemetry from the detail's telemetry view; Gemini and agy reason rows with no action. Off or an existing
+// exporter with a supported layout: Preview; an entry in any state: Preview removal; policy, unverified, unknown or unsupported: none.
+// XAIBO-PROD-735 (V1B-T05c, design §6.16.4): Configured · waiting for first data until the current registration's receipt, then Activity
+// received; Details add the activity range, Session correlation (logs only) and Content incomplete. Generic producer profiles get a
+// Generic Telemetry row (operator registration, never an action). The Codex notify row (XAIBO-PROD-739) follows telemetryRows.
+export interface TelemetryRow {
+  source: string; state: string; coverage: string; details: string;
+  /** target: the notify row's action (XAIBO-PROD-739); telemetry rows have none. */
+  action: { kind: 'preview' | 'removal'; label: string; existing: boolean; target?: 'notify' } | null;
+}
+const TEL_NAME: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
+const ENTRY_TEXT: Record<NonNullable<NonNullable<IntegrationDetail['telemetry']>['entry']>['state'], string> = {
+  configured: 'Configured · waiting for first data', 'port-changed': 'Port changed — review configuration',
+  'access-removed': 'Access removed; configuration needs review', unknown: 'Unknown',
+};
+const OFFER_TEXT: Record<string, string> = { policy: 'Set by managed policy', unverified: 'Not verified for this version', unknown: 'Unknown', connected: 'Unknown' };
+const CONTENT = 'Content incomplete — telemetry does not complete conversation history';
+const MISSING = 'Session correlation unavailable — reliable identity missing';
+const DROPPED = 'Content incomplete — some records were dropped by Xaibo\'s limits';
+/** Generic producers never correlate (O3); Claude/Codex from stored log records only, no fact without one (diff review M1). */
+const facts = (t: NonNullable<IntegrationDetail['telemetry']>, generic: boolean) => {
+  const x = t.data ?? null;
+  const corr = generic || x?.correlation === 'missing' ? [MISSING] : x?.correlation === 'native' ? ['Session correlation: native session id'] : [];
+  // XAIBO-PROD-741 (GB-1 a2): records Xaibo's limits dropped (caps, the day budget) are said, never silently lost
+  return [x ? `Activity received: ${formatTime(x.firstAt)}–${formatTime(x.lastAt)}` : 'No activity received yet', ...corr, CONTENT, ...((x?.dropped ?? 0) > 0 ? [DROPPED] : [])];
+};
+const receiverText = (rx: NonNullable<IntegrationDetail['telemetry']>['receiver']) =>
+  `Local receiver: ${rx.state === 'listening' ? 'Listening' : rx.state === 'off' ? 'Off' : 'Unavailable'}${rx.port !== null ? ` · Port: ${rx.port}` : ''}`;
+export function telemetryRows(d: IntegrationDetail): TelemetryRow[] {
+  const a = d.row.key.agent;
+  if (a === 'gemini') return [{ source: 'Gemini Telemetry', state: 'Unavailable', coverage: 'Gemini qualification deferred', details: '', action: null }];
+  if (a === 'agy') return [{ source: 'agy Telemetry', state: 'Unavailable', coverage: 'No verified telemetry contract', details: '', action: null }];
+  const t = d.telemetry, name = TEL_NAME[a];
+  if (!t || d.row.key.profileId === null) return [];
+  if (!name) { // a generic producer profile: set up by operator registration (docs/integrations/otlp-generic-v1.md)
+    const g = (state: string, more: string[]): TelemetryRow => ({ source: 'Generic Telemetry', state, coverage: 'Content incomplete', details: [receiverText(t.receiver), 'Contract: generic OTLP v1', ...more].join(' · '), action: null });
+    if (t.entry) return [g(t.data ? 'Activity received' : ENTRY_TEXT.configured, facts(t, true))];
+    return [t.offer.state === 'unknown' ? g('Unknown', []) : g('Off', ['Set up: operator registration'])]; // diff review M2: unknown is not Off
+  }
+  const coverage = a === 'codex' ? 'IDE unavailable' : 'Local usage and timing';
+  let details = receiverText(t.receiver);
+  const row = (state: string, action: TelemetryRow['action'] = null, cov = coverage): TelemetryRow => ({ source: `${name} Telemetry`, state, coverage: cov, details, action });
+  if (t.entry) {
+    if (t.entry.state === 'port-changed') details += ' · To update: Preview removal, then Preview again';
+    const on = t.entry.state === 'configured';
+    if (on) details = [details, ...facts(t, false)].join(' · ');
+    return [row(on && t.data ? 'Activity received' : ENTRY_TEXT[t.entry.state], { kind: 'removal', label: `Preview removal of ${name} telemetry`, existing: false })];
+  }
+  const o = t.offer;
+  if (o.state === 'absent') return [row('Off', { kind: 'preview', label: `Preview ${name} telemetry`, existing: false })];
+  if (o.state === 'existing') return [o.layout === 'supported' ? row('Off', { kind: 'preview', label: `Preview ${name} telemetry`, existing: true }) : row('Off', null, 'Cannot safely edit this configuration')];
+  return [row(OFFER_TEXT[o.state] ?? 'Unknown')];
+}
+
+/** XAIBO-PROD-739 (V1B-T06c2; design §6.16.4; T06c2 design review 6): a Codex profile's notify row in Optional sources. With an entry:
+ *  configured (Activity received after a notify) and Preview removal, whatever the offer (a Codex upgrade makes it unverified); Off offers
+ *  Preview; a pending entry, a conflict, an unverified version and an unknown state say why, with no action. */
+export function notifyRows(d: IntegrationDetail): TelemetryRow[] {
+  const n = d.notify;
+  if (d.row.key.agent !== 'codex' || d.row.key.profileId === null || !n) return [];
+  const row = (state: string, coverage: string, action: TelemetryRow['action'] = null): TelemetryRow => ({ source: 'Codex notify', state, coverage, details: '', action });
+  const preview = (existing: boolean) => ({ kind: 'preview' as const, label: 'Preview Codex notify', existing, target: 'notify' as const });
+  if (n.entry) {
+    return [row(n.data ? 'Activity received' : 'Configured · waiting for first data', n.entry.original ? 'Existing notifier preserved' : 'Optional activity capture',
+      { kind: 'removal', label: 'Preview removal of Codex notify', existing: false, target: 'notify' })];
+  }
+  const o = n.offer;
+  if (o.state === 'absent') return [row('Off', 'Optional activity capture', preview(false))];
+  if (o.state === 'existing') return [o.layout === 'supported' ? row('Off', 'Existing notifier preserved', preview(true)) : row('Off', 'Cannot safely edit this configuration')];
+  if (o.state === 'connected') return [row('Needs review', 'An earlier change needs recovery')];
+  if (o.state === 'conflict') return [row('Needs review', 'A Xaibo notify value without its record')];
+  return [row(o.state === 'unverified' ? 'Not verified for this version' : 'Unknown', 'Optional activity capture')];
+}

@@ -62,7 +62,7 @@ export function sinceText(since: number | null, now: number): string {
 
 /** XAIBO-PROD-437 review M1: the session ids in the order a Dashboard view lists their records' primary buttons (from data,
  *  so rows a virtual list has not mounted still count). */
-export function openOrder(view: 'live' | 'attention' | 'usage', rows: SessionRow[]): number[] {
+export function openOrder(view: 'live' | 'attention' | 'usage' | 'compare', rows: SessionRow[]): number[] { // XAIBO-PROD-723: Compare lists no records
   if (view === 'live') return rows.map((r) => r.id);
   return view === 'attention' ? attentionQueue(rows).flatMap((g) => g.rows.map((r) => r.id)) : [];
 }

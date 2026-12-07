@@ -3,9 +3,12 @@
 // claude-retention route (plan() guards it: only that value, never over a higher or unreadable one); managed policy wins
 // and is shown; one retention entry per settings.json. Disconnect is the engine's revert (the prior value back or the key
 // removed only while Xaibo's value is unchanged, else a conflict). Gemini: no offer until S11 runtime-verifies retention.
-import { realpathSync } from 'node:fs';
+import { readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
-import { RETENTION_DAYS, type ManifestEntry, type Op } from '../config/transaction.ts';
+import { parse as parseToml } from 'smol-toml';
+import { readFile, RETENTION_DAYS, type ManifestEntry, type Op } from '../config/transaction.ts';
+import { codexOtelLayout } from '../config/toml-otel.ts';
+import { codexNotifyLayout, isWrapperArgv } from '../config/toml-notify.ts';
 import { claudeCleanup } from '../history/native-availability.ts';
 import { real } from '../config/bounds.ts';
 import { inRange } from './capabilities.ts';
@@ -76,4 +79,105 @@ export function setupAccess(dataDir: string, bundled: Catalog, agent: string, o:
   const b = bundled.agents.find((a) => a.id === agent), rs = b?.reportSetup;
   const r = rs && b.profileRoots.find((x) => x.id === rs.root);
   return rs && r ? { setup: rs, root: real(path.resolve(o.home, r.relative)), granted: true } : null;
+}
+
+// --- OTel exporter setup (XAIBO-PROD-730, V1B-T04a; EC-30, S8 §2.4-2.6, D-B-08; design .handoff/v1b-t04-design.md r1) ---------
+
+/** S8-verified producer versions only (D-B-08: a version change re-runs S8). ponytail: a constant; move to the catalog when a
+ *  second version qualifies. */
+export const OTEL_VERIFIED: Readonly<Record<'claude' | 'codex', readonly string[]>> = { claude: ['2.1.337'], codex: ['0.160.0'] };
+/** Stands for the token in every preview and diff; the real token exists only from apply on. */
+export const TOKEN_PLACEHOLDER = '<xaibo token>';
+/** unverified: not an S8-verified version; connected: Xaibo's entry is recorded; policy: managed settings set telemetry; unknown: a
+ *  settings file Xaibo cannot read; absent: nothing configured; existing: the owner's telemetry config (Keep is the default; replace
+ *  only where the layout is supported); contentOn: a content switch is on in it (received content is kept per P1, disclosed). */
+export type OtelOffer = { state: 'unverified' | 'connected' | 'policy' | 'unknown' | 'absent' } | { state: 'existing'; layout: 'supported' | 'unsupported'; contentOn: boolean };
+
+const TELEMETRY_KEY = (k: string) => k === 'CLAUDE_CODE_ENABLE_TELEMETRY' || k.startsWith('OTEL_');
+const TRUE = (v: unknown) => v === '1' || (typeof v === 'string' && v.toLowerCase() === 'true') || v === true;
+/** Claude user settings as read by readFile: null absent, 'bad' unreadable or not an object. */
+function jsonSettings(file: string): Record<string, unknown> | null | 'bad' {
+  try {
+    const cur = readFile(file);
+    if (!cur) return null;
+    const v: unknown = JSON.parse(cur.bytes.toString('utf8'));
+    return typeof v === 'object' && v !== null && !Array.isArray(v) ? v as Record<string, unknown> : 'bad';
+  } catch { return 'bad'; }
+}
+/** The owner's telemetry in a Claude settings object: none, or existing with whether Xaibo can replace it (design r1 #2: never
+ *  when a headers helper, a traces exporter or any signal-specific key would win over the generic keys or receive the token). */
+export function claudeExisting(s: Record<string, unknown>): 'none' | { layout: 'supported' | 'unsupported'; contentOn: boolean } {
+  const env = typeof s['env'] === 'object' && s['env'] !== null && !Array.isArray(s['env']) ? s['env'] as Record<string, unknown> : {};
+  const helper = Object.hasOwn(s, 'otelHeadersHelper');
+  if (!helper && !Object.keys(env).some(TELEMETRY_KEY)) return 'none';
+  const traces = Object.hasOwn(env, 'OTEL_TRACES_EXPORTER') && env['OTEL_TRACES_EXPORTER'] !== 'none';
+  const signal = Object.keys(env).some((k) => /^OTEL_EXPORTER_OTLP_(LOGS|METRICS|TRACES)_/.test(k));
+  return { layout: helper || traces || signal ? 'unsupported' : 'supported', contentOn: TRUE(env['OTEL_LOG_USER_PROMPTS']) || TRUE(env['OTEL_LOG_TOOL_DETAILS']) };
+}
+const realFile = (dir: string, name: string) => { try { return path.join(realpathSync.native(dir), name); } catch { return null; } };
+
+export function claudeOtelOffer(configDir: string, managedDir: string, version: string | null, entries: ManifestEntry[]): OtelOffer {
+  if (!version || !OTEL_VERIFIED.claude.includes(version)) return { state: 'unverified' };
+  const file = realFile(configDir, 'settings.json');
+  if (entries.some((e) => e.route === 'claude-otel' && e.target === file)) return { state: 'connected' };
+  let dropIns: string[] = [];
+  try { dropIns = readdirSync(path.join(managedDir, 'managed-settings.d')).filter((n) => n.endsWith('.json')).sort(); } catch (e) {
+    if (!['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return { state: 'unknown' };
+  }
+  const managed = [path.join(managedDir, 'managed-settings.json'), ...dropIns.map((n) => path.join(managedDir, 'managed-settings.d', n))].map(jsonSettings);
+  if (managed.includes('bad')) return { state: 'unknown' };
+  if (managed.some((m) => m && m !== 'bad' && claudeExisting(m) !== 'none')) return { state: 'policy' }; // managed env wins
+  const user = file ? jsonSettings(file) : null;
+  if (user === 'bad') return { state: 'unknown' };
+  const x = user ? claudeExisting(user) : 'none';
+  return x === 'none' ? { state: 'absent' } : { state: 'existing', ...x };
+}
+
+export function codexOtelOffer(codexHome: string, version: string | null, entries: ManifestEntry[]): OtelOffer {
+  if (!version || !OTEL_VERIFIED.codex.includes(version)) return { state: 'unverified' };
+  const file = realFile(codexHome, 'config.toml');
+  if (entries.some((e) => e.route === 'codex-otel' && e.target === file)) return { state: 'connected' };
+  let text: string | null = null, layout: ReturnType<typeof codexOtelLayout>, otel: unknown;
+  try {
+    const cur = file ? readFile(file) : null;
+    text = cur ? cur.bytes.toString('utf8') : null;
+    layout = text === null ? 'absent' : codexOtelLayout(text);
+    otel = text === null ? undefined : (parseToml(text) as Record<string, unknown>)['otel'];
+  } catch { return { state: 'unknown' }; }
+  if (layout === 'absent') return { state: 'absent' };
+  const o = typeof otel === 'object' && otel !== null ? otel as Record<string, unknown> : {};
+  return { state: 'existing', layout: layout === 'table' ? 'supported' : 'unsupported', contentOn: o['log_user_prompt'] === true || o['log_agent_responses'] === true };
+}
+
+/** XAIBO-PROD-736 (V1B-T06a; EC-29; design .handoff/v1b-t06-design.md r1 #6): the Codex versions the notify wrapper is offered for.
+ *  O-T06-1 resolved (D-B-13): the contract was verified live on 0.160.0 exec (one appended JSON argument, agent-turn-complete, thread-id
+ *  = the rollout id); chaining appends every trailing argument verbatim regardless. A new version is unverified until checked again. */
+export const NOTIFY_VERIFIED: readonly string[] = ['0.160.0'];
+export type NotifyOffer = { state: 'unverified' | 'connected' | 'conflict' | 'unknown' | 'absent' } | { state: 'existing'; layout: 'supported' | 'unsupported' };
+/** From entries first: an applied or pending codex-notify entry is connected; a wrapper argv in config.toml without one needs review
+ *  (conflict), never connected (design review r1 #9). */
+export function codexNotifyOffer(codexHome: string, version: string | null, entries: ManifestEntry[]): NotifyOffer {
+  if (!version || !NOTIFY_VERIFIED.includes(version)) return { state: 'unverified' };
+  const file = realFile(codexHome, 'config.toml');
+  if (entries.some((e) => e.route === 'codex-notify' && e.target === file)) return { state: 'connected' };
+  let layout: ReturnType<typeof codexNotifyLayout>, notify: unknown;
+  try {
+    const cur = file ? readFile(file) : null;
+    const text = cur ? cur.bytes.toString('utf8') : null;
+    layout = text === null ? 'absent' : codexNotifyLayout(text);
+    notify = text === null ? undefined : (parseToml(text) as Record<string, unknown>)['notify'];
+  } catch { return { state: 'unknown' }; }
+  if (layout === 'absent') return { state: 'absent' };
+  if (isWrapperArgv(notify)) return { state: 'conflict' };
+  return { state: 'existing', layout };
+}
+
+/** The S8 Claude env keys (user settings.json, D-B-08): logs and metrics over OTLP/HTTP JSON to the loopback receiver; no traces
+ *  key (unverified), no content switch (never set by Xaibo). */
+export function claudeOtelOps(port: number, token: string): Op[] {
+  const env: Record<string, string> = {
+    CLAUDE_CODE_ENABLE_TELEMETRY: '1', OTEL_LOGS_EXPORTER: 'otlp', OTEL_METRICS_EXPORTER: 'otlp', OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+    OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}`, OTEL_EXPORTER_OTLP_HEADERS: `x-xaibo-token=${token}`,
+  };
+  return Object.entries(env).map(([k, v]) => ({ op: 'set', pointer: `/env/${k}`, value: v }));
 }

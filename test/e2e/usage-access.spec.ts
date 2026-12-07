@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
 import { claudeProfile, deliver } from '../helpers/hook-socket.ts';
 import { expect, servicePid, shot, tabTo, test, type Run, type Xaibo } from './fixtures.ts';
@@ -17,6 +18,16 @@ const LAYOUTS = { narrow: [720, 640], wide: [1280, 800] } as const;
 const STATES = ['complete', 'missing', 'stale', 'disconnected'] as const;
 type State = (typeof STATES)[number];
 const MIN = 60_000;
+
+/** The stored context reading's source for the fixture session (read-only; null until there is one). */
+function contextSource(dataDir: string): string | null {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(path.join(dataDir, 'xaibo.db'), { readOnly: true });
+    return (db.prepare('SELECT c.source FROM context_snapshots c JOIN sessions s ON s.id = c.session_id WHERE s.native_session_id = ?')
+      .get(SID) as { source: string } | undefined)?.source ?? null;
+  } catch { return null; } finally { db?.close(); }
+}
 
 /** A live Claude session's transcript: a prompt and a reply, the reply with usage unless `usage` is false. */
 function claudeTranscript(home: string, at: number, usage: boolean) {
@@ -71,6 +82,8 @@ async function start(xaibo: Xaibo, state: State, layout: keyof typeof LAYOUTS) {
   await send('SessionStart', { hook_event_name: 'SessionStart', session_id: SID, source: 'startup' });
   await send('UserPromptSubmit', { hook_event_name: 'UserPromptSubmit', session_id: SID, prompt: 'fixture prompt' });
   if (state === 'complete' || state === 'disconnected') {
+    // race: a transcript ingest landing after the statusline would overwrite its context reading; wait for it first
+    await expect.poll(() => contextSource(dataDir), { timeout: 10_000 }).toBe('transcript');
     await send('statusline', { session_id: SID, model: { id: 'claude-opus-5-5', display_name: 'Synthetic Opus' }, cost: { total_cost_usd: 0.42 },
       context_window: { context_window_size: 200000, current_usage: { input_tokens: 1200, output_tokens: 50, cache_creation_input_tokens: 800, cache_read_input_tokens: 8000 } },
       rate_limits: { five_hour: { used_percentage: 42, resets_at: Math.floor(Date.now() / 1000) + 3600 }, seven_day: { used_percentage: 9, resets_at: Math.floor(Date.now() / 1000) + 5 * 86400 } } }, null);
@@ -106,7 +119,10 @@ for (const layout of Object.keys(LAYOUTS) as (keyof typeof LAYOUTS)[]) {
       const views = page.getByRole('group', { name: 'Dashboard view' });
       await expect(page.locator('#dashboard-heading')).toBeFocused(); // the Areas link moved focus here
       await tabTo(page, views.getByRole('button', { pressed: true }));
+      // XAIBO-PROD-741 (GB-1 E3; design §6.16.1): End reaches Compare, the last view; ArrowLeft then reaches Usage and history
       await page.keyboard.press('End');
+      await expect(views.getByRole('button', { name: 'Compare' })).toBeFocused();
+      await page.keyboard.press('ArrowLeft');
       await expect(views.getByRole('button', { name: 'Usage and history' })).toBeFocused();
       await page.keyboard.press('Enter');
       await expect(views.getByRole('button', { name: 'Usage and history' })).toHaveAttribute('aria-pressed', 'true');
