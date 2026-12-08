@@ -2,12 +2,14 @@
 // run's PATH is the fake agents' folder plus /usr/bin:/bin, none of which holds node or docker), its hook helper runs as a single
 // executable through that PATH, and its app data is private: every folder 0700 and every file 0600 under the data dir (the
 // deployed hook helpers may be 0755 inside the 0700 integrations/bin; never writable by others).
-import { existsSync, lstatSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { claudeProfile } from '../helpers/hook-socket.ts';
-import { expect, test } from './fixtures.ts';
+import { expect, REPO, test } from './fixtures.ts';
 
 const SID = '00000000-0000-4000-8000-0000000f7201';
+const HELPERS = path.join(REPO, 'release', 'mac-arm64', 'Xaibo.app', 'Contents', 'Resources', 'bin');
 
 function loose(root: string): string[] {
   const out: string[] = [];
@@ -38,4 +40,26 @@ test('packaged app: no system Node or Docker on PATH, the hook helper runs, app 
   await page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Session', exact: true }).click();
   await expect(page.locator('.x-srow', { has: page.locator('[data-field="folder"]', { hasText: /^runtime$/ }) }) /* XAIBO-PROD-693: the folder label */).toBeVisible({ timeout: 20_000 }); // the hooked session arrived
   expect(loose(run.dataDir)).toEqual([]);
+});
+
+// V1C-T03 (XAIBO-PROD-751; plan v1-C setup record B): the packaged MCP server (xaibo-mcp shim -> xaibo-mcp-server SEA), deployed into a
+// data dir's integrations/bin as V1C-T09 will, answers the MCP handshake with no system Node on PATH; stdout is frames only, stderr empty.
+test('packaged xaibo-mcp: runs through its shim without system Node; frames only on stdout', async ({ xaibo }) => {
+  const data = mkdtempSync(path.join(xaibo.home, 'mcp-data-'));
+  const bin = path.join(data, 'integrations', 'bin');
+  mkdirSync(bin, { recursive: true, mode: 0o700 });
+  for (const d of [data, path.dirname(bin), bin]) chmodSync(d, 0o700);
+  for (const n of ['xaibo-mcp', 'xaibo-mcp-server']) { copyFileSync(path.join(HELPERS, n), path.join(bin, n)); chmodSync(path.join(bin, n), 0o755); }
+  const input = [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } } },
+    { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' }].map((m) => JSON.stringify(m)).join('\n');
+  const r = spawnSync(path.join(bin, 'xaibo-mcp'), [], { env: { PATH: `${path.join(xaibo.home, 'bin')}:/usr/bin:/bin`, HOME: xaibo.home }, input: `${input}\n`, encoding: 'utf8', timeout: 20_000 });
+  expect(r.stderr).toBe('');
+  expect(r.status).toBe(0);
+  const f = r.stdout.trim().split('\n').map((l) => JSON.parse(l) as { id: number; result: { protocolVersion?: string; tools?: unknown[] } });
+  expect(f.map((x) => x.id)).toEqual([1, 2]);
+  expect(f[0]!.result.protocolVersion).toBe('2025-11-25');
+  expect(f[1]!.result.tools).toHaveLength(4);
+  // the SEA's fatal startup path (no data dir from a shim): one fixed stderr line, nothing on stdout
+  const fatal = spawnSync(path.join(bin, 'xaibo-mcp-server'), [], { env: { PATH: '/usr/bin:/bin', HOME: xaibo.home }, input: '', encoding: 'utf8', timeout: 20_000 });
+  expect([fatal.status, fatal.stdout, fatal.stderr]).toEqual([2, '', 'xaibo-mcp: data-dir\n']);
 });

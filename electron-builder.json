@@ -11,6 +11,8 @@
     { "from": "src/forwarder/xaibo-hook", "to": "bin/xaibo-hook" },
     { "from": "src/forwarder/xaibo-report", "to": "bin/xaibo-report" },
     { "from": "src/forwarder/xaibo-notify", "to": "bin/xaibo-notify" },
+    { "from": ".cache/sea/xaibo-mcp-server", "to": "bin/xaibo-mcp-server" },
+    { "from": "src/forwarder/xaibo-mcp", "to": "bin/xaibo-mcp" },
     { "from": ".cache/mission-exec/mission-exec", "to": "bin/mission-exec" },
     { "from": ".cache/mission-exec/mission-probe", "to": "bin/mission-probe" }
   ],
