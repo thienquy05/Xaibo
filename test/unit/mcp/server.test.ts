@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { PassThrough, Writable } from 'node:stream';
 import { describe, test } from 'node:test';
 import { LIMITS, serve, VERSIONS } from '../../../src/mcp/server.ts';
+import type { Grant } from '../../../src/mcp/grants.ts';
 import { mcpTools, type ReadDb } from '../../../src/mcp/tools.ts';
 
 type Frame = { jsonrpc: string; id?: unknown; result?: Record<string, unknown>; error?: { code: number; message: string; data?: unknown } };
@@ -19,6 +20,10 @@ function stalled() {
   return { w, chunks, async release() { for (let i = 0; i < 50; i++) { while (pending.length) pending.shift()!(); await tick(); } } };
 }
 
+// V1C-T04: a full synthetic grant so these protocol tests reach the tool path (grant checks: grants.test.ts)
+const grantOf = (control: boolean): Grant => ({ id: '00000000-0000-4000-8000-000000000041', client: { agent: 'claude', profile: 'p1' }, credential: 'A'.repeat(43),
+  revision: 1, created_at: 1, sessions: { profiles: [{ agent: 'claude', profile: 'p1' }], projects: [{ kind: 'repo', key: '/tmp/xaibo-fixture/.git' }] }, usage: [], control });
+
 function start(o: { control?: boolean; db?: ReadDb; output?: Writable; chunks?: string[] } = {}) {
   const input = new PassThrough();
   let buf = '';
@@ -26,7 +31,7 @@ function start(o: { control?: boolean; db?: ReadDb; output?: Writable; chunks?: 
   const output = o.output ?? new PassThrough();
   if (!o.output) output.on('data', (d) => { chunks.push(String(d)); });
   const exits: number[] = [];
-  serve({ input, output, tools: mcpTools({ control: o.control ?? false, db: o.db ?? unavailable }), exit: (c) => { exits.push(c); } });
+  serve({ input, output, tools: mcpTools({ db: o.db ?? unavailable, grant: () => grantOf(o.control ?? false) }), exit: (c) => { exits.push(c); } });
   const lines = () => { buf = chunks.join(''); return buf.split('\n').slice(0, -1); };
   const frames = () => lines().map((l) => {
     const f = JSON.parse(l) as Frame;

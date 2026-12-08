@@ -20,6 +20,6 @@ test('replaced executable bytes: blocked, renewal required; the record is unchan
   assert.deepEqual(await revalidate(dataDir, 'codex', { exe, template: ['resume', '{id}'], envKeys: [] }), { ok: false, blocked: 'renewal required', field: 'exe-hash' });
   assert.deepEqual([readFileSync(record), statSync(record).mtimeMs], [before, mtime]);
   const service = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? service(join(d, e.name)) : e.name.endsWith('.ts') ? [join(d, e.name)] : []));
-  const readers = service(join(import.meta.dirname, '..', '..', '..', 'src', 'service')).filter((f) => /launch\/grants|grants\.json/.test(readFileSync(f, 'utf8')));
+  const readers = service(join(import.meta.dirname, '..', '..', '..', 'src', 'service')).filter((f) => /launch\/grants|(?<![\w-])grants\.json/.test(readFileSync(f, 'utf8'))); // V1C-T04: mcp-grants.json is the separate MCP file
   assert.deepEqual(readers, [], 'observe-only paths never read launch grants');
 });

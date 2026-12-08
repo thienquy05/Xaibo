@@ -52,7 +52,8 @@ test('packaged xaibo-mcp: runs through its shim without system Node; frames only
   for (const n of ['xaibo-mcp', 'xaibo-mcp-server']) { copyFileSync(path.join(HELPERS, n), path.join(bin, n)); chmodSync(path.join(bin, n), 0o755); }
   const input = [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } } },
     { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' }].map((m) => JSON.stringify(m)).join('\n');
-  const r = spawnSync(path.join(bin, 'xaibo-mcp'), [], { env: { PATH: `${path.join(xaibo.home, 'bin')}:/usr/bin:/bin`, HOME: xaibo.home }, input: `${input}\n`, encoding: 'utf8', timeout: 20_000 });
+  // V1C-T04: the registered argv
+  const r = spawnSync(path.join(bin, 'xaibo-mcp'), ['--registration', '00000000-0000-4000-8000-000000000041'], { env: { PATH: `${path.join(xaibo.home, 'bin')}:/usr/bin:/bin`, HOME: xaibo.home }, input: `${input}\n`, encoding: 'utf8', timeout: 20_000 });
   expect(r.stderr).toBe('');
   expect(r.status).toBe(0);
   const f = r.stdout.trim().split('\n').map((l) => JSON.parse(l) as { id: number; result: { protocolVersion?: string; tools?: unknown[] } });

@@ -7,7 +7,7 @@ import { lstatSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 /** The newest bundled migration (test/unit/mcp/db.test.ts keeps it equal to src/service/store/migrations). */
-export const SCHEMA_VERSION = 44;
+export const SCHEMA_VERSION = 45;
 
 export type ReadResult<T> = { ok: true; value: T } | { ok: false; error: 'unavailable' | 'version' | 'failed' };
 export interface ReadDb {

@@ -17,6 +17,7 @@ import path from 'node:path';
 import { deployShim } from '../src/service/adapters/claude/setup.ts';
 import { notifyArgv } from '../src/service/integrations/notify.ts';
 import { teeCommand } from '../src/forwarder/statusline-tee.ts';
+import { createGrant, updateGrant } from '../src/service/mcp-grants.ts';
 import { addRegistration, openRegistry } from '../src/service/receivers/registrations.ts';
 import { createReportIntake } from '../src/service/receivers/report.ts';
 import { startSocketServer } from '../src/service/receivers/socket.ts';
@@ -90,6 +91,9 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
       notify: path.join(RESOURCES, 'xaibo-notify') }));
     if (helper === 'mcp') for (const n of ['xaibo-mcp', 'xaibo-mcp-server']) { copyFileSync(path.join(RESOURCES, n), path.join(bin, n)); chmodSync(path.join(bin, n), 0o755); } // as V1C-T09 will deploy them
     const { registration, token } = addRegistration(dir, { agent: 'claude', profileKey: 'p1' });
+    // V1C-T04: the MCP registration's grant record, so the call reaches the store (synthetic scope)
+    const mcpId = createGrant(dir, { client: { agent: 'claude', profile: 'p1' } }).id;
+    updateGrant(dir, mcpId, 1, { sessions: { profiles: [{ agent: 'claude', profile: 'p1' }], projects: [{ kind: 'repo', key: '/tmp/xaibo-audit/.git' }] }, usage: [], control: false });
     const tokenFile = path.join(dir, 'producer.token');
     writeFileSync(tokenFile, token, { mode: 0o600 });
     writeFileSync(path.join(dir, 'integrations', 'manifest.json'), JSON.stringify({ v: 1, entries: [{ route: 'claude-tee', state: 'applied',
@@ -101,7 +105,7 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
     } else undo = await fault(mode as 'down' | 'hung' | 'enospc' | 'cap', dir);
     const input = helper === 'mcp' ? (mode === 'up' ? MCP_UP : `${MALFORMED}\n`) : mode === 'malformed' || mode === 'capture-fail' ? MALFORMED : helper === 'hook' ? HOOK : helper === 'tee' ? STATUS : report();
     const note = mode === 'capture-fail' ? MALFORMED : NOTE; // notify: the notification is the last argument, stdin is unused
-    const args = helper === 'hook' ? ['hook', 'claude', 'p1'] : helper === 'report' ? [registration.id, tokenFile] : helper === 'notify' ? ['p1', note] : helper === 'mcp' ? [] : [dir, 'p1'];
+    const args = helper === 'hook' ? ['hook', 'claude', 'p1'] : helper === 'report' ? [registration.id, tokenFile] : helper === 'notify' ? ['p1', note] : helper === 'mcp' ? ['--registration', mcpId] : [dir, 'p1'];
     // Commands of this case. Seatbelt: the shim as agents run it; for hooks also the forwarder directly, because the hook
     // shim runs it without exec and exits 0, so a kill of the forwarder would be invisible through the shim (review H1).
     const commands: [string, string[], Record<string, string>][] = layer === 'seatbelt'

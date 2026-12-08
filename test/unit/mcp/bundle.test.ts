@@ -20,9 +20,10 @@ test('the bundle imports only the allowlisted built-ins and has no write or code
   assert.doesNotMatch(code, /\bajv\b/i);
 });
 
-function exec(file: string, input: string, env: Record<string, string>) {
+const REG = ['--registration', '00000000-0000-4000-8000-000000000041'];
+function exec(file: string, input: string, env: Record<string, string>, args: string[] = REG) {
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-    const c = spawn(process.execPath, [file], { env: { PATH: '/usr/bin:/bin', ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const c = spawn(process.execPath, [file, ...args], { env: { PATH: '/usr/bin:/bin', ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     c.stdout.on('data', (d: Buffer) => { stdout += d; });
@@ -50,9 +51,14 @@ test('the bundled server speaks MCP over pipes; stderr stays empty', { timeout: 
   assert.deepEqual(f.map((x) => x.id), [1, 2, 3]);
   assert.equal(f[0]!.result.protocolVersion, '2025-06-18');
   assert.equal((f[1]!.result.tools as unknown[]).length, 4); // control is never enabled from argv or env
-  assert.equal(f[2]!.result.isError, true); // no xaibo.db in the data dir
+  assert.equal(f[2]!.result.isError, true); // no grant file in the data dir (V1C-T04): denied before any read
   for (const bad of [{}, { XAIBO_DATA_DIR: 'relative/dir' }] as Record<string, string>[]) {
     const e = await exec(file, '', bad);
     assert.deepEqual([e.code, e.stdout, e.stderr], [2, '', 'xaibo-mcp: data-dir\n']);
+  }
+  // V1C-T04: exactly --registration <uuid>, else one fixed line before stdin is read
+  for (const args of [[], ['--registration'], ['--registration', 'x'], [...REG, 'extra']]) {
+    const e = await exec(file, '', { XAIBO_DATA_DIR: dir }, args);
+    assert.deepEqual([e.code, e.stdout, e.stderr], [2, '', 'xaibo-mcp: argv\n'], args.join(' '));
   }
 });
