@@ -40,7 +40,8 @@ import './styles/tokens.css';
 
 declare global { interface Window { xaibo?: { setAgentPath(agent: string): void; importCatalog?(): void; paintAck(delta: number): void; /** V1B-T12a */ paintStats?(stats: { n: number; sumMs: number; maxMs: number }): void; revealPriceOverride?(): Promise<unknown>; startup?(request: StartupRequest): Promise<unknown>; /** XAIBO-PROD-721 */ metrics?(request: MetricsRequest): Promise<unknown>; grant?(request: unknown): Promise<unknown>; confirmApply?(request: unknown): Promise<unknown>; launch?(request: unknown): Promise<unknown>; worktree?(request: unknown): Promise<unknown>; mission?(request: unknown): Promise<unknown>; pty?(request: unknown): Promise<unknown>; onPty?(fn: (m: unknown) => void): () => void;
   /** XAIBO-PROD-709 */ owned?(request: unknown): Promise<unknown>; onOwned?(fn: (m: unknown) => void): () => void;
-  /** XAIBO-PROD-710 */ acp?(request: unknown): Promise<unknown>; onAcp?(fn: (m: unknown) => void): () => void } } }
+  /** XAIBO-PROD-710 */ acp?(request: unknown): Promise<unknown>; onAcp?(fn: (m: unknown) => void): () => void;
+  /** V1C-T08c */ mcpControl?(request: unknown): Promise<unknown>; onMcpControl?(fn: (m: unknown) => void): () => void } } }
 
 // M3 marks (P1-T14): read through the Performance API by test/perf.
 // ponytail: distinct sessions changed within one frame before the batch is dropped for a cursor resync; raise if a

@@ -95,7 +95,7 @@ describe('control over the service socket', { skip }, () => {
     try {
       const p = f.tools.call('control', args(f.owned)) as Promise<ToolResult>;
       await until(() => f.reqs().length === 1);
-      assert.deepEqual(f.events[0], { v: 1, type: 'mcpControl', req: f.reqs()[0], agent: 'claude', profile: 'p1', session: 'owned-1', gen: 'gen-owned', channel: 'app-server' });
+      assert.deepEqual(f.events[0], { v: 1, type: 'mcpControl', req: f.reqs()[0], agent: 'claude', profile: 'p1', session: 'owned-1', gen: 'gen-owned', channel: 'app-server', from: { agent: 'claude', profile: 'p1' }, title: 'Synthetic owned' });
       f.store.done(f.reqs()[0]!, 'cancelled');
       assert.deepEqual(await p, { content: [{ type: 'text', text: CONTROL_TEXT.cancelled }], isError: true });
     } finally { await f.close(); }

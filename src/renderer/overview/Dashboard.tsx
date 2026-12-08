@@ -23,6 +23,9 @@ import { Icon, StatusLine } from '../status/StatusBadge.tsx';
 import { visible } from '../text.ts';
 import { blockName, consumptionLines, dayRange, historyBounds, shiftDay, usageBlocks, usageRefreshDue, usageView, usageWakeIn } from '../usage/presentation.ts';
 import { attentionQueue, attentionState, needsLabel, sinceText } from './queue.ts';
+import { dismissible, MCP_STATE_TEXT, openRequests, requestLine } from './mcp-requests.ts';
+import { askMcp, useMcpRequests } from './mcp-list.ts';
+import type { McpControlEntry } from '../../shared/ipc.ts';
 import { MissionAttention } from '../missions/Missions.tsx';
 import type { MissionItem } from '../missions/model.ts';
 import { barGeometry, historyGeometry, quotaArc, tileSeries, type Datum } from './charts.ts';
@@ -73,7 +76,8 @@ export function Dashboard(p: {
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
   const summary = liveSetSummary(p.live.rows, p.live.more);
   const queue = attentionQueue(p.live.rows);
-  const waiting = queue.reduce((n, g) => n + g.rows.length, 0);
+  const mcp = useMcpRequests(); // V1C-T08c: MCP interrupt requests count while they need the owner
+  const waiting = queue.reduce((n, g) => n + g.rows.length, 0) + openRequests(mcp);
   // XAIBO-PROD-657: one attention record per run that needs the owner; while the mission read is stale its count is unavailable
   // code review 5: its own part of the label, independent of the live set; '+' when older runs were not read
   const ms = p.missions, mNeed = ms ? ms.items.filter((i) => i.needsYou > 0).length : 0;
@@ -120,7 +124,7 @@ export function Dashboard(p: {
           {view === 'live' ? <LiveView live={p.live} lastKnown={lastKnown} focusId={p.focusId} onOpen={p.onOpen} />
             : view === 'compare' ? (compareApi ? <CompareView api={compareApi} name={name} agents={(p.agents ?? []).map((a) => a.agent)} snap={p.compareSnap ?? null}
                 onSnap={(s) => p.onCompareSnap?.(s)} onQuota={showUsage} /> : <><h2 id="view-compare-heading" tabIndex={-1}>Compare</h2><p>Compare unavailable</p></>)
-            : view === 'attention' ? <AttentionView queue={queue} loaded={p.live.loaded} failed={p.liveFailed} lastKnown={lastKnown} name={name} onShowLive={showLive} onOpen={p.onOpen} missions={ms} onOpenMission={p.onOpenMission} />
+            : view === 'attention' ? <AttentionView queue={queue} mcp={mcp} loaded={p.live.loaded} failed={p.liveFailed} lastKnown={lastKnown} name={name} onShowLive={showLive} onOpen={p.onOpen} missions={ms} onOpenMission={p.onOpenMission} />
               : <>
                 <UsageView api={p.api} tick={p.tick} name={name} lastKnown={lastKnown} onOpenIntegration={p.onOpenIntegration} />
                 {/* P5-T17b (design §6.1.1): the ledger lives in this view below usage scopes, at the view's full width */}
@@ -222,15 +226,76 @@ function LiveView({ live, lastKnown, focusId, onOpen }: { live: LiveSetState; la
   );
 }
 
-function AttentionView({ queue, loaded, failed, lastKnown, name, onShowLive, onOpen, missions, onOpenMission }: { queue: ReturnType<typeof attentionQueue>; loaded: boolean; failed: boolean; lastKnown: string | null; name: (id: string) => string; onShowLive: () => void; onOpen?: (row: SessionRow) => void;
+/** V1C-T08c (record F r4 section 5; design §6.17.4/§6.17.5): MCP interrupt requests, first in Needs attention. Arrival never focuses or
+ *  opens anything. One stable polite region announces each arrival batch and each later state change (Review's outcome, an expiry, a
+ *  Requested turn that stopped), never a dismissal, and a repeated text again; no recorded content is announced. Review sends the request
+ *  id to main, which opens the native confirmation; focus returns to the entry's outcome. Closing a settled entry moves focus to the next
+ *  entry, else the Needs attention heading. The recorded session title is shown as text. */
+function McpRequests({ list, name }: { list: McpControlEntry[]; name: (id: string) => string }) {
+  const [announce, setAnnounce] = useState('');
+  const states = useRef(new Map<string, McpControlEntry['state']>());
+  const say = (text: string) => { setAnnounce(''); requestAnimationFrame(() => setAnnounce(text)); }; // a repeated text is spoken again
+  useEffect(() => {
+    const arrived: McpControlEntry[] = [], changed: McpControlEntry[] = [];
+    for (const e of list) {
+      const was = states.current.get(e.req);
+      if (was === undefined) { if (e.state === 'pending') arrived.push(e); else changed.push(e); } else if (was !== e.state) changed.push(e);
+    }
+    states.current = new Map(list.map((e) => [e.req, e.state])); // dismissed ones drop out silently
+    const parts = [
+      ...(arrived.length === 1 ? [`Interrupt requested for ${name(arrived[0]!.agent)}`] : arrived.length ? [`${arrived.length} interrupt requests`] : []),
+      ...(changed.length === 1 ? [MCP_STATE_TEXT[changed[0]!.state]] : changed.length ? [`${changed.length} interrupt requests changed`] : []),
+    ];
+    if (parts.length) say(parts.join('. '));
+  }, [list, name]);
+  const review = async (e: McpControlEntry) => {
+    const s = (await askMcp('review', e.req))?.status;
+    if (s === 'busy') say('Review unavailable — another dialog is open');
+    requestAnimationFrame(() => document.getElementById(`mcp-state-${e.req}`)?.focus());
+  };
+  const close = (e: McpControlEntry) => {
+    const i = list.findIndex((x) => x.req === e.req), next = list[i + 1] ?? list[i - 1];
+    void askMcp('dismiss', e.req).then(() => requestAnimationFrame(() => {
+      const target = (next && document.getElementById(`mcp-state-${next.req}`)) || document.getElementById('view-attention-heading');
+      target?.focus();
+    }));
+  };
+  return (
+    <>
+      <p className="x-sr-only" aria-live="polite">{announce}</p>
+      {list.length ? (
+        <section aria-labelledby="queue-Interrupt-requests">
+          <h3 id="queue-Interrupt-requests" tabIndex={-1}>Interrupt requests</h3>
+          <ul aria-label="Interrupt requests" className="x-queue">
+            {list.map((e) => (
+              <li key={e.req} className="x-record">
+                <p><strong id={`mcp-state-${e.req}`} tabIndex={-1}>{MCP_STATE_TEXT[e.state]}</strong></p>
+                <p id={`mcp-title-${e.req}`}>{e.title === null ? 'Untitled' : visible(e.title)}</p>
+                <p>{requestLine(e, name, () => null)}</p>
+                <p>
+                  {e.state === 'pending' ? <button type="button" className="x-button" aria-label={`Review interrupt request from ${name(e.from.agent)}`} aria-describedby={`mcp-title-${e.req}`}
+                    onClick={() => { void review(e); }}>Review</button> : null}
+                  {dismissible(e.state) ? <IconButton icon="close" label="Close interrupt request" aria-describedby={`mcp-title-${e.req}`} onClick={() => close(e)} /> : null}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+    </>
+  );
+}
+
+function AttentionView({ queue, mcp, loaded, failed, lastKnown, name, onShowLive, onOpen, missions, onOpenMission }: { queue: ReturnType<typeof attentionQueue>; mcp: McpControlEntry[]; loaded: boolean; failed: boolean; lastKnown: string | null; name: (id: string) => string; onShowLive: () => void; onOpen?: (row: SessionRow) => void;
   missions?: { items: MissionItem[]; stale: boolean }; onOpenMission?: (runId: string, label: string) => void }) {
   const now = useNow(1000);
   const mission = missions && onOpenMission && missions.items.some((i) => i.needsYou > 0)
     ? <MissionAttention items={missions.items} stale={missions.stale} onOpen={onOpenMission} /> : null;
-  const state = attentionState(loaded, failed, queue.length + (mission ? 1 : 0)); // XAIBO-PROD-448: the summary's notice keeps the one Retry
+  const state = attentionState(loaded, failed, queue.length + (mission ? 1 : 0) + mcp.length); // XAIBO-PROD-448: the summary's notice keeps the one Retry
   return (
     <>
       <h2 id="view-attention-heading" tabIndex={-1}>{lastKnown ? `Last known needs attention · ${lastKnown}` : 'Needs attention'}</h2>
+      <McpRequests list={mcp} name={name} />
       {state === 'loading' ? <LoadingLine text="Loading attention records…" />
         : state === 'failed' ? <p className="x-gap"><Icon id="finding" /><span>Couldn't load attention</span></p>
         : state === 'empty' ? (

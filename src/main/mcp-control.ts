@@ -7,7 +7,7 @@
 // record is taken and the channel compares and writes on the bound turn. A dispatch record lives in main (a service restart keeps it)
 // and blocks new requests for that session from any registration until evidence from the originating channel reconciles it: the
 // bound turn ended (stopped when interrupted) or the channel's process ended. Every result goes back as mcpControlDone. No Electron.
-import { IPC_VERSION, type McpControlChannel, type McpControlOffer, type McpControlResult, type ServiceCommand, type ServiceEvent } from '../shared/ipc.ts';
+import { IPC_VERSION, type McpControlChannel, type McpControlEntry, type McpControlOffer, type McpControlResult, type McpControlState, type ServiceCommand, type ServiceEvent } from '../shared/ipc.ts';
 import { esc, q } from './grants.ts';
 
 type Key = { agent: string; profile: string; sessionId: string };
@@ -19,9 +19,8 @@ export interface McpChannels {
   /** uncertain: some frames went out but the interrupt itself was not written (kept as a dispatch, outcome unavailable). */
   interrupt(handle: string, gen: string, turn: string): 'written' | 'changed' | 'refused' | 'uncertain';
 }
-export type McpControlState = 'pending' | 'confirming' | 'requested' | 'unavailable' | 'stopped' | 'ended' | 'cancelled' | 'expired' | 'failed';
-/** What the renderer gets (ids and state only; T08c shows it). */
-export interface McpControlEntry { req: string; agent: string; profile: string; session: string; channel: McpControlChannel; state: McpControlState }
+/** What the renderer gets (ids and state only; shared/ipc.ts parses it in the page). */
+export type { McpControlEntry, McpControlState };
 export interface InterruptDialog { type: 'warning'; title: string; message: string; detail: string; buttons: [string, string]; defaultId: 0; cancelId: 0; noLink: true }
 export interface McpControlDeps {
   channels: Record<McpControlChannel, McpChannels>;
@@ -63,7 +62,7 @@ export function createMcpControl(d: McpControlDeps) {
   const waits = new Map<number, (r: Reply | null) => void>();
   let nextId = 0, epoch = 0, admission = true, open = false, scheduled = false;
   const sk = (agent: string, profile: string, session: string) => `${agent}\0${profile}\0${session}`;
-  const list = (): McpControlEntry[] => [...entries.values()].map((e) => ({ req: e.req, agent: e.agent, profile: e.profile, session: e.session, channel: e.channel, state: e.state }));
+  const list = (): McpControlEntry[] => [...entries.values()].map((e) => ({ req: e.req, agent: e.agent, profile: e.profile, session: e.session, channel: e.channel, state: e.state, from: { ...e.from }, title: e.title }));
   const push = () => { if (!scheduled) { scheduled = true; setImmediate(() => { scheduled = false; d.push(list()); }); } };
   const done = (req: string, outcome: McpControlResult) => { d.send({ v: IPC_VERSION, type: 'mcpControlDone', req, outcome }); d.log(`mcp_control_${outcome}`); };
   const prune = () => {
@@ -119,7 +118,7 @@ export function createMcpControl(d: McpControlDeps) {
       const t = d.channels[ev.channel].target(ev.gen, { agent: ev.agent, profile: ev.profile, sessionId: ev.session });
       if (!t) { done(ev.req, 'not-controlled'); return; }
       if (t.turn === null) { done(ev.req, 'no-turn'); return; }
-      entries.set(ev.req, { req: ev.req, agent: ev.agent, profile: ev.profile, session: ev.session, channel: ev.channel, state: 'pending', gen: ev.gen, handle: t.handle, turn: t.turn,
+      entries.set(ev.req, { req: ev.req, agent: ev.agent, profile: ev.profile, session: ev.session, channel: ev.channel, state: 'pending', from: { ...ev.from }, title: ev.title, gen: ev.gen, handle: t.handle, turn: t.turn,
         epoch, ac: null, wait: null });
       push();
     },

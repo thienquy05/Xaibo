@@ -89,7 +89,7 @@ export type ServiceEvent =
   | { v: 1; type: 'worktree'; id: number; result: unknown }
   /** V1C-T08a (record F r4 section 3): an admitted MCP interrupt request (ids only), its service-side expiry, and the reply to main's
    *  offer or confirm (never sent to a renderer port). */
-  | { v: 1; type: 'mcpControl'; req: string; agent: string; profile: string; session: string; gen: string; channel: McpControlChannel }
+  | { v: 1; type: 'mcpControl'; req: string; agent: string; profile: string; session: string; gen: string; channel: McpControlChannel; /** V1C-T08c: the requesting registration's client and the stored session title (recorded text; null: none) */ from: { agent: string; profile: string }; title: string | null }
   | { v: 1; type: 'mcpControlGone'; req: string }
   | { v: 1; type: 'mcpControlReply'; id: number; result: { status: 'offer'; offer: McpControlOffer } | { status: 'go' } | { status: 'refused' } };
 
@@ -114,6 +114,29 @@ function parseMcpControlOffer(o: unknown): McpControlOffer | null {
   return { req: o.req as string, title: o.title as string | null, agent: o.agent as string, profile: o.profile as string, session: o.session as string, gen: o.gen as string,
     channel: o.channel as McpControlChannel, registration: { id: g.id, agent: g.agent, profile: g.profile, label: g.label } };
 }
+const pairOf = (x: unknown): { agent: string; profile: string } | null =>
+  (exactKeys(x, ['agent', 'profile']) && boundedId(x.agent) && boundedId(x.profile) ? { agent: x.agent, profile: x.profile } : null);
+/** V1C-T08c (record F r4 section 5): main's MCP interrupt entries for the renderer (ids and state only) and the renderer's asks. */
+export const MCP_CONTROL_STATES = ['pending', 'confirming', 'requested', 'unavailable', 'stopped', 'ended', 'cancelled', 'expired', 'failed'] as const;
+export type McpControlState = (typeof MCP_CONTROL_STATES)[number];
+export interface McpControlEntry { req: string; agent: string; profile: string; session: string; channel: McpControlChannel; state: McpControlState; from: { agent: string; profile: string }; title: string | null }
+export type McpControlAsk = { op: 'list' } | { op: 'review' | 'dismiss'; req: string };
+const MCP_ENTRIES_MAX = 128; // main keeps at most 32 pending + 8 settled + one unresolved per controlled session (bounded by the live channel caps)
+export function parseMcpControlEntries(x: unknown): McpControlEntry[] | null {
+  if (!Array.isArray(x) || x.length > MCP_ENTRIES_MAX) return null;
+  const out: McpControlEntry[] = [];
+  for (const e of x) {
+    const from = isObj(e) ? pairOf(e.from) : null;
+    if (!exactKeys(e, ['req', 'agent', 'profile', 'session', 'channel', 'state', 'from', 'title']) || !uuid(e.req) || !boundedId(e.agent) || !boundedId(e.profile) || !boundedId(e.session)
+      || !oneOf(['app-server', 'acp'] as const, e.channel) || !oneOf(MCP_CONTROL_STATES, e.state) || !from || !(e.title === null || text(e.title, MCP_TITLE_MAX))) return null;
+    out.push({ req: e.req, agent: e.agent, profile: e.profile, session: e.session, channel: e.channel, state: e.state, from, title: e.title as string | null });
+  }
+  return out;
+}
+export function parseMcpControlAsk(x: unknown): McpControlAsk | null {
+  if (exactKeys(x, ['op']) && x.op === 'list') return { op: 'list' };
+  return exactKeys(x, ['op', 'req']) && (x.op === 'review' || x.op === 'dismiss') && uuid(x.req) ? { op: x.op, req: x.req } : null;
+}
 function parseMcpControlCommand(m: Msg): ServiceCommand | null {
   if (m.type === 'mcpControlOffer') return exactKeys(m, ['v', 'type', 'id', 'req']) && count(m.id) && uuid(m.req) ? { v: 1, type: 'mcpControlOffer', id: m.id, req: m.req } : null;
   if (m.type === 'mcpControlConfirm') {
@@ -124,9 +147,10 @@ function parseMcpControlCommand(m: Msg): ServiceCommand | null {
 }
 function parseMcpControlEvent(m: Msg): ServiceEvent | null {
   if (m.type === 'mcpControl') {
-    return exactKeys(m, ['v', 'type', 'req', 'agent', 'profile', 'session', 'gen', 'channel']) && uuid(m.req) && boundedId(m.agent) && boundedId(m.profile) && boundedId(m.session)
-      && boundedId(m.gen) && oneOf(['app-server', 'acp'] as const, m.channel)
-      ? { v: 1, type: 'mcpControl', req: m.req, agent: m.agent, profile: m.profile, session: m.session, gen: m.gen, channel: m.channel } : null;
+    const from = pairOf(m.from);
+    return exactKeys(m, ['v', 'type', 'req', 'agent', 'profile', 'session', 'gen', 'channel', 'from', 'title']) && uuid(m.req) && boundedId(m.agent) && boundedId(m.profile) && boundedId(m.session)
+      && boundedId(m.gen) && oneOf(['app-server', 'acp'] as const, m.channel) && from && (m.title === null || text(m.title, MCP_TITLE_MAX))
+      ? { v: 1, type: 'mcpControl', req: m.req, agent: m.agent, profile: m.profile, session: m.session, gen: m.gen, channel: m.channel, from, title: m.title as string | null } : null;
   }
   if (m.type === 'mcpControlGone') return exactKeys(m, ['v', 'type', 'req']) && uuid(m.req) ? { v: 1, type: 'mcpControlGone', req: m.req } : null;
   if (!exactKeys(m, ['v', 'type', 'id', 'result']) || !count(m.id) || !isObj(m.result)) return null;

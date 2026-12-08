@@ -45,7 +45,7 @@ function fx() {
     log: () => {},
   });
   const arrive = (n: number, o: Partial<{ agent: string; profile: string; session: string; gen: string; channel: 'app-server' | 'acp' }> = {}) =>
-    m.receive({ v: 1, type: 'mcpControl', req: REQ(n), agent: 'codex', profile: 'p2', session: 'thread-1', gen: 'g1', channel: 'app-server', ...o });
+    m.receive({ v: 1, type: 'mcpControl', req: REQ(n), agent: 'codex', profile: 'p2', session: 'thread-1', gen: 'g1', channel: 'app-server', from: { agent: 'claude', profile: 'p1' }, title: 'Synthetic session', ...o });
   const offerOf = (req: string, o: Partial<McpControlOffer> = {}): McpControlOffer => ({ req, title: 'Synthetic session', agent: 'codex', profile: 'p2', session: 'thread-1', gen: 'g1',
     channel: 'app-server', registration: { id: REG, agent: 'claude', profile: 'p1', label: 'Claude Code · Default' }, ...o });
   const last = <T extends ServiceCommand['type']>(type: T) => sent.filter((c) => c.type === type).at(-1) as Extract<ServiceCommand, { type: T }> | undefined;
@@ -77,7 +77,7 @@ describe('arrival', () => {
     const f = fx();
     f.arrive(1);
     assert.deepEqual(f.sent, []);
-    assert.deepEqual(f.m.list(), [{ req: REQ(1), agent: 'codex', profile: 'p2', session: 'thread-1', channel: 'app-server', state: 'pending' }]);
+    assert.deepEqual(f.m.list(), [{ req: REQ(1), agent: 'codex', profile: 'p2', session: 'thread-1', channel: 'app-server', state: 'pending', from: { agent: 'claude', profile: 'p1' }, title: 'Synthetic session' }]);
     await settle();
     assert.ok(f.pushes.length > 0);
   });

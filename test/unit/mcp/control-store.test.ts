@@ -77,7 +77,7 @@ describe('admission', () => {
     const f = fx();
     const { req } = f.admit(1, 2);
     assert.match(req, /^[0-9a-f-]{36}$/);
-    assert.deepEqual(f.events, [{ v: 1, type: 'mcpControl', req, agent: 'codex', profile: 'p2', session: 'thread-2', gen: 'gen-2', channel: 'acp' }]);
+    assert.deepEqual(f.events, [{ v: 1, type: 'mcpControl', req, agent: 'codex', profile: 'p2', session: 'thread-2', gen: 'gen-2', channel: 'acp', from: { agent: 'claude', profile: 'p1' }, title: 'Synthetic session 2' }]);
     assert.equal(f.store.size, 1);
   });
   test('busy: one open request per registration, at most CONTROL_LIMITS.global in all', () => {

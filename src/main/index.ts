@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { release, tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { installCrashPolicy } from '../shared/crash.ts';
-import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, parsePaintStats, parseWorktreeAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type ServiceCommand, type StartupReply, type MetricsReply } from '../shared/ipc.ts';
+import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseMcpControlAsk, parseLaunchAsk, parseMissionAsk, parsePaintStats, parseWorktreeAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type ServiceCommand, type StartupReply, type MetricsReply } from '../shared/ipc.ts';
 import { launchFlow, type NativeThread } from './launch/flow.ts';
 import { worktreeFlow } from './launch/worktree.ts';
 import { launchEmbedded } from './launch/embed.ts';
@@ -737,6 +737,14 @@ function start(dataDir: string) {
   const loginItems: LoginItems = trusted.XAIBO_LOGIN_ITEM_STUB === '1' ? stubLoginItems(path.join(app.getPath('logs'), 'login-item-stub.json'))
     : { get: () => app.getLoginItemSettings().openAtLogin, set: (on) => app.setLoginItemSettings({ openAtLogin: on }) };
   ipcMain.handle('pty', (e, request: unknown) => (win && fromOurWindow(e, win) ? bridge.handle(request) : { ok: false, code: 'invalid' })); // XAIBO-PROD-689
+  // V1C-T08c (record F r4 section 5): MCP interrupt requests from our window only; the page sends a request id, main runs the T08b flow
+  ipcMain.handle('mcp-control', async (e, request: unknown) => {
+    const a = win && fromOurWindow(e, win) ? parseMcpControlAsk(request) : null;
+    if (!a || !mcpCtl) return { status: 'refused' };
+    if (a.op === 'list') return { status: 'list', entries: mcpCtl.list() };
+    if (a.op === 'dismiss') return { status: mcpCtl.dismiss(a.req) ? 'dismissed' : 'refused' };
+    return { status: await mcpCtl.review(a.req) };
+  });
   ipcMain.handle('owned', (e, request: unknown) => (win && fromOurWindow(e, win) ? owned.fromRenderer(e.sender.id, request) : { status: 'refused', reason: 'invalid' })); // V1A-T05: our window only; XAIBO-PROD-709 (review L5, code review L4): never 'start' from the renderer
   ipcMain.handle('acp', (e, request: unknown) => (win && fromOurWindow(e, win) ? acp.handle(request, e.sender.id) : { ok: false, code: 'invalid' })); // XAIBO-PROD-701: current window only
   ipcMain.handle('startup', (e, request: unknown): StartupReply => (fromOurWindow(e, win) ? answerStartup(request, loginItems) : { status: 'failed', code: 'invalid', enabled: null }));

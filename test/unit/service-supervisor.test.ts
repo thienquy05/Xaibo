@@ -209,7 +209,7 @@ test('V1C-T08b: mcpControl, mcpControlGone and mcpControlReply go to onMcpContro
     now: () => 0, quitMs: 1, onNotify: (n) => notes.push(n), onMcpControl: (e) => got.push(e) });
   sup.start();
   const req = '00000000-0000-4000-8000-000000000301';
-  const evs = [{ v: 1, type: 'mcpControl', req, agent: 'codex', profile: 'p2', session: 'thread-1', gen: 'g1', channel: 'app-server' }, { v: 1, type: 'mcpControlGone', req },
+  const evs = [{ v: 1, type: 'mcpControl', req, agent: 'codex', profile: 'p2', session: 'thread-1', gen: 'g1', channel: 'app-server', from: { agent: 'claude', profile: 'p1' }, title: null }, { v: 1, type: 'mcpControlGone', req },
     { v: 1, type: 'mcpControlReply', id: 3, result: { status: 'go' } }];
   for (const e of evs) child.emit('message', e);
   child.emit('message', { v: 1, type: 'mcpControl', req, agent: 'codex', profile: 'p2', session: 'thread-1', gen: 'g1', channel: 'pty' });

@@ -81,7 +81,7 @@ export function createControlStore(d: ControlStoreDeps) {
       if (!row || !h || h.channel === 'pty') return { status: 'done', outcome: 'not-controlled' };
       const r: Req = { req: randomUUID(), reg: { id: g.id, revision: g.revision, client: { ...g.client } }, row: s.id, k: s.k, key: { ...row.key }, gen: h.gen, channel: h.channel,
         state: 'pending', offered: false, peer };
-      try { d.emit({ v: 1, type: 'mcpControl', req: r.req, agent: r.key.agent, profile: r.key.profile, session: r.key.sessionId, gen: r.gen, channel: r.channel }); } catch {
+      try { d.emit({ v: 1, type: 'mcpControl', req: r.req, agent: r.key.agent, profile: r.key.profile, session: r.key.sessionId, gen: r.gen, channel: r.channel, from: { ...r.reg.client }, title: row.title }); } catch {
         return { status: 'done', outcome: 'unavailable' }; // security review M3: never a held slot main never heard of
       }
       reqs.set(r.req, r);

@@ -266,7 +266,7 @@ describe('wire shapes', () => {
     }
   });
   test('service events to main: request, gone, reply', () => {
-    const ev = { v: 1, type: 'mcpControl', req: REQ, agent: 'codex', profile: 'p2', session: 'thread-1', gen: 'gen-1', channel: 'app-server' };
+    const ev = { v: 1, type: 'mcpControl', req: REQ, agent: 'codex', profile: 'p2', session: 'thread-1', gen: 'gen-1', channel: 'app-server', from: { agent: 'claude', profile: 'p1' }, title: null };
     const gone = { v: 1, type: 'mcpControlGone', req: REQ };
     const offer = { v: 1, type: 'mcpControlReply', id: 4, result: { status: 'offer', offer: { req: REQ, title: null, agent: 'codex', profile: 'p2', session: 'thread-1', gen: 'gen-1',
       channel: 'acp', registration: { id: REQ, agent: 'claude', profile: 'p1', label: 'Claude Code · Default' } } } };
