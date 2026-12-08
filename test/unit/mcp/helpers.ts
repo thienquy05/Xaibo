@@ -38,7 +38,9 @@ export async function mcpStore() {
       VALUES (?, 1, ?, 'confirmed', ?, ?, ?, ?, ?, 1, ${o.sqlContent ?? '?'})`;
     const args: (string | number | null)[] = [sid, o.source ?? 'transcript', `e${++ev}`, o.kind ?? 'message', o.role ?? 'user', ev, 1000 + ev];
     if (o.sqlContent === undefined) args.push(content);
-    return Number(db.prepare(sql).run(...args).lastInsertRowid);
+    const id = Number(db.prepare(sql).run(...args).lastInsertRowid);
+    if (content !== null && o.sqlContent === undefined) db.prepare('INSERT INTO event_fts (rowid, content) VALUES (?, ?)').run(id, content); // as the writer indexes
+    return id;
   };
   const overlay = (sid: number, col: 'project_id' | 'trashed_at', v: number | null) => db.prepare(`INSERT INTO overlays (agent, profile_id, native_session_id, ${col})
     SELECT agent, profile_id, native_session_id, ? FROM sessions WHERE id = ? ON CONFLICT DO UPDATE SET ${col} = excluded.${col}`).run(v, sid);

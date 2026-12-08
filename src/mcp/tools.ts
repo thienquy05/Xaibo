@@ -1,12 +1,13 @@
 // V1C-T03 (XAIBO-PROD-751; plan V1C-T03 record A "Tools", D-C-03): the xaibo-mcp tool surface. tools/list advertises the four read
 // tools, plus control only while the current grant record enables it (V1C-T04: never from argv or env). An unknown or unlisted
 // tool is a protocol error (null -> -32602); argument and execution failures are isError results with fixed text. V1C-T05a: sessions
-// and session read the store (src/mcp/tools/*, record C r4); search and usage stay placeholders until T05b/T05c, T07 the
+// session and search (V1C-T05b) read the store (src/mcp/tools/*, record C r4); usage stays a placeholder until T05c, T07 the
 // descriptions, T08 fills control. Every read result passes the 8 KiB final check (capped).
 import type { DatabaseSync } from 'node:sqlite';
 import type { ReadDb, ReadResult } from './db.ts';
 import { capped, type Json, type ToolResult } from './envelope.ts';
 import type { Grant } from './grants.ts';
+import { searchTool } from './tools/search.ts';
 import { sessionTool } from './tools/session.ts';
 import { sessionsTool } from './tools/sessions.ts';
 
@@ -19,7 +20,7 @@ export interface Tools {
   call(name: string, args: Record<string, unknown>): ToolResult | null;
 }
 
-// ponytail: search and usage accept no arguments until T05b/T05c define them
+// ponytail: usage accepts no arguments until T05c defines it
 const empty = { type: 'object', properties: {}, additionalProperties: false };
 const str = { type: 'string' }, ms = { type: 'integer', minimum: 0 }, cursor = { type: 'string', maxLength: 512 };
 const filters = {
@@ -33,7 +34,9 @@ const READ: ToolDef[] = [
   { name: 'session', title: 'Session', description: 'Read one Xaibo session by its ref: summary, messages, turns, tools or usage.',
     inputSchema: { type: 'object', properties: { ref: str, view: { enum: ['summary', 'messages', 'turns', 'tools', 'usage'] }, cursor }, required: ['ref'], additionalProperties: false },
     annotations: { readOnlyHint: true } },
-  { name: 'search', title: 'Search', description: 'Search Xaibo sessions you are allowed to see.', inputSchema: empty, annotations: { readOnlyHint: true } },
+  { name: 'search', title: 'Search', description: 'Search messages in Xaibo sessions you are allowed to see, newest first.',
+    inputSchema: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: 256 }, ...filters }, required: ['query'], additionalProperties: false },
+    annotations: { readOnlyHint: true } },
   { name: 'usage', title: 'Usage', description: 'Estimated usage for sessions you are allowed to see.', inputSchema: empty, annotations: { readOnlyHint: true } },
 ];
 const CONTROL: ToolDef = { name: 'control', title: 'Control', description: 'Ask the owner to interrupt a session Xaibo controls.', inputSchema: empty };
@@ -41,7 +44,9 @@ const FAILED: Record<Exclude<ReadResult<unknown>, { ok: true }>['error'], string
   unavailable: 'Xaibo data unavailable', failed: 'Xaibo data unavailable', version: 'Xaibo version mismatch',
 };
 const error = (text: string): ToolResult => ({ content: [{ type: 'text', text }], isError: true });
-const READERS: Record<string, (db: DatabaseSync, g: Grant, a: Json, now: number) => ToolResult> = { sessions: sessionsTool, session: sessionTool };
+const READERS: Record<string, (db: DatabaseSync, g: Grant, a: Json, now: number) => ToolResult> = { sessions: sessionsTool, session: sessionTool, search: searchTool };
+// unknown argument names are refused before the store is opened (the readers validate values inside the read)
+const KEYS: Record<string, string[]> = Object.fromEntries(READ.map((d) => [d.name, Object.keys((d.inputSchema.properties ?? {}) as Json)]));
 const DENIED = 'Xaibo access not granted';
 const defsOf = (g: Grant | null) => (g?.control ? [...READ, CONTROL] : READ);
 
@@ -56,6 +61,7 @@ export function mcpTools(o: { db: ReadDb; grant: () => Grant | null }): Tools {
       if (!g || (g.sessions === null && (name !== 'usage' || g.usage.length === 0))) return error(DENIED);
       const reader = READERS[name];
       if (reader) {
+        if (Object.keys(args).some((x) => !KEYS[name]!.includes(x))) return error('Invalid arguments');
         const r = o.db.read((db) => reader(db, g, args, Date.now()));
         return r.ok ? capped(r.value) : error(FAILED[r.error]);
       }

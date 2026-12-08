@@ -50,8 +50,9 @@ export function shrink(o: Json, paths: string[]): ToolResult {
   return fail('Xaibo result too large');
 }
 
-/** One page: `rows` holds up to PAGE + 1 fetched items (the extra one only says more exist). */
-export function page<T>(head: Json, rows: T[], o: { item: (r: T) => Json; minimal: (r: T) => Json; next: (r: T) => string }): ToolResult {
+/** One page: `rows` holds up to PAGE + 1 fetched items (the extra one only says more exist). `tail`: the cursor to continue from
+ *  when every row fits but the reader stopped early (V1C-T05b search: examination bound); it never replaces a truncation cursor. */
+export function page<T>(head: Json, rows: T[], o: { item: (r: T) => Json; minimal: (r: T) => Json; next: (r: T) => string; tail?: string }): ToolResult {
   const more = rows.length > PAGE;
   const take = rows.slice(0, PAGE);
   const items: Json[] = [];
@@ -70,7 +71,7 @@ export function page<T>(head: Json, rows: T[], o: { item: (r: T) => Json; minima
   }
   if (take.length > 0 && last === undefined) return fail('Xaibo result too large');
   const truncated = items.length < take.length;
-  const next = last !== undefined && (truncated || more) ? o.next(last) : undefined;
+  const next = last !== undefined && (truncated || more) ? o.next(last) : o.tail;
   return ok({ ...head, items, truncated, ...(next ? { next } : {}) });
 }
 

@@ -111,8 +111,11 @@ export function narrow(g: Pick<Grant, 'sessions'>, f: Filter): Scope | 'denied' 
   return { profiles, projects: f.projects ? s.projects.filter((p) => projects.has(projectKey(p))) : s.projects };
 }
 
+const OVERLAY = 'LEFT JOIN overlays o ON o.agent = s.agent AND o.profile_id = s.profile_id AND o.native_session_id = s.native_session_id';
 /** The FROM every granted session query uses (sessions as `s`, overlays as `o`). */
-export const GRANT_FROM = 'sessions s LEFT JOIN overlays o ON o.agent = s.agent AND o.profile_id = s.profile_id AND o.native_session_id = s.native_session_id';
+export const GRANT_FROM = `sessions s ${OVERLAY}`;
+/** The same sessions and overlays joined to an outer table (V1C-T05b search: FTS outer), on the given condition. */
+export const grantJoin = (on: string): string => `CROSS JOIN sessions s ON ${on} ${OVERLAY}`;
 const UNSUPPRESSED = `NOT EXISTS (SELECT 1 FROM suppressions x WHERE x.agent = s.agent AND x.profile_id = s.profile_id
   AND x.native_session_id = s.native_session_id AND x.cleared_at IS NULL)`;
 
