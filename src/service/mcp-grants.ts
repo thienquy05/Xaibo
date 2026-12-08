@@ -5,9 +5,12 @@
 // every live request): only the registration's own credential, never report/OTLP tokens or the install token. Callers hold the
 // integrations operation lock. Widening consent (main's native confirmation) is decided by T09, not here.
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { lstatSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { GRANTS_FILE, MAX_BYTES, MAX_RECORDS, parseGrants, readGrants, validRecord, type Grant, type Pair, type Scope } from '../mcp/grants.ts';
+import type { DatabaseSync } from 'node:sqlite';
+import { fileKey, GRANT_FROM, grantWhere, GRANTS_FILE, MAX_BYTES, MAX_RECORDS, parseGrants, readGrants, validRecord, type Grant, type Pair, type Scope } from '../mcp/grants.ts';
+import { liveKey, type LiveKey } from '../shared/hook-protocol.ts';
+import type { LiveStatus } from '../shared/ipc.ts';
 import { atomicWrite, fsyncDir } from './fs-private.ts';
 
 export class GrantError extends Error {
@@ -70,11 +73,64 @@ export function revokeGrant(dataDir: string, id: string, expectedRevision: numbe
   save(dataDir, regs.toSpliced(i, 1));
 }
 
-/** The registration's current record when `credential` is its own MCP credential, else null. A missing id is compared against a
- *  dummy digest so it takes the same path. ponytail: re-reads the file per call; T06 caches on the file identity and caps rates. */
-export function verifyMcp(dataDir: string, id: string, credential: string): Grant | null {
-  if (typeof credential !== 'string' || credential.length !== 43) return null; // the record returned holds the credential: never echo it (T06)
-  const r = readGrants(dataDir)?.find((x) => x.id === id) ?? null;
-  const ok = timingSafeEqual(sha256(String(credential)), r ? sha256(r.credential) : DUMMY);
-  return ok && r ? r : null;
+/** V1C-T06 (record D r3 section 2): the MCP channel's verifier. The parsed file is cached on its identity: a cheap lstat per call;
+ *  a different key re-reads with the reader's checks, the cached key taken from fstat of the very fd read. An invalid file is
+ *  cached as deny-all (never "no grants"); an absent one denies and caches nothing. Memory only; nothing here is logged.
+ *  verify: the registration's current record when `credential` is its own MCP credential, else null; a missing id is compared
+ *  against a dummy digest so it takes the same path. The record returned holds the credential: callers never echo it. */
+export function mcpVerifier(dataDir: string): { verify(id: string, credential: string): Grant | null; readonly reads: number } {
+  const file = path.join(dataDir, GRANTS_FILE);
+  let cache: { key: string; regs: Map<string, { g: Grant; digest: Buffer }> | null } | null = null;
+  let reads = 0;
+  const load = (): Map<string, { g: Grant; digest: Buffer }> | null => {
+    let key: string;
+    try { key = fileKey(lstatSync(file, { bigint: true })); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') { cache = null; return new Map(); }
+      return null;
+    }
+    if (cache?.key === key) return cache.regs;
+    reads++;
+    let readKey: string | null = null;
+    const regs = readGrants(dataDir, (k) => { readKey = k; });
+    const map = regs ? new Map(regs.map((g) => [g.id, { g, digest: sha256(g.credential) }])) : null;
+    if (readKey !== null) cache = { key: readKey, regs: map };
+    return map;
+  };
+  return {
+    verify(id, credential) {
+      if (typeof credential !== 'string' || credential.length !== 43) return null;
+      const r = load()?.get(id) ?? null;
+      const ok = timingSafeEqual(sha256(credential), r ? r.digest : DUMMY);
+      return ok && r ? r.g : null;
+    },
+    get reads() { return reads; },
+  };
+}
+
+/** One check without a cache (tests, one-off callers). */
+export const verifyMcp = (dataDir: string, id: string, credential: string): Grant | null => mcpVerifier(dataDir).verify(id, credential);
+
+export interface LiveReply { as_of: number; live: { id: number; lifecycle: LiveStatus['lifecycle']; health: LiveStatus['health'] }[] }
+/** V1C-T06 (record D r3 section 2): the service's answer to a verified live op. The ids only select: the service runs the record-B
+ *  predicate with the verified grant on its own connection (<= 20 primary-key lookups), drops a row whose liveKey differs (a row
+ *  id reused after a purge), and answers lifecycle and health only, from `status` (boot's public wrapper). Absent and outside
+ *  answer alike. A grant without a session scope gets null (the socket refuses it 'auth'). */
+export function liveAnswer(db: DatabaseSync, status: (agent: string, nativeSessionId: string, profileId: string) => Pick<LiveStatus, 'lifecycle' | 'health'> | null,
+  now: () => number): (g: Grant, sessions: LiveKey[]) => LiveReply | null {
+  return (g, sessions) => {
+    if (!g.sessions) return null;
+    const as_of = now();
+    if (sessions.length === 0) return { as_of, live: [] };
+    const w = grantWhere(db, g.sessions);
+    const rows = db.prepare(`SELECT s.id, s.agent, s.profile_id, s.native_session_id FROM ${GRANT_FROM} WHERE ${w.where.join(' AND ')}
+      AND s.id IN (${sessions.map(() => '?').join(', ')})`).all(...w.args, ...sessions.map((x) => x.id)) as { id: number; agent: string; profile_id: string; native_session_id: string }[];
+    const want = new Map(sessions.map((x) => [x.id, x.k]));
+    const live: LiveReply['live'] = [];
+    for (const r of rows) {
+      if (want.get(r.id) !== liveKey(r.agent, r.profile_id, r.native_session_id)) continue;
+      const st = status(r.agent, r.native_session_id, r.profile_id);
+      if (st) live.push({ id: r.id, lifecycle: st.lifecycle, health: st.health });
+    }
+    return { as_of, live };
+  };
 }

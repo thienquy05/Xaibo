@@ -17,7 +17,7 @@ import path from 'node:path';
 import { deployShim } from '../src/service/adapters/claude/setup.ts';
 import { notifyArgv } from '../src/service/integrations/notify.ts';
 import { teeCommand } from '../src/forwarder/statusline-tee.ts';
-import { createGrant, updateGrant } from '../src/service/mcp-grants.ts';
+import { createGrant, liveAnswer, mcpVerifier, updateGrant } from '../src/service/mcp-grants.ts';
 import { addRegistration, openRegistry } from '../src/service/receivers/registrations.ts';
 import { createReportIntake } from '../src/service/receivers/report.ts';
 import { startSocketServer } from '../src/service/receivers/socket.ts';
@@ -47,6 +47,8 @@ const MCP_UP = `${[{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { prot
   { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'sessions', arguments: {} } }].map((m) => JSON.stringify(m)).join('\n')}\n`;
 type McpFrame = { id: unknown; error?: { code: number }; result?: { content?: { text: string }[]; isError?: boolean } };
 const mcpItems = (t: unknown): unknown => { try { return (JSON.parse(String(t)) as { items?: unknown }).items; } catch { return undefined; } };
+// V1C-T06: in mcp/up the audit's socket server answers MCP live reads, so the bundled client really connects under the audit
+const mcpLive = (t: unknown): boolean => { try { return (JSON.parse(String(t)) as { live?: { available?: unknown } }).live?.available === true; } catch { return false; } };
 const mcpFrames = (s: string): McpFrame[] => { try { return s.trim().split('\n').map((l) => JSON.parse(l) as McpFrame); } catch { return []; } };
 
 type Helper = 'hook' | 'report' | 'tee' | 'notify' | 'mcp';
@@ -102,7 +104,8 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
       { route: 'codex-notify', state: 'applied', owned: [{ pointer: '/notify', value: notifyArgv(dir, 'p1'), old: NOTIFY_ORIGINAL }] }] }), { mode: 0o600 });
     if (mode === 'up' || mode === 'malformed' || mode === 'capture-fail') {
       const reports = createReportIntake({ db: h.db, writer: h.writer, dataDir: dir });
-      server = await startSocketServer({ dataDir: dir, onEnvelope: (e) => { envelopes++; return h.intake.deliver(e); }, reports: { registry: openRegistry(dir), intake: reports } });
+      server = await startSocketServer({ dataDir: dir, onEnvelope: (e) => { envelopes++; return h.intake.deliver(e); }, reports: { registry: openRegistry(dir), intake: reports },
+        ...(helper === 'mcp' ? { mcp: { verify: mcpVerifier(dir).verify, live: liveAnswer(h.db, () => null, Date.now) } } : {}) });
     } else undo = await fault(mode as 'down' | 'hung' | 'enospc' | 'cap', dir);
     const input = helper === 'mcp' ? (mode === 'up' ? MCP_UP : `${MALFORMED}\n`) : mode === 'malformed' || mode === 'capture-fail' ? MALFORMED : helper === 'hook' ? HOOK : helper === 'tee' ? STATUS : report();
     const note = mode === 'capture-fail' ? MALFORMED : NOTE; // notify: the notification is the last argument, stdin is unused
@@ -155,7 +158,7 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
       tee: { up: envelopes === n, down: true, hung: (undo.connections?.() ?? 0) >= n, 'capture-fail': envelopes === 0 },
       notify: { up: envelopes === n, down: true, hung: (undo.connections?.() ?? 0) >= n, 'capture-fail': envelopes === 0 },
       mcp: {
-        up: outs.every((o) => { const f = mcpFrames(o.stdout); return f.map((x) => x.id).join() === '1,2,3' && f[2]?.result?.isError === undefined && Array.isArray(mcpItems(f[2]?.result?.content?.[0]?.text)); }),
+        up: outs.every((o) => { const f = mcpFrames(o.stdout); const t = f[2]?.result?.content?.[0]?.text; return f.map((x) => x.id).join() === '1,2,3' && f[2]?.result?.isError === undefined && Array.isArray(mcpItems(t)) && mcpLive(t); }),
         malformed: outs.every((o) => { const f = mcpFrames(o.stdout); return f.length === 1 && f[0]!.error?.code === -32700; }),
       },
     };

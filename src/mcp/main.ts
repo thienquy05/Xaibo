@@ -7,6 +7,7 @@ import { writeSync } from 'node:fs';
 import path from 'node:path';
 import { readDb } from './db.ts';
 import { loadGrant, registrationArg } from './grants.ts';
+import { liveClient } from './live.ts';
 import { serve } from './server.ts';
 import { mcpTools } from './tools.ts';
 
@@ -27,7 +28,7 @@ process.stdin.on('error', () => fatal('stdin', 1));
 serve({
   input: process.stdin,
   output: process.stdout,
-  tools: mcpTools({ db, grant: () => loadGrant(dataDir, registration) }),
+  tools: mcpTools({ db, grant: () => loadGrant(dataDir, registration), live: liveClient(dataDir) }), // V1C-T06: live state from the running service
   exit(code) {
     db.close();
     process.exitCode = code;

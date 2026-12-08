@@ -6,7 +6,8 @@ import tseslint from 'typescript-eslint';
 const SPAWN_MODULE = 'src/service/spawn.ts';
 // The hook socket server (P3-T02) needs node:net for a Unix socket in a private 0700 dir; nothing else in src/ may.
 // No TCP: the M6 audit still checks every run for non-loopback connections.
-const SOCKET_MODULES = ['src/service/receivers/socket.ts'];
+// V1C-T06 (record D r4 section 3; owner OK 2026-12-08): xaibo-mcp's live client, a connect({ path }) client of that private socket only.
+const SOCKET_MODULES = ['src/service/receivers/socket.ts', 'src/mcp/live.ts'];
 // The hook forwarder (P3-T03) sends over that socket too. XAIBO-PROD-737 (V1B-T06b, v1-B setup record "Notify runtime"): its notify
 // mode runs the owner's original notifier (manifest argv, no shell), so it may import spawn from node:child_process and nothing else.
 const FORWARDER = 'src/forwarder/forwarder.ts';

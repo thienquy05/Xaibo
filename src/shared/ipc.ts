@@ -619,7 +619,7 @@ export const REASONS = ['Finishing…', 'Background work', 'Probably waiting'] a
 export const OUTCOMES = ['interrupted', 'denied', 'declined', 'cancelled'] as const;
 export const RULES = ['R1', 'R2', 'R3', 'R4', 'R5'] as const;
 const CONFIDENCES = ['confirmed', 'inferred', 'heuristic'] as const;
-const HEALTHS = ['connected', 'stale', 'detached'] as const;
+export const HEALTHS = ['connected', 'stale', 'detached'] as const;
 const COSTS = ['full', 'partial', 'uncertain', 'unavailable'] as const;
 export type CostCoverage = typeof COSTS[number];
 export interface LiveStatus {

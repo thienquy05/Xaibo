@@ -9,7 +9,8 @@ import { VISIBLE } from '../../service/history/visible.ts';
 import { clean, count, cursors, fail, int, OMITTED, only, page, shrink, stored, TEXT, type Json, type ToolResult } from '../envelope.ts';
 import { GRANT_FROM, grantWhere, narrow, type Grant } from '../grants.ts';
 import { money, sessionMoney } from '../money.ts';
-import { item, LIVE, ROW_COLS, TEXT_FIELDS, type Row } from './sessions.ts';
+import { liveHead, NOT_INCLUDED_HEAD, type Deferred } from '../live.ts';
+import { item, keyOf, ROW_COLS, TEXT_FIELDS, type Row } from './sessions.ts';
 
 const VIEWS = ['summary', 'messages', 'turns', 'tools', 'usage'] as const;
 type View = (typeof VIEWS)[number];
@@ -66,7 +67,7 @@ const SUMMARY_COLS = `${ROW_COLS},
   (SELECT json_object('used', c.used_tokens, 'window', c.window_tokens, 'percentage', c.percentage, 'as_of', c.as_of) FROM context_snapshots c
     WHERE c.session_id = s.id ORDER BY c.generation DESC, c.id DESC LIMIT 1) AS ctx`;
 
-export function sessionTool(db: DatabaseSync, g: Grant, a: Json, now: number): ToolResult {
+export function sessionTool(db: DatabaseSync, g: Grant, a: Json, now: number): ToolResult | Deferred {
   const bad = () => fail('Invalid arguments');
   if (!only(a, ['ref', 'view', 'cursor']) || typeof a.ref !== 'string' || !REF.test(a.ref) || !int(Number(a.ref.slice(1)))) return bad();
   const view = (a.view === undefined ? 'summary' : a.view) as View;
@@ -93,12 +94,17 @@ export function sessionTool(db: DatabaseSync, g: Grant, a: Json, now: number): T
       if (cx) context = { used: count(cx.used), window: count(cx.window), as_of: num(cx.as_of),
         percentage: typeof cx.percentage === 'number' && Number.isFinite(cx.percentage) ? Math.min(100, Math.max(0, cx.percentage)) : null };
     } catch { context = null; }
-    const { ref: _ref, ...fields } = item(row);
-    return shrink({ ...head, ...fields, live: LIVE, coverage, context, cost: money(db, [sessionMoney(db, id)]) }, TEXT_FIELDS);
+    const cost = money(db, [sessionMoney(db, id)]);
+    const k = keyOf(row);
+    // V1C-T06: live state for this one session is asked after the read; the summary is built from the answer
+    return { live: k ? [k] : [], finish: (l) => {
+      const { ref: _ref, ...fields } = item(row, l.available ? l.status : null);
+      return shrink({ ...head, ...fields, live: liveHead(l), coverage, context, cost }, TEXT_FIELDS);
+    } };
   }
   const l = LISTS[view];
   const sql = `SELECT ${l.cols} FROM ${GRANT_FROM} ${l.from} WHERE ${G} AND ${l.cond}${key ? ` AND ${l.after}` : ''} ORDER BY ${l.order} LIMIT 21`;
   const keyArgs = key === null ? [] : view === 'messages' ? [key[0]!, key[0]!, key[1]!] : key;
   const rows = db.prepare(sql).all(id, ...w.args, ...l.extra(id), ...keyArgs) as Q[];
-  return page(head, rows, { item: l.item, minimal: l.minimal, next: (r) => c.encode(l.key(r)) });
+  return page({ ...head, live: NOT_INCLUDED_HEAD }, rows, { item: l.item, minimal: l.minimal, next: (r) => c.encode(l.key(r)) });
 }

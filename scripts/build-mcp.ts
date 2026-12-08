@@ -8,7 +8,8 @@ import { rolldown } from 'rolldown';
 
 const REPO = path.resolve(import.meta.dirname, '..');
 // V1C-T05a (record C r4): node:os for sanitize()'s home directory, node:crypto for the cursor selector digest only
-export const ALLOWED_IMPORTS = ['node:crypto', 'node:fs', 'node:os', 'node:path', 'node:sqlite'];
+// V1C-T06 (record D r3 section 3): node:net for src/mcp/live.ts only, a client of the private Unix socket (bundle test: connect({ path }) form)
+export const ALLOWED_IMPORTS = ['node:crypto', 'node:fs', 'node:net', 'node:os', 'node:path', 'node:sqlite'];
 
 export async function bundleMcp(): Promise<{ code: string; imports: string[] }> {
   const bundle = await rolldown({ input: path.join(REPO, 'src', 'mcp', 'main.ts'), platform: 'node', external: /^node:/, logLevel: 'silent' });

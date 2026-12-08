@@ -6,6 +6,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { clean, count, cursors, fail, int, OMITTED, only, page, PAGE, type Json, type ToolResult } from '../envelope.ts';
 import { GRANT_FROM, grantWhere, type Grant } from '../grants.ts';
+import { NOT_INCLUDED_HEAD } from '../live.ts';
 import { money, sessionMoney } from '../money.ts';
 import { filtersOf } from './sessions.ts';
 
@@ -62,7 +63,7 @@ function sessionsKind(db: DatabaseSync, g: Grant, a: Json, now: number, c: C): T
   const tokens = { input: count(t.uncached_input), output: count(t.output), cache_read: count(t.cache_read), cache_write: count(t.cache_write),
     complete: (t.n as number) > 0 && !t.gaps && !undated };
   const cost = money(db, mine.map((id) => sessionMoney(db, id, filter)));
-  return { content: [{ type: 'text', text: JSON.stringify({ as_of: now, kind: 'sessions', tokens, cost, sessions_counted: mine.length, complete: !more, truncated: false,
+  return { content: [{ type: 'text', text: JSON.stringify({ as_of: now, live: NOT_INCLUDED_HEAD, kind: 'sessions', tokens, cost, sessions_counted: mine.length, complete: !more, truncated: false,
     ...(more ? { next: c.encode([mine.at(-1)!]) } : {}) }) }] };
 }
 
@@ -87,7 +88,7 @@ function scopesKind(db: DatabaseSync, g: Grant, _a: Json, now: number, c: C): To
         window_minutes: count(s.window_minutes), resets_at: int(s.resets_at) ? s.resets_at : null, measured_at: int(s.measured_at) ? s.measured_at : null })),
       ...(streams.length > STREAMS ? { streams_more: true } : {}) };
   };
-  return page({ as_of: now, kind: 'scopes' }, rows, { item: (r) => item(r), minimal: (r) => item(r, true), next: (r) => c.encode([r.id]) });
+  return page({ as_of: now, live: NOT_INCLUDED_HEAD, kind: 'scopes' }, rows, { item: (r) => item(r), minimal: (r) => item(r, true), next: (r) => c.encode([r.id]) });
 }
 
 function historyKind(db: DatabaseSync, g: Grant, a: Json, now: number, c: C): ToolResult {
@@ -106,5 +107,5 @@ function historyKind(db: DatabaseSync, g: Grant, a: Json, now: number, c: C): To
     FROM usage_scopes sc JOIN usage_history h ON h.usage_scope_id = sc.id WHERE ${where.join(' AND ')} ORDER BY h.measured_at, h.id LIMIT ${PAGE + 1}`).all(...args) as (Json & { id: number; measured_at: number })[];
   const item = (r: Json): Json => ({ measured_at: r.measured_at, used_percent: typeof r.used_percent === 'number' ? r.used_percent : null,
     window_minutes: count(r.window_minutes), resets_at: int(r.resets_at) ? r.resets_at : null, source_time_known: r.known === 1 });
-  return page({ as_of: now, kind: 'history', scope: a.scope, stream: clean(a.stream) }, rows, { item, minimal: item, next: (r) => c.encode([r.measured_at, r.id]) });
+  return page({ as_of: now, live: NOT_INCLUDED_HEAD, kind: 'history', scope: a.scope, stream: clean(a.stream) }, rows, { item, minimal: item, next: (r) => c.encode([r.measured_at, r.id]) });
 }

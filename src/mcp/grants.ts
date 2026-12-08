@@ -65,8 +65,9 @@ export function parseGrants(text: string): Grant[] | null {
   return regs.every(validRecord) && new Set(regs.map((r) => r.id)).size === regs.length ? regs : null;
 }
 
-/** [] when absent; null when present but not ours, not private, too large or not valid. */
-export function readGrants(dataDir: string): Grant[] | null {
+/** [] when absent; null when present but not ours, not private, too large or not valid. `identity` (V1C-T06 verifier cache) gets
+ *  the file identity from fstat of the same fd that is read, so a cached result is never paired with another file's key. */
+export function readGrants(dataDir: string, identity?: (key: string) => void): Grant[] | null {
   let fd: number;
   try { fd = openSync(path.join(dataDir, GRANTS_FILE), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (e) {
     return (e as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null;
@@ -75,16 +76,23 @@ export function readGrants(dataDir: string): Grant[] | null {
     const st = fstatSync(fd);
     const uid = process.getuid?.();
     if (!st.isFile() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o077) !== 0 || st.size > MAX_BYTES) return null;
+    const before = identity ? fileKey(fstatSync(fd, { bigint: true })) : null;
     const buf = Buffer.alloc(st.size);
     let n = 0;
     for (let got = 1; n < buf.length && got > 0; n += got) got = readSync(fd, buf, n, buf.length - n, null);
-    return n === buf.length ? parseGrants(new TextDecoder('utf-8', { fatal: true }).decode(buf)) : null;
+    if (n !== buf.length) return null;
+    // only content read whole from an unchanged file names its identity (never a read error, never a file changed meanwhile)
+    if (identity && before === fileKey(fstatSync(fd, { bigint: true }))) identity(before);
+    return parseGrants(new TextDecoder('utf-8', { fatal: true }).decode(buf));
   } catch {
     return null;
   } finally {
     closeSync(fd);
   }
 }
+
+/** A file's identity: any rewrite (the writer's atomic replacement is a new inode) or touch changes it. */
+export const fileKey = (st: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }): string => `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
 
 /** The current record of a registration, or null (never registered, revoked, or an invalid file). */
 export const loadGrant = (dataDir: string, id: string): Grant | null => readGrants(dataDir)?.find((r) => r.id === id) ?? null;

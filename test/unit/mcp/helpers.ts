@@ -1,5 +1,5 @@
 // V1C-T05 (record C r4): a migrated synthetic store and grant for the MCP tool tests. Synthetic data only.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -16,8 +16,9 @@ export function closeAll(): void {
   for (const f of opened.splice(0).reverse()) { try { f(); } catch { /* already closed */ } }
 }
 
-export async function mcpStore() {
-  const dir = mkdtempSync(path.join(tmpdir(), 'xaibo-mcp-tools-'));
+/** prefix: V1C-T06 socket tests use a short one (the run/xaibo.sock path stays under the macOS sun_path limit). */
+export async function mcpStore(prefix = 'xaibo-mcp-tools-') {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
   const file = path.join(dir, 'xaibo.db');
   const { db } = await openStore({ file, backupDir: path.join(dir, 'backups') });
   opened.push(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });

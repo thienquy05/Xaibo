@@ -9,6 +9,11 @@
 // connection is then bound to that registration (at most 8 per registration), frames are at most 256 KiB, run through
 // one round-robin scheduler across registrations (1,000 frames / 16 MiB queued per registration, 128 MiB in all), and a
 // frame of a revoked registration cuts its connection. A frame intake rejects is acked rejected and the connection stays.
+// V1C-T06 (XAIBO-PROD-756; setup record E, record D r3 sections 1-2): an MCP server opens with its own hello {v, mcp, credential},
+// checked only by the MCP verifier (never the install, report or OTLP tokens), then sends exactly one live op (raw frame <= 4 KiB),
+// re-verified at the op and bound to the hello's revision; the reply is one frame, then the connection ends (destroyed after the
+// grace). Global caps before verification (concurrent MCP connections, hellos per second, no per-id state for unverified ids) and a
+// per-registration rate after it. The ids only select: the service's own predicate decides what is answered (mcp-grants.ts).
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
 import net from 'node:net';
@@ -16,9 +21,11 @@ import path from 'node:path';
 import type { Logger } from '../../shared/log.ts';
 import { atomicWrite, privateDir } from '../fs-private.ts';
 import {
-  createDecoder, encodeFrame, FrameError, MAX_FRAME, MAX_REPORT_FRAME, parseEnvelope, parseHello, parseRegistrationHello, PROTOCOL_VERSION,
-  type Ack, type Envelope,
+  createDecoder, encodeFrame, FrameError, MAX_FRAME, MAX_MCP_FRAME, MAX_REPORT_FRAME, parseEnvelope, parseHello, parseLiveOp, parseMcpHello,
+  parseRegistrationHello, PROTOCOL_VERSION, type Ack, type Envelope, type LiveKey,
 } from '../../shared/hook-protocol.ts';
+import type { Grant } from '../../mcp/grants.ts';
+import type { LiveReply } from '../mcp-grants.ts';
 import type { Registration, Registry } from './registrations.ts';
 import type { ReportIntake } from './report.ts';
 
@@ -40,7 +47,14 @@ export interface SocketOptions {
   log?: Logger;
   /** P3-T13b: report producers authenticated by their own registration. */
   reports?: { registry: Registry; intake: Pick<ReportIntake, 'deliver' | 'rejected'> };
+  /** V1C-T06: MCP live reads. verify: the MCP credential check (mcpVerifier); live: the service's own answer (liveAnswer). */
+  mcp?: { verify(id: string, credential: string): Grant | null; live(g: Grant, sessions: LiveKey[]): LiveReply | null; limits?: McpLimits };
 }
+/** Sliding one-second windows: failed MCP verifications (all registrations), requests per verified registration. */
+export interface McpLimits { concurrent: number; failuresPerSecond: number; perRegistrationPerSecond: number }
+export const MCP_LIMITS: McpLimits = { concurrent: 4, failuresPerSecond: 50, perRegistrationPerSecond: 20 };
+/** The time an MCP connection gets for its op after the hello (the client sends both at once). */
+export const MCP_OP_MS = 500;
 export interface SocketServer { path: string; tokenFile: string; close(): Promise<void> }
 
 const SUN_PATH_MAX = 103; // macOS sockaddr_un.sun_path is 104 bytes with the NUL; Linux allows 108
@@ -171,19 +185,40 @@ export async function startSocketServer(o: SocketOptions): Promise<SocketServer>
   const open = new Set<net.Socket>();
   const scheduler = createScheduler();
   const perRegistration = new Map<string, number>();
+  // V1C-T06: MCP caps over sliding one-second windows (timestamp logs, each at most its limit long). Failed verifications count
+  // for everyone, so a flood of junk hellos costs at most that many verifications a second (a same-uid flood can make live state
+  // "unavailable" for a second: inside the disclosed same-uid limit); the per-registration logs are keyed by verified ids only.
+  const mcpLimits = o.mcp?.limits ?? MCP_LIMITS;
+  let mcpOpen = 0;
+  const failures: number[] = [];
+  const mcpRate = new Map<string, number[]>();
+  const expire = (log: number[], now: number) => { while (log.length && now - log[0]! >= 1000) log.shift(); };
+  const registrationOk = (id: string) => {
+    const now = Date.now();
+    for (const [k, log] of mcpRate) { expire(log, now); if (!log.length) mcpRate.delete(k); }
+    const log = mcpRate.get(id) ?? [];
+    if (log.length >= mcpLimits.perRegistrationPerSecond) return false;
+    log.push(now);
+    mcpRate.set(id, log);
+    return true;
+  };
   const handle = (c: net.Socket) => {
     open.add(c);
     let reg: Registration | null = null; // set by a registration hello
-    const push = createDecoder(() => (reg ? MAX_REPORT_FRAME : MAX_FRAME));
+    let mcp: { id: string; credential: string; revision: number } | null = null; // set by an MCP hello
+    let mcpCounted = false;
+    const sizes: number[] = [];
+    const push = createDecoder(() => (reg ? MAX_REPORT_FRAME : mcp ? MAX_MCP_FRAME : MAX_FRAME), sizes);
     const pending: { id: string | null; result: () => Promise<IntakeResult> }[] = [];
     let authed = false;
     let done = false;
     let draining = false;
     let queuedBytes = 0;
     let timer: NodeJS.Timeout | undefined;
-    const arm = () => {
+    let answered = false; // an MCP connection's one reply is out
+    const arm = (ms = deadlineMs) => {
       clearTimeout(timer);
-      timer = setTimeout(() => reject('deadline'), deadlineMs);
+      timer = setTimeout(() => reject('deadline'), ms);
     };
     const stop = () => {
       done = true;
@@ -219,7 +254,23 @@ export async function startSocketServer(o: SocketOptions): Promise<SocketServer>
       stop();
       open.delete(c);
       if (reg) { const n = perRegistration.get(reg.id)! - 1; if (n) perRegistration.set(reg.id, n); else perRegistration.delete(reg.id); }
+      if (mcpCounted) mcpOpen--;
     });
+    /** The one live op of an MCP connection: re-verified, bound to the hello's revision, answered once, then ended. */
+    const live = (f: unknown) => {
+      const op = parseLiveOp(f);
+      if (!op) { reject('shape'); return; }
+      const g = o.mcp!.verify(mcp!.id, mcp!.credential);
+      if (!g || g.revision !== mcp!.revision || !g.sessions) { reject('auth'); return; }
+      if (!registrationOk(g.id)) { reject('busy'); return; }
+      let a: LiveReply | null;
+      try { a = o.mcp!.live(g, op.sessions); } catch { a = null; }
+      if (!a) { reject('unavailable'); return; }
+      stop();
+      answered = true;
+      c.end(encodeFrame({ v: PROTOCOL_VERSION, status: 'ok', as_of: a.as_of, live: a.live }));
+      setTimeout(() => c.destroy(), REJECT_GRACE_MS).unref(); // a client that never closes cannot hold an MCP slot (record D R2-1)
+    };
     /** A report frame of the bound registration, run by the scheduler; a revoked registration ends the connection. */
     const report = (r: Registration, f: unknown) => async (): Promise<IntakeResult> => {
       if (done) return CLOSED; // queued work of a closed connection never reaches intake
@@ -227,8 +278,9 @@ export async function startSocketServer(o: SocketOptions): Promise<SocketServer>
       return o.reports!.intake.deliver(r, f);
     };
     c.on('data', (chunk: Buffer) => {
-      if (done) return;
+      if (done) { if (answered) c.destroy(); return; } // input after the one reply: the connection is over
       let frames: unknown[];
+      sizes.length = 0;
       try { frames = push(chunk); } catch (e) {
         const code = e instanceof FrameError ? e.code : 'frame';
         if (reg) o.reports!.intake.rejected(reg, code);
@@ -236,10 +288,25 @@ export async function startSocketServer(o: SocketOptions): Promise<SocketServer>
         return;
       }
       if (!reg && draining && (queuedBytes += chunk.length) > QUEUE_BYTES) { reject('busy'); return; }
-      for (const f of frames) {
+      for (const [i, f] of frames.entries()) {
         if (done) return;
-        if (!draining) arm();
+        if (!draining && !mcp) arm();
         if (!authed) {
+          const mh = o.mcp ? parseMcpHello(f) : null;
+          if (mh) { // never falls back to any other verifier, nor they to this one
+            const now = Date.now();
+            expire(failures, now);
+            if (failures.length >= mcpLimits.failuresPerSecond || mcpOpen >= mcpLimits.concurrent) { reject('busy'); return; }
+            const g = o.mcp!.verify(mh.mcp, mh.credential);
+            if (!g) { failures.push(now); reject('auth'); return; }
+            mcpOpen++;
+            mcpCounted = true;
+            mcp = { id: g.id, credential: mh.credential, revision: g.revision };
+            authed = true;
+            arm(Math.min(deadlineMs, MCP_OP_MS)); // the op comes with the hello: a peer that holds back holds a slot only this long
+            if (push.state().need > MAX_MCP_FRAME) { reject('oversize'); return; } // a body already declared under the hook limit
+            continue;
+          }
           const rh = o.reports ? parseRegistrationHello(f) : null;
           if (rh) { // never falls back to the install token (review 872 #5)
             const r = o.reports!.registry.verify(rh.registration, rh.token);
@@ -256,6 +323,14 @@ export async function startSocketServer(o: SocketOptions): Promise<SocketServer>
           if (!got || !timingSafeEqual(got, expected)) { reject('auth'); return; }
           authed = true;
           continue;
+        }
+        if (mcp) {
+          // raw length, so a frame decoded in the hello's own chunk (under the hook limit) is bounded too
+          if ((sizes[i] ?? Infinity) > MAX_MCP_FRAME) { reject('oversize'); return; }
+          const st = push.state();
+          if (i < frames.length - 1 || st.held > 0 || st.need >= 0) { reject('shape'); return; } // exactly one frame after the hello, nothing behind it
+          live(f);
+          return;
         }
         if (reg) {
           // a frame decoded in the hello's own chunk was read under the hook limit: re-checked here

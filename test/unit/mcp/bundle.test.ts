@@ -15,7 +15,13 @@ test('the bundle imports only the allowlisted built-ins and has no write or code
   const { code, imports } = await built;
   assert.ok(imports.length > 0);
   for (const i of imports) assert.ok(ALLOWED_IMPORTS.includes(i), i);
-  for (const m of ['net', 'http', 'https', 'tls', 'dgram', 'dns', 'child_process', 'worker_threads', 'vm']) assert.equal(ALLOWED_IMPORTS.includes(`node:${m}`), false);
+  for (const m of ['http', 'https', 'http2', 'tls', 'dgram', 'dns', 'child_process', 'worker_threads', 'vm']) assert.equal(ALLOWED_IMPORTS.includes(`node:${m}`), false);
+  // V1C-T06 (record D r3 section 3, M6): node:net only as a client of the validated Unix path: every connect is the { path } form,
+  // never host/port, and nothing listens
+  const connects = code.match(/\bconnect\(/g) ?? [];
+  assert.ok(connects.length > 0, 'the live client is bundled');
+  assert.equal((code.match(/\bconnect\(\{\s*path\b/g) ?? []).length, connects.length);
+  assert.doesNotMatch(code, /\bcreateServer\b|\.listen\(|createConnection\b/);
   assert.doesNotMatch(code, /\b(writeFile|appendFile|createWriteStream|renameSync|unlinkSync|mkdirSync|rmSync)\b|new Function\(|\beval\(/);
   assert.doesNotMatch(code, /\bajv\b/i);
 });

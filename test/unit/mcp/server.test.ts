@@ -434,3 +434,107 @@ describe('tools', () => {
     assert.equal(s.frames()[1]!.result!.isError, true);
   });
 });
+
+// V1C-T06 (XAIBO-PROD-756, record D r3 section 4): a tool call may be asynchronous (the live request). Frames still run one at a
+// time in order; EOF waits for the pending call; a close while it is pending aborts it and drops its late result; no second exit.
+describe('async tool calls', () => {
+  function deferredTools() {
+    const pending: { resolve: (r: unknown) => void; reject: (e: unknown) => void; signal: AbortSignal | undefined }[] = [];
+    const tools = {
+      list: () => [{ name: 'slow', title: 'Slow', description: 'synthetic', inputSchema: { type: 'object' } }],
+      call: (_n: string, _a: Record<string, unknown>, signal?: AbortSignal) => new Promise((resolve, reject) => { pending.push({ resolve, reject, signal }); }),
+    };
+    return { tools, pending, result: (t: string) => ({ content: [{ type: 'text', text: t }] }) };
+  }
+  function startWith(t: ReturnType<typeof deferredTools>, output?: Writable, chunks: string[] = []) {
+    const input = new PassThrough();
+    const out = output ?? new PassThrough();
+    if (!output) out.on('data', (d) => { chunks.push(String(d)); });
+    const exits: number[] = [];
+    serve({ input, output: out, tools: t.tools as never, exit: (c) => { exits.push(c); } });
+    const frames = () => chunks.join('').split('\n').slice(0, -1).map((l) => JSON.parse(l) as Frame);
+    const send = (...m: object[]) => { input.write(`${m.map((x) => JSON.stringify(x)).join('\n')}\n`); };
+    return { input, out, exits, frames, send };
+  }
+  const slow = (id: number) => call(id, { name: 'slow', arguments: {} });
+  async function readyWith(t: ReturnType<typeof deferredTools>, output?: Writable, chunks?: string[]) {
+    const s = startWith(t, output, chunks);
+    s.send(init(), initialized);
+    await settle();
+    return s;
+  }
+
+  test('a pending call holds later frames; answers stay in order', async () => {
+    const t = deferredTools();
+    const s = await readyWith(t);
+    s.send(slow(2), req(3, 'ping'));
+    await settle();
+    assert.deepEqual(s.frames().map((f) => f.id), [1], 'ping waits behind the pending call');
+    t.pending[0]!.resolve(t.result('done'));
+    await settle();
+    assert.deepEqual(s.frames().map((f) => f.id), [1, 2, 3]);
+    assert.equal(text(s.frames()[1]), 'done');
+  });
+
+  test('EOF waits for the pending call, answers it, then exits 0 once', async () => {
+    const t = deferredTools();
+    const s = await readyWith(t);
+    s.send(slow(2));
+    s.input.end();
+    await settle();
+    assert.deepEqual(s.exits, []);
+    t.pending[0]!.resolve(t.result('late but owed'));
+    await settle();
+    assert.deepEqual(s.frames().map((f) => f.id), [1, 2]);
+    assert.deepEqual(s.exits, [0]);
+  });
+
+  test('a rejecting call is an internal error', async () => {
+    const t = deferredTools();
+    const s = await readyWith(t);
+    s.send(slow(2));
+    await settle();
+    t.pending[0]!.reject(new Error('boom'));
+    await settle();
+    assert.equal(errOf(s.frames()[1]), -32603);
+  });
+
+  for (const [name, act] of [
+    ['a duplicate of the executing id', (s: ReturnType<typeof startWith>) => s.send(slow(2))],
+    ['queue overflow while pending', (s: ReturnType<typeof startWith>) => { for (let i = 0; i < LIMITS.queue + 1; i++) s.send(req(100 + i, 'ping')); }],
+    ['a framing failure', (s: ReturnType<typeof startWith>) => { s.input.write('{not json\n'); }],
+    ['EPIPE', (s: ReturnType<typeof startWith>) => { s.out.emit('error', Object.assign(new Error('EPIPE'), { code: 'EPIPE' })); }],
+  ] as [string, (s: ReturnType<typeof startWith>) => void][]) {
+    test(`${name} before the call settles: aborted, no late reply, one exit`, async () => {
+      const t = deferredTools();
+      const s = await readyWith(t);
+      s.send(slow(2));
+      await settle();
+      act(s);
+      await settle();
+      assert.equal(s.exits.length, 1);
+      assert.equal(t.pending[0]!.signal?.aborted, true, 'the pending call is aborted');
+      const n = s.frames().length;
+      t.pending[0]!.resolve(t.result('too late'));
+      await settle();
+      assert.equal(s.frames().length, n, 'no reply after the close');
+      assert.ok(!s.frames().some((f) => text(f) === 'too late'));
+      assert.equal(s.exits.length, 1);
+    });
+  }
+
+  test('a completion that meets stdout backpressure holds the next frame until the drain', async () => {
+    const t = deferredTools();
+    const st = stalled();
+    const s = await readyWith(t, st.w, st.chunks);
+    await st.release();
+    s.send(slow(2), req(3, 'ping'));
+    await settle();
+    t.pending[0]!.resolve(t.result('x'.repeat(64)));
+    await settle();
+    const ids = () => st.chunks.join('').split('\n').slice(0, -1).map((l) => (JSON.parse(l) as Frame).id);
+    assert.deepEqual(ids(), [1, 2], 'the ping waits for the drain');
+    await st.release();
+    assert.deepEqual(ids(), [1, 2, 3]);
+  });
+});

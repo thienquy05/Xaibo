@@ -42,6 +42,7 @@ import { createLaunchWorktreeStore, type LaunchWorktreeStore } from './worktrees
 import { retainMissions } from './missions/report.ts';
 import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
+import { liveAnswer, mcpVerifier } from './mcp-grants.ts';
 import { createOtlp, type SweepResult } from './receivers/otlp.ts';
 import { createLossLedger, ingestOtlp, readReceipt } from './adapters/generic/otel.ts';
 import { sweepOtlp } from './integrations/otel.ts';
@@ -548,6 +549,8 @@ export async function boot(o: BootOptions): Promise<Service> {
     synced = true;
     hooks = await startHooks({
       dataDir: o.dataDir, db, writer, ...(o.log ? { log: o.log } : {}),
+      // V1C-T06 (record D r3 section 2): MCP live reads, verified against mcp-grants.json and answered through status() (terminal facets kept)
+      mcp: { verify: mcpVerifier(o.dataDir).verify, live: liveAnswer(db, status, clock) },
       onAccepted: (ms) => { accepted++; if (ms !== null) observe(hookStage, ms); }, // V1B-T12a
       publish: (e, durable) => {
         // only attributed deliveries (a synced profile of the same agent) drive status (security review L1)

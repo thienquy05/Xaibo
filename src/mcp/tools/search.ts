@@ -17,6 +17,7 @@ import { QUERY_MAX } from '../../shared/ipc.ts';
 import { sanitize } from '../../shared/sanitize.ts';
 import { cursors, fail, int, OMITTED, only, page, PAGE, stored, type Json, type ToolResult } from '../envelope.ts';
 import { grantJoin, grantWhere, type Grant } from '../grants.ts';
+import { NOT_INCLUDED_HEAD } from '../live.ts';
 import { filtersOf } from './sessions.ts';
 
 const EXAMINE_MAX = 2000;
@@ -66,7 +67,7 @@ export function searchTool(db: DatabaseSync, g: Grant, a: Json, now: number): To
     if (hits.length > PAGE || examined >= EXAMINE_MAX) break;
   }
   const ended = hits.length <= PAGE && examined < EXAMINE_MAX; // every match past the cursor was examined
-  return page({ as_of: now }, hits, {
+  return page({ as_of: now, live: NOT_INCLUDED_HEAD }, hits, { // V1C-T06 (EC-65): history only, never live
     item: (h) => ({ ref: `s${h.sid}`, at: int(h.at) ? h.at : null, snippet: h.snippet }),
     minimal: (h) => ({ ref: `s${h.sid}`, at: int(h.at) ? h.at : null, snippet: OMITTED }),
     next: (h) => c.encode([h.event]),

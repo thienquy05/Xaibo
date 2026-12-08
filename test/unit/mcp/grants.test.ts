@@ -122,14 +122,16 @@ describe('filters narrow, never widen', () => {
 
 describe('the grant is checked before any DB access', () => {
   const spy = () => { const s = { reads: 0 }; const db: ReadDb = { read: (fn) => { s.reads++; try { return { ok: true, value: fn(null as never) }; } catch { return { ok: false, error: 'failed' }; } }, close() {} }; /* as readDb: a throw is 'failed' */ return { s, db }; };
-  const text = (r: ReturnType<ReturnType<typeof mcpTools>['call']>) => r?.content[0]?.text;
+  type R = ReturnType<ReturnType<typeof mcpTools>['call']>;
+  const sync = (r: R) => r as Exclude<R, Promise<unknown>>; // no live source: every result is synchronous (V1C-T06)
+  const text = (r: R) => sync(r)?.content[0]?.text;
   test('no record, an invalid file or a revoked record -> denied with no read', () => {
     for (const g of [null]) {
       const { s, db } = spy();
       const t = mcpTools({ db, grant: () => g });
       for (const n of ['sessions', 'session', 'search', 'usage']) {
         const r = t.call(n, {});
-        assert.equal(r?.isError, true);
+        assert.equal(sync(r)?.isError, true);
         assert.equal(text(r), 'Xaibo access not granted');
       }
       assert.equal(s.reads, 0);
@@ -162,7 +164,7 @@ describe('the grant is checked before any DB access', () => {
     let g: Grant = { ...(rec() as unknown as Grant), control: true };
     const t = mcpTools({ db, grant: () => g });
     assert.deepEqual(t.list().map((d) => d.name), ['sessions', 'session', 'search', 'usage', 'control']);
-    assert.equal(t.call('control', {})?.isError, true);
+    assert.equal(sync(t.call('control', {}))?.isError, true);
     g = { ...g, control: false };
     assert.deepEqual(t.list().map((d) => d.name), ['sessions', 'session', 'search', 'usage']);
     assert.equal(t.call('control', {}), null); // unlisted -> protocol error

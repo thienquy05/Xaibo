@@ -6,6 +6,10 @@
 // id still outstanding (queued, or answered but not yet drained), or more than 32 queued frames writes one fixed error frame and closes (exit 1). Frames run one at a time in
 // order; while stdout needs a drain no frame runs and input is paused; no drain in 30 s closes. EOF answers every accepted frame,
 // drops an unterminated tail and exits 0; a write error (EPIPE) exits 0. Error frames carry fixed messages and never data.
+// V1C-T06 (XAIBO-PROD-756; record D r3 section 4): a tool call may return a promise (the live request, bounded by its own budget).
+// One call at a time: while it is pending no other frame runs (input is still read into the bounded queue); its id stays
+// outstanding until its reply is written; a close while it is pending aborts it and drops its late result (no write, no second
+// exit); EOF waits for it. A rejected call is -32603.
 import type { Readable, Writable } from 'node:stream';
 import { isObj } from '../shared/ipc.ts';
 import type { Tools } from './tools.ts';
@@ -74,6 +78,7 @@ export function serve(o: ServeOptions): void {
   let held: string | null = null; // the id whose answer is still waiting for a drain: it stays outstanding until then
   let pending: Buffer[] = [];
   let pendingBytes = 0;
+  let inflight: AbortController | null = null; // the pending asynchronous call
   const queue: Frame[] = [];
   const queued = new Set<string>();
 
@@ -83,6 +88,8 @@ export function serve(o: ServeOptions): void {
     if (closed) return;
     closed = true;
     clearTimeout(drainTimer);
+    inflight?.abort();
+    inflight = null;
     queue.length = 0;
     o.input.off('data', onData);
     o.input.off('end', onEnd);
@@ -92,7 +99,7 @@ export function serve(o: ServeOptions): void {
   // never a second reply under an id that is still outstanding
   const close = (code: number, id: Id | null) => { if (!closed) { write(fail(code, id !== null && queued.has(idKey(id)) ? null : id)); stop(1); } };
 
-  function respond(f: Extract<Frame, { kind: 'request' }>): Obj {
+  function respond(f: Extract<Frame, { kind: 'request' }>, signal: AbortSignal): Obj | Promise<Obj> {
     const p = f.params;
     switch (f.method) {
       case 'ping': return { result: {} };
@@ -109,30 +116,46 @@ export function serve(o: ServeOptions): void {
         if (state !== 'ready') return fail(-32600, f.id);
         const args = p?.arguments;
         if (!p || typeof p.name !== 'string' || (args !== undefined && !isObj(args))) return fail(-32602, f.id);
-        const r = o.tools.call(p.name, args ?? {});
-        return r ? { result: r } : fail(-32602, f.id);
+        const r = o.tools.call(p.name, args ?? {}, signal);
+        const wrap = (x: unknown): Obj => (x ? { result: x } : fail(-32602, f.id));
+        return r instanceof Promise ? r.then(wrap, () => fail(-32603, f.id)) : wrap(r);
       }
       default: return fail(-32601, f.id);
     }
   }
 
+  function answer(id: Id, reply: Obj) {
+    if (write({ id, ...reply })) queued.delete(idKey(id));
+    else {
+      held = idKey(id);
+      blocked = true;
+      o.input.pause();
+      drainTimer = setTimeout(() => stop(1), LIMITS.drainMs);
+      drainTimer.unref?.();
+    }
+  }
+
   function pump() {
-    while (!closed && !blocked && queue.length > 0) {
+    while (!closed && !blocked && !inflight && queue.length > 0) {
       const f = queue.shift()!;
       if (f.kind === 'notification') { if (f.method === 'notifications/initialized' && state === 'awaiting-initialized') state = 'ready'; continue; }
       if (f.kind === 'response') continue; // we never send requests
-      let reply: Obj;
-      try { reply = respond(f); } catch { reply = fail(-32603, f.id); }
-      if (write({ id: f.id, ...reply })) queued.delete(idKey(f.id));
-      else {
-        held = idKey(f.id);
-        blocked = true;
-        o.input.pause();
-        drainTimer = setTimeout(() => stop(1), LIMITS.drainMs);
-        drainTimer.unref?.();
+      const ac = new AbortController();
+      let reply: Obj | Promise<Obj>;
+      try { reply = respond(f, ac.signal); } catch { reply = fail(-32603, f.id); }
+      if (reply instanceof Promise) {
+        inflight = ac;
+        void reply.catch(() => fail(-32603, f.id)).then((r) => {
+          if (inflight !== ac) return; // closed meanwhile: dropped, never written
+          inflight = null;
+          answer(f.id, r);
+          pump();
+        });
+        return;
       }
+      answer(f.id, reply);
     }
-    if (!closed && !blocked && ended && queue.length === 0) stop(0);
+    if (!closed && !blocked && !inflight && ended && queue.length === 0) stop(0);
   }
 
   function accept(line: Buffer): boolean {
