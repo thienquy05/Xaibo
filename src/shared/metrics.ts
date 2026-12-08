@@ -4,15 +4,15 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import path from 'node:path';
 import { validateSample, type MetricSample } from './ipc.ts';
-// V1B-T12a: parsePaintStats lives in ipc.ts (renderer-safe, no node imports); XAIBO-PROD-721 (V1B-T12b review #14): so do the
-// schema and validateSample, which the renderer needs to re-check main's Diagnostics replies. Re-exported here unchanged.
-export { METRIC_GAP_REASONS as GAP_REASONS, METRIC_CAP, METRIC_KEYS, parsePaintStats, validateSample, type MetricGapReason as GapReason, type MetricKey, type MetricSample } from './ipc.ts';
+// XAIBO-PROD-721 (V1B-T12b review #14): the schema and validateSample live in ipc.ts (renderer-safe, no node imports), which the
+// renderer needs to re-check main's Diagnostics replies. Re-exported here unchanged for the service.
+export { METRIC_CAP, METRIC_KEYS, validateSample, type MetricKey, type MetricSample } from './ipc.ts';
 
 export const RETAIN_MS = 30 * 86_400_000;
 export const RETAIN_BYTES = 16 * 1024 * 1024;
 export const PAGE_MAX = 288;
 /** Day file names; anything else in the dir is never read or counted. */
-export const DAY_FILE = /^\d{4}-\d{2}-\d{2}\.jsonl$/;
+const DAY_FILE = /^\d{4}-\d{2}-\d{2}\.jsonl$/;
 
 const code = (e: unknown) => (e as NodeJS.ErrnoException).code;
 
@@ -28,14 +28,9 @@ export function dayFiles(dir: string): { name: string; bytes: number; size: numb
   return out;
 }
 
-/** The valid samples of one file in file order; invalid lines counted. A file over `budget` bytes is one skipped item. */
-export function readDay(file: string, budget = RETAIN_BYTES): { samples: MetricSample[]; skipped: number } {
-  const { samples, skipped } = scanDay(file, budget);
-  return { samples, skipped };
-}
-
-/** readDay plus the bytes actually read (what readMetrics charges its budget with). */
-function scanDay(file: string, budget: number): { samples: MetricSample[]; skipped: number; bytes: number } {
+/** The valid samples of one file in file order; invalid lines counted; bytes actually read (what readMetrics charges its budget
+ *  with). A file over `budget` bytes is one skipped item. */
+export function readDay(file: string, budget = RETAIN_BYTES): { samples: MetricSample[]; skipped: number; bytes: number } {
   const parts: Buffer[] = [];
   let bytes = 0;
   // XAIBO-PROD-741 (GB-1 c3): never through a symlink, and a file over RETAIN_BYTES is one skipped item, never read whole
@@ -91,7 +86,7 @@ export function readMetrics(dir: string, o: { now: number; before?: number; limi
   const firstSample = (r: { samples: MetricSample[] }) => (o.before === undefined ? r.samples.find((x) => x.t1 >= from)?.t0 ?? null : null);
   for (let i = files.length - 1; i >= 0 && files[i]!.name >= first && samples.length < limit; i--) {
     if (last !== null && files[i]!.name > last) continue;
-    const r = scanDay(path.join(dir, files[i]!.name), Math.max(0, left));
+    const r = readDay(path.join(dir, files[i]!.name), Math.max(0, left));
     left -= r.bytes;
     lo = i;
     skipped += r.skipped;
@@ -100,7 +95,7 @@ export function readMetrics(dir: string, o: { now: number; before?: number; limi
   }
   if (o.before === undefined) {
     for (let i = files.findIndex((f) => f.name >= first); i >= 0 && i < lo; i++) {
-      const r = scanDay(path.join(dir, files[i]!.name), Math.max(0, left));
+      const r = readDay(path.join(dir, files[i]!.name), Math.max(0, left));
       left -= r.bytes;
       skipped += r.skipped; // XAIBO-PROD-744 (GB-4 c3): a file the oldest scan could not read within the budget is disclosed
       const t = firstSample(r);

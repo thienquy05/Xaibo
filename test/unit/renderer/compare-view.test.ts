@@ -52,6 +52,8 @@ test('ranges: local month to date by default; custom start/end inclusive, with c
   assert.deepEqual(rangeOf({ kind: 'custom', start: '2026-11-03', end: '2026-11-05' }, NOW), { from: Date.UTC(2026, 10, 3), to: Date.UTC(2026, 10, 6) });
   assert.deepEqual(rangeOf({ kind: 'custom', start: '', end: '2026-11-05' }, NOW), { error: 'Enter a start date and an end date.' });
   assert.deepEqual(rangeOf({ kind: 'custom', start: '2026-11-05', end: '2026-11-03' }, NOW), { error: 'The end date is before the start date.' });
+  // XAIBO-PROD-750 (V1B-CL, T07b low): the service drops a start at or before 1970, so the view says so instead of loading forever
+  assert.deepEqual(rangeOf({ kind: 'custom', start: '1969-12-31', end: '1970-01-02' }, NOW), { error: 'Choose a start date after 1970-01-01.' });
   assert.deepEqual(rangeOf({ kind: 'custom', start: '2025-01-01', end: '2026-11-03' }, NOW), { error: 'Choose a range of at most 400 days.' });
   assert.equal(rangeText({ kind: 'month' }, NOW), 'Month to date from 2026-12-01');
   assert.equal(rangeText({ kind: 'custom', start: '2026-11-03', end: '2026-11-05' }, NOW), '2026-11-03 to 2026-11-05');

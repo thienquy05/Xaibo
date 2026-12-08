@@ -14,9 +14,7 @@ import type { LogFields } from '../../shared/log.ts';
 import { profileLabel } from '../api.ts';
 import { monthStatus, type MonthStatus } from './availability.ts';
 import { filterMonthly, liveMonthly, monthOf, scopeKey, type Monthly } from './monthly.ts';
-import { runWorker } from '../worker.ts';
-
-const WORKER_CODE = /^(timeout|store|error|exit-\d+)$/;
+import { runWorker, WORKER_CODE } from '../worker.ts';
 
 export interface LedgerInput { monthly: Monthly; status: MonthStatus[]; scopeLabels: Record<string, string> }
 

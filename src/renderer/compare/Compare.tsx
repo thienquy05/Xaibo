@@ -11,6 +11,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { COMPARE_METRICS, type CompareFilter, type CompareMetricId, type CompareRow, type MapGroup } from '../../shared/ipc.ts';
 import { Icon } from '../status/StatusBadge.tsx';
+import { utcOffset } from '../model.ts';
 import { visible } from '../text.ts';
 import { barsOf, COMPARE_LABEL, completeness, rangeOf, rangeText, summaryText, valueText, type RangeDraft } from './compare-view.ts';
 
@@ -20,9 +21,9 @@ export interface CompareApi {
   projects?(): Promise<{ key: string; label: string; group: MapGroup }[]>;
   models?(): Promise<string[]>;
 }
-export interface Draft { agent: string; model: string; project: string; range: 'month' | 'custom'; start: string; end: string }
+interface Draft { agent: string; model: string; project: string; range: 'month' | 'custom'; start: string; end: string }
 export interface CompareSnap { draft: Draft; applied: Draft; metric: CompareMetricId }
-export const DEFAULT_DRAFT: Draft = { agent: '', model: '', project: '', range: 'month', start: '', end: '' };
+const DEFAULT_DRAFT: Draft = { agent: '', model: '', project: '', range: 'month', start: '', end: '' };
 const PLOT = 160, COL = 120, TOP = 28, HEIGHT = 220;
 const rangeDraft = (d: Draft): RangeDraft => (d.range === 'month' ? { kind: 'month' } : { kind: 'custom', start: d.start, end: d.end });
 /** scope: XAIBO-PROD-741 (GB-1 d1): the summary text of the request this result answers. */
@@ -154,7 +155,6 @@ function lines(t: string): string[] {
   const cut = t.lastIndexOf(' ', Math.ceil(t.length / 2) + 4);
   return cut > 0 ? [t.slice(0, cut), t.slice(cut + 1)] : [t];
 }
-const utcOffset = () => { const o = -new Date().getTimezoneOffset(), a = Math.abs(o); return `UTC${o < 0 ? '-' : '+'}${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')}`; };
 
 function Chart({ rows, metric, name }: { rows: CompareRow[]; metric: CompareMetricId; name: (agent: string) => string }) {
   // ponytail: one page of bars (adapters define at most a handful of agents); add the 12-per-page controls if that grows

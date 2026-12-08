@@ -107,23 +107,18 @@ export function dialogStep(s: DialogState, e: DialogEvent): { s: DialogState; se
 const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
 const removed = (kind: ActionKind, o: ConnectOutcome) => (kind === 'tee' ? { done: true, text: `Status-line tee off${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.` } : { done: true, text: `${kind === 'uninstall' ? 'Uninstalled from all profiles' : 'Disconnected'}: ${n(o.reverted.filter((x) => x.result !== 'unchanged').length, 'entry', 'entries')} removed or restored${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.` });
 function outcomeText(kind: ActionKind, r: Reply, enabled = true): { done: boolean; text: string } {
-  if (kind === 'notify') { // XAIBO-PROD-739 (design §6.16.4; T06c2 design review 4): a conflict keeps the modal; history always stays
+  // XAIBO-PROD-732 (review r1 #6), XAIBO-PROD-739 (design §6.16.4; T06c2 design review 4): a conflict keeps the modal; history
+  // always stays. XAIBO-PROD-750 (V1B-CL #12): one block, the noun differs; telemetry also says its access was removed.
+  if (kind === 'notify' || kind === 'telemetry') {
+    const noun = kind === 'notify' ? 'Codex notify' : 'Telemetry';
     if (r.status === 'applied') return { done: true, text: 'Configured · waiting for first data.' };
-    if (enabled && r.status === 'partial') return { done: false, text: 'Codex notify may be partly configured. Check the panel before trying again.' };
+    if (enabled && r.status === 'partial') return { done: false, text: `${noun} may be partly configured. Check the panel before trying again.` }; // diff review NIT-3
     if ((r.status === 'disconnected' || r.status === 'partial') && 'remaining' in r) {
-      if (r.conflicts.length) return { done: false, text: `Configuration conflict — your changes were kept (${n(r.conflicts.length, 'changed value')}). The configuration needs review.` };
-      if (r.status === 'disconnected' || (!r.remaining.length && r.code === undefined)) return { done: true, text: 'Codex notify removed. Existing history remains available.' };
+      if (r.conflicts.length) return { done: false, text: `Configuration conflict — your changes were kept (${n(r.conflicts.length, 'changed value')}). ${kind === 'telemetry' ? 'Access was removed; the' : 'The'} configuration needs review.` };
+      if (r.status === 'disconnected' || (!r.remaining.length && r.code === undefined)) return { done: true, text: `${noun} removed. Existing history remains available.` };
     }
     // diff review 1: after an apply, unknown means the result is unknown (it may have been applied): the shared words, never "Nothing was changed"
-    if (r.status === 'refused') return { done: false, text: r.code === 'unknown' ? refusalText(r.code) : refusalFor('notify', r.code) };
-  }
-  if (kind === 'telemetry') { // XAIBO-PROD-732 (review r1 #6): a conflict keeps the modal; history always stays
-    if (r.status === 'applied') return { done: true, text: 'Configured · waiting for first data.' };
-    if (enabled && r.status === 'partial') return { done: false, text: 'Telemetry may be partly configured. Check the panel before trying again.' }; // diff review NIT-3
-    if ((r.status === 'disconnected' || r.status === 'partial') && 'remaining' in r) {
-      if (r.conflicts.length) return { done: false, text: `Configuration conflict — your changes were kept (${n(r.conflicts.length, 'changed value')}). Access was removed; the configuration needs review.` };
-      if (r.status === 'disconnected' || (!r.remaining.length && r.code === undefined)) return { done: true, text: 'Telemetry removed. Existing history remains available.' };
-    }
+    if (kind === 'notify' && r.status === 'refused') return { done: false, text: r.code === 'unknown' ? refusalText(r.code) : refusalFor('notify', r.code) };
   }
   switch (r.status) {
     case 'applied': return kind === 'tee' ? { done: true, text: 'Status-line tee on.' } : { done: true, text: `Changes applied.${r.trustSteps.length ? ' Hooks installed, awaiting trust.' : ''}` };
@@ -243,8 +238,9 @@ export function previewItems(s: DialogState, d: IntegrationDetail): Item[] {
   const p = s.preview;
   if (!p) return [];
   if ('steps' in p && s.action.kind === 'tee') return [{ id: 'tee', title: 'Status-line tee', check: null, lines: p.steps.flatMap(diffLines) }]; // the toggle was the choice
-  if ('steps' in p && s.action.kind === 'notify') return [{ id: 'notify', title: 'Codex notify', check: null, lines: p.steps.flatMap(diffLines) }]; // XAIBO-PROD-739
-  if ('steps' in p && s.action.kind === 'telemetry') return [{ id: 'telemetry', title: `${s.action.agent === 'claude' ? 'Claude' : 'Codex'} telemetry`, check: null, lines: p.steps.flatMap(diffLines) }];
+  if ('steps' in p && (s.action.kind === 'notify' || s.action.kind === 'telemetry')) { // XAIBO-PROD-739; XAIBO-PROD-750 (V1B-CL #12): one block
+    return [{ id: s.action.kind, title: s.action.kind === 'notify' ? 'Codex notify' : `${s.action.agent === 'claude' ? 'Claude' : 'Codex'} telemetry`, check: null, lines: p.steps.flatMap(diffLines) }];
+  }
   if ('steps' in p) {
     const hooks = p.steps.filter((st) => st.route !== 'claude-retention'), keep = p.steps.filter((st) => st.route === 'claude-retention');
     const out: Item[] = hooks.length ? [{ id: 'hooks', title: 'Lifecycle hooks (required)', check: 'required', lines: hooks.flatMap(diffLines) }] : [];

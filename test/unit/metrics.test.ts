@@ -14,7 +14,8 @@ import { buildBundle } from '../../src/main/diagnostics.ts';
 import { createPaintStats } from '../../src/renderer/paint-stats.ts';
 import { createMetricsStore, prune, type Tick } from '../../src/service/metrics/store.ts';
 import { EGRESS } from '../../src/shared/egress.ts';
-import { GAP_REASONS, METRIC_CAP, METRIC_KEYS, PAGE_MAX, parsePaintStats, readDay, readMetrics, RETAIN_BYTES, RETAIN_MS, validateSample, type MetricSample } from '../../src/shared/metrics.ts';
+import { METRIC_CAP, METRIC_KEYS, PAGE_MAX, readDay, readMetrics, RETAIN_BYTES, RETAIN_MS, validateSample, type MetricSample } from '../../src/shared/metrics.ts';
+import { METRIC_GAP_REASONS as GAP_REASONS, parsePaintStats } from '../../src/shared/ipc.ts';
 import { canaries } from '../helpers/canary.ts';
 import { tempDir } from '../helpers/tmp.ts';
 
@@ -470,16 +471,16 @@ test('parsePaintStats: exact keys, finite >= 0, n an integer <= 1e6, maxMs <= su
 test('createPaintStats: first push of a frame only; painted adds the duration; no-op without a push; take resets', () => {
   const p = createPaintStats();
   assert.deepEqual(p.take(), { n: 0, sumMs: 0, maxMs: 0 });
-  p.painted(50); // nothing pending
+  p.painted(p.begin(), 50); // nothing pending
   p.pushed(100);
   p.pushed(110); // a later push before paint is ignored
-  p.painted(130);
-  p.painted(140); // the pending push was cleared
+  p.painted(p.begin(), 130);
+  p.painted(p.begin(), 140); // the pending push was cleared
   p.pushed(200);
-  p.painted(250);
+  p.painted(p.begin(), 250);
   p.pushed(300);
-  p.painted(290); // a negative duration is dropped
-  p.painted(400);
+  p.painted(p.begin(), 290); // a negative duration is dropped
+  p.painted(p.begin(), 400);
   assert.deepEqual(p.take(), { n: 2, sumMs: 80, maxMs: 50 });
   assert.deepEqual(p.take(), { n: 0, sumMs: 0, maxMs: 0 }, 'take resets');
 });
@@ -489,10 +490,10 @@ test('createPaintStats: cancel clears the pending push; a paint after cancel rec
   const p = createPaintStats();
   p.pushed(100);
   p.cancel();
-  p.painted(5_000);
+  p.painted(p.begin(), 5_000);
   assert.deepEqual(p.take(), { n: 0, sumMs: 0, maxMs: 0 });
   p.pushed(6_000); // the next push starts fresh
-  p.painted(6_016);
+  p.painted(p.begin(), 6_016);
   assert.deepEqual(p.take(), { n: 1, sumMs: 16, maxMs: 16 });
 });
 
@@ -664,7 +665,7 @@ test('readDay on a FIFO named like a day file returns skipped without blocking',
   const code = `const { readDay } = await import(${JSON.stringify(url)}); process.stdout.write(JSON.stringify(readDay(${JSON.stringify(fifo)})));`;
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 5_000 });
   assert.equal(r.signal, null, 'readDay blocked on the FIFO (child killed at the 5 s timeout)');
-  assert.deepEqual(JSON.parse(r.stdout), { samples: [], skipped: 1 });
+  assert.deepEqual(JSON.parse(r.stdout), { samples: [], skipped: 1, bytes: 0 });
 });
 
 // Gate B r3 c3 (GB-3, XAIBO-PROD-743): readMetrics bounds what it actually reads, not only what it listed. The query budget (RETAIN_BYTES)

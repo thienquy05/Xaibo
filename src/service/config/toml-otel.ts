@@ -14,26 +14,26 @@ import { ConfigError, type Owned } from './transaction.ts';
 
 export const OTEL_BEGIN = '# >>> xaibo otel (managed by Xaibo; remove it from Xaibo) >>>';
 export const OTEL_END = '# <<< xaibo otel <<<';
-export const KEPT = '# xaibo-kept: ';
+const KEPT = '# xaibo-kept: ';
 const KEYS = ['log_user_prompt', 'exporter', 'metrics_exporter'] as const;
 const HEADER = /^[ \t]*\[[ \t]*(?:otel|"otel"|'otel')[ \t]*\][ \t]*(?:#.*)?\r?\n?$/;
 const OTHER_OTEL = /^[ \t]*\[(?:\[[ \t]*(?:otel|"otel"|'otel')|[ \t]*(?:otel|"otel"|'otel')[ \t]*\.)/; // [[otel or [otel.x
-const TABLE = /^[ \t]*\[/;
+export const TABLE = /^[ \t]*\[/;
 const BLANK = /^[ \t]*(?:#.*)?\r?\n?$/;
 const PLAIN = new RegExp(`^[ \\t]*(?:${KEYS.join('|')}|"(?:${KEYS.join('|')})")[ \\t]*=`);
 const NAMES = new RegExp(`^[ \\t]*["']?(?:${KEYS.join('|')})\\b`);
 
 export interface CodexOtelEdit { after: string; block: string; kept: string[]; prefix: string; owned: Owned[] }
-type Doc = Record<string, unknown>;
-const fail = (code: ConfigError['code']): never => { throw new ConfigError(code); };
+export type Doc = Record<string, unknown>;
+export const fail = (code: ConfigError['code']): never => { throw new ConfigError(code); };
 
-function doc(text: string): Doc {
+export function doc(text: string): Doc {
   if (text.startsWith('\u{feff}')) fail('bom');
   // smol-toml returns null-prototype objects: cloned to ordinary ones, so deep equality with plain values holds
   try { return structuredClone(parse(text)) as Doc; } catch { return fail('invalid-toml'); } // the parser's message can quote content
 }
-const lines = (t: string) => t.split(/(?<=\n)/).filter((l) => l !== '');
-const tryParse = (t: string): Doc | null => { try { return structuredClone(parse(t)) as Doc; } catch { return null; } };
+export const lines = (t: string) => t.split(/(?<=\n)/).filter((l) => l !== '');
+export const tryParse = (t: string): Doc | null => { try { return structuredClone(parse(t)) as Doc; } catch { return null; } };
 
 /** The supported table's header line and the lines of the three keys, or null (unsupported). */
 function region(ls: string[], otel: unknown): { header: number; keys: number[] } | null {
@@ -106,7 +106,6 @@ export function codexOtelEdit(text: string | null, v: { port: number; token: str
   return edit;
 }
 
-/** The current text without Xaibo's block and kept prefixes, or null when that cannot be done safely (a conflict). */
 /** The text without Xaibo's marker block (exactly once) and the separator it added before it where removing that is safe; null when the
  *  block is missing or duplicated. Shared by the codex-otel and codex-notify text routes (XAIBO-PROD-736). */
 export function cutBlock(current: string, block: string, prefix: string): string | null {
@@ -120,6 +119,7 @@ export function cutBlock(current: string, block: string, prefix: string): string
   return (safe ? cut : head) + tail;
 }
 
+/** The current text without Xaibo's block and kept prefixes, or null when that cannot be done safely (a conflict). */
 export function codexOtelRevert(current: string, e: Pick<CodexOtelEdit, 'block' | 'kept' | 'prefix' | 'owned'>): string | null {
   const cutOut = cutBlock(current, e.block, e.prefix);
   if (cutOut === null) return null;

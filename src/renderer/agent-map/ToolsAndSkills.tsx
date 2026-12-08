@@ -14,7 +14,7 @@ import { visible } from '../text.ts';
 import { ABSENCE_NOTE, EMPTY, facetLabels, facetSpoken, facetText, FILTER_LABEL, FILTERS, gapText, kindText, limits, PAGE, READ_FAILED, shown, type Filter } from './inspector-view.ts';
 
 type Reply = Extract<PortMessage, { type: 'inspector'; items: unknown }>;
-export type InspectorAnswer = Omit<Reply, 'v' | 'type' | 'id'>;
+type InspectorAnswer = Omit<Reply, 'v' | 'type' | 'id'>;
 export type InspectorFetch = (profile: string) => Promise<InspectorAnswer>;
 
 /** The state word in bold, then its source, scope and time or its reason; a screen reader hears the copy-row sentence instead. */

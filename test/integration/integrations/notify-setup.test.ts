@@ -8,10 +8,10 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ConfigError, readManifest, type Bounds } from '../../../src/service/config/transaction.ts';
+import { ConfigError, readManifest, revert, type Bounds } from '../../../src/service/config/transaction.ts';
 const readRetired = (dataDir: string) => JSON.parse(readFileSync(join(dataDir, 'integrations', 'notify-retired.json'), 'utf8')) as unknown;
 import { codexNotifyOffer } from '../../../src/service/catalog/setup-plans.ts';
-import { installNotify, notifyArgv, notifyPlan, removeNotify, type NotifyOptions } from '../../../src/service/integrations/notify.ts';
+import { installNotify, notifyArgv, notifyPlan, type NotifyOptions } from '../../../src/service/integrations/notify.ts';
 
 const dirs: string[] = [];
 after(() => { for (const d of dirs) { try { chmodSync(d, 0o700); } catch { /* gone */ } rmSync(d, { recursive: true, force: true }); } });
@@ -70,7 +70,7 @@ test('EC-29: an existing notifier is wrapped, its argv recorded as owned old; re
   assert.match(readFileSync(w.toml, 'utf8'), /xaibo-notify/);
   assert.deepEqual(codexNotifyOffer(w.codex, V, readManifest(w.dataDir)), { state: 'connected' });
   assert.equal(code(() => notifyPlan(w.o)), 'duplicate');
-  assert.equal(removeNotify(e, { dataDir: w.dataDir, bounds: w.bounds }).result, 'restored');
+  assert.equal(revert(e, { dataDir: w.dataDir, bounds: w.bounds }).result, 'restored');
   assert.equal(readFileSync(w.toml, 'utf8'), FOREIGN, 'byte-identical');
   assert.deepEqual(readRetired(w.dataDir), [{ argv: notifyArgv(w.dataDir, KEY), original: ['/Applications/Other.app/notifier', '--codex'] }]);
   assert.equal(statSync(join(w.dataDir, 'integrations', 'notify-retired.json')).mode & 0o777, 0o600);
@@ -80,7 +80,7 @@ test('absent notify: the block is inserted; removal of a file Xaibo created remo
   const w = world();
   const e = installNotify(w.o, notifyPlan(w.o));
   assert.equal(e.existed, false);
-  assert.equal(removeNotify(e, { dataDir: w.dataDir, bounds: w.bounds }).result, 'removed');
+  assert.equal(revert(e, { dataDir: w.dataDir, bounds: w.bounds }).result, 'removed');
   assert.deepEqual(readRetired(w.dataDir), [{ argv: notifyArgv(w.dataDir, KEY), original: null }]);
 });
 
@@ -96,7 +96,7 @@ test('unsupported layout, a changed file and an edited block refuse or conflict 
   const e = installNotify(w.o, notifyPlan(w.o));
   writeFileSync(w.toml, readFileSync(w.toml, 'utf8').replace(KEY + '"]', 'p-other"]'));
   const before = readFileSync(w.toml, 'utf8');
-  const r = removeNotify(readManifest(w.dataDir).find((x) => x.id === e.id)!, { dataDir: w.dataDir, bounds: w.bounds });
+  const r = revert(readManifest(w.dataDir).find((x) => x.id === e.id)!, { dataDir: w.dataDir, bounds: w.bounds });
   assert.equal(r.result, 'structural');
   assert.deepEqual(r.conflicts, [{ pointer: '/notify' }]);
   assert.equal(readFileSync(w.toml, 'utf8'), before, 'a conflict writes nothing');
@@ -117,7 +117,7 @@ test('diff review: a failed retired write never blocks removal; a wrapper argv i
   writeFileSync(w.toml, FOREIGN);
   const e = installNotify(w.o, notifyPlan(w.o));
   mkdirSync(join(w.dataDir, 'integrations', 'notify-retired.json')); // a directory: the write fails
-  assert.equal(removeNotify(e, { dataDir: w.dataDir, bounds: w.bounds }).result, 'restored');
+  assert.equal(revert(e, { dataDir: w.dataDir, bounds: w.bounds }).result, 'restored');
   assert.equal(readFileSync(w.toml, 'utf8'), FOREIGN);
   for (const prog of ['xaibo-notify', '/elsewhere/bin/xaibo-notify']) {
     writeFileSync(w.toml, `notify = [${JSON.stringify(prog)}, "p"]\n`);
@@ -132,7 +132,7 @@ test('diff review L5: a tampered codex-notify entry is refused before anything i
   const e = installNotify(w.o, notifyPlan(w.o));
   const after = readFileSync(w.toml, 'utf8');
   for (const bad of [{ ...e, owned: [{ ...e.owned[0]!, old: notifyArgv(w.dataDir, KEY) }] }, { ...e, text: { ...e.text!, kept: [] } }, { ...e, created: ['/x'] }, { ...e, profileKey: 'other' }]) {
-    assert.equal(code(() => removeNotify(bad, { dataDir: w.dataDir, bounds: w.bounds })), 'manifest');
+    assert.equal(code(() => revert(bad, { dataDir: w.dataDir, bounds: w.bounds })), 'manifest');
   }
   assert.equal(readFileSync(w.toml, 'utf8'), after, 'nothing reverted');
 });

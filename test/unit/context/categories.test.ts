@@ -151,6 +151,12 @@ test('Codex: one model across turns and generations keeps the text; a switched o
   await gap({ events: 2 }, 'system-incomplete');
 });
 
+// XAIBO-PROD-750 (V1B-CL, T08a low): the worker reads a session_meta raw only up to 8 MiB; a larger one is a gap, never parsed
+test('Codex: a session_meta raw over 8 MiB is a gap', async () => {
+  const x = await codex({ text: t(8 * 1024 * 1024) });
+  assert.deepEqual(categoryInput(x.db, x.sid).evidence.systemPrompt, { gap: 'system-incomplete' });
+});
+
 test('Codex: a superseded session event is not counted; unparsable raw is a gap', async () => {
   const { db, sid } = await codex();
   sessionEvent(db, sid, meta('0.160.0', t(8)), 'superseded');

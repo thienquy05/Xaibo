@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { release, tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { installCrashPolicy } from '../shared/crash.ts';
-import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, parseWorktreeAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type ServiceCommand, type StartupReply, type MetricsReply } from '../shared/ipc.ts';
+import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, parsePaintStats, parseWorktreeAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type ServiceCommand, type StartupReply, type MetricsReply } from '../shared/ipc.ts';
 import { launchFlow, type NativeThread } from './launch/flow.ts';
 import { worktreeFlow } from './launch/worktree.ts';
 import { launchEmbedded } from './launch/embed.ts';
@@ -20,7 +20,7 @@ import { applyFlow } from './apply-confirm.ts';
 import { appendQuiet, createLogger, loadInstallSecret } from '../shared/log.ts';
 import { initDataDir, serviceEnv, trustedEnv } from './app-paths.ts';
 import { answerMetrics, buildBundle, foldMetrics, readLogTail, writeBundle } from './diagnostics.ts';
-import { PAGE_MAX, parsePaintStats, readMetrics } from '../shared/metrics.ts';
+import { PAGE_MAX, readMetrics } from '../shared/metrics.ts';
 import { notificationText, showNotification } from './notifications.ts';
 import { forwardPower } from './power.ts';
 import { fromOurWindow, revealOverride } from './reveal.ts';
@@ -500,23 +500,22 @@ function start(dataDir: string) {
   const saveDiagnostics = async (): Promise<'saved' | 'canceled'> => {
     if (saving) return 'canceled';
     saving = true;
-    try { return await saveBundle(); } finally { saving = false; }
-  };
-  const saveBundle = async (): Promise<'saved' | 'canceled'> => {
-    const opts = { title: 'Save diagnostics', defaultPath: 'xaibo-diagnostics.json' };
-    const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
-    if (r.canceled || !r.filePath) return 'canceled';
-    writeBundle(r.filePath, buildBundle({
-      app: { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
-      os: { platform: process.platform, release: release(), arch: process.arch },
-      health: supervisor.health,
-      counters: { requestsBlocked: blocked, ipcDropped: supervisor.dropped, ...termCounters() }, // XAIBO-PROD-704 code review L-5: counts only
-      serviceMetrics,
-      logTail: readLogTail(app.getPath('logs'), { lines: 200, bytes: 256 * 1024 }),
-      localMetrics: readMetrics(path.join(dataDir, 'metrics'), { now: Date.now(), limit: PAGE_MAX }), // V1B-T12a: last 24 h, numbers only
-    }));
-    log.log('diagnostics_saved');
-    return 'saved';
+    try {
+      const opts = { title: 'Save diagnostics', defaultPath: 'xaibo-diagnostics.json' };
+      const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+      if (r.canceled || !r.filePath) return 'canceled';
+      writeBundle(r.filePath, buildBundle({
+        app: { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
+        os: { platform: process.platform, release: release(), arch: process.arch },
+        health: supervisor.health,
+        counters: { requestsBlocked: blocked, ipcDropped: supervisor.dropped, ...termCounters() }, // XAIBO-PROD-704 code review L-5: counts only
+        serviceMetrics,
+        logTail: readLogTail(app.getPath('logs'), { lines: 200, bytes: 256 * 1024 }),
+        localMetrics: readMetrics(path.join(dataDir, 'metrics'), { now: Date.now(), limit: PAGE_MAX }), // V1B-T12a: last 24 h, numbers only
+      }));
+      log.log('diagnostics_saved');
+      return 'saved';
+    } finally { saving = false; }
   };
   // XAIBO-PROD-721 (V1B-T12b; design §6.16.5): the Diagnostics view's query channel. Our window's main frame only; the request
   // is parsed in answerMetrics (page before a t1, or export); pages of METRICS_PAGE samples from the private day files; the

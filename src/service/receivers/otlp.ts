@@ -25,32 +25,33 @@ import { createScheduler, type Scheduler } from './socket.ts';
 
 /** Eight contiguous loopback candidates (OQ-V1B-1; public docs show <port> only). */
 export const OTLP_PORTS: readonly number[] = Object.freeze(Array.from({ length: 8 }, (_, i) => 39318 + i));
-export const OTLP_SIGNALS = ['logs', 'metrics', 'traces'] as const;
+const OTLP_SIGNALS = ['logs', 'metrics', 'traces'] as const;
 export type OtlpSignal = (typeof OTLP_SIGNALS)[number];
-export const OTLP_CHECKS = ['method', 'path', 'origin', 'host', 'token', 'media', 'busy', 'too-large', 'malformed', 'envelope', 'deadline', 'queue'] as const;
-export type OtlpCheck = (typeof OTLP_CHECKS)[number];
-export const BODY_MAX = 1_000_000, DEADLINE_MS = 5_000, CHECK_MS = 500, KEEPALIVE_MS = 5_000, MAX_CONNECTIONS = 64, MAX_BODIES = 16;
+const OTLP_CHECKS = ['method', 'path', 'origin', 'host', 'token', 'media', 'busy', 'too-large', 'malformed', 'envelope', 'deadline', 'queue'] as const;
+type OtlpCheck = (typeof OTLP_CHECKS)[number];
+const BODY_MAX = 1_000_000, DEADLINE_MS = 5_000, CHECK_MS = 500, KEEPALIVE_MS = 5_000, MAX_CONNECTIONS = 64, MAX_BODIES = 16;
 const RETRY_MS = 30_000, LOG_INTERVAL_MS = 1_000;
 /** Review L4: a parsed body costs far more heap than its JSON bytes, so the OTLP queue is tighter than the report one. */
-export const OTLP_QUEUE = { frames: 64, bytes: 4 << 20, total: 16 << 20 };
+const OTLP_QUEUE = { frames: 64, bytes: 4 << 20, total: 16 << 20 };
 const PATHS = new Map<string, OtlpSignal>([['/v1/logs', 'logs'], ['/v1/metrics', 'metrics'], ['/v1/traces', 'traces']]);
-const ENVELOPE: Record<OtlpSignal, [string, string, string]> = { logs: ['resourceLogs', 'scopeLogs', 'logRecords'], metrics: ['resourceMetrics', 'scopeMetrics', 'metrics'], traces: ['resourceSpans', 'scopeSpans', 'spans'] };
+/** The signal's nested envelope keys (resource, scope, record); also the OTel ingest's walk (adapters/generic/otel.ts). */
+export const ENVELOPE: Readonly<Record<OtlpSignal, readonly [string, string, string]>> = Object.freeze({ logs: ['resourceLogs', 'scopeLogs', 'logRecords'], metrics: ['resourceMetrics', 'scopeMetrics', 'metrics'], traces: ['resourceSpans', 'scopeSpans', 'spans'] });
 const JSON_TYPE = /^application\/json\s*(;\s*charset=utf-8\s*)?$/i;
 
 export class OtlpError extends Error {
   readonly code: 'all-busy' | 'listen';
   constructor(code: OtlpError['code']) { super('otlp receiver unavailable: ' + code); this.code = code; }
 }
-export interface OtlpStats { accepted: Record<OtlpSignal, number>; rejected: Record<OtlpCheck, number>; gaps: number }
-export interface OtlpReceiver { port: number; index: number; address(): { address: string; port: number }; stats(): OtlpStats; close(): Promise<void> }
-export type OnPayload = (registration: Registration, signal: OtlpSignal, body: unknown, receivedTs: number) => void | Promise<void>;
+interface OtlpStats { accepted: Record<OtlpSignal, number>; rejected: Record<OtlpCheck, number>; gaps: number }
+interface OtlpReceiver { port: number; index: number; address(): { address: string; port: number }; stats(): OtlpStats; close(): Promise<void> }
+type OnPayload = (registration: Registration, signal: OtlpSignal, body: unknown, receivedTs: number) => void | Promise<void>;
 /** XAIBO-PROD-742 (GB-2 2): a payload lost after admission (queue full, or onPayload failed after the 200); the caller records it. */
-export type OnLoss = (registration: Registration, signal: OtlpSignal, body: unknown, receivedTs: number) => void;
+type OnLoss = (registration: Registration, signal: OtlpSignal, body: unknown, receivedTs: number) => void;
 
 type Obj = Record<string, unknown>;
 const objects = (v: unknown) => Array.isArray(v) && v.every(isObj);
 /** The signal's nested envelope: arrays of objects where present (an empty collection is legal OTLP). */
-export function envelopeOk(body: unknown, signal: OtlpSignal): boolean {
+function envelopeOk(body: unknown, signal: OtlpSignal): boolean {
   const [r, s, rec] = ENVELOPE[signal];
   if (!isObj(body) || !objects(body[r])) return false;
   return (body[r] as Obj[]).every((x) => x[s] === undefined || (objects(x[s]) && (x[s] as Obj[]).every((y) => y[rec] === undefined || objects(y[rec]))));
@@ -140,12 +141,12 @@ export async function startOtlpReceiver(o: {
   };
 }
 
-/** The receiver's lifetime (design review r1 #5): listening only while an OTLP-channel registration exists. sync() is
- *  called at boot and after a registration change (T04's commit); a failed start is logged by code and retried. */
 /** XAIBO-PROD-730 (V1B-T04a, design r1 #4; code review H1): \`sweep\` (boot: sweepOtlp under the service lock) runs before every
  *  listen decision. 'blocked' (a stale lock after a crash, an unreadable manifest) keeps the receiver closed (fail closed); XAIBO-PROD-731
  *  (T04b review r1 #1): 'busy' (a live holder) keeps it as it is: it may block opening, never closes a listening one; both retry. */
 export type SweepResult = 'ran' | 'busy' | 'blocked';
+/** The receiver's lifetime (design review r1 #5): listening only while an OTLP-channel registration exists. sync() is
+ *  called at boot and after a registration change (T04's commit); a failed start is logged by code and retried. */
 export function createOtlp(o: { dataDir: string; onPayload: OnPayload; onLoss?: OnLoss; candidates?: readonly number[]; log?: Logger; retryMs?: number; sweep?: () => SweepResult }) {
   const registry = openRegistry(o.dataDir);
   let current: OtlpReceiver | null = null, pending: Promise<void> | null = null, retry: NodeJS.Timeout | undefined, closed = false, down = false;

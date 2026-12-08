@@ -11,6 +11,7 @@ import { codexOtelLayout } from '../config/toml-otel.ts';
 import { codexNotifyLayout, isWrapperArgv } from '../config/toml-notify.ts';
 import { claudeCleanup } from '../history/native-availability.ts';
 import { real } from '../config/bounds.ts';
+import { isObj } from '../../shared/ipc.ts';
 import { inRange } from './capabilities.ts';
 import type { Detection } from './detect.ts';
 import { loadImports, type RootPolicy } from './import.ts';
@@ -85,7 +86,7 @@ export function setupAccess(dataDir: string, bundled: Catalog, agent: string, o:
 
 /** S8-verified producer versions only (D-B-08: a version change re-runs S8). ponytail: a constant; move to the catalog when a
  *  second version qualifies. */
-export const OTEL_VERIFIED: Readonly<Record<'claude' | 'codex', readonly string[]>> = { claude: ['2.1.337'], codex: ['0.160.0'] };
+const OTEL_VERIFIED: Readonly<Record<'claude' | 'codex', readonly string[]>> = { claude: ['2.1.337'], codex: ['0.160.0'] };
 /** Stands for the token in every preview and diff; the real token exists only from apply on. */
 export const TOKEN_PLACEHOLDER = '<xaibo token>';
 /** unverified: not an S8-verified version; connected: Xaibo's entry is recorded; policy: managed settings set telemetry; unknown: a
@@ -101,13 +102,13 @@ function jsonSettings(file: string): Record<string, unknown> | null | 'bad' {
     const cur = readFile(file);
     if (!cur) return null;
     const v: unknown = JSON.parse(cur.bytes.toString('utf8'));
-    return typeof v === 'object' && v !== null && !Array.isArray(v) ? v as Record<string, unknown> : 'bad';
+    return isObj(v) ? v : 'bad';
   } catch { return 'bad'; }
 }
 /** The owner's telemetry in a Claude settings object: none, or existing with whether Xaibo can replace it (design r1 #2: never
  *  when a headers helper, a traces exporter or any signal-specific key would win over the generic keys or receive the token). */
 export function claudeExisting(s: Record<string, unknown>): 'none' | { layout: 'supported' | 'unsupported'; contentOn: boolean } {
-  const env = typeof s['env'] === 'object' && s['env'] !== null && !Array.isArray(s['env']) ? s['env'] as Record<string, unknown> : {};
+  const env = isObj(s['env']) ? s['env'] : {};
   const helper = Object.hasOwn(s, 'otelHeadersHelper');
   if (!helper && !Object.keys(env).some(TELEMETRY_KEY)) return 'none';
   const traces = Object.hasOwn(env, 'OTEL_TRACES_EXPORTER') && env['OTEL_TRACES_EXPORTER'] !== 'none';
@@ -152,7 +153,7 @@ export function codexOtelOffer(codexHome: string, version: string | null, entrie
 /** XAIBO-PROD-736 (V1B-T06a; EC-29; design .handoff/v1b-t06-design.md r1 #6): the Codex versions the notify wrapper is offered for.
  *  O-T06-1 resolved (D-B-13): the contract was verified live on 0.160.0 exec (one appended JSON argument, agent-turn-complete, thread-id
  *  = the rollout id); chaining appends every trailing argument verbatim regardless. A new version is unverified until checked again. */
-export const NOTIFY_VERIFIED: readonly string[] = ['0.160.0'];
+const NOTIFY_VERIFIED: readonly string[] = ['0.160.0'];
 export type NotifyOffer = { state: 'unverified' | 'connected' | 'conflict' | 'unknown' | 'absent' } | { state: 'existing'; layout: 'supported' | 'unsupported' };
 /** From entries first: an applied or pending codex-notify entry is connected; a wrapper argv in config.toml without one needs review
  *  (conflict), never connected (design review r1 #9). */

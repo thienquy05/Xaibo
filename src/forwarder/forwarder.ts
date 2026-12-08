@@ -95,7 +95,7 @@ const elapsed = () => performance.now() - t0;
 function lstat(p: string): Stats | null {
   try { return lstatSync(p); } catch { return null; }
 }
-const privateDir = (p: string) => { const st = lstat(p); return !!st && st.isDirectory() && own(st) && (st.mode & 0o077) === 0; };
+const ownDir = (p: string, priv: boolean) => { const st = lstat(p); return !!st && st.isDirectory() && own(st) && (!priv || (st.mode & 0o077) === 0); };
 
 function frame(msg: object): Buffer {
   const body = Buffer.from(JSON.stringify(msg));
@@ -198,7 +198,7 @@ function parseAck(body: Buffer): Record<string, unknown> | null {
 function socketPath(): string | null {
   const run = path.join(dataDir, 'run');
   const sock = path.join(run, 'xaibo.sock');
-  const st = privateDir(run) ? lstat(sock) : null;
+  const st = ownDir(run, true) ? lstat(sock) : null;
   return st?.isSocket() && own(st) ? sock : null;
 }
 
@@ -373,7 +373,6 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 /** As toml-notify's notify value check: 1..64 strings of 1..4096 characters. */
 const isArgv = (v: unknown): v is string[] => Array.isArray(v) && v.length >= 1 && v.length <= 64
   && v.every((s) => typeof s === 'string' && s.length >= 1 && s.length <= 4096 && !s.includes('\0'));
-const ownDir = (p: string, priv: boolean) => { const st = lstat(p); return !!st && st.isDirectory() && own(st) && (!priv || (st.mode & 0o077) === 0); };
 /** The same file by device and inode: symlinks, case variants (case-insensitive APFS) and hard links alike (review M1, L3). */
 const sameFile = (a: string, b: string) => { try { const x = statSync(a), y = statSync(b); return x.dev === y.dev && x.ino === y.ino; } catch { return false; } };
 /** A well-formed string (no lone surrogates, as the tee's str) of at most `max` characters; else null (review nit 6). */

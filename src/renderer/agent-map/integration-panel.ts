@@ -90,7 +90,7 @@ export const agentRow = (rows: readonly IntegrationRow[], agent: string): Integr
 // XAIBO-PROD-735 (V1B-T05c, design §6.16.4): Configured · waiting for first data until the current registration's receipt, then Activity
 // received; Details add the activity range, Session correlation (logs only) and Content incomplete. Generic producer profiles get a
 // Generic Telemetry row (operator registration, never an action). The Codex notify row (XAIBO-PROD-739) follows telemetryRows.
-export interface TelemetryRow {
+interface TelemetryRow {
   source: string; state: string; coverage: string; details: string;
   /** target: the notify row's action (XAIBO-PROD-739); telemetry rows have none. */
   action: { kind: 'preview' | 'removal'; label: string; existing: boolean; target?: 'notify' } | null;

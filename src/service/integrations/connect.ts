@@ -66,7 +66,7 @@ export interface ConnectContext {
    *  absent: telemetry is refused receiver-unavailable. */
   otlp?: () => OtlpHandle | null;
 }
-export interface OtlpHandle { hold(): Promise<{ port: number; release(): void }>; sync(): Promise<void>; receiver(): { port: number } | null }
+interface OtlpHandle { hold(): Promise<{ port: number; release(): void }>; sync(): Promise<void>; receiver(): { port: number } | null }
 /** teeOnly (XAIBO-PROD-580, R6): the claude-tee step alone (the separate tee); never set from a renderer selection. */
 export interface Selections { retention: boolean; tee: boolean; teeOnly?: boolean }
 /** cli (the plugin step only): the detected version, the argv with the plugin folder as `<plugin-dir>` (review H2) and what
@@ -142,6 +142,8 @@ const pluginView = (pp: PluginPreview, version: string): StepView => ({
   cli: { version, argv: [['plugin', 'marketplace', 'add', '<plugin-dir>'], pp.argv[1]!], writes: WRITES },
 });
 const regularFile = (f: string) => { try { return lstatSync(f).isFile(); } catch { return false; } };
+/** XAIBO-PROD-749 (V1B-CL): the loopback port named in an otel entry's owned values; NaN when none (each caller checks its range). */
+const portOf = (owned: readonly { value: unknown }[]) => Number(/http:\/\/127\.0\.0\.1:(\d+)/.exec(JSON.stringify(owned.map((o) => o.value)))?.[1] ?? NaN);
 
 export function createConnect(ctx: ConnectContext) {
   const now = ctx.now ?? (() => performance.now());
@@ -746,7 +748,7 @@ export function createConnect(ctx: ConnectContext) {
       if (!h) return refused('preview-invalid');
       if (at > h.expiresAt) return refused('preview-expired');
       if (!h.real && !nowReal(h.profile)) return refused('not-real');
-      const p = h.profile, port = Number(/http:\/\/127\.0\.0\.1:(\d+)/.exec(JSON.stringify(h.plan.owned.map((o) => o.value)))?.[1] ?? NaN);
+      const p = h.profile, port = portOf(h.plan.owned);
       if (!Number.isInteger(port) || port < 1 || port > 65535) return refused('failed'); // diff review LOW-1: never confirm an endpoint Xaibo can't name
       const items: [ApplyLabel, string][] = [['agent', p.agent], ['profile', p.id], ['folder', p.root], ['file', h.plan.target],
         ['change', `${h.plan.route}: ${h.plan.preHash === null ? 'create' : 'modify'}, ${h.plan.owned.length} owned`], ['value', `http://127.0.0.1:${port}`]];
@@ -840,12 +842,16 @@ export function createConnect(ctx: ConnectContext) {
     dataDir: ctx.dataDir, agent: p.agent as 'claude' | 'codex', profileKey: isProfileKey(p.id) ? p.id : fail('ops'), dir: b.t.dir, bounds: b.bounds, port, replace,
     ...(ctx.afterRename ? { afterRename: ctx.afterRename } : {}),
   });
+  /** The receiver as the telemetry views show it. */
+  const receiverView = () => {
+    const rx = ctx.otlp?.() ?? null, live = rx?.receiver() ?? null;
+    return !rx ? { state: 'unavailable' as const, port: null } : live ? { state: 'listening' as const, port: live.port } : { state: 'off' as const, port: null };
+  };
   /** Read-only: the offer, the receiver and the applied entry (configured, port-changed only while listening, access-removed). */
   function telemetryState(p: Profile) {
     const b = otelBase(p);
     if ('status' in b) return b;
-    const rx = ctx.otlp?.() ?? null, live = rx?.receiver() ?? null;
-    const receiver = !rx ? { state: 'unavailable' as const, port: null } : live ? { state: 'listening' as const, port: live.port } : { state: 'off' as const, port: null };
+    const receiver = receiverView();
     const route = p.agent === 'claude' ? 'claude-otel' : 'codex-otel';
     let e: ManifestEntry | undefined;
     try { e = readManifest(ctx.dataDir).find((x) => x.route === route && x.target === b.file && x.state === 'applied'); } catch { return refused('manifest'); }
@@ -853,8 +859,8 @@ export function createConnect(ctx: ConnectContext) {
     if (e) {
       const regs = readRegistrations(ctx.dataDir); // diff review L4: unreadable is unknown, never access-removed
       const access = !!e.registration && !!regs?.some((g) => g.id === e!.registration);
-      const port = Number(/http:\/\/127\.0\.0\.1:(\d+)/.exec(JSON.stringify(e.owned.map((o) => o.value)))?.[1] ?? NaN);
-      entry = { id: e.id, route, state: regs === null ? 'unknown' : !access ? 'access-removed' : live && Number.isFinite(port) && port !== live.port ? 'port-changed' : 'configured',
+      const port = portOf(e.owned);
+      entry = { id: e.id, route, state: regs === null ? 'unknown' : !access ? 'access-removed' : receiver.port !== null && Number.isFinite(port) && port !== receiver.port ? 'port-changed' : 'configured',
         ...(e.registration ? { registration: e.registration } : {}) }; // XAIBO-PROD-735: the receipt's key (diff review L4: one manifest read)
     }
     return { status: 'state' as const, offer: b.offer, receiver, entry };
@@ -919,10 +925,7 @@ export function createConnect(ctx: ConnectContext) {
     if (p.agent !== 'claude' && p.agent !== 'codex') return genericTelemetry(p, receipt);
     let s: ReturnType<typeof telemetryState>;
     try { s = telemetryState(p); } catch { s = refused('failed'); }
-    if ('code' in s) {
-      const rx = ctx.otlp?.() ?? null, live = rx?.receiver() ?? null;
-      return { offer: { state: s.code === 'unverified' ? 'unverified' : 'unknown' }, receiver: !rx ? { state: 'unavailable', port: null } : live ? { state: 'listening', port: live.port } : { state: 'off', port: null }, entry: null };
-    }
+    if ('code' in s) return { offer: { state: s.code === 'unverified' ? 'unverified' : 'unknown' }, receiver: receiverView(), entry: null };
     const o = s.offer, e = s.entry;
     // XAIBO-PROD-735 (V1B-T05c): the first-data receipt of the applied entry's own registration; never while access is removed or unknown
     const data = e?.registration && receipt && (e.state === 'configured' || e.state === 'port-changed') ? receipt(e.registration) : null;
@@ -933,8 +936,7 @@ export function createConnect(ctx: ConnectContext) {
    *  (dev-cli --channel otlp); no offer or entry action exists (Connect never writes its configuration). agy and Gemini: none. */
   function genericTelemetry(p: Profile, receipt?: (registrationId: string) => TelemetryView['data']): TelemetryView | null {
     if (!genericOtlpAgent(p.agent)) return null;
-    const rx = ctx.otlp?.() ?? null, live = rx?.receiver() ?? null;
-    const receiver = !rx ? { state: 'unavailable' as const, port: null } : live ? { state: 'listening' as const, port: live.port } : { state: 'off' as const, port: null };
+    const receiver = receiverView();
     const regs = readRegistrations(ctx.dataDir);
     if (regs === null) return { offer: { state: 'unknown' }, receiver, entry: null, data: null };
     const reg = regs.filter((r) => r.channel === 'otlp' && r.agent === p.agent && r.profile_key === p.id).sort((a, b) => b.created_at - a.created_at)[0];

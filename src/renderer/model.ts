@@ -103,7 +103,9 @@ export function originText(r: SessionRow): string {
   return r.interactive === false ? `${base} · Non-interactive` : base;
 }
 
-const two = (n: number) => String(n).padStart(2, '0');
+export const two = (n: number) => String(n).padStart(2, '0');
+/** §7.1: the local UTC offset at `t` as UTC±HH:MM (XAIBO-PROD-750 V1B-CL #15: one copy for Compare and Diagnostics). */
+export const utcOffset = (t = Date.now()) => { const off = -new Date(t).getTimezoneOffset(), a = Math.abs(off); return `UTC${off < 0 ? '-' : '+'}${two(Math.floor(a / 60))}:${two(a % 60)}`; };
 /** Local time as YYYY-MM-DD HH:MM; null as "Unknown". */
 export function formatTime(ms: number | null): string {
   if (ms === null) return 'Unknown';

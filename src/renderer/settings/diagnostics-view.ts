@@ -4,10 +4,10 @@
 // and guard are unavailable — not available yet. Stages are named in the row and never summed (the service -> window hop is
 // not measured). Gaps, recorded or not, are said in words and never filled. Times: local 24-hour clock (model.ts).
 import type { MetricSample } from '../../shared/ipc.ts';
-import { clock, formatTime, shortTime } from '../model.ts';
+import { clock, formatTime, shortTime, two, utcOffset } from '../model.ts';
 
-export interface Row { key: string; metric: string; value: string; unit: string; interval: string; source: string; completeness: string; details?: string }
-export interface NoticeInput { samples: MetricSample[]; index: number; now: number; paused: 0 | 1 | 2 | null; live: boolean; skipped: number; more: boolean }
+interface Row { key: string; metric: string; value: string; unit: string; interval: string; source: string; completeness: string; details?: string }
+interface NoticeInput { samples: MetricSample[]; index: number; now: number; paused: 0 | 1 | 2 | null; live: boolean; skipped: number; more: boolean }
 
 export const RETENTION_TEXT = 'Local metrics · up to 30 days · 16 MiB maximum';
 const NONE = 'unavailable — no samples in interval';
@@ -15,17 +15,15 @@ const NOT_YET = 'unavailable — not available yet';
 const NOMINAL_MS = 300_000, TICK_MS = 5_000;
 const num = (n: number, digits = 0) => n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const ms = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 1 });
-const two = (n: number) => String(n).padStart(2, '0');
 
 /** §7.1: the absolute local time with its UTC offset, for Details and accessible text. */
 export function absTime(t: number): string {
-  const d = new Date(t), off = -d.getTimezoneOffset(), a = Math.abs(off);
-  return `${formatTime(t)}:${two(d.getSeconds())} UTC${off < 0 ? '-' : '+'}${two(Math.floor(a / 60))}:${two(a % 60)}`;
+  return `${formatTime(t)}:${two(new Date(t).getSeconds())} ${utcOffset(t)}`;
 }
 const span = (a: number, b: number) => `${formatTime(a)}–${shortTime(b, a)}`;
 export const intervalText = (s: MetricSample) => `${clock(s.t0)}–${clock(s.t1)}`;
 
-export function completeness(s: MetricSample): string {
+function completeness(s: MetricSample): string {
   const d = s.t1 - s.t0;
   if (d >= NOMINAL_MS - TICK_MS) return 'complete interval';
   const sec = Math.round(d / 1000);

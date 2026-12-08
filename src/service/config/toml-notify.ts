@@ -9,27 +9,16 @@
 // removes the block and the kept span (each exactly once), then requires notify back to the original (or absent) and nothing else changed;
 // otherwise null (a conflict: the caller writes nothing).
 import { isDeepStrictEqual } from 'node:util';
-import { parse } from 'smol-toml';
-import { ConfigError, type Owned } from './transaction.ts';
-import { cutBlock, type CodexOtelEdit } from './toml-otel.ts';
+import { type Owned } from './transaction.ts';
+import { cutBlock, doc, fail, lines, TABLE, tryParse, type CodexOtelEdit, type Doc } from './toml-otel.ts';
 
 export const NOTIFY_BEGIN = '# >>> xaibo notify (managed by Xaibo; remove it from Xaibo) >>>';
 export const NOTIFY_END = '# <<< xaibo notify <<<';
 /** Its own prefix (design review r1 #7): never confused with lines the otel edit keeps. */
 export const NOTIFY_KEPT = '# xaibo-notify-kept: ';
 const KEY = /^[ \t]*(?:notify|"notify")[ \t]*=/;
-const TABLE = /^[ \t]*\[/;
 const CONTROL = /[\x00-\x1f\x7f]/;
 const MAX_SPAN = 256;
-type Doc = Record<string, unknown>;
-const fail = (code: ConfigError['code']): never => { throw new ConfigError(code); };
-
-function doc(text: string): Doc {
-  if (text.startsWith('\u{feff}')) fail('bom');
-  try { return structuredClone(parse(text)) as Doc; } catch { return fail('invalid-toml'); } // the parser's message can quote content
-}
-const tryParse = (t: string): Doc | null => { try { return structuredClone(parse(t)) as Doc; } catch { return null; } };
-const lines = (t: string) => t.split(/(?<=\n)/).filter((l) => l !== '');
 /** XAIBO-PROD-736 (diff review L3): the one self-chain test (offer and plan): an argv whose program is a xaibo-notify shim. */
 export const isWrapperArgv = (v: unknown): boolean => isArgv(v) && /(^|[\\/])xaibo-notify$/.test(v[0]!);
 /** A notifier argv as Codex takes it: 1..64 strings of 1..4096 characters. */
