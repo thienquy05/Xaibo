@@ -93,8 +93,10 @@ export const agentRow = (rows: readonly IntegrationRow[], agent: string): Integr
 // Generic Telemetry row (operator registration, never an action). The Codex notify row (XAIBO-PROD-739) follows telemetryRows.
 interface TelemetryRow {
   source: string; state: string; coverage: string; details: string;
-  /** target: the notify row's action (XAIBO-PROD-739); telemetry rows have none. */
-  action: { kind: 'preview' | 'removal'; label: string; existing: boolean; target?: 'notify' } | null;
+  /** target: the notify row's action (XAIBO-PROD-739), the Xaibo MCP row's (V1C-T09b); telemetry rows have none. */
+  action: { kind: 'preview' | 'removal'; label: string; existing: boolean; target?: 'notify' | 'mcp' } | null;
+  /** V1C-T09b: the grant revision a Revoke would remove (Xaibo MCP with a grant). */
+  revoke?: number;
 }
 const TEL_NAME: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
 const ENTRY_TEXT: Record<NonNullable<NonNullable<IntegrationDetail['telemetry']>['entry']>['state'], string> = {
@@ -138,6 +140,38 @@ export function telemetryRows(d: IntegrationDetail): TelemetryRow[] {
   if (o.state === 'absent') return [row('Off', { kind: 'preview', label: `Preview ${name} telemetry`, existing: false })];
   if (o.state === 'existing') return [o.layout === 'supported' ? row('Off', { kind: 'preview', label: `Preview ${name} telemetry`, existing: true }) : row('Off', null, 'Cannot safely edit this configuration')];
   return [row(OFFER_TEXT[o.state] ?? 'Unknown')];
+}
+
+/** V1C-T09b (XAIBO-PROD-763; design §6.17.1, plan V1C-T09 record G section 3): the Xaibo MCP row, one per profile row with a view. On only
+ *  with a verified registration and a non-empty valid grant; every other recorded state is Needs attention with one reason and Preview
+ *  removal; Claude, Gemini CLI and agy are unavailable with their reason in Details. No id or path reaches the row. */
+const MCP_ATTENTION: Record<string, string> = { pending: 'Setup interrupted', drift: 'Configuration changed — review', unknown: "Couldn't read configuration" };
+const MCP_UNAVAILABLE = 'Not verified: Claude, Gemini CLI, agy';
+const MCP_AGENT: Record<string, string> = { claude: 'Claude support not verified yet', gemini: 'Gemini CLI: MCP registration not verified', agy: 'agy: MCP registration not verified' };
+export function mcpRows(d: IntegrationDetail): TelemetryRow[] {
+  const v = d.mcp;
+  if (!v || d.row.key.profileId === null) return [];
+  const row = (state: string, coverage: string, action: TelemetryRow['action'] = null, details = '', revoke?: number): TelemetryRow =>
+    ({ source: 'Xaibo MCP', state, coverage, details, action, ...(revoke === undefined ? {} : { revoke }) });
+  const removal = { kind: 'removal' as const, label: 'Preview removal of Xaibo MCP', existing: false, target: 'mcp' as const };
+  const o = v.offer.state;
+  if (o === 'pending-qualification' || o === 'not-verified') return [row('Unavailable', MCP_UNAVAILABLE, null, MCP_AGENT[d.row.key.agent] ?? 'MCP registration not verified for this agent')];
+  if (v.entry) {
+    const e = v.entry, g = v.grant;
+    const live = g !== null && typeof g === 'object' ? g.revision : undefined; // code review T09b 1: a readable grant stays revocable in every state
+    if (e.state !== 'configured') return [row('Needs attention', MCP_ATTENTION[e.state]!, removal, '', live)];
+    if (g === 'missing') return [row('Needs attention', 'Access removed; configuration needs review', removal)];
+    if (g === 'unknown' || g === null) return [row('Needs attention', "Couldn't read grants", removal)];
+    if (!g.sessions && g.usage === 0) return [row('Needs attention', 'Access not set', removal, '', g.revision)];
+    const scope = [g.sessions ? `${g.sessions.projects} ${g.sessions.projects === 1 ? 'project' : 'projects'}` : null, g.usage ? `${g.usage} usage ${g.usage === 1 ? 'scope' : 'scopes'}` : null].filter(Boolean).join(' · ');
+    return [row(g.control ? 'On · Interrupts on' : 'On', 'Read selected history.', removal, `Reads: ${scope} · Until revoked`, g.revision)];
+  }
+  if (o === 'unverified') return [row('Unavailable', 'Not verified for this version')];
+  if (o === 'conflict') return [row('Needs attention', 'A Xaibo MCP entry without its record')];
+  if (o === 'layout') return [row('Needs attention', 'Cannot safely edit this configuration')];
+  if (o !== 'absent') return [row('Needs attention', "Couldn't read configuration")];
+  if (!v.estimates) return [row('Needs attention', 'Token overhead unavailable — tool definitions unavailable')];
+  return [row('Off', 'Read selected history.', { kind: 'preview', label: 'Preview Xaibo MCP', existing: false, target: 'mcp' })];
 }
 
 /** XAIBO-PROD-739 (V1B-T06c2; design §6.16.4; T06c2 design review 6): a Codex profile's notify row in Optional sources. With an entry:

@@ -4,6 +4,7 @@ import { StrictMode, useCallback, useEffect, useLayoutEffect, useMemo, useReduce
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { type CatalogImportResult, parseHealth, parseMetricsReply, parseStartupReply, type MetricsRequest } from '../shared/ipc.ts';
+import type { ConnectReply, McpAccessWire } from '../shared/ipc.ts';
 import type { AgentStatus, Banner, GrantAsk, Health, IntegrationKey, LedgerFilter, ProvisionalRow, RevokeTarget, SessionRow, StartupRequest } from '../shared/ipc.ts';
 import { askGrant } from './agent-map/grants-view.ts';
 import { askLockClear, confirmedApply } from './agent-map/integration-dialog.ts';
@@ -281,6 +282,12 @@ function App() {
       notifyPreview: (profileId: string) => client.current?.notifyPreview(profileId) ?? gone(),
       notifyApply: (previewId: string) => (client.current ? confirmedApply('notify', previewId, () => client.current!.notifyApply(previewId), window.xaibo?.confirmApply) : Promise.resolve(notSent)),
       notifyRemovalPreview: (profileId: string) => client.current?.notifyRemovalPreview(profileId) ?? gone(),
+      // V1C-T09b: Xaibo MCP; the opt-in applies only through main's native confirmation (kind mcp, ids only), never over the port
+      mcpPreview: (profileId: string, access: McpAccessWire) => client.current?.mcpPreview(profileId, access) ?? gone(),
+      mcpApply: (previewId: string) => confirmedApply('mcp', previewId, () => Promise.resolve({ status: 'refused', code: 'needs-confirmation' } as ConnectReply), window.xaibo?.confirmApply),
+      mcpRevoke: (profileId: string, revision: number) => client.current?.mcpRevoke(profileId, revision) ?? Promise.resolve(notSent),
+      mcpRemovalPreview: (profileId: string) => client.current?.mcpRemovalPreview(profileId) ?? gone(),
+      mcpCandidates: (list: 'projects' | 'usage', cursor: string | null, filter: string | null) => client.current?.mcpCandidates(list, cursor, filter) ?? gone(),
       // XAIBO-PROD-585: without a connection a read fails and a write is unavailable (nothing was sent)
       signIn: (profileId: string, c: SignInCommand) => client.current?.signIn(profileId, c) ?? (c.op === 'read' ? gone() : Promise.resolve({ code: 'unavailable' as const, view: null })) };
   }, [browseApi]);

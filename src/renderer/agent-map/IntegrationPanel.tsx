@@ -19,7 +19,12 @@ import { SignInFieldset, type SignInApi } from '../usage/SignInFieldset.tsx';
 import { GrantsFieldset, type GrantApi } from './GrantsFieldset.tsx';
 import type { PageFetch } from './AgentsList.tsx';
 import { ToolsAndSkills, type InspectorFetch } from './ToolsAndSkills.tsx';
-import { agentRow, allRows, entryText, notifyRows, pollTest, startTest, teeText, telemetryRows, testable, testText, TEST_POLL_MS, TEST_TIMEOUT_MS, type ReceiptTest } from './integration-panel.ts';
+import { agentRow, allRows, entryText, mcpRows, notifyRows, pollTest, startTest, teeText, telemetryRows, testable, testText, TEST_POLL_MS, TEST_TIMEOUT_MS, type ReceiptTest } from './integration-panel.ts';
+import { McpOptIn, type McpOptInApi } from './McpOptIn.tsx';
+import type { McpRevokeReply } from '../../shared/ipc.ts';
+
+/** V1C-T09b: the Xaibo MCP sheet's calls and Revoke (main.tsx's map API); absent: the row shows no actions. */
+export type McpPanelApi = McpOptInApi & { mcpRevoke(profileId: string, revision: number): Promise<McpRevokeReply> };
 
 export type DetailFetch = (key: IntegrationKey) => Promise<IntegrationDetailResult>;
 const REFUSED: Record<(typeof DETAIL_REFUSALS)[number], string> = {
@@ -28,7 +33,7 @@ const REFUSED: Record<(typeof DETAIL_REFUSALS)[number], string> = {
 const ACTION: Record<PanelAction, string> = { connect: 'Connect', disconnect: 'Disconnect', uninstall: 'Full Uninstall', cleanup: 'Clean up' };
 
 export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants, inspector, target, lastKnown, onBack, onReturn, onProfile, onChanged }: {
-  fetchDetail: DetailFetch; fetchPage: PageFetch; write: WriteApi; signIn: SignInApi; grants: GrantApi; inspector: InspectorFetch; target: IntegrationKey; lastKnown: string | null; onBack: () => void;
+  fetchDetail: DetailFetch; fetchPage: PageFetch; write: WriteApi & Partial<McpPanelApi>; signIn: SignInApi; grants: GrantApi; inspector: InspectorFetch; target: IntegrationKey; lastKnown: string | null; onBack: () => void;
   /** XAIBO-PROD-610 (design §6.5.2): set only on a panel opened from the Dashboard. */
   onReturn?: (() => void) | undefined; onProfile: (profileId: string | null) => void;
   /** An apply was sent: evidence elsewhere (the Agents list) may have changed. */
@@ -93,6 +98,7 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
   const [dialogReq, setDialogReq] = useState<{ action: DialogAction; n: number } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [sheet, setSheet] = useState<number | null>(null); // V1C-T09b: the Xaibo MCP opt-in sheet's open count
   const trigger = useRef<HTMLElement | null>(null);
   const pid = d?.row.key.profileId ?? null;
   const act = (action: DialogAction, el: HTMLElement) => {
@@ -114,7 +120,17 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
   // XAIBO-PROD-581 (unit 6b): the separate tee toggle mirrors the evidence, so a cancelled dialog leaves it as it was
   const toggle = d && lastKnown === null ? teeToggle(d) : null;
   const why = d ? reasonsText(d.row) : null, tee = d ? teeText(d) : null, said = testText(test);
-  const sources = d ? [...telemetryRows(d), ...notifyRows(d)] : [], sourceDetails = sources.find((r) => r.details)?.details ?? null; // XAIBO-PROD-732; XAIBO-PROD-739: the Codex notify row beside telemetry
+  const mcpRow = d ? mcpRows(d)[0] ?? null : null; // V1C-T09b: the Xaibo MCP row, with its own Details (Revoke)
+  const mcpApi: McpPanelApi | null = write.mcpCandidates && write.mcpPreview && write.mcpApply && write.mcpRevoke ? write as McpPanelApi : null;
+  const sources = d ? [...telemetryRows(d), ...notifyRows(d), ...(mcpRow ? [mcpRow] : [])] : [], sourceDetails = sources.find((r) => r.details && r !== mcpRow)?.details ?? null;
+  const revoke = async (revision: number, el: HTMLElement) => {
+    if (!mcpApi || !pid || refreshing) return;
+    trigger.current = el;
+    let r: McpRevokeReply;
+    try { r = await mcpApi.mcpRevoke(pid, revision); } catch { r = { status: 'refused', code: 'unknown' }; }
+    // code review T09b 5: the refresh removes or replaces the Revoke button: focus the heading (design §5.4 fallback)
+    done({ note: r.status === 'revoked' ? 'Access revoked. Already returned content cannot be recalled.' : r.code === 'stale' || r.code === 'revoked' ? 'Grant changed — review current scope' : r.code === 'unknown' ? 'Outcome unavailable — review current state' : `Couldn't revoke access (${r.code}).`, focus: 'heading', sent: true });
+  }; // XAIBO-PROD-732; XAIBO-PROD-739: the Codex notify row beside telemetry
   return (
     <section className="x-pane x-map-detail x-integration" aria-labelledby="integration-heading">
       <div className="x-pane-head">
@@ -173,14 +189,19 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
                         <button type="button" className="x-btn x-btn-secondary" aria-label={r.action.label} aria-disabled={refreshing || undefined}
                           onClick={(e) => {
                             const x = r.action!;
-                            if (pid && x.target === 'notify') act({ kind: 'notify', profileId: pid, enabled: x.kind === 'preview', original: x.kind === 'preview' ? x.existing : d.notify?.entry?.original === true }, e.currentTarget);
+                            if (pid && x.target === 'mcp') { if (x.kind === 'preview') { if (mcpApi && !refreshing) { trigger.current = e.currentTarget; setNote(null); setSheet((n) => (n ?? 0) + 1); } } else act({ kind: 'mcp', profileId: pid, enabled: false }, e.currentTarget); }
+                            else if (pid && x.target === 'notify') act({ kind: 'notify', profileId: pid, enabled: x.kind === 'preview', original: x.kind === 'preview' ? x.existing : d.notify?.entry?.original === true }, e.currentTarget);
                             else if (pid && (d.row.key.agent === 'claude' || d.row.key.agent === 'codex')) act({ kind: 'telemetry', profileId: pid, agent: d.row.key.agent, enabled: x.kind === 'preview', existing: x.existing }, e.currentTarget);
                           }}>
                           {r.action.kind === 'preview' ? 'Preview' : 'Preview removal'}</button></> : null}</td></tr>
                     ))}</tbody>
                   </table>
                   {sourceDetails ? <details><summary>Details</summary><p className="x-hint">{sourceDetails}</p></details> : null}
-                </div>
+                  {mcpRow && (mcpRow.details || mcpRow.revoke !== undefined) ? ( /* V1C-T09b (design §6.17.1, §6.17.3): Xaibo MCP Details: scope, Revoke */
+                    <details><summary>Xaibo MCP details</summary>{mcpRow.details ? <p className="x-hint">{mcpRow.details}</p> : null}
+                      {mcpRow.revoke !== undefined && mcpApi && lastKnown === null ? <button type="button" className="x-btn x-btn-danger" aria-disabled={refreshing || undefined}
+                        onClick={(e) => void revoke(mcpRow.revoke!, e.currentTarget)}>Revoke</button> : null}</details>
+                  ) : null}                </div>
               ) : null}
               {uuid(pid) ? <SignInFieldset profileId={pid} api={signIn} live={lastKnown === null} />
                 : pid ? <p className="x-hint">Sign-in declarations are not available for this profile.</p> : null}
@@ -188,6 +209,9 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
           )}
       </div>
       {detailRef.current ? <IntegrationDiffDialog open={dialogReq} detail={detailRef.current} api={write} lastKnown={lastKnown} onDone={done} /> : null}
+      {mcpApi && detailRef.current && pid ? <McpOptIn open={sheet} agent={detailRef.current.row.key.agent} agentName={detailRef.current.row.name} profileId={pid}
+        profileLabel={detailRef.current.row.profileLabel ?? 'No profile'} estimates={detailRef.current.mcp?.estimates ?? null} api={mcpApi}
+        onDone={({ note: said2, sent }) => { setSheet(null); done({ note: said2, focus: 'trigger', sent }); }} /> : null}
     </section>
   );
 }

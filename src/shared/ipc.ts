@@ -966,7 +966,7 @@ export type ClearUsageResult = (typeof CLEAR_USAGE_RESULTS)[number];
  *  (diff lines carry Xaibo's values and a replaced value's type + 12-hex hash only). An over-bound reply is refused by the
  *  service (too-large), never truncated. */
 // XAIBO-PROD-580: a tee-on preview is a Connect preview; XAIBO-PROD-732 (V1B-T04c): telemetry previews and applies answer the Connect shapes
-const CONNECT_TYPES = ['connectPreview', 'connectApply', 'teePreview', 'telemetryPreview', 'telemetryApply', 'notifyPreview', 'notifyApply'] as const; // XAIBO-PROD-739: notify too
+const CONNECT_TYPES = ['connectPreview', 'connectApply', 'teePreview', 'telemetryPreview', 'telemetryApply', 'notifyPreview', 'notifyApply', 'mcpPreview'] as const; // XAIBO-PROD-739: notify too; V1C-T09b: mcpPreview
 // XAIBO-PROD-730 (V1B-T04a): the otel routes appear in reconcile, removal and Uninstall items (the UI rows are T04c)
 export const CONNECT_ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'codex-hooks', 'agy-hooks', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify', 'codex-mcp'] as const; // XAIBO-PROD-736; V1C-T09a
 export type ConnectRoute = (typeof CONNECT_ROUTES)[number];
@@ -1074,13 +1074,21 @@ export type PortRequest = { v: 1; type: 'listSessions'; id: number; cursor: Curs
   | { v: 1; type: 'notifyPreview'; id: number; profileId: string }
   | { v: 1; type: 'notifyApply'; id: number; previewId: string }
   | { v: 1; type: 'notifyRemovalPreview'; id: number; profileId: string }
+  /** V1C-T09b (record G): Xaibo MCP by profile id: an opt-in preview with the proposed access (applied only through main, kind mcp), Revoke
+   *  at the revision read, the removal preview of the profile's codex-mcp entry, and grant candidate pages. */
+  | { v: 1; type: 'mcpPreview'; id: number; profileId: string; access: McpAccessWire }
+  | { v: 1; type: 'mcpRevoke'; id: number; profileId: string; revision: number }
+  | { v: 1; type: 'mcpRemovalPreview'; id: number; profileId: string }
+  | { v: 1; type: 'mcpCandidates'; id: number; list: 'profiles' | 'projects' | 'usage'; cursor: string | null; filter: string | null }
   /** XAIBO-PROD-613: a preview of clearing the stale operation lock (nothing else is sent; main alone confirms kind lock-clear). */
   | { v: 1; type: 'lockClearPreview'; id: number }
   /** XAIBO-PROD-622: Remove provisional row (no reply: the provisional push follows). */
   | { v: 1; type: 'removeProvisional'; key: string };
 export type PortMessage =
   | { v: 1; type: (typeof CONNECT_TYPES)[number]; id: number; result: ConnectReply }
-  | { v: 1; type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview' | 'notifyRemovalPreview'; id: number; result: RemovalReply }
+  | { v: 1; type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview' | 'notifyRemovalPreview' | 'mcpRemovalPreview'; id: number; result: RemovalReply }
+  | { v: 1; type: 'mcpRevoke'; id: number; result: McpRevokeReply }
+  | { v: 1; type: 'mcpCandidates'; id: number; result: McpCandidatesReply }
   | { v: 1; type: 'cleanupPreview' | 'cleanupApply'; id: number; result: CleanupReply }
   | { v: 1; type: 'lockClearPreview'; id: number; result: LockClearPreviewReply }
   // P5-T17a: failed = the store could not answer (the renderer offers Retry), never an empty ledger
@@ -1621,10 +1629,10 @@ function removalPreview(x: unknown): RemovalPreview | null {
     && (i.profileId === null || uuid(i.profileId)) && oneOf(RECONCILE_STATES, i.state) && (i.reason === null || connectCode(i.reason))) ? x as unknown as RemovalPreview : null;
 }
 /** XAIBO-PROD-576: a preview request answers a preview or a refusal; an apply answers an outcome, a fresh preview or a refusal. */
-export function parseRemovalReply(type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview' | 'notifyRemovalPreview', x: unknown): RemovalReply | null {
+export function parseRemovalReply(type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview' | 'notifyRemovalPreview' | 'mcpRemovalPreview', x: unknown): RemovalReply | null {
   if (refusal(x)) return x as ConnectRefused;
   if (type === 'removalPreview') return removalPreview(x);
-  if (type === 'teeRemovalPreview' || type === 'telemetryRemovalPreview' || type === 'notifyRemovalPreview') { const p = removalPreview(x); return p && p.profileId !== null ? p : null; } // always one profile
+  if (type === 'teeRemovalPreview' || type === 'telemetryRemovalPreview' || type === 'notifyRemovalPreview' || type === 'mcpRemovalPreview') { const p = removalPreview(x); return p && p.profileId !== null ? p : null; } // always one profile
   if (isObj(x) && x.status === 'needs-preview') {
     return exactKeys(x, ['status', 'preview']) && (refusal(x.preview) || removalPreview(x.preview)) ? x as unknown as RemovalReply : null;
   }
@@ -1658,7 +1666,14 @@ export function parsePortRequest(x: unknown): PortRequest | null {
   if (m?.type === 'connectApply' || m?.type === 'telemetryApply' || m?.type === 'notifyApply' || m?.type === 'removalApply' || m?.type === 'cleanupApply') {
     return exactKeys(m, ['v', 'type', 'id', 'previewId']) && count(m.id) && uuid(m.previewId) ? { v: 1, type: m.type, id: m.id, previewId: m.previewId } : null;
   }
-  if (m?.type === 'cleanupPreview' || m?.type === 'teePreview' || m?.type === 'teeRemovalPreview' || m?.type === 'telemetryRemovalPreview' || m?.type === 'notifyPreview' || m?.type === 'notifyRemovalPreview') {
+  // V1C-T09b: Xaibo MCP requests, exact keys; the access is the grant record's shape, re-validated by the service
+  if (m?.type === 'mcpPreview') { const access = parseMcpAccess(m.access); return exactKeys(m, ['v', 'type', 'id', 'profileId', 'access']) && count(m.id) && uuid(m.profileId) && access ? { v: 1, type: 'mcpPreview', id: m.id, profileId: m.profileId, access } : null; }
+  if (m?.type === 'mcpRevoke') return exactKeys(m, ['v', 'type', 'id', 'profileId', 'revision']) && count(m.id) && uuid(m.profileId) && count(m.revision) && m.revision >= 1 ? { v: 1, type: 'mcpRevoke', id: m.id, profileId: m.profileId, revision: m.revision } : null;
+  if (m?.type === 'mcpCandidates') {
+    return exactKeys(m, ['v', 'type', 'id', 'list', 'cursor', 'filter']) && count(m.id) && oneOf(['profiles', 'projects', 'usage'] as const, m.list) && (m.cursor === null || text(m.cursor, MCP_CURSOR))
+      && (m.filter === null || text(m.filter, MCP_FILTER)) ? { v: 1, type: 'mcpCandidates', id: m.id, list: m.list, cursor: m.cursor as string | null, filter: m.filter as string | null } : null;
+  }
+  if (m?.type === 'cleanupPreview' || m?.type === 'teePreview' || m?.type === 'teeRemovalPreview' || m?.type === 'telemetryRemovalPreview' || m?.type === 'notifyPreview' || m?.type === 'notifyRemovalPreview' || m?.type === 'mcpRemovalPreview') {
     return exactKeys(m, ['v', 'type', 'id', 'profileId']) && count(m.id) && uuid(m.profileId) ? { v: 1, type: m.type, id: m.id, profileId: m.profileId } : null;
   }
   if (m?.type === 'lockClearPreview') return exactKeys(m, ['v', 'type', 'id']) && count(m.id) ? { v: 1, type: 'lockClearPreview', id: m.id } : null;
@@ -1772,7 +1787,11 @@ export function parsePortMessage(x: unknown): PortMessage | null {
     if (m.type !== 'connectApply' && m.type !== 'telemetryApply' && m.type !== 'notifyApply' && result && result.status !== 'preview' && result.status !== 'refused') return null;
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: m.type, id: m.id, result } : null;
   }
-  if (m.type === 'removalPreview' || m.type === 'removalApply' || m.type === 'teeRemovalPreview' || m.type === 'telemetryRemovalPreview' || m.type === 'notifyRemovalPreview') {
+  if (m.type === 'mcpRevoke' || m.type === 'mcpCandidates') { // V1C-T09b
+    const result = m.type === 'mcpRevoke' ? (refusal(m.result) ? m.result as ConnectRefused : exactKeys(m.result, ['status']) && m.result.status === 'revoked' ? { status: 'revoked' as const } : null) : parseMcpCandidatesReply(m.result);
+    return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: m.type, id: m.id, result } as PortMessage : null;
+  }
+  if (m.type === 'removalPreview' || m.type === 'removalApply' || m.type === 'teeRemovalPreview' || m.type === 'telemetryRemovalPreview' || m.type === 'notifyRemovalPreview' || m.type === 'mcpRemovalPreview') {
     const result = parseRemovalReply(m.type, m.result);
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: m.type, id: m.id, result } : null;
   }
@@ -2185,6 +2204,8 @@ export interface IntegrationDetail {
   telemetry?: TelemetryView | null;
   /** XAIBO-PROD-739 (V1B-T06c2): a Codex profile's notify wrapper (null otherwise). Optional for older fixtures; the service always sends it. */
   notify?: NotifyView | null;
+  /** V1C-T09b: the Xaibo MCP row's view (Connect.mcpView) on a profile row; optional for older fixtures. */
+  mcp?: McpView | null;
 }
 const TELEMETRY_OFFERS = ['unverified', 'connected', 'policy', 'unknown', 'absent'] as const;
 const TELEMETRY_ENTRY_STATES = ['configured', 'port-changed', 'access-removed', 'unknown'] as const;
@@ -2200,6 +2221,58 @@ export interface TelemetryView {
 /** XAIBO-PROD-738 (V1B-T06c1): a Codex profile's notify wrapper view (Connect.notifyView): the offer, the applied entry (original: an
  *  existing notifier is kept) and the newest notify receipt after it. Enums, an id, a boolean and a time; never argv or notification text.
  *  Parsed by parseNotify (XAIBO-PROD-739). */
+/** V1C-T09b (XAIBO-PROD-763; plan V1C-T09 record G sections 5, 6): what the opt-in sheet proposes (the grant record's access, exact keys);
+ *  the service validates it again with the grant reader's own rules and the current candidates. */
+export type McpProjectWire = { kind: 'project'; uid: string } | { kind: 'repo'; key: string } | { kind: 'cwd'; path: string };
+export interface McpAccessWire { sessions: { profiles: { agent: string; profile: string }[]; projects: McpProjectWire[] } | null; usage: string[]; control: boolean }
+export type McpCandidate =
+  | { kind: 'profile'; agent: string; profile: string; label: string }
+  | { kind: 'project'; uid: string; label: string; why: string } | { kind: 'repo'; key: string; label: string; why: string } | { kind: 'cwd'; path: string; label: string; why: string }
+  | { kind: 'usage'; key: string; agent: string; profile: string; label: string; at: number | null };
+export type McpCandidatesReply = { status: 'page'; items: McpCandidate[]; next: string | null } | ConnectRefused;
+export type McpRevokeReply = { status: 'revoked' } | ConnectRefused;
+const MCP_ID = 1024, MCP_LABEL = 2048, MCP_CURSOR = 2048, MCP_FILTER = 128;
+const mcpId = (x: unknown): x is string => typeof x === 'string' && x.length >= 1 && x.length <= MCP_ID;
+const mcpPair = (x: unknown): x is { agent: string; profile: string } => exactKeys(x, ['agent', 'profile']) && typeof x.agent === 'string' && AGENT_ID.test(x.agent) && typeof x.profile === 'string' && isProfileKey(x.profile);
+const mcpProject = (x: unknown): x is McpProjectWire => (exactKeys(x, ['kind', 'uid']) && x.kind === 'project' && typeof x.uid === 'string' && /^[0-9a-f]{32}$/.test(x.uid))
+  || (exactKeys(x, ['kind', 'key']) && x.kind === 'repo' && mcpId(x.key)) || (exactKeys(x, ['kind', 'path']) && x.kind === 'cwd' && mcpId(x.path));
+export function parseMcpAccess(x: unknown): McpAccessWire | null {
+  if (!exactKeys(x, ['sessions', 'usage', 'control']) || typeof x.control !== 'boolean' || !bounded(x.usage, 64) || !x.usage.every(mcpId)) return null;
+  const s = x.sessions;
+  if (s !== null && !(exactKeys(s, ['profiles', 'projects']) && bounded(s.profiles, 64) && s.profiles.length >= 1 && s.profiles.every(mcpPair)
+    && bounded(s.projects, 256) && s.projects.length >= 1 && s.projects.every(mcpProject))) return null;
+  const ok = s as { profiles: { agent: string; profile: string }[]; projects: McpProjectWire[] } | null;
+  return { sessions: ok === null ? null : { profiles: ok.profiles.map((p) => ({ agent: p.agent, profile: p.profile })), projects: ok.projects.map((p) => ({ ...p })) }, usage: [...x.usage as string[]], control: x.control };
+}
+function parseMcpCandidate(x: unknown): McpCandidate | null {
+  const label = (o: Record<string, unknown>) => text(o['label'], MCP_LABEL);
+  if (exactKeys(x, ['kind', 'agent', 'profile', 'label']) && x.kind === 'profile' && mcpPair({ agent: x.agent, profile: x.profile }) && label(x)) return { kind: 'profile', agent: x.agent as string, profile: x.profile as string, label: x.label as string };
+  if (exactKeys(x, ['kind', 'key', 'agent', 'profile', 'label', 'at']) && x.kind === 'usage' && mcpId(x.key) && typeof x.agent === 'string' && AGENT_ID.test(x.agent) && text(x.profile, 256) && label(x) && (x.at === null || count(x.at)))
+    return { kind: 'usage', key: x.key, agent: x.agent, profile: x.profile as string, label: x.label as string, at: x.at as number | null };
+  if (!isObj(x) || !text(x['why'], MCP_LABEL) || !label(x)) return null;
+  const { why, label: l, ...id } = x as Record<string, unknown>;
+  return mcpProject(id) ? { ...id, label: l as string, why: why as string } as McpCandidate : null;
+}
+export function parseMcpCandidatesReply(r: unknown): McpCandidatesReply | null {
+  if (refusal(r)) return r as ConnectRefused;
+  if (!exactKeys(r, ['status', 'items', 'next']) || r.status !== 'page' || !bounded(r.items, 50) || !(r.next === null || text(r.next, MCP_CURSOR))) return null;
+  const items = r.items.map(parseMcpCandidate);
+  return items.every((i): i is McpCandidate => i !== null) ? { status: 'page', items, next: r.next as string | null } : null;
+}
+const MCP_OFFERS = ['unverified', 'connected', 'conflict', 'layout', 'unknown', 'absent', 'pending-qualification', 'not-verified'] as const;
+/** V1C-T09b: the detail's Xaibo MCP view (enums, an entry id, counts, the M10 estimates); undefined when malformed. */
+export function parseMcpView(v: unknown): McpView | undefined {
+  if (!exactKeys(v, ['offer', 'entry', 'grant', 'estimates'])) return undefined;
+  const o = v.offer, e = v.entry, g = v.grant, est = v.estimates;
+  const offer = exactKeys(o, ['state']) && oneOf(MCP_OFFERS, o.state) ? { state: o.state } : undefined;
+  const entry = e === null ? null : exactKeys(e, ['id', 'state']) && uuid(e.id) && oneOf(['pending', 'configured', 'drift', 'unknown'] as const, e.state) ? { id: e.id, state: e.state } : undefined;
+  const grant = g === null || g === 'missing' || g === 'unknown' ? g : exactKeys(g, ['revision', 'sessions', 'usage', 'control']) && count(g.revision) && g.revision >= 1 && count(g.usage)
+    && typeof g.control === 'boolean' && (g.sessions === null || (exactKeys(g.sessions, ['profiles', 'projects']) && count(g.sessions.profiles) && count(g.sessions.projects)))
+    ? { revision: g.revision, sessions: g.sessions === null ? null : { profiles: (g.sessions as { profiles: number }).profiles, projects: (g.sessions as { projects: number }).projects }, usage: g.usage, control: g.control } : undefined;
+  const estimates = est === null ? null : exactKeys(est, ['read', 'control']) && count(est.read) && count(est.control) ? { read: est.read, control: est.control } : undefined;
+  return offer && entry !== undefined && grant !== undefined && estimates !== undefined ? { offer, entry, grant, estimates } : undefined;
+}
+
 /** V1C-T09a (XAIBO-PROD-762; plan V1C-T09 record G r4 section 3): the Xaibo MCP row's view for one profile. Enums, an entry id, counts and
  *  the M10 estimates; never a credential, a registration id or a path. */
 export interface McpView {
@@ -2253,14 +2326,15 @@ function parseIntegrationDetail(x: unknown): IntegrationDetailResult | undefined
   const v = x.value;
   const KEYS = ['row', 'profiles', 'entries', 'trustSteps', 'boundary', 'compatibility', 'grants'];
   // XAIBO-PROD-739 (design review 5): telemetry and notify each optional (older fixtures)
-  if (!isObj(v) || !exactKeys(v, [...KEYS, ...(['telemetry', 'notify'] as const).filter((k) => k in v)])) return undefined;
+  if (!isObj(v) || !exactKeys(v, [...KEYS, ...(['telemetry', 'notify', 'mcp'] as const).filter((k) => k in v)])) return undefined;
   const row = parseIntegrationRow(v.row), grants = parseGrants(v.grants), telemetry = 'telemetry' in v ? parseTelemetry(v.telemetry) : null;
   const notify = 'notify' in v ? parseNotify(v.notify) : null;
+  const mcp = 'mcp' in v ? (v.mcp === null ? null : parseMcpView(v.mcp)) : null; // V1C-T09b
   const ok = row && bounded(v.profiles, REMOVAL_LIMIT) && v.profiles.every((p) => exactKeys(p, ['id', 'label']) && uuid(p.id) && text(p.label, 512))
     && bounded(v.entries, REMOVAL_LIMIT) && v.entries.every((e) => exactKeys(e, ['entry', 'route', 'state', 'reason']) && uuid(e.entry) && route(e.route)
       && oneOf(RECONCILE_STATES, e.state) && (e.reason === null || connectCode(e.reason)))
     && bounded(v.trustSteps, CONNECT_LIMITS.trust) && v.trustSteps.every(longText) && (v.boundary === null || count(v.boundary))
-    && bounded(v.compatibility, 16) && v.compatibility.every((l) => text(l, 256)) && grants !== undefined && telemetry !== undefined && notify !== undefined;
+    && bounded(v.compatibility, 16) && v.compatibility.every((l) => text(l, 256)) && grants !== undefined && telemetry !== undefined && notify !== undefined && mcp !== undefined;
   if (!ok) return undefined;
   // code review L3: the fields agree: trust steps only while awaiting trust; a profile-less row has no entries or boundary; the
   // row's own profile is listed
@@ -2268,9 +2342,10 @@ function parseIntegrationDetail(x: unknown): IntegrationDetailResult | undefined
   // XAIBO-PROD-732 (diff review NIT-1): a telemetry view only on a profile row; XAIBO-PROD-735: generic profiles too, never agy or Gemini
   if (telemetry && (pid === null || row.key.agent === 'agy' || row.key.agent === 'gemini')) return undefined;
   if (notify && (pid === null || row.key.agent !== 'codex')) return undefined; // XAIBO-PROD-739: a Codex profile row only
+  if (mcp && pid === null) return undefined; // V1C-T09b: a profile row only
   if ((d.trustSteps.length && row.state !== 'awaiting-trust') || (pid === null && (d.entries.length || d.boundary !== null))
     || (pid !== null && !d.profiles.some((p) => p.id === pid))) return undefined;
-  return { status: 'ready', observedAt: x.observedAt, value: { row, profiles: d.profiles.map((p) => ({ ...p })), entries: d.entries.map((e) => ({ ...e })), trustSteps: [...d.trustSteps], boundary: d.boundary, compatibility: [...d.compatibility], grants, telemetry: telemetry ?? null, notify: notify ?? null } };
+  return { status: 'ready', observedAt: x.observedAt, value: { row, profiles: d.profiles.map((p) => ({ ...p })), entries: d.entries.map((e) => ({ ...e })), trustSteps: [...d.trustSteps], boundary: d.boundary, compatibility: [...d.compatibility], grants, telemetry: telemetry ?? null, notify: notify ?? null, mcp: mcp ?? null } };
 }
 function parseIntegrationPage(x: unknown): IntegrationPageResult | undefined {
   if (exactKeys(x, ['status', 'code']) && x.status === 'refused') return oneOf(INTEGRATION_REFUSALS, x.code) ? { status: 'refused', code: x.code } : undefined;
