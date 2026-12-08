@@ -36,6 +36,7 @@ import { createTermBinder, createTermStatus } from './pty/osc7501.ts';
 import { composeQuit, createQuitFlow, failedDetail } from './pty/quit.ts';
 import { acpAgent, acpProfile, acpStored, bundledAcp, createAcpRegistry, NO_LOAD } from './acp.ts';
 import { createOwnedControl, homeOf } from './appserver/control.ts';
+import { createMcpControl, type McpControl } from './mcp-control.ts';
 import { createPtyBridge, ptyStubRow } from './pty/bridge.ts';
 import { ptyEnv } from './pty/env.ts';
 import { createMissionRuntime } from './missions/runtime.ts';
@@ -85,6 +86,9 @@ function start(dataDir: string) {
   let serviceMetrics: ServiceMetrics | null = null;
 
   const show = () => showWindow(win);
+  // V1C-T08b (security review M1): native sheets open on our window, so an MCP interrupt dialog never queues behind another one
+  let modals = 0;
+  const box = async (w: BrowserWindow, o: MessageBoxOptions) => { modals++; try { return await dialog.showMessageBox(w, o); } finally { modals--; } };
   let pageReady = false; // a port sent to a loading page is lost; did-finish-load sends one
   const sendPort = () => {
     if (!win || !pageReady) return;
@@ -100,7 +104,7 @@ function start(dataDir: string) {
       return r.canceled ? null : r.filePaths[0] ?? null;
     },
     realpath: (p) => realpathSync.native(p),
-    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
     send: (c) => supervisor.send(c),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),
@@ -109,7 +113,7 @@ function start(dataDir: string) {
   // XAIBO-PROD-600 (P6-T12 slice 2; D-P6-21): main owns the confirmation of a real-profile apply (apply-confirm.ts); the message
   // box is a sheet on our window and refused while it does not exist; only the apply button sends the binding.
   const applies = applyFlow({
-    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
     send: (c) => supervisor.send(c),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),
@@ -144,7 +148,7 @@ function start(dataDir: string) {
   // XAIBO-PROD-718 #13: a Cancel-default sheet on our window (options exactly as given); no window is answered as Cancel
   const sheet = async (o: MessageBoxOptions, showFirst = true) => {
     if (showFirst) show();
-    return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, o)).response === 1 : false;
+    return win && !win.isDestroyed() ? (await box(win, o)).response === 1 : false;
   };
   // XAIBO-PROD-707 (D-A-15 C-M2, C-M3): one EC-20 lock for the embedded terminal, ACP, app-server channels (also by thread id) and
   // the launch flow's reservation (an embedded resume between its last check and its registration); the flow, ACP and app-server
@@ -155,7 +159,7 @@ function start(dataDir: string) {
     dataDir: dataDir!,
     info: launchInfo,
     uuid: randomUUID, now: Date.now, mono: () => performance.now(),
-    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
     spawner: launchStub ? { open: async (file) => { appendQuiet(launchStub, `${JSON.stringify({ script: readFileSync(file, 'utf8') })}\n`); unlinkSync(file); return true; } } : terminalSpawner,
     register: (row) => new Promise((resolve) => {
       const timer = setTimeout(() => { ackWaits.delete(row.key); resolve(false); }, 5_000);
@@ -339,7 +343,7 @@ function start(dataDir: string) {
     },
     runtime: missions,
     send: (admission) => supervisor.send({ v: IPC_VERSION, type: 'missionAdmission', admission }),
-    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
     now: () => performance.now(),
     readContract: (id) => readContract(CONFIG_PATH, id),
     managed: () => managedState(),
@@ -348,8 +352,9 @@ function start(dataDir: string) {
       (p) => secureChain(p, (x) => { try { return lstatSync(x); } catch { return null; } }, MISSION_ROOT, hasAllowAcl)),
   });
   const missionApprovals = createApprovalFlow({ port: remoteMissions.port, facts: () => provision.facts(),
-    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
     now: () => performance.now(), uuid: randomUUID, runtime: missions });
+  let mcpCtl: McpControl | null = null; // V1C-T08b: created with the channel registries below
   const supervisor = new Supervisor<MessagePortMain>({
     fork: () => utilityProcess.fork(path.join(here, '..', 'service', 'index.js'), [], {
       serviceName: 'xaibo-service', env: serviceEnv(trusted, { dataDir, packaged: app.isPackaged, resourcesPath: process.resourcesPath }),
@@ -364,9 +369,10 @@ function start(dataDir: string) {
       if (h.state === 'running') void owned.service(true); // V1A-T05 threat 13: control binds again for threads still loaded
     },
     onMission: (m) => remoteMissions.receive(m),
-    onExit: () => { void missions.serviceExit(); bridge.lost(); acp.serviceLost(); void owned.service(false); }, // review H1 (T11): a service exit stops every lease before any respawn; T07 review M1: terminal control is lost (input off); XAIBO-PROD-701 review M3: Agent protocol control is stale
+    onExit: () => { void missions.serviceExit(); bridge.lost(); acp.serviceLost(); void owned.service(false); mcpCtl?.serviceExit(); }, // review H1 (T11): a service exit stops every lease before any respawn; T07 review M1: terminal control is lost (input off); XAIBO-PROD-701 review M3: Agent protocol control is stale
     onSpawn: () => { remoteMissions.reset('restart'); serviceMetrics = null; grants.reset(); applies.reset(); for (const w of [...infoWaits.values()]) w(null); for (const w of [...targetWaits.values()]) w(null); for (const w of [...worktreeWaits.values()]) w(null); for (const w of [...ackWaits.values()]) w(false); for (const w of [...ownedAcks.values()]) w(false); sendPort(); }, // a new service process: no stale metrics (review L1), grant or apply flow
     onGrant: (g) => grants.receive(g),
+    onMcpControl: (e) => mcpCtl?.receive(e), // V1C-T08b
     onApply: (a) => applies.receive(a),
     onLaunchInfo: (l) => infoWaits.get(l.id)?.(l.agents),
     onWorktree: (w) => worktreeWaits.get(w.id)?.(w.result),
@@ -430,7 +436,7 @@ function start(dataDir: string) {
     log: (event, fields) => log.log(event, fields),
     ps: psSnapshot, kill, sleep,
     uuid: randomUUID,
-    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('acp', list); }, // XAIBO-PROD-710 (review M4)
+    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('acp', list); mcpCtl?.changed(); }, // XAIBO-PROD-710 (review M4); V1C-T08b
   });
   // XAIBO V1A-T05 (design .handoff/v1a-t05-design.md): Codex app-server channels main owns (appserver/control.ts): real hold, ps and
   // teardown; Deny and End are sheets on our window; the service acknowledges each control generation (its acpAck reply).
@@ -450,7 +456,7 @@ function start(dataDir: string) {
         supervisor.send(c);
       });
     },
-    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('owned', list); },
+    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('owned', list); mcpCtl?.changed(); }, // V1C-T08b: bindings re-checked on every change
     log: (event, fields) => log.log(event, fields),
     // XAIBO-PROD-709 (T05b review L3): the sheet names its destination and closes with Quit's signal (as ACP's End)
     confirm: (kind, detail, signal) => {
@@ -459,9 +465,20 @@ function start(dataDir: string) {
       return sheet({ type: 'warning', ...o, defaultId: 0, cancelId: 0, signal });
     },
   });
+  // V1C-T08b (plan V1C-T08 record F r4 section 4): MCP interrupt requests the service admitted; Review reaches it from the renderer (T08c).
+  mcpCtl = createMcpControl({
+    channels: { 'app-server': owned.mcp, acp: acp.mcp },
+    send: (c) => supervisor.send(c),
+    confirm: (d, signal) => sheet({ ...d, signal }),
+    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('mcpControl', list); },
+    busy: () => modals > 0,
+    now: () => performance.now(),
+    log: (event) => log.log(event),
+  });
   const quitFlow = createQuitFlow({
     ...composeQuit([{ pending: () => ptys.pending(), admission: (open) => { ptys.admission(open); if (!open) bridge.abort(); else bridge.reopen(); }, endAll: async () => { const r = await ptys.endAll(); return { failed: r.failed, unresolved: r.left.map((h) => bridge.title(h) ?? 'Terminal') }; } }, acp,
-      { pending: () => owned.quitCount(), admission: (open) => owned.admission(open), endAll: () => owned.endAll() }]), // V1A-T05 review L8 // T03b review L11: End sheets close while Quit runs; XAIBO-PROD-701: one warning, PTYs and channels
+      { pending: () => owned.quitCount(), admission: (open) => owned.admission(open), endAll: () => owned.endAll() },
+      { pending: () => 0, admission: (open) => mcpCtl?.admission(open), endAll: async () => ({ failed: false }) }]), // V1C-T08b: Quit expires pending MCP requests // V1A-T05 review L8 // T03b review L11: End sheets close while Quit runs; XAIBO-PROD-701: one warning, PTYs and channels
     ask: async (n, signal) => {
       const o = { type: 'warning' as const, message: 'Quit with live terminals?', detail: `Quitting ends ${n} terminal${n === 1 ? '' : 's'} and their child processes. Unsaved work may be lost.`, buttons: ['Cancel', 'Quit Xaibo'], defaultId: 0, cancelId: 0 };
       // code review M-h, fix re-review H-1: always a sheet on the shown window (an app-modal box blocks main on macOS and cannot be
@@ -471,7 +488,7 @@ function start(dataDir: string) {
     // GA-1 a3 (§6.15.6): a teardown failure is visible before the shutdown: a fixed reason and the unresolved names (a sheet, as ask)
     failed: async (names, signal) => {
       show();
-      if (win && !win.isDestroyed()) await dialog.showMessageBox(win, { type: 'warning', message: 'Some terminals could not be ended', detail: failedDetail(names), buttons: ['Quit Xaibo'], defaultId: 0, signal });
+      if (win && !win.isDestroyed()) await box(win, { type: 'warning', message: 'Some terminals could not be ended', detail: failedDetail(names), buttons: ['Quit Xaibo'], defaultId: 0, signal });
     },
     // V1M-T15b review H2: the mission stops always finish (bounded by the supervisor budget) before the service is stopped
     shutdown: async () => { quitting = true; await owned.endAll().catch(() => null); await missions.quit().catch(() => null); await supervisor.stop(); }, // V1A-T05: idle channels too
@@ -661,7 +678,7 @@ function start(dataDir: string) {
         evidenceBusy = true;
         try {
           // T15i security review M1: the run removes any old record first, so only a native owner confirmation starts it
-          const yes = win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'question', buttons: ['Cancel', 'Run check'], defaultId: 0, cancelId: 0,
+          const yes = win && !win.isDestroyed() ? (await box(win, { type: 'question', buttons: ['Cancel', 'Run check'], defaultId: 0, cancelId: 0,
             message: 'Run the mission containment check?', detail: 'Xaibo runs each sandbox control on this Mac and records the result. Mission checks stay off until it passes.' })).response === 1 : false;
           if (!yes) { out = { status: 'cancelled' }; break; }
           const r = await runEvidence({ dataDir: dataDir!, profilePath: CHECK_PROFILE, sandboxExec: SANDBOX_EXEC, probe: path.join(process.resourcesPath, 'bin', 'mission-probe'),

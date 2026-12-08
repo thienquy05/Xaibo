@@ -121,6 +121,8 @@ export function createAcpClient(d: AcpClientDeps) {
   let gen = d.generation, closed = false, session: string | null = null;
   let rpc = 0, seq = 0, liveN = 0, replayN = 0, prompts = 0, turnOpen = false, reqN = 0;
   let replaying = false, replayCount = 0, replayChars = 0;
+  // V1C-T08b (record F r4 section 4): the in-flight session/prompt's rpc id and the last settled one (an MCP interrupt binds to it)
+  let promptId: number | null = null, lastPrompt: { id: number; stop: string } | null = null;
   // ponytail: replay content is buffered up to the replay caps (L.replayUpdates / L.replayBytes) and forwarded as a history
   // batch although the service intake does not store ACP content (DL-A15); kept because the EC-88 replay tests rely on it
   // (toolCallId joins, idempotent replay keys, no lifecycle from replay). Count instead of buffer once those move to the intake.
@@ -328,9 +330,14 @@ export function createAcpClient(d: AcpClientDeps) {
       if (session === null || replaying) return Promise.resolve({ ok: false, reason: 'unavailable' });
       if (closed || waits.size >= L.inFlight) return Promise.resolve({ ok: false, reason: closed ? 'closed' : 'busy' });
       prompts++;
+      const pid = rpc + 1; // the id request() gives this prompt (synchronously, below)
+      promptId = pid;
       d.onChange(); // XAIBO-PROD-710 (review M1): active
       return request('session/prompt', { sessionId: session, prompt: [{ type: 'text', text }] }, (r): { ok: true; stopReason: string } | AcpFail => {
         prompts--;
+        if (promptId === pid) promptId = null;
+        const s0 = r.ok && isObj(r.result) ? r.result.stopReason : undefined;
+        lastPrompt = { id: pid, stop: closed ? 'closed' : !r.ok ? 'error' : typeof s0 === 'string' && STOPS.has(s0) ? s0 : 'unknown' }; // before onChange: watchers see the end
         d.onChange();
         if (closed) return r.ok ? { ok: false, reason: 'closed' } : r;
         if (!turnOpen) emit([event('turn.start')]); // a response alone also starts the turn
@@ -343,6 +350,9 @@ export function createAcpClient(d: AcpClientDeps) {
         return { ok: true, stopReason };
       });
     },
+    /** V1C-T08b: the in-flight session/prompt's rpc id (null: none), and the last settled prompt with its stop reason. */
+    turn: (): number | null => promptId,
+    settled: (): { id: number; stop: string } | null => (lastPrompt ? { ...lastPrompt } : null),
     /** Owner only: one answer per request, an offered and enabled option of the current token. */
     respond(token: string, optionId: string): 'sent' | 'rejected' | 'disconnected' {
       if (gone.has(token)) return 'disconnected';

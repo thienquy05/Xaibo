@@ -113,7 +113,7 @@ interface Channel {
   handle: string; /** GA-3 d1: the real spawn cwd (the worktree in-use check) */ cwd: string; title: string; /** XAIBO-PROD-709: escaped basename of the cwd */ folder: string; profile: string; profileLabel: string; /** the resumed stored session (EC-20 lock) */ session: number | null; held: Held; pid: number; members: Map<number, string>; recorded: boolean;
   running: boolean; stopping: boolean; /** End or Quit asked for it: its control ends released (review L-4) */ ending: boolean; done: boolean; rpc: Rpc; thread: string | null; gen: string; seq: number; bound: boolean; state: State;
   /** GA-6 Codex d2: session.start not yet published (sent with the first successful binding) */ fresh: boolean;
-  notice: string | null; warnings: string[]; turn: string | null; /** GA-1 b1: the last completed turn id */ completed: string | null; prompting: boolean; unknown: boolean; cards: Map<string, Pending>; hidden: number;
+  notice: string | null; warnings: string[]; turn: string | null; /** GA-1 b1: the last completed turn id */ completed: string | null; /** V1C-T08b: its reported status (interrupted: stopped) */ completedStatus: string | null; prompting: boolean; unknown: boolean; cards: Map<string, Pending>; hidden: number;
   files: Map<string, Files>; bytes: number; windowAt: number; flooded: boolean; wrote: boolean;
 }
 type From = { op: 'resume' | 'fork'; session: number; thread: string };
@@ -386,7 +386,10 @@ export function createOwnedControl(d: OwnedDeps) {
     if (method === 'item/started') { if (isObj(params.item)) keepFiles(c, params.item); return; }
     if (method === 'serverRequest/resolved') for (const p of c.cards.values()) if (!p.view.outcome && p.rpcId === params.requestId) p.view.outcome = 'expired';
     if (method === 'turn/started' && isObj(params.turn) && typeof params.turn.id === 'string' && params.turn.id.length <= 256) { c.turn = params.turn.id; c.unknown = false; }
-    if (method === 'turn/completed') { c.turn = null; c.unknown = false; c.completed = isObj(params.turn) && typeof params.turn.id === 'string' ? params.turn.id : null; }
+    if (method === 'turn/completed') {
+      c.turn = null; c.unknown = false; c.completed = isObj(params.turn) && typeof params.turn.id === 'string' ? params.turn.id : null;
+      c.completedStatus = isObj(params.turn) && typeof params.turn.status === 'string' ? params.turn.status.slice(0, 32) : null;
+    }
     const out = toEvs({ method, params }, c.thread);
     if (out?.detached) { c.state = 'detached'; c.turn = null; disconnect(c); unbind(c, true); } // GA-1 b2
     else if (out?.evs.length) sendOwned(c, out.evs as OwnedEv[]);
@@ -448,7 +451,7 @@ export function createOwnedControl(d: OwnedDeps) {
     if (held.pid === undefined) return refused('spawn-failed');
     const ch: Channel = c = {
       handle: d.uuid(), cwd, folder: esc(basename(cwd)), title: `Codex · ${esc(basename(cwd))}`, profile: t.profile, profileLabel: t.profileLabel, session: f?.op === 'resume' ? f.session : null, held, pid: held.pid, members: new Map(), recorded: false,
-      running: true, stopping: false, ending: false, done: false, thread: null, gen: '', seq: 0, bound: false, fresh: true, state: 'starting', notice: null, warnings: [], turn: null, completed: null,
+      running: true, stopping: false, ending: false, done: false, thread: null, gen: '', seq: 0, bound: false, fresh: true, state: 'starting', notice: null, warnings: [], turn: null, completed: null, completedStatus: null,
       prompting: false, unknown: false, cards: new Map(), hidden: 0, files: new Map(), bytes: 0, windowAt: d.now(), flooded: false, wrote: true,
       rpc: createRpc({
         write: (s) => (ch.wrote = held.write(s)), now: d.now,
@@ -631,6 +634,31 @@ export function createOwnedControl(d: OwnedDeps) {
     op,
     /** T05b code review L4 (design L5): the renderer's entry: never a start (the launch flow starts in process with its token). */
     fromRenderer: (window: number, raw: unknown): Promise<Reply> => (isObj(raw) && raw.op === 'start' ? Promise.resolve(refused('invalid')) : op(window, raw)),
+    /** V1C-T08b (record F r4 section 4): the MCP control adapter. interrupt compares and writes in one synchronous step on the bound
+     *  thread and turn; evidence comes only from that channel (its turn/completed for the bound turn, a newer turn, or its exit). */
+    mcp: {
+      target(gen: string, k: { agent: string; profile: string; sessionId: string }): { handle: string; turn: string | null } | null {
+        const c = [...channels.values()].find((x) => x.gen === gen);
+        return c && actionable(c) && k.agent === 'codex' && c.profile === k.profile && c.thread === k.sessionId ? { handle: c.handle, turn: c.turn } : null;
+      },
+      controlled: (h: string, gen: string): boolean => { const c = channels.get(h); return !!c && c.gen === gen && actionable(c); },
+      evidence(h: string, turn: string): 'current' | 'stopped' | 'ended' | 'lost' {
+        const c = channels.get(h);
+        if (!c || !c.running) return 'ended';
+        if (c.turn === turn) return actionable(c) ? 'current' : 'lost';
+        if (c.completed === turn) return c.completedStatus === 'interrupted' ? 'stopped' : 'ended';
+        // a newer turn started; anything else (detach clears c.turn, an unrelated or malformed completion) proves nothing (code review 1)
+        return c.turn !== null ? 'ended' : 'lost';
+      },
+      interrupt(h: string, gen: string, turn: string): 'written' | 'changed' | 'refused' {
+        const c = channels.get(h);
+        if (!c || c.gen !== gen || !actionable(c) || c.turn !== turn || c.thread === null) return 'changed';
+        const params: TurnInterruptParams = { threadId: c.thread, turnId: turn };
+        c.wrote = false;
+        void c.rpc.call('turn/interrupt', params);
+        return c.wrote ? 'written' : 'refused';
+      },
+    },
     /** Threat 13: down, nothing is sent for the owner; back, control binds again (a new generation) for threads still loaded. */
     async service(up: boolean) {
       svc = up;

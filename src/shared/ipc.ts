@@ -94,8 +94,8 @@ export type ServiceEvent =
   | { v: 1; type: 'mcpControlReply'; id: number; result: { status: 'offer'; offer: McpControlOffer } | { status: 'go' } | { status: 'refused' } };
 
 /** V1C-T08a (record F r4 section 3): main's results for a request, one union: before the commit not-controlled | no-turn | expired |
- *  cancelled | busy; after it requested | expired | failed. The store ignores a result its state does not accept. */
-export const MCP_CONTROL_RESULTS = ['not-controlled', 'no-turn', 'expired', 'cancelled', 'busy', 'requested', 'failed'] as const;
+ *  cancelled | busy; after it requested | expired | failed | unavailable (V1C-T08b: some frames went out, the interrupt did not). The store ignores a result its state does not accept. */
+export const MCP_CONTROL_RESULTS = ['not-controlled', 'no-turn', 'expired', 'cancelled', 'busy', 'requested', 'failed', 'unavailable'] as const;
 export type McpControlResult = (typeof MCP_CONTROL_RESULTS)[number];
 export type McpControlChannel = 'app-server' | 'acp';
 /** The authoritative facts main shows in the confirmation (title: the stored title, recorded text). */

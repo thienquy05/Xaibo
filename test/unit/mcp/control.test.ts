@@ -256,12 +256,12 @@ describe('wire shapes', () => {
     const confirm = { v: 1, type: 'mcpControlConfirm', id: 5, req: REQ, gen: 'gen-1', target: 'turn-1' };
     assert.deepEqual(parseServiceCommand(offer), offer);
     assert.deepEqual(parseServiceCommand(confirm), confirm);
-    for (const outcome of ['not-controlled', 'no-turn', 'expired', 'cancelled', 'busy', 'requested', 'failed']) {
+    for (const outcome of ['not-controlled', 'no-turn', 'expired', 'cancelled', 'busy', 'requested', 'failed', 'unavailable']) { // V1C-T08b: unavailable after the commit
       const d = { v: 1, type: 'mcpControlDone', req: REQ, outcome };
       assert.deepEqual(parseServiceCommand(d), d);
     }
     for (const bad of [{ ...offer, req: 'not-a-uuid' }, { ...offer, extra: 1 }, { ...confirm, target: '' }, { ...confirm, target: 'x'.repeat(257) },
-      { v: 1, type: 'mcpControlDone', req: REQ, outcome: 'unavailable' }, { v: 1, type: 'mcpControlDone', req: REQ, outcome: 'denied' }]) {
+      { v: 1, type: 'mcpControlDone', req: REQ, outcome: 'denied' }]) {
       assert.equal(parseServiceCommand(bad), null, JSON.stringify(bad));
     }
   });

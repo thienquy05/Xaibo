@@ -1315,3 +1315,48 @@ test('GA-6 Codex d2: service loss during the resume handshake: session.start is 
   const gen = w.published.filter((x) => x.type === 'control' && x.live).at(-1)!.gen;
   assert.ok(w.published.some((x) => x.type === 'owned' && x.gen === gen && x.evs.some((e: Any) => e.k === 'session.start')), 'session.start for the rebound generation');
 });
+
+// ---- V1C-T08b (XAIBO-PROD-760; plan V1C-T08 record F r4 section 4): the MCP control adapter ----
+
+test('V1C-T08b: MCP adapter: target by generation with the current turn; compare-and-write on the bound turn only; evidence of the end', async () => {
+  const w = await world();
+  const h = await started(w);
+  const gen = w.published.filter((c: Any) => c.type === 'control' && c.live).at(-1)!.gen as string;
+  const key = { agent: 'codex', profile: 'p1', sessionId: TID };
+  assert.deepEqual(w.c.mcp.target(gen, key), { handle: h, turn: null });
+  assert.equal(w.c.mcp.target('00000000-0000-4000-8000-00000000ffff', key), null, 'another generation');
+  assert.equal(w.c.mcp.target(gen, { ...key, profile: 'p9' }), null, 'another profile');
+  await prompted(w, h);
+  await until(() => entry(w, h)!.active === true);
+  assert.deepEqual(w.c.mcp.target(gen, key), { handle: h, turn: TURN });
+  assert.equal(w.c.mcp.controlled(h, gen), true);
+  assert.equal(w.c.mcp.evidence(h, TURN), 'current');
+  assert.equal(w.c.mcp.interrupt(h, gen, 'another-turn'), 'changed');
+  assert.equal(w.c.mcp.interrupt(h, 'another-gen', TURN), 'changed');
+  assert.equal(methods(w).includes('turn/interrupt'), false, 'nothing written on a mismatch');
+  assert.equal(w.c.mcp.interrupt(h, gen, TURN), 'written');
+  await until(() => methods(w).includes('turn/interrupt'));
+  assert.deepEqual(w.fake.server().received.find((m: Any) => m.method === 'turn/interrupt')!.params, { threadId: TID, turnId: TURN });
+  send(w, { method: 'turn/completed', params: { threadId: TID, turn: { id: TURN, items: [], itemsView: 'notLoaded', status: 'interrupted', error: null, startedAt: 1, completedAt: 2, durationMs: 1 } } });
+  await until(() => entry(w, h)!.active === false);
+  assert.equal(w.c.mcp.evidence(h, TURN), 'stopped');
+  assert.equal(w.c.mcp.evidence('00000000-0000-4000-8000-00000000fffe', TURN), 'ended', 'an unknown channel: no turn can run there');
+});
+
+test('V1C-T08b code review 1: a detach, an unrelated completion or a malformed one is not evidence the bound turn ended', async () => {
+  for (const after of [
+    { method: 'thread/status/changed', params: { threadId: TID, status: { type: 'notLoaded' } } },
+    { method: 'turn/completed', params: { threadId: TID, turn: { id: 'another-turn', status: 'completed' } } },
+    { method: 'turn/completed', params: { threadId: TID, turn: { status: 'completed' } } },
+  ]) {
+    const w = await world();
+    const h = await started(w);
+    const gen = w.published.filter((c: Any) => c.type === 'control' && c.live).at(-1)!.gen as string;
+    await prompted(w, h);
+    await until(() => entry(w, h)!.active === true);
+    assert.equal(w.c.mcp.controlled(h, gen), true); // (no interrupt: the fake completes an interrupted turn itself)
+    send(w, after);
+    await until(() => entry(w, h)!.active === false);
+    assert.equal(w.c.mcp.evidence(h, TURN), 'lost', after.method);
+  }
+});

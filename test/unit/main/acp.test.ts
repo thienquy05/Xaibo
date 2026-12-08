@@ -647,3 +647,50 @@ test('GA-6 R-m6: the Agent protocol End sheet names agent, profile and cwd, with
   assert.match(detail, /Work profile/, 'the profile');
   assert.ok(detail.includes(join(r.work, '..')), `the cwd, not only its folder name: ${JSON.stringify(detail)}`);
 });
+
+// ---- V1C-T08b (XAIBO-PROD-760; plan V1C-T08 record F r4 section 4): the MCP control adapter ----
+
+test('V1C-T08b: MCP adapter: target by generation with the in-flight prompt; compare-and-write on that prompt; a replacement client never reconciles an older one', async () => {
+  const r = await registry();
+  const a = await r.start(), b = await r.start();
+  const h1 = a.ok ? a.handle : '', h2 = b.ok ? b.handle : '';
+  const g1 = r.sent[0]!.generation!, g2 = r.sent[1]!.generation!;
+  r.reg.acknowledge(g1, true);
+  r.reg.acknowledge(g2, true);
+  const views = ((await r.reg.handle({ op: 'list' }, 1)) as Listed).channels as unknown as { handle: string; agent: string; profile: string; nativeId: string | null }[];
+  const v1 = views.find((v) => v.handle === h1)!;
+  const key = { agent: v1.agent, profile: v1.profile, sessionId: v1.nativeId! };
+  assert.deepEqual(r.reg.mcp.target(g1, key), { handle: h1, turn: null });
+  assert.equal(r.reg.mcp.target(g2, key), null, 'another channel\'s generation');
+  await r.reg.handle({ op: 'prompt', handle: h1, text: 'hi' }, 1);
+  await r.reg.handle({ op: 'prompt', handle: h2, text: 'hi' }, 1);
+  const p1 = r.fh.calls[0]!.written.filter((m) => m.method === 'session/prompt').at(-1)!;
+  const p2 = r.fh.calls[1]!.written.filter((m) => m.method === 'session/prompt').at(-1)!;
+  assert.equal(p1.id, p2.id, 'prompt ids are client-local');
+  const n = String(p1.id);
+  assert.deepEqual(r.reg.mcp.target(g1, key), { handle: h1, turn: n });
+  assert.equal(r.reg.mcp.interrupt(h1, g1, String(Number(n) + 1)), 'changed');
+  assert.equal(r.fh.calls[0]!.written.some((m) => m.method === 'session/cancel'), false);
+  assert.equal(r.reg.mcp.interrupt(h1, g1, n), 'written');
+  assert.equal(r.fh.calls[0]!.written.some((m) => m.method === 'session/cancel'), true);
+  r.fh.calls[1]!.opts.onLine(JSON.stringify({ jsonrpc: '2.0', id: p2.id, result: { stopReason: 'cancelled' } }));
+  await new Promise((x) => setImmediate(x));
+  assert.equal(r.reg.mcp.evidence(h1, n), 'current', 'the other client settling the same prompt number says nothing about this one');
+  r.fh.calls[0]!.opts.onLine(JSON.stringify({ jsonrpc: '2.0', id: p1.id, result: { stopReason: 'cancelled' } }));
+  await new Promise((x) => setImmediate(x));
+  assert.equal(r.reg.mcp.evidence(h1, n), 'stopped');
+});
+
+test('V1C-T08b code review 2: a closed client with its process still running is not evidence; the close-settled prompt proves nothing', async () => {
+  const r = await registry();
+  const a = await r.start();
+  const h = a.ok ? a.handle : '';
+  const gen = r.sent[0]!.generation!;
+  r.reg.acknowledge(gen, true);
+  await r.reg.handle({ op: 'prompt', handle: h, text: 'hi' }, 1);
+  const n = String(r.fh.calls[0]!.written.filter((m) => m.method === 'session/prompt').at(-1)!.id);
+  assert.equal(r.reg.mcp.interrupt(h, gen, n), 'written');
+  r.fh.calls[0]!.opts.onLine('{"jsonrpc":"2.0","id":'); // a protocol error closes the client; no process exit yet
+  await new Promise((x) => setImmediate(x));
+  assert.equal(r.reg.mcp.evidence(h, n), 'lost');
+});

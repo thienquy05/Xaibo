@@ -676,3 +676,22 @@ test('L2: a non-array toolCall.content (object, string, null) makes the request 
     assert.equal(v.options.find((o) => o.kind === 'reject_once')?.enabled, true, 'Deny stays');
   }
 });
+
+// V1C-T08b (XAIBO-PROD-760; plan V1C-T08 record F r4 section 4): the identity of the turn an MCP interrupt binds to.
+test('V1C-T08b: turn() is the in-flight session/prompt id; settled() keeps the last one with its stop reason', async () => {
+  const h = client();
+  await ready(h);
+  assert.equal(h.c.turn(), null);
+  const p = h.c.prompt('hi');
+  const id = h.last('session/prompt').id as number;
+  assert.equal(h.c.turn(), id);
+  h.agent({ id, result: { stopReason: 'cancelled' } });
+  await p;
+  assert.equal(h.c.turn(), null);
+  assert.deepEqual(h.c.settled(), { id, stop: 'cancelled' });
+  const q = h.c.prompt('again');
+  const id2 = h.last('session/prompt').id as number;
+  h.agent({ id: id2, error: { code: -32000, message: 'x' } });
+  await q;
+  assert.deepEqual(h.c.settled(), { id: id2, stop: 'error' });
+});

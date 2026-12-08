@@ -41,7 +41,7 @@ interface Req {
   state: 'pending' | 'committed'; offered: boolean; peer: ControlPeer | null; timer?: unknown;
 }
 const PRE = new Set<McpControlResult>(['not-controlled', 'no-turn', 'expired', 'cancelled', 'busy']);
-const POST = new Set<McpControlResult>(['requested', 'expired', 'failed']);
+const POST = new Set<McpControlResult>(['requested', 'expired', 'failed', 'unavailable']);
 const same = (a: SessionKey, b: SessionKey) => a.agent === b.agent && a.profile === b.profile && a.sessionId === b.sessionId;
 
 export function createControlStore(d: ControlStoreDeps) {
