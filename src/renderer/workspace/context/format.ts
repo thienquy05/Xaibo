@@ -117,7 +117,7 @@ export function categoryRows(r: CategoryReply | null, missing = REASON['unknown-
   });
 }
 
-export interface CompositionBar { name: string; value: string; share: number }
+interface CompositionBar { name: string; value: string; share: number }
 /** §6.16.2: one bar per known disjoint used row plus the remainder, on the reported-used scale; only for a valid composition
  *  with at least one known size (a lone remainder is no composition). */
 export function compositionBars(r: CategoryReply | null): CompositionBar[] | null {

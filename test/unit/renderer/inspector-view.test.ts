@@ -24,7 +24,6 @@ test('facet labels follow the item kind; the placeholder row names both', () => 
 test('an observed facet keeps its own source, scope and time; config sources read "read [time]"', () => {
   assert.equal(facetText(item('server', 'a').configured), `Observed · User config · This profile · read ${formatTime(AT)}`);
   assert.equal(facetText(item('skill', 'a').configured), `Observed · Skill manifest · This profile · read ${formatTime(AT)}`);
-  assert.equal(facetText({ state: 'observed', source: 'tool-call', scope: 'profile', at: AT }), `Observed · Tool call · This profile · ${formatTime(AT)}`);
 });
 
 test('an unknown facet reads Unknown — [reason]; every service reason and source has words', () => {

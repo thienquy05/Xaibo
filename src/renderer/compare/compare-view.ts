@@ -51,6 +51,7 @@ export function rangeOf(r: RangeDraft, now: number): { from: number; to: number 
   if (r.kind === 'month') return defaultRange(now);
   const from = dayStart(r.start), to = dayStart(r.end, 1);
   if (from === null || to === null) return { error: 'Enter a start date and an end date.' };
+  if (from <= 0) return { error: 'Choose a start date after 1970-01-01.' }; // XAIBO-PROD-750 (V1B-CL): the service drops from <= 0 (ipc.ts parse), never answering
   if (to <= from) return { error: 'The end date is before the start date.' };
   // XAIBO-PROD-742 (GB-2 6): calendar days, not elapsed ms: a local day across a DST change is 23 or 25 h
   const utc = (s: string) => { const m = DAY.exec(s)!; return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])); };
@@ -64,7 +65,7 @@ export function rangeText(r: RangeDraft, now: number): string {
 }
 
 /** A chart mark's short completeness: the percent, with Below 80% when it applies; empty when unavailable. */
-export function markCompleteness(m: CompareMetric): string {
+function markCompleteness(m: CompareMetric): string {
   const c = completeness(m), pct = /(\d+(?:\.\d)?)%/.exec(c.text)?.[1];
   return pct === undefined ? '' : `${pct}%${c.below ? ' · Below 80%' : ''}`;
 }

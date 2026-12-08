@@ -10,7 +10,7 @@ import type { MetricsPage, MetricsReply, MetricsRequest } from '../../shared/ipc
 import { clock, formatTime } from '../model.ts';
 import { absTime, exportText, intervalText, metricRows, notices, RETENTION_TEXT, sizeText, summaryText } from './diagnostics-view.ts';
 
-export interface MetricsApi { metrics(request: MetricsRequest): Promise<MetricsReply | null> }
+interface MetricsApi { metrics(request: MetricsRequest): Promise<MetricsReply | null> }
 type Export = 'busy' | 'saved' | 'canceled' | 'failed' | null;
 
 async function page(api: MetricsApi, before?: number): Promise<MetricsPage> {

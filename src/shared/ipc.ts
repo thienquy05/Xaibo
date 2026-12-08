@@ -861,7 +861,7 @@ export type CategoryState = (typeof CATEGORY_STATES)[number];
  *  source, profile scope, time) or unknown (fixed reason); names are config keys or manifest names shown as data; gaps name
  *  a source that could not be read. Enums and bounded names only, never a config value. */
 const INSPECTOR_KINDS = ['skill', 'server'] as const;
-export const INSPECTOR_SOURCES = ['user-config', 'skill-manifest', 'tool-call'] as const;
+export const INSPECTOR_SOURCES = ['user-config', 'skill-manifest'] as const;
 export const INSPECTOR_REASONS = ['runtime-unverified', 'no-runtime-status', 'no-invocation-mapping', 'no-inventory', 'no-runtime-inventory', 'gemini-deferred',
   'no-validated-mapping'] as const;
 export const INSPECTOR_GAP_SOURCES = ['claude-user-config', 'claude-skills', 'codex-config'] as const;

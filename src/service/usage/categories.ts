@@ -8,15 +8,16 @@
 // generation-0 one. Every partial or absent S13 source (all Claude rows, Codex world_state, tool definitions) gives no size
 // and no count until an S13 evidence delta records its shape. Read-only; answerCategories runs it in a worker (this module).
 import { DatabaseSync } from 'node:sqlite';
-import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { CATEGORY_IDS, isObj, type CategoryId, type CategoryReason, type CategoryRemainder, type CategoryRow, type CategoryState, type PortMessage, type PortRequest } from '../../shared/ipc.ts';
 import { notPurging } from '../history/suppression.ts';
-import { runWorker } from '../worker.ts';
+import { oneAtATime, runWorker, workerJob } from '../worker.ts';
+/** XAIBO-PROD-750 (V1B-CL, T08a low): a session_meta raw larger than this is a gap, never parsed in the worker. */
+const RAW_MAX = 8 * 1024 * 1024;
 
-export type Evidence = { texts: string[] } | { gap: CategoryReason };
+type Evidence = { texts: string[] } | { gap: CategoryReason };
 type EvidenceId = Exclude<CategoryId, 'messages' | 'compactionBuffer' | 'freeSpace'>;
-export type EvidenceSet = Partial<Record<EvidenceId, Evidence>>;
-export interface Composition { state: CategoryState; rows: CategoryRow[]; remainder: CategoryRemainder | null }
+type EvidenceSet = Partial<Record<EvidenceId, Evidence>>;
+interface Composition { state: CategoryState; rows: CategoryRow[]; remainder: CategoryRemainder | null }
 type TotalGap = 'incompatible-total' | 'unknown-generation';
 
 const USED = ['systemPrompt', 'memoryFiles', 'skills', 'mcpInstructions', 'systemTools', 'mcpTools', 'customAgents'] as const;
@@ -58,7 +59,7 @@ export function compose(used: number | null, ev: EvidenceSet, totalGap: TotalGap
 }
 
 type Snap = { generation: number; used: number | null; source: string };
-export interface CategoryInput { generation: number | null; used: number | null; evidence: EvidenceSet; totalGap: TotalGap }
+interface CategoryInput { generation: number | null; used: number | null; evidence: EvidenceSet; totalGap: TotalGap }
 
 /** Codex System prompt: exactly one current session_meta of a tested version with non-empty base_instructions.text, and
  *  the session's turns naming exactly one model (a model switch may change the instructions; compaction keeps them). Codex
@@ -71,7 +72,8 @@ function codexSystem(db: DatabaseSync, sid: number): Evidence {
   // ponytail: scans the session's events on the (session_id, source_seq) index in the worker; add a kind index if sessions grow huge
   const ids = db.prepare("SELECT id FROM events WHERE session_id = ? AND kind = 'session' AND revision_status = 'current' LIMIT 2").all(sid) as { id: number }[];
   if (ids.length !== 1) return gap; // none, or a later session_meta that may change the version: not attributable
-  const raw = (db.prepare('SELECT raw FROM events WHERE id = ?').get(ids[0]!.id) as { raw: string | null }).raw;
+  // XAIBO-PROD-750 (V1B-CL, T08a low): a raw over 8 MiB is never read into the worker; null = a gap below
+  const raw = (db.prepare(`SELECT CASE WHEN octet_length(raw) <= ${RAW_MAX} THEN raw END AS raw FROM events WHERE id = ?`).get(ids[0]!.id) as { raw: string | null }).raw;
   let p: unknown;
   try { p = (JSON.parse(raw ?? '') as { payload?: unknown }).payload; } catch { return gap; }
   if (!isObj(p)) return gap;
@@ -95,31 +97,20 @@ export function categoryInput(db: DatabaseSync, sid: number): CategoryInput {
 
 type Reply = PortMessage & { type: 'categories' };
 const TIMEOUT_MS = 10_000;
-let running = false; // ponytail: as answerCompare, one job at a time; a terminated worker may finish its current statement
+const once = oneAtATime('categories');
 /** The port answer: categoryInput + compose in a worker on its own read-only connection (one snapshot); busy, a timeout or
  *  a store error answer failed with no rows (the renderer offers Retry). Text never leaves the worker. */
 export async function answerCategories(file: string, req: PortRequest & { type: 'categories' }, log: (code: string) => void = () => {}): Promise<Reply> {
   const failed = (): Reply => ({ v: 1, type: 'categories', id: req.id, session: req.session, generation: null, used: null, state: 'no-total', rows: [], remainder: null, failed: true });
-  if (running) { log('categories_busy'); return failed(); }
-  running = true;
-  try {
+  return once(log, failed, async () => {
     const r = await runWorker<{ ok: true; generation: number | null; used: number | null } & Composition>(new URL(import.meta.url), { xaiboCategories: { file, session: req.session } }, TIMEOUT_MS);
     return { v: 1, type: 'categories', id: req.id, session: req.session, generation: r.generation, used: r.used, state: r.state, rows: r.rows, remainder: r.remainder };
-  } catch (e) {
-    log(e instanceof Error && /^(timeout|store|error|exit-\d+)$/.test(e.message) ? `categories_${e.message.replace(/-\d+$/, '')}` : 'categories_failed');
-    return failed();
-  } finally { running = false; }
+  });
 }
 
-const job = (workerData as { xaiboCategories?: { file: string; session: number } } | null)?.xaiboCategories;
-if (!isMainThread && job) {
-  try {
-    const db = new DatabaseSync(job.file, { readOnly: true, timeout: 5000 });
-    try {
-      db.exec('BEGIN');
-      const i = categoryInput(db, job.session);
-      db.exec('COMMIT');
-      parentPort!.postMessage({ ok: true, generation: i.generation, used: i.used, ...compose(i.used, i.evidence, i.totalGap) });
-    } finally { db.close(); }
-  } catch { parentPort!.postMessage({ ok: false }); }
-}
+workerJob<{ file: string; session: number }>('xaiboCategories', (db, job) => {
+  db.exec('BEGIN');
+  const i = categoryInput(db, job.session);
+  db.exec('COMMIT');
+  return { generation: i.generation, used: i.used, ...compose(i.used, i.evidence, i.totalGap) };
+});

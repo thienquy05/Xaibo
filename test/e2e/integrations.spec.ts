@@ -696,10 +696,19 @@ test('Codex notify: Optional sources row, preview, apply, removal', async ({ xai
   const row = () => pane.getByRole('table').getByRole('row', { name: /Codex notify/ });
   await expect(row()).toContainText('Off', { timeout: 20_000 });
   await expect(row()).toContainText('Existing notifier preserved');
-  await pane.getByRole('button', { name: 'Preview Codex notify' }).click();
+  const opener = pane.getByRole('button', { name: 'Preview Codex notify' });
+  await opener.click();
   await expect(dialog).toHaveAccessibleName('Codex notify');
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
   const diff = dialog.getByRole('region', { name: 'Changes to apply' });
+  await expect(diff).toContainText('/notify', { timeout: 20_000 });
+  // XAIBO-PROD-750 (V1B-CL, T06c2 test gap): Cancel writes nothing and returns focus to the opening control; then preview again
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(opener).toBeFocused();
+  expect(readFileSync(path.join(codexHome, 'config.toml'), 'utf8')).toBe(original);
+  await opener.click();
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await expect(diff).toContainText('/notify', { timeout: 20_000 });
   await expect(diff).toContainText('existing array value');
   await expect(dialog).toContainText('Existing notifier preserved, even if capture fails.');
@@ -707,6 +716,9 @@ test('Codex notify: Optional sources row, preview, apply, removal', async ({ xai
   await shot(page, 'dialog-notify-codex');
   await dialog.getByRole('button', { name: 'Apply selected changes' }).click();
   await expect(dialog).toBeHidden({ timeout: 20_000 });
+  // XAIBO-PROD-750 (V1B-CL, T06c2 test gap): after a successful apply the opener is replaced (Preview removal), so focus goes to the
+  // panel heading (IntegrationDiffDialog: heading after a success, design §6.5.2), never to the body
+  await expect(pane.getByRole('heading', { level: 2 })).toBeFocused();
   await expect(pane).toContainText('Configured · waiting for first data', { timeout: 20_000 });
   expect(readFileSync(path.join(codexHome, 'config.toml'), 'utf8')).toContain(path.join('integrations', 'bin', 'xaibo-notify'));
   expect(statSync(path.join(dataDir, 'integrations', 'bin', 'xaibo-notify')).mode & 0o111).not.toBe(0);
@@ -720,6 +732,7 @@ test('Codex notify: Optional sources row, preview, apply, removal', async ({ xai
   await expect(dialog).toContainText('Restart running Codex sessions after removal.', { timeout: 20_000 });
   await dialog.getByRole('button', { name: 'Remove Codex notify' }).click();
   await expect(dialog).toBeHidden({ timeout: 20_000 });
+  await expect(pane.getByRole('heading', { level: 2 })).toBeFocused(); // XAIBO-PROD-750 (V1B-CL): a successful removal too
   await expect(pane).toContainText('Codex notify removed. Existing history remains available.');
   expect(readFileSync(path.join(codexHome, 'config.toml'), 'utf8')).toBe(original);
   expect(errors).toEqual([]);

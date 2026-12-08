@@ -12,15 +12,13 @@ import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, read
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { parse as parseToml } from 'smol-toml';
 import { AGENT_ID, INSPECTOR_ITEMS, inspectorName, isObj, type InspectorGap, type InspectorItem, type InspectorPlaceholder, type InspectorReason, type PortMessage, type PortRequest } from '../shared/ipc.ts';
-import { runWorker } from './worker.ts';
+import { oneAtATime, runWorker, workerJob } from './worker.ts';
 
 type Gap = InspectorGap['reason'];
-export interface Profile { agent: string; root: string; origin: string }
-export interface Call { kind: InspectorItem['kind']; name: string; at: number }
-export interface Evidence { servers: string[]; skills: string[]; gaps: InspectorGap[] }
+interface Profile { agent: string; root: string; origin: string }
+interface Evidence { servers: string[]; skills: string[]; gaps: InspectorGap[] }
 const CLAUDE_JSON_MAX = 8 * 1024 * 1024, TOML_MAX = 1024 * 1024, MANIFEST_HEAD = 64 * 1024, SKILL_DIRS = 500, SKILL_SCAN = 2000;
 
 /** A whole file (head: its first `max` bytes) or null when absent, else a gap. No link (O_NOFOLLOW), no FIFO wait
@@ -114,18 +112,15 @@ function placeholder(agent: string): InspectorPlaceholder {
   return same(agent === 'gemini' ? 'gemini-deferred' : 'no-validated-mapping');
 }
 
-/** Items (skills then servers, each by name, valid names once, at most 200) with independent facets; a mapped call joins
- *  only a configured item and gives Called its latest time. */
-export function inspect(agent: string, ev: { servers: string[]; skills: string[]; calls: Call[] }, readAt: number): { items: InspectorItem[]; truncated: boolean; placeholder: InspectorPlaceholder | null } {
+/** Items (skills then servers, each by name, valid names once, at most 200) with independent facets. Called stays unknown:
+ *  no native invocation mapping is recorded yet (review r1-1; XAIBO-PROD-750 V1B-CL #4 removed the unfed call plumbing). */
+export function inspect(agent: string, ev: { servers: string[]; skills: string[] }, readAt: number): { items: InspectorItem[]; truncated: boolean; placeholder: InspectorPlaceholder | null } {
   if (agent !== 'claude' && agent !== 'codex') return { items: [], truncated: false, placeholder: placeholder(agent) };
-  const r = REASONS[agent], latest = new Map<string, number>();
-  for (const c of ev.calls) latest.set(`${c.kind}:${c.name}`, Math.max(latest.get(`${c.kind}:${c.name}`) ?? 0, c.at));
+  const r = REASONS[agent];
   const items: InspectorItem[] = [];
   for (const [kind, names, source] of [['skill', ev.skills, 'skill-manifest'], ['server', ev.servers, 'user-config']] as const) {
     for (const name of [...new Set(names.filter(inspectorName))].sort()) {
-      const at = latest.get(`${kind}:${name}`);
-      items.push({ kind, name, configured: { state: 'observed', source, scope: 'profile', at: readAt }, loaded: { state: 'unknown', reason: r.loaded },
-        called: at === undefined ? { state: 'unknown', reason: r.called } : { state: 'observed', source: 'tool-call', scope: 'profile', at } });
+      items.push({ kind, name, configured: { state: 'observed', source, scope: 'profile', at: readAt }, loaded: { state: 'unknown', reason: r.loaded }, called: { state: 'unknown', reason: r.called } });
     }
   }
   return { items: items.slice(0, INSPECTOR_ITEMS), truncated: items.length > INSPECTOR_ITEMS, placeholder: null };
@@ -137,34 +132,22 @@ export function inventory(db: DatabaseSync, profile: string, home: string, now: 
   const p = db.prepare('SELECT agent, root, origin FROM profiles WHERE id = ?').get(profile) as Profile | undefined;
   if (!p || !AGENT_ID.test(p.agent)) return null; // security review 3: a reply the window would drop answers failed instead
   const ev = readEvidence(p, home);
-  // ponytail: no invocation reader: no native tool-call mapping is recorded yet (review r1-1); calls fold in with an evidence delta
-  const r = inspect(p.agent, { servers: ev.servers, skills: ev.skills, calls: [] }, now);
+  const r = inspect(p.agent, ev, now);
   return { agent: p.agent, readAt: now, items: r.items, gaps: ev.gaps, placeholder: r.placeholder, truncated: r.truncated };
 }
 
 type Reply = PortMessage & { type: 'inspector' };
 const TIMEOUT_MS = 10_000;
-let running = false; // ponytail: as answerCategories, one job at a time
+const once = oneAtATime('inspector');
 /** The port answer: inventory in a worker on its own read-only connection; busy, timeout, a store error or an unknown profile
  *  answer failed with no evidence (the renderer offers Retry). Logs fixed codes only. */
 export async function answerInspector(file: string, req: PortRequest & { type: 'inspector' }, log: (code: string) => void = () => {}, home = homedir()): Promise<Reply> {
   const failed = (): Reply => ({ v: 1, type: 'inspector', id: req.id, profile: req.profile, agent: null, readAt: null, items: [], gaps: [], placeholder: null, truncated: false, failed: true });
-  if (running) { log('inspector_busy'); return failed(); }
-  running = true;
-  try {
+  return once(log, failed, async () => {
     const r = await runWorker<{ ok: true; body: Body | null }>(new URL(import.meta.url), { xaiboInspector: { file, profile: req.profile, home } }, TIMEOUT_MS);
     if (!r.body) { log('inspector_failed'); return failed(); }
     return { v: 1, type: 'inspector', id: req.id, profile: req.profile, ...r.body };
-  } catch (e) {
-    log(e instanceof Error && /^(timeout|store|error|exit-\d+)$/.test(e.message) ? `inspector_${e.message.replace(/-\d+$/, '')}` : 'inspector_failed');
-    return failed();
-  } finally { running = false; }
+  });
 }
 
-const job = (workerData as { xaiboInspector?: { file: string; profile: string; home: string } } | null)?.xaiboInspector;
-if (!isMainThread && job) {
-  try {
-    const db = new DatabaseSync(job.file, { readOnly: true, timeout: 5000 });
-    try { parentPort!.postMessage({ ok: true, body: inventory(db, job.profile, job.home, Date.now()) }); } finally { db.close(); }
-  } catch { parentPort!.postMessage({ ok: false }); }
-}
+workerJob<{ file: string; profile: string; home: string }>('xaiboInspector', (db, job) => ({ body: inventory(db, job.profile, job.home, Date.now()) }));

@@ -63,7 +63,7 @@ const AFTER_DISPATCH: ConnectReply = { status: 'partial', reverted: [], conflict
 /** XAIBO-PROD-576: removal and cleanup replies through their own bound checks; over-bound after a write is partial, before it refused. */
 /** XAIBO-PROD-732 (V1B-T04c, review r1 #1): the service's telemetry replies in the Connect shapes (one step, no retention or trust
  *  steps; applied with the entry id only), through the same bound check; over-bound after a write is partial, before it refused. */
-export function telemetryWire(r: unknown, wrote: boolean): ConnectReply {
+function telemetryWire(r: unknown, wrote: boolean): ConnectReply {
   const shape = (x: Record<string, unknown>): Record<string, unknown> => (typeof x !== 'object' || x === null ? x : x['status'] === 'preview' // diff review NIT-2
     ? { status: 'preview', previewId: x['previewId'], profileId: x['profileId'], ttlMs: x['ttlMs'], steps: [x['step']], retention: null, trustSteps: [] }
     : x['status'] === 'applied' ? { status: 'applied', entries: [x['entry']], trustSteps: [] }

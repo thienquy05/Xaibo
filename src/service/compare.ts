@@ -9,14 +9,13 @@
 // evidence through callApprovals for capable agents in sessions wholly in range. A model filter keeps only per-record
 // metrics. Trashed and purging sessions are excluded. Read-only; answerCompare runs it in a worker (this module).
 import { DatabaseSync } from 'node:sqlite';
-import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { COMPARE_ROWS, type CompareFilter, type CompareMetric, type CompareMetricId, type CompareReason, type CompareRow, type PortMessage, type PortRequest } from '../shared/ipc.ts';
 import { REJECTED } from './adapters/claude/status-map.ts';
 import { safeTs, sessionEvidence } from './api.ts';
 import { groupWhere } from './history/map.ts';
 import { notPurging } from './history/suppression.ts';
 import { callApprovals, claudeCallError } from './session-detail.ts';
-import { runWorker } from './worker.ts';
+import { oneAtATime, runWorker, workerJob } from './worker.ts';
 
 type Basis = CompareMetric['basis'];
 type S = { id: number; agent: string; profile_id: string; native_session_id: string; started_at: number | null; last_activity: number | null };
@@ -161,33 +160,20 @@ export function compareRows(db: DatabaseSync, f: CompareFilter): CompareRow[] {
 }
 
 const TIMEOUT_MS = 30_000;
-// ponytail: running clears when runWorker rejects; after a timeout the terminated worker may finish its current SQLite step
-// alongside the next job (one statement per session, short). Wait for the worker's exit if overlap ever shows.
-let running = false;
+const once = oneAtATime('compare'); // XAIBO-PROD-750 (V1B-CL #1): busy, logging and the worker-exit ponytail live in worker.ts
 /** The port answer: compareRows in a worker on its own read-only connection (one snapshot), one job at a time; busy, a
  *  timeout or a store error answer failed with no rows (the renderer offers Retry). */
 export async function answerCompare(file: string, req: PortRequest & { type: 'compare' }, log: (code: string) => void = () => {}): Promise<PortMessage & { type: 'compare' }> {
   const failed = (): PortMessage & { type: 'compare' } => ({ v: 1, type: 'compare', id: req.id, asOf: Date.now(), rows: [], failed: true });
-  if (running) { log('compare_busy'); return failed(); }
-  running = true;
-  try {
+  return once(log, failed, async () => {
     const r = await runWorker<{ ok: true; rows: CompareRow[] }>(new URL(import.meta.url), { xaiboCompare: { file, filter: req.filter } }, TIMEOUT_MS);
     return { v: 1, type: 'compare', id: req.id, asOf: Date.now(), rows: r.rows };
-  } catch (e) {
-    log(e instanceof Error && /^(timeout|store|error|exit-\d+)$/.test(e.message) ? `compare_${e.message.replace(/-\d+$/, '')}` : 'compare_failed');
-    return failed();
-  } finally { running = false; }
+  });
 }
 
-const job = (workerData as { xaiboCompare?: { file: string; filter: CompareFilter } } | null)?.xaiboCompare;
-if (!isMainThread && job) {
-  try {
-    const db = new DatabaseSync(job.file, { readOnly: true, timeout: 5000 });
-    try {
-      db.exec('BEGIN');
-      const rows = compareRows(db, job.filter);
-      db.exec('COMMIT');
-      parentPort!.postMessage({ ok: true, rows });
-    } finally { db.close(); }
-  } catch { parentPort!.postMessage({ ok: false }); }
-}
+workerJob<{ file: string; filter: CompareFilter }>('xaiboCompare', (db, job) => {
+  db.exec('BEGIN');
+  const rows = compareRows(db, job.filter);
+  db.exec('COMMIT');
+  return { rows };
+});

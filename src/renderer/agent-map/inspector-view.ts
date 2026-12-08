@@ -18,7 +18,7 @@ export const REASON: Record<InspectorReason, string> = {
   'no-inventory': 'no verified inventory evidence', 'no-runtime-inventory': 'no verified runtime inventory', 'gemini-deferred': 'Gemini qualification deferred',
   'no-validated-mapping': 'no validated mapping',
 };
-const SOURCE = { 'user-config': 'User config', 'skill-manifest': 'Skill manifest', 'tool-call': 'Tool call' } as const;
+const SOURCE = { 'user-config': 'User config', 'skill-manifest': 'Skill manifest' } as const;
 const GAP_SOURCE: Record<InspectorGap['source'], string> = { 'claude-user-config': 'Claude user config', 'claude-skills': 'Claude personal skills', 'codex-config': 'Codex config' };
 const GAP_REASON: Record<InspectorGap['reason'], string> = { 'too-large': 'too large', unreadable: 'unreadable', 'location-unverified': 'location not verified' };
 
@@ -28,7 +28,7 @@ export const facetLabels = (kind: InspectorItem['kind'] | null): [string, string
 export const kindText = (kind: InspectorItem['kind']) => `${kind === 'skill' ? 'Skill' : 'Tool server'} · This profile`;
 /** A config time is when it was read (observed then, not current health). */
 export const facetText = (f: InspectorFacet) =>
-  (f.state === 'unknown' ? `Unknown — ${REASON[f.reason]}` : `Observed · ${SOURCE[f.source]} · This profile · ${f.source === 'tool-call' ? '' : 'read '}${formatTime(f.at)}`);
+  (f.state === 'unknown' ? `Unknown — ${REASON[f.reason]}` : `Observed · ${SOURCE[f.source]} · This profile · read ${formatTime(f.at)}`);
 /** Copy row §8 (review L2): the facet as a screen reader hears it, with the item and the words source, scope and observed. */
 export const facetSpoken = (name: string, label: string, f: InspectorFacet) =>
   (f.state === 'unknown' ? `${name}, ${label}: Unknown — ${REASON[f.reason]}; observed unavailable`

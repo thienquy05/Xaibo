@@ -57,7 +57,7 @@ test('FR-35: configuration without runtime evidence is Configured only; Loaded a
   });
   const ev = readEvidence(p, tmp());
   assert.deepEqual(ev, { servers: ['docs'], skills: ['deploy-helper'], gaps: [] }); // local-scope (projects.*) servers are not read
-  const r = inspect('claude', { ...ev, calls: [] }, NOW);
+  const r = inspect('claude', ev, NOW);
   assert.deepEqual(r.items, [
     { kind: 'skill', name: 'deploy-helper', configured: obs('skill-manifest', NOW), loaded: unk('runtime-unverified'), called: unk('no-invocation-mapping') },
     { kind: 'server', name: 'docs', configured: obs('user-config', NOW), loaded: unk('runtime-unverified'), called: unk('no-invocation-mapping') },
@@ -66,30 +66,19 @@ test('FR-35: configuration without runtime evidence is Configured only; Loaded a
   assert.ok(!JSON.stringify({ ev, r }).includes(CANARY));
 });
 
-test('FR-35: a (verified, mapped) invocation record makes Called observed at its latest time; Configured stays separate', () => {
-  const r = inspect('claude', { servers: ['docs'], skills: ['deploy-helper'], calls: [
-    { kind: 'server', name: 'docs', at: 50 }, { kind: 'server', name: 'docs', at: 70 }, { kind: 'skill', name: 'deploy-helper', at: 60 },
-    { kind: 'server', name: 'unconfigured', at: 80 }, // joins only a configured item
-  ] }, NOW);
-  assert.deepEqual(r.items.map((i) => [i.name, i.configured, i.called]), [
-    ['deploy-helper', obs('skill-manifest', NOW), obs('tool-call', 60)],
-    ['docs', obs('user-config', NOW), obs('tool-call', 70)],
-  ]);
-});
-
 test('FR-35: Codex mcp_servers keys from config.toml (smol-toml); Connected and Called Unknown; skills not read (location unverified)', () => {
   const root = tmp();
   writeFileSync(join(root, 'config.toml'), `model = "m"\n# comment\n[mcp_servers.docs]\ncommand = "run"\nenv = { KEY = "${CANARY}" }\n\n[mcp_servers."two words"]\ncommand = "x"\nargs = ["--k", "${CANARY}"]\n`);
   skill(root, 'helper', manifest('helper'));
   const ev = readEvidence({ agent: 'codex', root, origin: 'default' }, tmp());
   assert.deepEqual(ev, { servers: ['docs', 'two words'], skills: [], gaps: [] });
-  const r = inspect('codex', { ...ev, calls: [] }, NOW);
+  const r = inspect('codex', ev, NOW);
   assert.deepEqual(r.items[0], { kind: 'server', name: 'docs', configured: obs('user-config', NOW), loaded: unk('no-runtime-status'), called: unk('no-invocation-mapping') });
   assert.ok(!JSON.stringify({ ev, r }).includes(CANARY));
 });
 
 test('FR-35: agy, Gemini and generic agents get one placeholder row of Unknown reasons and no items', () => {
-  const none = { servers: [], skills: [], calls: [] };
+  const none = { servers: [], skills: [] };
   assert.deepEqual(inspect('agy', none, NOW), { items: [], truncated: false, placeholder: { configured: 'no-inventory', loaded: 'no-runtime-inventory', called: 'no-invocation-mapping' } });
   assert.deepEqual(inspect('gemini', none, NOW).placeholder, { configured: 'gemini-deferred', loaded: 'gemini-deferred', called: 'gemini-deferred' });
   assert.deepEqual(inspect('acme-agent', none, NOW).placeholder, { configured: 'no-validated-mapping', loaded: 'no-validated-mapping', called: 'no-validated-mapping' });
@@ -113,9 +102,9 @@ test('skill manifests: front matter needs name and description; quotes and CRLF 
 });
 
 test('names: control, bidi and over-long names dropped; duplicates once; skills then servers, each by name; cap 200 sets truncated', () => {
-  const r = inspect('claude', { servers: ['b', 'a', 'a', 'bad\x07', 'x\u{202E}y', 'n'.repeat(129), 'n'.repeat(128), ''], skills: ['z'], calls: [] }, NOW);
+  const r = inspect('claude', { servers: ['b', 'a', 'a', 'bad\x07', 'x\u{202E}y', 'n'.repeat(129), 'n'.repeat(128), ''], skills: ['z'] }, NOW);
   assert.deepEqual(r.items.map((i) => [i.kind, i.name]), [['skill', 'z'], ['server', 'a'], ['server', 'b'], ['server', 'n'.repeat(128)]]);
-  const many = inspect('claude', { servers: Array.from({ length: 250 }, (_, i) => `s${String(i).padStart(3, '0')}`), skills: [], calls: [] }, NOW);
+  const many = inspect('claude', { servers: Array.from({ length: 250 }, (_, i) => `s${String(i).padStart(3, '0')}`), skills: [] }, NOW);
   assert.equal(many.items.length, 200);
   assert.equal(many.truncated, true);
 });
@@ -180,7 +169,7 @@ test('security review: a padded front-matter line stays linear; look-alike names
   const t0 = performance.now();
   assert.deepEqual(readEvidence(p, tmp()).skills, ['padded']);
   assert.ok(performance.now() - t0 < 300, 'front matter parse must be linear');
-  const r = inspect('claude', { servers: ['docs\u{200B}', '\u{FEFF}x', 'a\u{2028}b', 'x\u{E0041}', '\u{D800}', 'docs\u{FE0F}', 'x\u{34F}', '\u{3164}', 'y\u{E0100}', 'docs'], skills: [], calls: [] }, NOW);
+  const r = inspect('claude', { servers: ['docs\u{200B}', '\u{FEFF}x', 'a\u{2028}b', 'x\u{E0041}', '\u{D800}', 'docs\u{FE0F}', 'x\u{34F}', '\u{3164}', 'y\u{E0100}', 'docs'], skills: [] }, NOW);
   assert.deepEqual(r.items.map((i) => i.name), ['docs']);
   const db = await monthlyStore();
   const id = randomUUID();
