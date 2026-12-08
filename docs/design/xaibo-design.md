@@ -1187,7 +1187,7 @@ Re-enable requires a new explicit preview and grant; no undo silently restores r
 
 #### 6.17.4 Interrupt confirmation and expiry
 
-Incoming control requests never focus the dialog automatically. Each request has an `Interrupt requested` entry in Dashboard attention queue (A2) and the destination session’s agent/profile integration panel row, with **Review**; announce kind/destination once, without untrusted content.
+Incoming control requests never focus the dialog automatically. Each request has an `Interrupt requested` entry in Dashboard attention queue (A2) and the requesting registration’s agent/profile integration panel row (D-C-05; destination facts stay in Review), with **Review**; announce kind/destination once, without untrusted content.
 Review passes only the pending-request id to main; main fetches the authoritative offer. One native dialog at a time; other entries stay queued, and a busy flow retains its entry for explicit Review, never automatic opening. There is no time limit; identity/grant changes still expire requests.
 Client `notifications/cancelled` for the pending tool call expires that request; requester disconnect does likewise. Hidden/minimized windows retain entries without focus theft or automatic modal opening. No OS notification unless §6.10 eligibility/copy rules apply.
 Review opens one main-owned native warning, reusing `grants.ts`/`apply-confirm.ts` safe quoting, bounded complete details, Cancel default and protected explicit click; over-budget/missing identity refuses consent rather than truncating.
