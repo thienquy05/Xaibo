@@ -18,6 +18,8 @@ import { isObj } from '../../shared/ipc.ts';
 import { atomicWrite, fsyncDir, privateDir, writeExclusive } from '../fs-private.ts';
 import { codexOtelRevert, type CodexOtelEdit } from './toml-otel.ts';
 import { codexNotifyRevert, isArgv, isWrapperArgv } from './toml-notify.ts';
+import { codexMcpRevert, mcpCommandOk } from './toml-mcp.ts';
+import { dropGrant } from '../mcp-grants.ts';
 import { isProfileKey, UUID } from '../../shared/hook-protocol.ts';
 import { removeRegistration } from '../receivers/registrations.ts';
 
@@ -25,7 +27,9 @@ import { removeRegistration } from '../receivers/registrations.ts';
 // XAIBO-PROD-730 (V1B-T04a): claude-otel (settings.json env keys) and codex-otel (config.toml text block, toml-otel.ts)
 // XAIBO-PROD-736 (V1B-T06a): codex-notify (config.toml root notify, toml-notify.ts): the wrapper argv [shim, profile key]; the original
 // notifier argv is the owned old value, read later by the notify runtime (T06b); a revert records it in notify-retired.json
-const ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-tee', 'codex-hooks', 'agy-hooks', 'claude-retention', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify'] as const;
+// V1C-T09a (XAIBO-PROD-762, record G): codex-mcp (config.toml [mcp_servers.xaibo] block, toml-mcp.ts): the entry's registration is the MCP grant
+// it names; revert() revokes that grant first, for every caller
+const ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-tee', 'codex-hooks', 'agy-hooks', 'claude-retention', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify', 'codex-mcp'] as const;
 export type Route = (typeof ROUTES)[number];
 /** The OTel routes: each entry names the otlp registration it provisioned, and its file holds a token (written owner-only). */
 export const OTEL_ROUTES: ReadonlySet<Route> = new Set<Route>(['claude-otel', 'codex-otel']);
@@ -53,7 +57,9 @@ export type Code =
   | 'unverified'
   // XAIBO-PROD-730 (V1B-T04a): a config.toml smol-toml cannot parse (message never echoed); an existing exporter the owner did not
   // explicitly choose to replace (EC-30)
-  | 'invalid-toml' | 'existing';
+  | 'invalid-toml' | 'existing'
+  // V1C-T09a (record G r4 sections 1, 7): a profile folder inside a repository (EC-37); an MCP grant whose revocation did not persist
+  | 'repository' | 'grant';
 export class ConfigError extends Error {
   readonly code: Code;
   constructor(code: Code) {
@@ -336,7 +342,7 @@ export function plan(target: string, route: Route, ops: Op[], bounds: Bounds): P
 /** XAIBO-PROD-730 (V1B-T04a): the codex-otel text route. \`edit\` gets the current text (null: absent) and returns the new text, the
  *  marker block and the kept lines (toml-otel.ts refuses unsupported layouts); the semantic owned list drives the diff (replaced
  *  values as type and hash only, never the owner's exporter credentials), reconcile and the revert checks. Not UTF-8: \`layout\`. */
-export function planText(target: string, route: 'codex-otel' | 'codex-notify', edit: (text: string | null) => CodexOtelEdit, bounds: Bounds): Plan {
+export function planText(target: string, route: 'codex-otel' | 'codex-notify' | 'codex-mcp', edit: (text: string | null) => CodexOtelEdit, bounds: Bounds): Plan {
   const file = resolveTarget(target, bounds);
   const cur = readFile(file);
   const text = cur ? cur.bytes.toString('utf8') : null;
@@ -478,7 +484,7 @@ function checkEntry(e: ManifestEntry) {
   // XAIBO-PROD-749 (V1B-CL, DL-B8): revert() may write preMode back, so only permission bits are accepted
   if (e.preMode !== undefined && !(Number.isInteger(e.preMode) && (e.preMode & ~0o777) === 0)) fail('manifest');
   const t = e.text as unknown;
-  const textRoute = e.route === 'codex-otel' || e.route === 'codex-notify';
+  const textRoute = e.route === 'codex-otel' || e.route === 'codex-notify' || e.route === 'codex-mcp';
   if (textRoute && !(isObj(t) && typeof t['block'] === 'string' && typeof t['prefix'] === 'string' && Array.isArray(t['kept']) && t['kept'].every((s) => typeof s === 'string'))) fail('manifest');
   if (!textRoute && t !== undefined) fail('manifest');
   // XAIBO-PROD-736 (design review r1 #7): exactly the wrapper argv at /notify, its profile key the entry's, an original (if any) an argv
@@ -486,6 +492,12 @@ function checkEntry(e: ManifestEntry) {
     && typeof e.profileKey === 'string' && isProfileKey(e.profileKey) && e.owned[0]!.value[1] === e.profileKey && isWrapperArgv(e.owned[0]!.value)
     && !e.created.length && (('old' in e.owned[0]!) ? isArgv(e.owned[0]!.old) && !isWrapperArgv(e.owned[0]!.old) && !!e.text?.kept.length : !e.text?.kept.length))) fail('manifest'); // review L5
   if (e.route === 'codex-otel' && !e.owned.every((x) => /^\/otel\/(log_user_prompt|exporter|metrics_exporter)$/.test(x.pointer))) fail('manifest');
+  // V1C-T09a: exactly our command and its own registration, appended (no kept lines, no separator)
+  if (e.route === 'codex-mcp') {
+    const v = e.owned[0]?.value as { command?: unknown; args?: unknown } | undefined;
+    if (!(e.owned.length === 1 && e.owned[0]!.pointer === '/mcp_servers/xaibo' && !('old' in e.owned[0]!) && isObj(v) && Object.keys(v).length === 2 && mcpCommandOk(v.command)
+      && isDeepStrictEqual(v.args, ['--registration', e.registration]) && !e.created.length && !e.text?.kept.length && e.text?.prefix === '')) fail('manifest');
+  }
   [...e.owned.map((x) => x.pointer), ...e.created].forEach(segments);
 }
 
@@ -526,6 +538,9 @@ export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bound
   // XAIBO-PROD-736 (diff review M2): first, for every caller, best effort: running Codex sessions keep the original; a failed write never
   // blocks the removal (those sessions then skip the original until they restart, as the preview says)
   if (entry.route === 'codex-notify') { try { retireNotify(o.dataDir, entry); } catch { /* disclosed */ } }
+  // V1C-T09a (record G r4 section 2): an MCP entry's grant is revoked first; a revocation that did not persist (an unreadable grant file)
+  // writes nothing here and keeps the entry
+  if (entry.route === 'codex-mcp' && (!entry.registration || !dropGrant(o.dataDir, entry.registration))) fail('grant');
   if (resolveTarget(entry.target, o.bounds) !== entry.target) fail('outside-root');
   const dirs = privateDirs(o.dataDir);
   const others = readManifest(o.dataDir).filter((e) => e.id !== entry.id);
@@ -554,7 +569,7 @@ export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bound
     return done('restored');
   }
   if (entry.text) { // codex-otel / codex-notify: the text inverse, or a conflict that writes nothing
-    const out = (entry.route === 'codex-notify' ? codexNotifyRevert : codexOtelRevert)(cur.bytes.toString('utf8'), { ...entry.text, owned: entry.owned });
+    const out = (entry.route === 'codex-notify' ? codexNotifyRevert : entry.route === 'codex-mcp' ? codexMcpRevert : codexOtelRevert)(cur.bytes.toString('utf8'), { ...entry.text, owned: entry.owned });
     if (out === null) {
       if (!entry.partial) writeManifest(o.dataDir, upsert(readManifest(o.dataDir), { ...entry, partial: true }));
       return { result: 'structural', conflicts: entry.owned.map((x) => ({ pointer: x.pointer })) };

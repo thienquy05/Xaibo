@@ -5,7 +5,7 @@
 // the retention offer goes out without its ops.
 import os from 'node:os';
 import path from 'node:path';
-import { applyRefusal, IPC_VERSION, parseCleanupReply, parseConnectReply, parseRemovalReply, type CleanupReply, type ConnectReply, type PortMessage, type PortRequest, type RemovalReply, type LockClearPreviewReply, type LockClearReply, type ApplyAsk, type ApplyConfirmResult, type ApplyOfferResult } from '../shared/ipc.ts';
+import { applyRefusal, IPC_VERSION, parseMcpGrantReply, parseCleanupReply, parseConnectReply, parseRemovalReply, type CleanupReply, type ConnectReply, type PortMessage, type PortRequest, type RemovalReply, type LockClearPreviewReply, type LockClearReply, type ApplyAsk, type ApplyConfirmResult, type ApplyOfferResult } from '../shared/ipc.ts';
 import { CLAUDE_MANAGED_DIR } from './adapters/claude/hooks.ts';
 import type { LoginEnv } from './catalog/env.ts';
 import type { Detection, Profile } from './catalog/detect.ts';
@@ -31,11 +31,12 @@ export interface IntegrationsDeps {
 const REPO = path.resolve(import.meta.dirname, '..', '..'); // src/service or out/service; never the cwd
 /** The service's Connect context. `bin` is main's XAIBO_BIN: the packaged resources/bin, or '' for the repo's helpers. */
 export function connectContext(o: { dataDir: string; login: LoginEnv | null; bin: string; catalog: Catalog | null; detection: (agent: string) => Detection | undefined;
-  setupAccess?: ConnectContext['setupAccess']; e2e?: boolean; otlp?: ConnectContext['otlp'] }): ConnectContext {
+  setupAccess?: ConnectContext['setupAccess']; e2e?: boolean; otlp?: ConnectContext['otlp']; mcpCandidate?: ConnectContext['mcpCandidate']; mcpLabel?: ConnectContext['mcpLabel'] }): ConnectContext {
   const helpers = o.bin
-    ? { hook: path.join(o.bin, 'xaibo-hook'), forwarder: path.join(o.bin, 'xaibo-forwarder'), statusline: path.join(o.bin, 'xaibo-statusline'), notify: path.join(o.bin, 'xaibo-notify') }
+    ? { hook: path.join(o.bin, 'xaibo-hook'), forwarder: path.join(o.bin, 'xaibo-forwarder'), statusline: path.join(o.bin, 'xaibo-statusline'), notify: path.join(o.bin, 'xaibo-notify'),
+      mcp: path.join(o.bin, 'xaibo-mcp'), mcpServer: path.join(o.bin, 'xaibo-mcp-server') } // V1C-T09a
     : { hook: path.join(REPO, 'src', 'forwarder', 'xaibo-hook'), forwarder: path.join(REPO, '.cache', 'sea', 'xaibo-forwarder'), statusline: path.join(REPO, '.cache', 'sea', 'xaibo-statusline'),
-      notify: path.join(REPO, 'src', 'forwarder', 'xaibo-notify') }; // XAIBO-PROD-738
+      notify: path.join(REPO, 'src', 'forwarder', 'xaibo-notify'), mcp: path.join(REPO, 'src', 'forwarder', 'xaibo-mcp'), mcpServer: path.join(REPO, '.cache', 'sea', 'xaibo-mcp-server') }; // XAIBO-PROD-738; V1C-T09a
   // the temp dir for the dev CLI and tests, and in the packaged build only for its marked E2E/perf/audit runs (review L6,
   // XAIBO-PROD-611: e2e is the service's XAIBO_E2E=1, which reaches it only when main's trustedEnv kept it); resolved once
   const allowed = [...(!o.bin || o.e2e ? [real(os.tmpdir())] : []), ...(o.bin ? [] : [path.join(REPO, '.cache', 'profiles')])];
@@ -44,6 +45,7 @@ export function connectContext(o: { dataDir: string; login: LoginEnv | null; bin
     catalog: o.catalog, detection: o.detection, cliPath: o.login?.PATH ?? null, // part 2b: Claude route selection and the plugin CLI
     ...(o.setupAccess ? { setupAccess: o.setupAccess } : {}), // XAIBO-PROD-589: report agents' setup, read fresh per call
     ...(o.otlp ? { otlp: o.otlp } : {}), // XAIBO-PROD-731: the receiver, read per call
+    ...(o.mcpCandidate ? { mcpCandidate: o.mcpCandidate } : {}), ...(o.mcpLabel ? { mcpLabel: o.mcpLabel } : {}), // V1C-T09a: grant candidates and labels over the service's store
   };
 }
 
@@ -97,7 +99,9 @@ export async function answerApply(d: IntegrationsDeps, cmd: { type: 'applyOffer'
   let r;
   try { r = await c.applyConfirmed(kind, previewId, cmd.binding, d.profiles()); } catch { return applyRefusal('unknown'); } // may follow a write
   if (r.status !== 'done') return applyRefusal(r.code);
-  const reply = kind === 'connect' ? wire(r.reply, true) : kind === 'telemetry' || kind === 'notify' ? telemetryWire(r.reply, true) : kind === 'lock-clear' ? r.reply as LockClearReply : wireOther(kind === 'removal' ? 'removalApply' : 'cleanupApply', r.reply, true);
+  // V1C-T09a: an MCP opt-in answers in the telemetry shapes (the entry id only); a grant save its revision or a refusal
+  const reply = kind === 'connect' ? wire(r.reply, true) : kind === 'telemetry' || kind === 'notify' || kind === 'mcp' ? telemetryWire(r.reply, true)
+    : kind === 'mcp-grant' ? parseMcpGrantReply(r.reply) ?? refused('failed') : kind === 'lock-clear' ? r.reply as LockClearReply : wireOther(kind === 'removal' ? 'removalApply' : 'cleanupApply', r.reply, true);
   return { status: 'done', kind, reply };
 }
 export async function answerIntegrations(d: IntegrationsDeps, req: IntegrationsRequest, owner: object): Promise<PortMessage> {

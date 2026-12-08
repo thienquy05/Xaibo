@@ -9,6 +9,7 @@ import { parse as parseToml } from 'smol-toml';
 import { readFile, RETENTION_DAYS, type ManifestEntry, type Op } from '../config/transaction.ts';
 import { codexOtelLayout } from '../config/toml-otel.ts';
 import { codexNotifyLayout, isWrapperArgv } from '../config/toml-notify.ts';
+import { codexMcpLayout } from '../config/toml-mcp.ts';
 import { claudeCleanup } from '../history/native-availability.ts';
 import { real } from '../config/bounds.ts';
 import { isObj } from '../../shared/ipc.ts';
@@ -171,6 +172,33 @@ export function codexNotifyOffer(codexHome: string, version: string | null, entr
   if (layout === 'absent') return { state: 'absent' };
   if (isWrapperArgv(notify)) return { state: 'conflict' };
   return { state: 'existing', layout };
+}
+
+// --- Xaibo MCP registration (V1C-T09a, XAIBO-PROD-762; plan V1C-T09 record G r4) --------------------------------------------------
+
+/** Q1 (D-C-05): no Codex version is offered until the owner's disposable-profile Codex check qualifies one (a pass adds it here, one
+ *  line, recorded); tests pass their list explicitly. An unlisted version is never verified. */
+export const MCP_VERIFIED: Readonly<Record<'codex', readonly string[]>> = { codex: [] };
+/** connected: Xaibo's entry is recorded; conflict: an mcp_servers.xaibo without it (never overwritten); layout: a file the block cannot
+ *  be appended to safely; unknown: unreadable; pending-qualification: Claude until C1 (T09d); not-verified: Gemini CLI and agy. */
+export type McpOffer = { state: 'unverified' | 'connected' | 'conflict' | 'layout' | 'unknown' | 'absent' | 'pending-qualification' | 'not-verified' };
+/** R5: an otel or notify block added to this file when it had no final newline (two EOLs before it) cannot have its separator removed
+ *  while a later block follows, so the MCP block is refused there. */
+export const twoEolBlock = (entries: ManifestEntry[], file: string | null) =>
+  entries.some((e) => e.target === file && (e.route === 'codex-otel' || e.route === 'codex-notify') && (e.text?.prefix === '\n\n' || e.text?.prefix === '\r\n\r\n'));
+export function codexMcpOffer(codexHome: string, version: string | null, entries: ManifestEntry[], verified: readonly string[] = MCP_VERIFIED.codex): McpOffer {
+  // code review S4: a recorded registration stays connected whatever the version, so Revoke and Preview removal stay reachable
+  const file = realFile(codexHome, 'config.toml');
+  if (entries.some((e) => e.route === 'codex-mcp' && e.target === file)) return { state: 'connected' };
+  if (!version || !verified.includes(version)) return { state: 'unverified' };
+  let layout: ReturnType<typeof codexMcpLayout>;
+  try {
+    const cur = file ? readFile(file) : null;
+    if (!cur) return { state: 'absent' };
+    layout = codexMcpLayout(cur.bytes.toString('utf8'));
+  } catch { return { state: 'unknown' }; }
+  if (layout === 'conflict') return { state: 'conflict' };
+  return { state: layout === 'unsupported' || twoEolBlock(entries, file) ? 'layout' : 'absent' };
 }
 
 /** The S8 Claude env keys (user settings.json, D-B-08): logs and metrics over OTLP/HTTP JSON to the loopback receiver; no traces

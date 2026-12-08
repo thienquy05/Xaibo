@@ -11,7 +11,7 @@
 // bytes back where nothing else changed. Bounds come from the caller (dev CLI: disposable profiles only, real roots denied).
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  accessSync, chmodSync, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync,
+  accessSync, chmodSync, closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -55,6 +55,22 @@ const uid = process.getuid?.();
 const ownRegular = (p: string) => { try { const st = lstatSync(p); return st.isFile() && (uid === undefined || st.uid === uid); } catch { return false; } };
 const hashOf = (f: string) => { try { return createHash('sha256').update(readFileSync(f)).digest('hex'); } catch { return null; } };
 const key = (k: string) => (isProfileKey(k) ? k : fail('ops'));
+/** V1C-T09a (code review S7): SHA-256 read in 1 MiB chunks (the SEA is ~145 MB), never following a link; null when unreadable. */
+function streamHash(f: string): string | null {
+  let fd: number | undefined;
+  try {
+    fd = openSync(f, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const h = createHash('sha256'), buf = Buffer.alloc(1 << 20);
+    for (let n = readSync(fd, buf, 0, buf.length, null); n > 0; n = readSync(fd, buf, 0, buf.length, null)) h.update(buf.subarray(0, n));
+    return h.digest('hex');
+  } catch { return null; } finally { if (fd !== undefined) closeSync(fd); }
+}
+/** A deployed helper is kept only when it is our own regular file, mode 0755, with the source's SHA-256 (never by size or time). */
+const sameDeployed = (dst: string, src: string) => {
+  try { const st = lstatSync(dst); if (!st.isFile() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o777) !== 0o755) return false; } catch { return false; }
+  const a = streamHash(dst);
+  return a !== null && a === streamHash(src);
+};
 
 export function pluginHooks(shim: string, profileKey: string): { hooks: Record<string, unknown[]> } {
   if (shim.includes("'")) throw new Error('plugin hooks: the shim path must not contain a single quote');
@@ -95,7 +111,7 @@ export function writePlugin(dataDir: string, profileKey: string, shim: string): 
 
 /** Copies the shim and forwarder (and the statusLine tee when given, P3-T14) into <dataDir>/integrations/bin (0700), each
  *  by temp file and rename, so a running helper is never half-overwritten (upgrade, EC-46); returns the shim path. */
-export function deployShim(dataDir: string, from: { hook: string; forwarder: string; statusline?: string; notify?: string }): string {
+export function deployShim(dataDir: string, from: { hook: string; forwarder: string; statusline?: string; notify?: string; mcp?: string; mcpServer?: string }): string {
   privateDirs(dataDir);
   const bin = path.join(dataDir, 'integrations', 'bin');
   privateDir(bin);
@@ -104,13 +120,19 @@ export function deployShim(dataDir: string, from: { hook: string; forwarder: str
   const files: [string, string][] = [['xaibo-forwarder', from.forwarder], ['xaibo-hook', from.hook], ['xaibo-report', report]];
   if (from.statusline) files.push([STATUSLINE_BIN, from.statusline]);
   if (from.notify) files.push(['xaibo-notify', from.notify]); // XAIBO-PROD-737 (V1B-T06b): the Codex notify shim, for a notify setup
+  // V1C-T09a (record G r4 X5): the xaibo-mcp shim and its SEA, for an MCP registration; skipped only when the deployed file is our own
+  // regular file with the same SHA-256 (never by size or time)
+  const mcp: [string, string][] = from.mcp && from.mcpServer ? [['xaibo-mcp', from.mcp], ['xaibo-mcp-server', from.mcpServer]] : [];
+  for (const [name, src] of mcp) if (!sameDeployed(path.join(bin, name), src)) files.push([name, src]);
   for (const [name, src] of files) {
     const tmp = path.join(bin, `.${name}.${randomUUID()}.tmp`);
     // P6-T03 part 1b review M4: an APFS clone (instant) where possible, else a copy. ponytail: other volumes copy the SEA
     // binaries (~145 MB each) in full on every Connect; skip a deployed file that already matches if that shows up as slow
-    copyFileSync(src, tmp, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-    chmodSync(tmp, 0o755);
-    renameSync(tmp, path.join(bin, name));
+    try {
+      copyFileSync(src, tmp, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+      chmodSync(tmp, 0o755);
+      renameSync(tmp, path.join(bin, name));
+    } catch (e) { try { unlinkSync(tmp); } catch { /* never created */ } throw e; } // X5: no partial temp left behind
   }
   return path.join(bin, 'xaibo-hook');
 }

@@ -3,7 +3,7 @@
 // never shifts a foreign hook onto another hook's trust key (S5-C5; the engine reports a Xaibo group with anything
 // after it as a conflict instead of removing it). Each runs the stable shim as `'<shim>' hook codex <profile_key>`,
 // async only where S5 saw it accepted. Codex runs the hooks only after the owner approves them in Codex's own review:
-// Xaibo never writes config.toml or trust state and never skips the review, so after install the state is "installed,
+// this route never writes config.toml (the otel, notify and MCP routes own marked blocks there) or trust state and never skips the review, so after install the state is "installed,
 // awaiting trust" with guided steps, and "connected" only once a hook delivery for this profile arrives after the
 // install, or after the last change to Xaibo's groups (Codex re-reviews a changed declaration, S5-C4). Rollout ingest
 // is independent of all this. Bounds come from the caller (dev CLI: disposable profiles only, real roots denied).

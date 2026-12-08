@@ -34,6 +34,7 @@ export const ROUTE: Record<RemovalItem['route'], string> = {
   'claude-plugin': 'Claude plugin hooks', 'claude-settings-fallback': 'Claude settings hooks', 'claude-retention': 'Transcript retention',
   'claude-tee': 'Status-line tee', 'codex-hooks': 'Codex hooks', 'agy-hooks': 'Antigravity hooks',
   'report-setup': 'Report setup', // XAIBO-PROD-589; ponytail: the panel offers no report Connect yet (P6-T08/T12), only lists entries
+  'codex-mcp': 'Xaibo MCP', // V1C-T09a
   'claude-otel': 'Claude telemetry', 'codex-otel': 'Codex telemetry', // XAIBO-PROD-730: listed in removal items; the rows are T04c (§6.16.4)
   'codex-notify': 'Codex notify', // XAIBO-PROD-736: listed in removal items; the row is T06c
 };

@@ -18,15 +18,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isProfileKey } from '../../shared/hook-protocol.ts';
-import { APPLY_ITEMS, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type RemovalItem, type NotifyView, type TelemetryView } from '../../shared/ipc.ts';
+import { APPLY_ITEMS, isObj, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type McpView, type RemovalItem, type NotifyView, type TelemetryView } from '../../shared/ipc.ts';
 import { agyHooksFile, checkAgyInstall } from '../adapters/agy/setup.ts';
 import { deployShim, installPlugin, PLUGIN_REF, pluginHooks, previewPlugin, teePlan, uninstallPlugin, type PluginOptions, type PluginPreview } from '../adapters/claude/setup.ts';
 import { codexHookOps, codexTrustSteps, shimPath } from '../adapters/codex/setup.ts';
 import type { Detection, Profile } from '../catalog/detect.ts';
 import type { Catalog } from '../catalog/validate.ts';
-import { claudeConnectRoute, claudeOtelOffer, claudeRetentionOffer, codexNotifyOffer, codexOtelOffer, reportOps, retentionOps, type NotifyOffer, type OtelOffer, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
+import { claudeConnectRoute, claudeOtelOffer, claudeRetentionOffer, codexMcpOffer, codexNotifyOffer, codexOtelOffer, reportOps, retentionOps, type McpOffer, type NotifyOffer, type OtelOffer, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
 import { genericOtlpAgent, installOtel, otelPlan, type OtelOptions } from './otel.ts';
 import { installNotify, notifyPlan, type NotifyOptions } from './notify.ts';
+import { installMcp, mcpCommand, mcpPlan, registered, type McpAccess, type McpOptions } from './mcp.ts';
+import { dropGrant, GrantError, onGrantWrite, revokeGrant, updateGrant, widens } from '../mcp-grants.ts';
+import { readGrants, validRecord, type Grant, type Project } from '../../mcp/grants.ts';
+import { mcpEstimate } from '../mcp-estimate.ts';
+import type { Check } from '../mcp-scopes.ts';
 import { readRegistrations, removeRegistration } from '../receivers/registrations.ts';
 import { privateDir, real, REAL_PROFILE_ENABLED, writable } from '../config/bounds.ts';
 import { acquireLock, judge, lockState, type Writer } from '../config/lock.ts';
@@ -44,7 +49,7 @@ export interface ConnectContext {
   claudeManagedDir: string;
   /** The bundled helpers deployShim copies (xaibo-report sits beside `hook`). XAIBO-PROD-738: notify, the Codex notify shim (optional so
    *  contexts without notify support stay valid; a notify preview refuses helpers-unavailable without it). */
-  helpers: { hook: string; forwarder: string; statusline: string; notify?: string };
+  helpers: { hook: string; forwarder: string; statusline: string; notify?: string; /** V1C-T09a: the xaibo-mcp shim and its SEA */ mcp?: string; mcpServer?: string };
   /** Part 2b: the bundled catalog (connectRoutes; null when it failed to load: Claude unverified), the live detection per agent
    *  and the login PATH the plugin CLI runs with (null: refused). */
   catalog: Catalog | null;
@@ -65,6 +70,14 @@ export interface ConnectContext {
   /** XAIBO-PROD-731 (V1B-T04b, review r1 #5): the OTLP receiver, read per call (boot creates it after Connect may exist); null or
    *  absent: telemetry is refused receiver-unavailable. */
   otlp?: () => OtlpHandle | null;
+  /** V1C-T09a: whether an identity is a current grant candidate (the service passes mcp-scopes isCandidate over its store); absent: none is. */
+  mcpCandidate?: (c: Check) => boolean;
+  /** V1C-T09a (code review C5): the human label beside an identity in main's confirmation (mcp-scopes labelOf); absent: "unknown". */
+  mcpLabel?: (c: Check) => string | null;
+  /** Test only (Q1): the Codex versions MCP registration is offered for (default MCP_VERIFIED.codex). The service never sets it. */
+  mcpVerified?: readonly string[];
+  /** Test only: injected after the MCP config holds the block, before the scope is written. The service never sets it. */
+  afterMcpApply?: () => void;
 }
 interface OtlpHandle { hold(): Promise<{ port: number; release(): void }>; sync(): Promise<void>; receiver(): { port: number } | null }
 /** teeOnly (XAIBO-PROD-580, R6): the claude-tee step alone (the separate tee); never set from a renderer selection. */
@@ -416,6 +429,8 @@ export function createConnect(ctx: ConnectContext) {
       const at = { entry: e.id, route: e.route }, dir = path.dirname(e.target);
       // XAIBO-PROD-741 (GB-1 b1): access is revoked for every selected telemetry entry, even one a refusal or a newer conflict leaves in place
       if (OTEL_ROUTES.has(e.route) && e.registration) { try { removeRegistration(ctx.dataDir, e.registration); } catch { /* revert or the sweep revokes it */ } }
+      // V1C-T09a (record G R1): the same for an MCP entry's grant; revert() then refuses `grant` when that did not persist
+      if (e.route === 'codex-mcp' && e.registration) dropGrant(ctx.dataDir, e.registration);
       const stop = (reason: string) => { out.remaining.push({ ...at, reason }); stopped.add(e.target); };
       const b = entryBounds(e, d, profiles);
       if (!b) { stop('refused'); continue; }
@@ -471,6 +486,8 @@ export function createConnect(ctx: ConnectContext) {
     for (const [id, l] of lockClears) if (l.owner === owner) lockClears.delete(id); // XAIBO-PROD-613
     for (const [id, t] of telemetry) if (t.owner === owner) telemetry.delete(id); // XAIBO-PROD-731
     for (const [id, n] of notifies) if (n.owner === owner) notifies.delete(id); // XAIBO-PROD-738 (design review 1)
+    for (const [id, m] of mcps) if (m.owner === owner) mcps.delete(id); // V1C-T09a
+    for (const [id, g] of proposals) if (g.owner === owner) proposals.delete(id);
   };
 
   /** XAIBO-PROD-562 (P6-T04 part 1, EC-26): the read-only reconcile over the current profiles; the IPC reads (P6-T10) run their
@@ -557,6 +574,8 @@ export function createConnect(ctx: ConnectContext) {
         // XAIBO-PROD-741 (GB-1 b2): running Codex sessions that cached the wrapper keep the original notifier (revert's retirement, best effort)
         const e = h.entries.find((x) => x.id === id)!;
         if (e.route === 'codex-notify') { try { retireNotify(ctx.dataDir, e); } catch { /* disclosed */ } }
+        // V1C-T09a (record G R1): an MCP record is forgotten only after its grant's revocation persisted
+        if (e.route === 'codex-mcp' && (!e.registration || !dropGrant(ctx.dataDir, e.registration))) { refresh(); return { status: 'partial', removed, left, code: 'grant' }; }
         try { dropEntry(ctx.dataDir, id); } catch (err) {
           refresh();
           return { status: 'partial', removed, left, code: err instanceof ConfigError ? err.code : 'failed' };
@@ -707,7 +726,7 @@ export function createConnect(ctx: ConnectContext) {
     // ponytail: the lstat-checked path is then unlinked by name; a replacement in that microsecond window needs the stale file
     // removed by hand first (acquire is O_EXCL), so only a concurrent manual removal could race it
     try { unlinkSync(lockPath()); } catch { return refused('lock-changed'); }
-    previews.clear(); removals.clear(); cleanups.clear(); telemetry.clear(); notifies.clear(); // every held integration preview: made under the old lock state
+    previews.clear(); removals.clear(); cleanups.clear(); telemetry.clear(); notifies.clear(); mcps.clear(); proposals.clear(); // every held integration preview: made under the old lock state
     return { status: 'cleared' };
   }
 
@@ -771,6 +790,31 @@ export function createConnect(ctx: ConnectContext) {
       const digest = JSON.stringify({ p, offer: h.offer, route: h.plan.route, target: h.plan.target, owned: h.plan.owned, created: h.plan.created,
         preHash: h.plan.preHash, dev: h.plan.dev, ino: h.plan.ino, mode: h.plan.mode });
       return { items, digest, owner: h.owner, run: () => applyNotify(previewId, h.owner, true) };
+    }
+    if (kind === 'mcp') { // V1C-T09a: the config change and the grant after it, by exact identity; never the credential or the registration id
+      const h = mcps.get(previewId);
+      if (!h) return refused('preview-invalid');
+      if (at > h.expiresAt) return refused('preview-expired');
+      const p = h.profile;
+      const items: [ApplyLabel, string][] = [['agent', p.agent], ['profile', p.id], ['folder', p.root], ['file', h.plan.target],
+        ['change', `${h.plan.route}: ${h.plan.preHash === null ? 'create' : 'modify'}, 1 owned`], ['value', `/mcp_servers/xaibo = ${JSON.stringify(h.plan.owned[0]?.value)}`],
+        ['grant', 'Credential: stored privately; not displayed'], ['grant', 'Before — no access'],
+        ...accessLines(h.access).map((l): [ApplyLabel, string] => ['grant', `After — ${l}`]), ['grant', `After — Control: ${h.access.control ? 'On' : 'Off'}`], ['helper', mcpCommand(ctx.dataDir)]];
+      const digest = JSON.stringify({ p, offer: h.offer, access: h.access, route: h.plan.route, target: h.plan.target, owned: h.plan.owned, preHash: h.plan.preHash, dev: h.plan.dev, ino: h.plan.ino, mode: h.plan.mode });
+      return { items, digest, owner: h.owner, run: () => applyMcp(previewId, h.owner, true) };
+    }
+    if (kind === 'mcp-grant') { // V1C-T09a (record G r4 section 7): what stays, what is added and removed, and Control before and after
+      const h = proposals.get(previewId);
+      if (!h) return refused('preview-invalid');
+      if (at > h.expiresAt) return refused('preview-expired');
+      const p = h.profile, before = accessLines(h.before), after = accessLines(h.next);
+      const items: [ApplyLabel, string][] = [['agent', p.agent], ['profile', p.id], ['folder', p.root],
+        ...after.filter((l) => before.includes(l)).map((l): [ApplyLabel, string] => ['grant', `Keeps — ${l}`]),
+        ...after.filter((l) => !before.includes(l)).map((l): [ApplyLabel, string] => ['grant', `Adds — ${l}`]),
+        ...before.filter((l) => !after.includes(l)).map((l): [ApplyLabel, string] => ['grant', `Removes — ${l}`]),
+        ['grant', `Before — Control: ${h.before.control ? 'On' : 'Off'}`], ['grant', `After — Control: ${h.next.control ? 'On' : 'Off'}`]];
+      const { owner: _o, expiresAt: _x, ...bound } = h;
+      return { items, digest: JSON.stringify(bound), owner: h.owner, run: () => commitGrant(previewId, h.owner) };
     }
     if (kind === 'removal') {
       const r = removals.get(previewId);
@@ -1042,6 +1086,195 @@ export function createConnect(ctx: ConnectContext) {
     return { offer: s.offer, entry: s.entry, data };
   }
 
-  return { previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,
+
+  // V1C-T09a (XAIBO-PROD-762; plan V1C-T09 record G r4 sections 2, 3, 6, 7, 11 X4/X5): Xaibo MCP registration for a Codex profile. Bounds,
+  // then the offer, before any read (as notify). A preview validates the consented access with the reader's own record check, requires
+  // every identity to be a current candidate, and holds the plan (TTL, single use, owner-bound, one per profile, MAX_PREVIEWS). Apply runs
+  // only from main's confirmation (offered('mcp'), every profile class: the grant widens data access), under the service lock: owner,
+  // expiry, the offer and the file as previewed, the MCP helpers deployed, then installMcp's two phases. Grant edits: a narrowing commits
+  // at the expected revision; any widening is held (single use, dropped by any write to that grant) and committed only by main's
+  // confirmation (offered('mcp-grant')), after the registration evidence and the revision are rechecked. Replies carry ids, enums and
+  // counts; never the credential or the registration id.
+  type McpHeld = { profile: Profile; plan: Plan; offer: McpOffer; access: McpAccess; owner: unknown; expiresAt: number };
+  type GrantHeld = { profile: Profile; entry: string; grant: string; revision: number; before: McpAccess; next: McpAccess; owner: unknown; expiresAt: number };
+  const mcps = new Map<string, McpHeld>(), proposals = new Map<string, GrantHeld>();
+  const offGrantWrite = onGrantWrite((id) => { for (const [k, h] of proposals) if (h.grant === id) proposals.delete(k); }); // X4: any write drops held proposals
+  type McpBase = { t: Target; bounds: Bounds; offer: McpOffer; entry: ManifestEntry | undefined };
+  function mcpBase(p: Profile): McpBase | Refused {
+    if (!denied) return refused('bounds-unavailable');
+    if (p.agent !== 'codex') return refused('unsupported');
+    const t = targetOf(p);
+    if (!t?.config) return refused('unverified');
+    const bounds = boundsFor(p, t);
+    if (!bounds) return refusal(); // before any read
+    let manifest: ManifestEntry[];
+    try { manifest = readManifest(ctx.dataDir); } catch { return refused('manifest'); }
+    if (manifest.some((e) => e.route === 'report-setup' && e.target === t.config)) return refused('duplicate');
+    const d = ctx.detection(p.agent), version = d?.state === 'detected' ? d.version : null;
+    return { t, bounds, offer: codexMcpOffer(t.dir, version, manifest, ctx.mcpVerified), entry: manifest.find((e) => e.route === 'codex-mcp' && e.target === t.config) };
+  }
+  const mcpOpts = (p: Profile, b: McpBase): McpOptions => ({ dataDir: ctx.dataDir, profileKey: isProfileKey(p.id) ? p.id : fail('ops'), dir: b.t.dir, bounds: b.bounds,
+    ...(ctx.afterRename ? { afterRename: ctx.afterRename } : {}), ...(ctx.afterMcpApply ? { afterApply: ctx.afterMcpApply } : {}) });
+  /** X5: the bundled helpers main gave the service, each a regular file (never a path from IPC); else null. */
+  const mcpHelpers = () => { const { mcp, mcpServer } = ctx.helpers; return mcp && mcpServer && [mcp, mcpServer, ctx.helpers.hook, ctx.helpers.forwarder].every(regularFile) ? { mcp, mcpServer } : null; };
+  const SAMPLE = { id: '00000000-0000-4000-8000-000000000000', client: { agent: 'codex', profile: 'x' }, credential: 'A'.repeat(43), revision: 1, created_at: 0 };
+  /** The access as the grant reader would hold it (exact keys, its bounds), or null. */
+  function accessOf(x: unknown): McpAccess | null {
+    if (!isObj(x) || Object.keys(x).length !== 3 || !('sessions' in x) || !('usage' in x) || !('control' in x)) return null;
+    const a = { sessions: x['sessions'], usage: x['usage'], control: x['control'] } as McpAccess;
+    return validRecord({ ...SAMPLE, ...a }) && (a.sessions !== null || a.usage.length > 0) ? structuredClone(a) : null;
+  }
+  /** S3: every identity in `next` that `keep` does not already hold must be a current candidate. */
+  function candidatesOk(next: McpAccess, keep: McpAccess | null): boolean {
+    const ok = ctx.mcpCandidate ?? (() => false);
+    // code review C4: canonical (kind, identity) keys, never JSON key order
+    const kp = new Set((keep?.sessions?.profiles ?? []).map(pairId)), kj = new Set((keep?.sessions?.projects ?? []).map(projectId));
+    return (next.sessions?.profiles ?? []).every((p) => kp.has(pairId(p)) || ok({ kind: 'profile', agent: p.agent, profile: p.profile }))
+      && (next.sessions?.projects ?? []).every((p) => kj.has(projectId(p)) || ok({ kind: 'project', project: p }))
+      && next.usage.every((k) => (keep?.usage ?? []).includes(k) || ok({ kind: 'usage', key: k }));
+  }
+  const projectText = (p: Project) =>
+    (p.kind === 'project' ? `manual project ${p.uid}` : p.kind === 'repo' ? `repository ${p.key}` : `folder ${p.path}`);
+  /** Complete, distinguishable identities (R4; code reviews C5, S3): each label beside its exact identity (the identity is the binding). */
+  const label = (c: Check) => { try { return ctx.mcpLabel?.(c) ?? 'unknown'; } catch { return 'unknown'; } };
+  const accessLines = (a: McpAccess): string[] => [
+    ...(a.sessions ? [...a.sessions.profiles.map((p) => `profile: ${label({ kind: 'profile', agent: p.agent, profile: p.profile })} (${p.agent} · ${p.profile})`),
+      ...a.sessions.projects.map((p) => `project: ${label({ kind: 'project', project: p })} (${projectText(p)})`)] : ['no session access']),
+    ...a.usage.map((k) => `usage scope: ${label({ kind: 'usage', key: k })} (${k})`)];
+  const pairId = (p: { agent: string; profile: string }) => `${p.agent}\u{0}${p.profile}`;
+  const projectId = (p: Project) => `${p.kind}\u{0}${p.kind === 'project' ? p.uid : p.kind === 'repo' ? p.key : p.path}`;
+  function lockedSync<T>(fn: () => T): T | Refused {
+    let lock;
+    try { lock = acquireLock(ctx.dataDir, 'service'); } catch (e) { return refused(e instanceof ConfigError ? e.code : 'failed'); }
+    try { return fn(); } finally { lock.release(); }
+  }
+
+  /** The row's view: counts and enums only. Claude waits for C1 (T09d); Gemini CLI and agy are not verified. */
+  function mcpView(p: Profile): McpView {
+    const estimates = mcpEstimate();
+    if (p.agent !== 'codex') return { offer: { state: p.agent === 'claude' ? 'pending-qualification' : 'not-verified' }, entry: null, grant: null, estimates };
+    let b: McpBase | Refused;
+    try { b = mcpBase(p); } catch { b = refused('failed'); }
+    if ('code' in b) return { offer: { state: b.code === 'unverified' ? 'unverified' : 'unknown' }, entry: null, grant: null, estimates };
+    const e = b.entry;
+    if (!e) return { offer: b.offer, entry: null, grant: null, estimates };
+    const reg = e.state === 'pending' ? null : registered(e), state = reg === null ? 'pending' : reg === 'yes' ? 'configured' : reg;
+    const regs = readGrants(ctx.dataDir), g = regs?.find((x) => x.id === e.registration);
+    const grant: McpView['grant'] = regs === null ? 'unknown' : !g ? 'missing'
+      : { revision: g.revision, sessions: g.sessions ? { profiles: g.sessions.profiles.length, projects: g.sessions.projects.length } : null, usage: g.usage.length, control: g.control };
+    return { offer: b.offer, entry: { id: e.id, state }, grant, estimates };
+  }
+  /** The port's preview: never with the lock check skipped (code review S6). */
+  const previewMcp = (p: Profile, proposal: unknown, owner?: unknown) => buildMcp(p, proposal, owner, false);
+  function buildMcp(p: Profile, proposal: unknown, owner: unknown, held: boolean) {
+    if (!denied) return refused('bounds-unavailable');
+    if (!held) { const state = lockState(ctx.dataDir); if (state !== 'free') return refused(state); }
+    const b = mcpBase(p);
+    if ('status' in b) return b;
+    if (b.offer.state !== 'absent') return refused(b.offer.state);
+    const access = accessOf(proposal);
+    if (!access || !candidatesOk(access, null)) return refused('scope');
+    const estimates = mcpEstimate();
+    if (!estimates) return refused('estimate-unavailable');
+    if (!mcpHelpers()) return refused('helpers-unavailable');
+    let plan: Plan;
+    try { plan = mcpPlan(mcpOpts(p, b)); } catch (e) { return refused(e instanceof ConfigError ? e.code : 'failed'); }
+    const at = now();
+    for (const [id, h] of mcps) if (h.expiresAt < at) mcps.delete(id);
+    const own = [...mcps].filter(([, h]) => h.profile.id === p.id).map(([id]) => id);
+    if (mcps.size - own.length >= MAX_PREVIEWS) return refused('busy');
+    for (const id of own) mcps.delete(id);
+    const previewId = randomUUID();
+    mcps.set(previewId, { profile: p, plan, offer: b.offer, access, owner, expiresAt: at + TTL_MS });
+    const step: StepView = { route: plan.route, target: plan.target, diff: plan.diff };
+    return { status: 'preview' as const, previewId, profileId: p.id, ttlMs: TTL_MS, step, offer: b.offer, estimates };
+  }
+  /** Only main's confirmation (offered('mcp').run) passes `confirmed`; there is no renderer apply. */
+  async function applyMcp(previewId: string, owner: unknown, confirmed: boolean) {
+    if (!confirmed) return refused('needs-confirmation');
+    if (!denied) return refused('bounds-unavailable');
+    return locked('service', () => {
+      const h = mcps.get(previewId);
+      mcps.delete(previewId); // consumed on first lookup
+      if (!h || h.owner !== owner) return refused('preview-invalid');
+      if (now() > h.expiresAt) return refused('preview-expired');
+      const again = () => ({ status: 'needs-preview' as const, preview: buildMcp(h.profile, h.access, owner, true) });
+      const b = mcpBase(h.profile);
+      if ('status' in b) return b;
+      if (!isDeepStrictEqual(b.offer, h.offer)) return again();
+      if (!candidatesOk(h.access, null)) return refused('scope');
+      const helpers = mcpHelpers();
+      if (!helpers) return refused('helpers-unavailable');
+      const pl = h.plan;
+      let cur: ReturnType<typeof readFile>;
+      try { cur = readFile(pl.target); } catch { return again(); }
+      if (!isDeepStrictEqual(cur ? { hash: sha256(cur.bytes), dev: cur.dev, ino: cur.ino, mode: cur.mode } : null, pl.preHash === null ? null : { hash: pl.preHash, dev: pl.dev, ino: pl.ino, mode: pl.mode })) return again();
+      try { deployShim(ctx.dataDir, { hook: ctx.helpers.hook, forwarder: ctx.helpers.forwarder, mcp: helpers.mcp, mcpServer: helpers.mcpServer }); }
+      catch (e) { return refused(e instanceof ConfigError ? e.code : 'helpers-unavailable'); }
+      try { return { status: 'applied' as const, entry: installMcp(mcpOpts(h.profile, b), pl, h.access).id }; } catch (e) {
+        if (e instanceof ConfigError) return e.code === 'changed' ? again() : refused(e.code);
+        return refused('failed'); // the engine and installMcp already reverted or kept a pending entry without access
+      }
+    });
+  }
+  /** The applied entry and its current grant for a Codex profile, or a refusal. */
+  function mcpCurrent(p: Profile): { e: ManifestEntry; g: Grant } | Refused {
+    const b = mcpBase(p);
+    if ('status' in b) return b;
+    const e = b.entry;
+    if (!e || e.state !== 'applied' || !e.registration) return refused('not-connected');
+    const regs = readGrants(ctx.dataDir);
+    if (!regs) return refused('grant');
+    const g = regs.find((x) => x.id === e.registration);
+    return g ? { e, g } : refused('revoked');
+  }
+  /** Code review C1: a GrantError is refused before anything is written; any other throw may follow the rename (the write may have
+   *  committed): unknown, so the caller rereads the grant instead of retrying. */
+  const grantCode = (err: unknown) => (err instanceof GrantError ? err.code : 'unknown');
+  /** Narrowing saves at `expectedRevision`; widening is held for main's confirmation. */
+  function proposeGrant(p: Profile, expectedRevision: number, proposal: unknown, owner?: unknown) {
+    return lockedSync(() => {
+      const c = mcpCurrent(p);
+      if ('status' in c) return c;
+      const next = accessOf(proposal);
+      if (!next) return refused('scope');
+      if (c.g.revision !== expectedRevision) return refused('stale');
+      if (!candidatesOk(next, c.g)) return refused('scope');
+      if (!widens(c.g, next)) {
+        try { return { status: 'saved' as const, revision: updateGrant(ctx.dataDir, c.g.id, expectedRevision, next).revision }; } catch (err) { return refused(grantCode(err)); }
+      }
+      if (registered(c.e) !== 'yes') return refused('changed');
+      const at = now();
+      for (const [id, h] of proposals) if (h.expiresAt < at || h.profile.id === p.id) proposals.delete(id);
+      if (proposals.size >= MAX_PREVIEWS) return refused('busy');
+      const proposalId = randomUUID();
+      proposals.set(proposalId, { profile: p, entry: c.e.id, grant: c.g.id, revision: c.g.revision, before: { sessions: c.g.sessions, usage: c.g.usage, control: c.g.control }, next, owner, expiresAt: at + TTL_MS });
+      return { status: 'confirm' as const, proposalId };
+    });
+  }
+  function commitGrant(proposalId: string, owner: unknown) {
+    return locked('service', () => {
+      const h = proposals.get(proposalId);
+      proposals.delete(proposalId);
+      if (!h || h.owner !== owner) return refused('preview-invalid');
+      if (now() > h.expiresAt) return refused('preview-expired');
+      const c = mcpCurrent(h.profile);
+      if ('status' in c) return c;
+      if (c.e.id !== h.entry || c.g.id !== h.grant || c.g.revision !== h.revision) return refused('stale');
+      if (registered(c.e) !== 'yes') return refused('changed');
+      if (!candidatesOk(h.next, c.g)) return refused('scope');
+      try { return { status: 'saved' as const, revision: updateGrant(ctx.dataDir, h.grant, h.revision, h.next).revision }; } catch (err) { return refused(grantCode(err)); }
+    });
+  }
+  /** Revoke: the record goes at `expectedRevision`; the config entry stays until Preview removal. */
+  function revokeMcp(p: Profile, expectedRevision: number) {
+    return lockedSync(() => {
+      const c = mcpCurrent(p);
+      if ('status' in c) return c;
+      try { revokeGrant(ctx.dataDir, c.g.id, expectedRevision); return { status: 'revoked' as const }; } catch (err) { return refused(grantCode(err)); }
+    });
+  }
+
+  return { mcpView, previewMcp, proposeGrant, revokeMcp, dispose: offGrantWrite, previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,
     telemetryState, telemetryView, previewTelemetry, applyTelemetry, notifyState, notifyView, previewNotify, applyNotify };
 }

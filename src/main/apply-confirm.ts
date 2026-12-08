@@ -18,7 +18,7 @@ const CLICK_MS = 750; // as grants: a click this soon after the dialog opened co
 const LABEL: Record<ApplyLabel, string> = {
   agent: 'Agent', profile: 'Profile ID', folder: 'Profile folder', scope: 'Scope', file: 'File', change: 'Change', value: 'Sets', retention: 'Retention',
   tee: 'Statusline tee', helper: 'Hook command', entries: 'Entries', 'real-entries': 'Entries on real profiles', records: 'Records removed',
-  backups: 'Backups removed', manual: 'Left for you to remove',
+  backups: 'Backups removed', manual: 'Left for you to remove', grant: 'Access', // V1C-T09a
 };
 const TEXT: Record<ApplyKind, { title: string; question: string; button: string }> = {
   connect: { title: 'Connect a real profile', question: 'Apply these configuration changes to a real agent profile?', button: 'Apply' },
@@ -29,6 +29,9 @@ const TEXT: Record<ApplyKind, { title: string; question: string; button: string 
   telemetry: { title: 'Send telemetry to Xaibo', question: 'Apply this telemetry configuration to a real agent profile?', button: 'Apply' },
   // XAIBO-PROD-739 (V1B-T06c2): the Codex notify wrapper on a real profile; the offer never lists the original notifier's arguments
   notify: { title: 'Set up Codex notify', question: 'Apply this notify configuration to a real Codex profile?', button: 'Apply' },
+  // V1C-T09a (design §6.17.2-3): every MCP opt-in and every widening grant edit, whatever the profile class; never a credential
+  mcp: { title: 'Allow Xaibo MCP access', question: 'Let this agent read Xaibo history with this access?', button: 'Allow access' },
+  'mcp-grant': { title: 'Change Xaibo MCP access', question: "Widen this agent's access to Xaibo history?", button: 'Save grants' },
 };
 
 /** The native confirmation for an offer; null when its escaped detail is over the budget (refused, never cut). */

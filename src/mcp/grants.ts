@@ -130,6 +130,9 @@ const UNSUPPRESSED = `NOT EXISTS (SELECT 1 FROM suppressions x WHERE x.agent = s
 /** The one session predicate (record B section 3): visible (not in Trash, not being purged, no uncleared suppression), a
  *  granted agent/profile pair, and an effective project in the scope. Each OR is one parenthesized term; every value is bound.
  *  The uid is resolved to a project row inside this same statement, never earlier. */
+/** Visible: not in Trash, not being purged, no uncleared suppression (V1C-T09a: also the service's grant candidate lists). */
+export const visibleWhere = (db: DatabaseSync): string[] => ['o.trashed_at IS NULL', notPurging(db), UNSUPPRESSED];
+
 export function grantWhere(db: DatabaseSync, scope: Scope): { where: string[]; args: string[] } {
   if (scope.profiles.length === 0 || scope.projects.length === 0) throw new Error('empty grant scope');
   const args: string[] = [];
@@ -140,7 +143,7 @@ export function grantWhere(db: DatabaseSync, scope: Scope): { where: string[]; a
     args.push(p.path);
     return '(o.project_id IS NULL AND s.repo_key IS NULL AND s.cwd = ? AND length(s.cwd) BETWEEN 1 AND 32768)';
   });
-  return { where: ['o.trashed_at IS NULL', notPurging(db), UNSUPPRESSED, `(${pairs.join(' OR ')})`, `(${projects.join(' OR ')})`], args };
+  return { where: [...visibleWhere(db), `(${pairs.join(' OR ')})`, `(${projects.join(' OR ')})`], args };
 }
 
 /** Account-level usage history: only a scope the grant names that is verified in the store (an unverified per-session scope

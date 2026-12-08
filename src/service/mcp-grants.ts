@@ -95,6 +95,34 @@ export function revokeGrant(dataDir: string, id: string, expectedRevision: numbe
   announce(id);
 }
 
+/** V1C-T09a (record G r4 sections 2, 7 R1): revoke whatever the revision. True only when revocation is durable: the record was removed,
+ *  or a readable file holds no such record (absent included); an unreadable or invalid file is not durable revocation (false; the
+ *  caller keeps its entry). Announced either way, so pending control for the id expires. */
+export function dropGrant(dataDir: string, id: string): boolean {
+  announce(id);
+  const regs = readGrants(dataDir);
+  if (!regs) return false;
+  const i = regs.findIndex((r) => r.id === id);
+  if (i < 0) return true;
+  try { save(dataDir, regs.toSpliced(i, 1)); } catch { return false; }
+  return true;
+}
+
+type Access = { sessions: Scope | null; usage: string[]; control: boolean };
+const pairKey = (p: Pair) => `${p.agent}\u{0}${p.profile}`;
+const projectKey = (p: Scope['projects'][number]) => `${p.kind}\u{0}${p.kind === 'project' ? p.uid : p.kind === 'repo' ? p.key : p.path}`;
+/** V1C-T09a (record G r4 section 11 X4): anything that is not a subset of `old` is widening (control on, an added usage key, profile or
+ *  project, a scope where there was none); a narrowing commits without main's confirmation, so this errs toward widening. */
+export function widens(old: Access, next: Access): boolean {
+  if (next.control && !old.control) return true;
+  const usage = new Set(old.usage);
+  if (next.usage.some((k) => !usage.has(k))) return true;
+  if (!next.sessions) return false;
+  if (!old.sessions) return true;
+  const ps = new Set(old.sessions.profiles.map(pairKey)), js = new Set(old.sessions.projects.map(projectKey));
+  return next.sessions.profiles.some((p) => !ps.has(pairKey(p))) || next.sessions.projects.some((p) => !js.has(projectKey(p)));
+}
+
 /** V1C-T06 (record D r3 section 2): the MCP channel's verifier. The parsed file is cached on its identity: a cheap lstat per call;
  *  a different key re-reads with the reader's checks, the cached key taken from fstat of the very fd read. An invalid file is
  *  cached as deny-all (never "no grants"); an absent one denies and caches nothing. Memory only; nothing here is logged.

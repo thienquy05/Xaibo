@@ -48,6 +48,7 @@ import { loadGrant } from '../mcp/grants.ts';
 import { createOtlp, type SweepResult } from './receivers/otlp.ts';
 import { createLossLedger, ingestOtlp, readReceipt } from './adapters/generic/otel.ts';
 import { sweepOtlp } from './integrations/otel.ts';
+import { sweepMcp } from './integrations/mcp.ts';
 import { heldByUs, lockState, tryLock } from './config/lock.ts';
 import { Writer, type Batch } from './store/writer.ts';
 import type { Stage } from './metrics/store.ts';
@@ -589,7 +590,10 @@ export async function boot(o: BootOptions): Promise<Service> {
         lock = tryLock(o.dataDir, 'service');
         if (!lock) return 'busy';
       }
-      try { return sweepOtlp(o.dataDir) === null ? 'blocked' : 'ran'; } finally { lock.release(); }
+      try {
+        sweepMcp(o.dataDir); // V1C-T09a (record G r4 section 2): Connect-managed MCP grants no codex-mcp entry names (an interrupted opt-in)
+        return sweepOtlp(o.dataDir) === null ? 'blocked' : 'ran';
+      } finally { lock.release(); }
     };
     // XAIBO-PROD-742 (GB-2 2): a payload lost after admission is counted in that registration's receipt (best effort, never throws)
     // XAIBO-PROD-743 (GB-3 S1): through the loss ledger: a loss whose write fails stays pending; each successful ingest retries it

@@ -25,6 +25,7 @@ import { StorageMeter } from './storage/meter.ts';
 import { takePerf } from './perf-counters.ts';
 import { createMetricsStore, type Stage } from './metrics/store.ts';
 import { afterDispatch, answerApply, answerIntegrations, connectContext, type Connect } from './integrations-ipc.ts';
+import { isCandidate, labelOf } from './mcp-scopes.ts';
 import { answerIntegrationDetail, answerIntegrationPage, lastReceipt, pageEvidence } from './integrations/state.ts';
 import { createConnect } from './integrations/connect.ts';
 import { compatibility } from './catalog/capabilities.ts';
@@ -311,6 +312,8 @@ const integrationsFor = (s: Service): Connect | null | 'unavailable' => {
       detection: (agent) => s.detections.find((d) => d.agent === agent), // the live list: "Set path…" re-detects in place
       setupAccess: (agent) => s.setupAccess(agent), // XAIBO-PROD-589: fresh per call, never cached
       otlp: () => s.otlp(), // XAIBO-PROD-731: a getter: boot creates the receiver after Connect may exist
+      mcpCandidate: (c) => isCandidate(s.store.db, c), // V1C-T09a: every identity an MCP grant adds must be a current candidate
+      mcpLabel: (c) => labelOf(s.store.db, homedir(), c), // V1C-T09a (code review C5): labels beside identities in main's confirmation
     }));
   }
   return integrations ?? (startupDone ? 'unavailable' : null);

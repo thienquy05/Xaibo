@@ -968,7 +968,7 @@ export type ClearUsageResult = (typeof CLEAR_USAGE_RESULTS)[number];
 // XAIBO-PROD-580: a tee-on preview is a Connect preview; XAIBO-PROD-732 (V1B-T04c): telemetry previews and applies answer the Connect shapes
 const CONNECT_TYPES = ['connectPreview', 'connectApply', 'teePreview', 'telemetryPreview', 'telemetryApply', 'notifyPreview', 'notifyApply'] as const; // XAIBO-PROD-739: notify too
 // XAIBO-PROD-730 (V1B-T04a): the otel routes appear in reconcile, removal and Uninstall items (the UI rows are T04c)
-export const CONNECT_ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'codex-hooks', 'agy-hooks', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify'] as const; // XAIBO-PROD-736
+export const CONNECT_ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'codex-hooks', 'agy-hooks', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify', 'codex-mcp'] as const; // XAIBO-PROD-736; V1C-T09a
 export type ConnectRoute = (typeof CONNECT_ROUTES)[number];
 export const CONNECT_LIMITS = { steps: 3, diff: 64, value: 16_384, text: 8_192, trust: 8, entries: 8, list: 256 } as const;
 export interface ConnectSelections { retention: boolean; tee: boolean }
@@ -2200,6 +2200,15 @@ export interface TelemetryView {
 /** XAIBO-PROD-738 (V1B-T06c1): a Codex profile's notify wrapper view (Connect.notifyView): the offer, the applied entry (original: an
  *  existing notifier is kept) and the newest notify receipt after it. Enums, an id, a boolean and a time; never argv or notification text.
  *  Parsed by parseNotify (XAIBO-PROD-739). */
+/** V1C-T09a (XAIBO-PROD-762; plan V1C-T09 record G r4 section 3): the Xaibo MCP row's view for one profile. Enums, an entry id, counts and
+ *  the M10 estimates; never a credential, a registration id or a path. */
+export interface McpView {
+  offer: { state: 'unverified' | 'connected' | 'conflict' | 'layout' | 'unknown' | 'absent' | 'pending-qualification' | 'not-verified' };
+  entry: { id: string; state: 'pending' | 'configured' | 'drift' | 'unknown' } | null;
+  grant: { revision: number; sessions: { profiles: number; projects: number } | null; usage: number; control: boolean } | 'missing' | 'unknown' | null;
+  estimates: { read: number; control: number } | null;
+}
+
 export interface NotifyView {
   offer: { state: 'unverified' | 'connected' | 'conflict' | 'unknown' | 'absent' } | { state: 'existing'; layout: 'supported' | 'unsupported' };
   entry: { id: string; state: 'configured'; original: boolean } | null;
@@ -2340,17 +2349,21 @@ function parseGrantResult(r: unknown): GrantOfferResult | GrantConfirmResult | n
 // of a real-class apply. The renderer asks main with a kind and a preview id only (ApplyAsk, invoke 'confirm-apply'); main alone
 // sends applyOffer/applyConfirm (the renderer port has neither); the offer's items are labelled from a closed set and carry
 // values main quotes; a confirmed apply answers with the request's own reply shape, through its own bound check.
-const APPLY_KINDS = ['connect', 'removal', 'cleanup', 'lock-clear', 'telemetry', 'notify'] as const; // XAIBO-PROD-613: lock-clear; XAIBO-PROD-732: telemetry; XAIBO-PROD-739: notify
+const APPLY_KINDS = ['connect', 'removal', 'cleanup', 'lock-clear', 'telemetry', 'notify', 'mcp', 'mcp-grant'] as const; // V1C-T09a: mcp, mcp-grant // XAIBO-PROD-613: lock-clear; XAIBO-PROD-732: telemetry; XAIBO-PROD-739: notify
 export type ApplyKind = (typeof APPLY_KINDS)[number];
 export interface ApplyAsk { kind: ApplyKind; previewId: string }
-const APPLY_LABELS = ['agent', 'profile', 'folder', 'scope', 'file', 'change', 'value', 'retention', 'tee', 'helper', 'entries', 'real-entries', 'records', 'backups', 'manual'] as const;
+const APPLY_LABELS = ['agent', 'profile', 'folder', 'scope', 'file', 'change', 'value', 'retention', 'tee', 'helper', 'entries', 'real-entries', 'records', 'backups', 'manual', 'grant'] as const; // V1C-T09a: grant
 export type ApplyLabel = (typeof APPLY_LABELS)[number];
 export const APPLY_ITEMS = 64;
 export interface ApplyOffer { kind: ApplyKind; previewId: string; items: [ApplyLabel, string][]; binding: string }
 /** unknown: the confirm was sent but no reply came (the apply may have run: reread, never retry). */
 const APPLY_REFUSALS = ['not-real', 'preview-invalid', 'preview-expired', 'stale', 'oversize', 'bounds-unavailable', 'unavailable', 'starting', 'read-only', 'busy', 'stale-lock', 'lock-unknown', 'lock-changed', 'lock-free', 'lock-manual', 'failed', 'unknown', 'invalid'] as const;
 export type ApplyRefusal = { status: 'refused'; code: (typeof APPLY_REFUSALS)[number] };
-export type ApplyReply = ConnectReply | RemovalReply | CleanupReply | LockClearReply;
+/** V1C-T09a: an MCP grant save confirmed by main: the new revision, or a refusal (the editor keeps its edits). */
+export type McpGrantReply = { status: 'saved'; revision: number } | ConnectRefused;
+export const parseMcpGrantReply = (r: unknown): McpGrantReply | null =>
+  (refusal(r) ? r as ConnectRefused : exactKeys(r, ['status', 'revision']) && r.status === 'saved' && count(r.revision) && r.revision >= 1 ? { status: 'saved', revision: r.revision } : null);
+export type ApplyReply = ConnectReply | RemovalReply | CleanupReply | LockClearReply | McpGrantReply;
 export type ApplyOfferResult = { status: 'offer'; offer: ApplyOffer } | ApplyRefusal;
 export type ApplyConfirmResult = { status: 'done'; kind: ApplyKind; reply: ApplyReply } | ApplyRefusal;
 export type ApplyOutcome = { status: 'cancelled' } | ApplyConfirmResult;
@@ -2360,7 +2373,7 @@ export function parseApplyAsk(x: unknown): ApplyAsk | null {
   return exactKeys(x, ['kind', 'previewId']) && oneOf(APPLY_KINDS, x.kind) && uuid(x.previewId) ? { kind: x.kind, previewId: x.previewId } : null;
 }
 const applyReply = (kind: ApplyKind, r: unknown): ApplyReply | null =>
-  (kind === 'connect' || kind === 'telemetry' || kind === 'notify' ? parseConnectReply(r) : kind === 'removal' ? parseRemovalReply('removalApply', r) : kind === 'cleanup' ? parseCleanupReply('cleanupApply', r)
+  (kind === 'connect' || kind === 'telemetry' || kind === 'notify' || kind === 'mcp' ? parseConnectReply(r) : kind === 'mcp-grant' ? parseMcpGrantReply(r) : kind === 'removal' ? parseRemovalReply('removalApply', r) : kind === 'cleanup' ? parseCleanupReply('cleanupApply', r)
     : refusal(r) ? r as ConnectRefused : exactKeys(r, ['status']) && r.status === 'cleared' ? { status: 'cleared' } : null);
 function parseApplyResult(x: unknown): ApplyOfferResult | ApplyConfirmResult | null {
   if (exactKeys(x, ['status', 'code']) && x.status === 'refused') return oneOf(APPLY_REFUSALS, x.code) ? { status: 'refused', code: x.code } : null;
