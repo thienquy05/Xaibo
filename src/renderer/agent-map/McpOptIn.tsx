@@ -8,16 +8,21 @@
 // the filter is debounced, the controls are locked while a request runs, and an unknown outcome closes into the panel's region (reread,
 // never retried). Security review T09b: selections over the grant's bounds are refused with a reason; a request that never answers times out.
 import { useEffect, useRef, useState } from 'react';
-import type { ConnectReply, McpCandidate, McpCandidatesReply, McpProjectWire } from '../../shared/ipc.ts';
+import type { ConnectReply, McpCandidate, McpCandidatesReply, McpGrantReply, McpProjectWire, McpProposeReply, McpSaved } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
-import { accessKey, accessOf, allowReason, capability, CAUTION, DETAILS, MEASURED, overheadText, projectKey, projectOf, scopeLine } from './mcp-optin.ts';
+import { accessKey, accessOf, allowReason, capability, CAUTION, DETAILS, fromSaved, MEASURED, overheadText, projectKey, projectOf, scopeLine } from './mcp-optin.ts';
 
 export interface McpOptInApi {
   mcpCandidates(list: 'profiles' | 'projects' | 'usage', cursor: string | null, filter: string | null): Promise<McpCandidatesReply>;
   mcpPreview(profileId: string, access: NonNullable<ReturnType<typeof accessOf>>): Promise<ConnectReply>;
   /** Main's native confirmation (kind mcp); never a direct port apply. */
   mcpApply(previewId: string): Promise<ConnectReply>;
+  /** V1C-T09c: a grant edit at the revision read (narrowing saves; widening answers a proposal) and main's confirmation of a proposal. */
+  mcpPropose(profileId: string, revision: number, access: NonNullable<ReturnType<typeof accessOf>>): Promise<McpProposeReply>;
+  mcpGrantApply(proposalId: string): Promise<McpGrantReply>;
 }
+/** V1C-T09c (design §6.17.3): editor mode: the saved grant (all pages of one revision). */
+export type McpEdit = { profileId: string; revision: number; control: boolean; items: McpSaved[] };
 type List = 'profiles' | 'projects' | 'usage';
 type Page = { items: McpCandidate[]; next: string | null; state: 'loading' | 'ready' | 'error' };
 const EMPTY: Page = { items: [], next: null, state: 'loading' };
@@ -31,8 +36,10 @@ type Pair = { agent: string; profile: string };
 const pairKey = (p: Pair) => `${p.agent}/${p.profile}`;
 type Preview = { key: string; previewId: string; lines: string[] } | { key: string; error: string } | null;
 
-export function McpOptIn({ open, agent, agentName, profileId, profileLabel, estimates, api, onDone }: {
-  open: number | null; agent: string; agentName: string; profileId: string; profileLabel: string; estimates: { read: number; control: number } | null; api: McpOptInApi;
+export function McpOptIn({ open, edit: given, reload, agent, agentName, profileId, profileLabel, estimates, api, onDone }: {
+  open: number | null; edit?: McpEdit | null;
+  /** V1C-T09c (code review 2-3): fresh saved-grant evidence after a stale or unknown save; the draft is kept. */
+  reload?: () => Promise<McpEdit | null>; agent: string; agentName: string; profileId: string; profileLabel: string; estimates: { read: number; control: number } | null; api: McpOptInApi;
   /** sent: an apply reached main (evidence may have changed); note: the outcome for the panel's polite region. */
   onDone: (d: { note: string | null; sent: boolean }) => void;
 }) {
@@ -43,6 +50,10 @@ export function McpOptIn({ open, agent, agentName, profileId, profileLabel, esti
   const [readable, setReadable] = useState<Pair[]>([{ agent, profile: profileId }]);
   const [usageOn, setUsageOn] = useState(false), [control, setControl] = useState(false), [busy, setBusy] = useState(false), [said, setSaid] = useState('');
   const [preview, setPreview] = useState<Preview>(null);
+  // code reviews T09c 1: an editor load for another profile is never used; 2-3: after a stale or unknown save, Save waits for fresh evidence
+  const edit = given && given.profileId === profileId ? given : null;
+  const [fresh, setFresh] = useState<McpEdit | null>(null), [mustReload, setMustReload] = useState(false);
+  const current = fresh ?? edit;
   const load = (list: List, cursor: string | null, f: string | null) => {
     const g = ++gen.current[list], more = cursor !== null;
     setPages((ps) => ({ ...ps, [list]: more ? { ...ps[list], state: 'loading' } : EMPTY }));
@@ -51,7 +62,10 @@ export function McpOptIn({ open, agent, agentName, profileId, profileLabel, esti
   };
   useEffect(() => {
     if (open === null) return;
-    setPicked([]); setKeys([]); setReadable([{ agent, profile: profileId }]); setUsageOn(false); setControl(false); setFilter(''); setSaid(''); setBusy(false); setPreview(null);
+    const s0 = edit ? fromSaved(edit.items, edit.control, agent, profileId) : null;
+    setPicked(s0?.projects ?? []); setKeys(s0?.usage ?? []); setReadable(s0?.readable ?? [{ agent, profile: profileId }]); setUsageOn(s0?.usageOn ?? false); setControl(s0?.control ?? false);
+    setFilter(''); setSaid(''); setBusy(false); setPreview(null); setFresh(null); setMustReload(false);
+    if (s0?.usageOn) load('usage', null, null);
     focused.current = false;
     load('projects', null, null); load('profiles', null, null);
     if (!dialog.current?.open) dialog.current?.showModal();
@@ -71,7 +85,7 @@ export function McpOptIn({ open, agent, agentName, profileId, profileLabel, esti
   const keyRef = useRef(key);
   keyRef.current = key;
   useEffect(() => { // the configuration preview for the current selection (debounced); a superseded one is dropped
-    if (open === null || !access || busy) return;
+    if (open === null || !access || busy || edit) return; // the editor changes no configuration
     const t = setTimeout(() => {
       within(api.mcpPreview(profileId, access)).then((r) => { if (keyRef.current === key) setPreview(r.status === 'preview' ? { key, previewId: r.previewId, lines: r.steps.flatMap((s) => [s.target, ...s.diff.map((d) => `+ ${d.pointer} = ${JSON.stringify(d.new)}`)]) } : { key, error: outcome(r.status === 'refused' ? r.code : 'failed') }); },
         () => { if (keyRef.current === key) setPreview({ key, error: "Couldn't prepare the preview. Nothing was changed." }); });
@@ -82,6 +96,31 @@ export function McpOptIn({ open, agent, agentName, profileId, profileLabel, esti
   const cap = capability({ sessions: !!access?.sessions, usage: !!access?.usage.length, control: !!access?.control });
   const close = (note: string | null, sent: boolean) => { dialog.current?.close(); onDone({ note, sent }); };
   const toggle = (p: McpProjectWire) => setPicked((xs) => (xs.some((x) => projectKey(x) === projectKey(p)) ? xs.filter((x) => projectKey(x) !== projectKey(p)) : [...xs, p]));
+  const GRANT = new Map([['stale', 'Grant changed — review current scope'], ['revoked', 'Grant changed — review current scope'], ['changed', 'Configuration changed — review'], ['cancelled', 'Nothing was changed. Your edits are kept.']]);
+  const editFail = (code: string) => GRANT.get(code) ?? `Couldn't save grants (${code}). Your edits are kept.`;
+  /** V1C-T09c: Save grants: narrowing saves at the revision read; widening goes to main's native confirmation. Edits stay on a refusal. */
+  const save = async () => {
+    if (!access || busy || !current || mustReload) return;
+    setBusy(true); setSaid('Applying changes');
+    let r: McpProposeReply | McpGrantReply;
+    try {
+      const p = await within(api.mcpPropose(profileId, current.revision, access));
+      r = p.status === 'confirm' ? await api.mcpGrantApply(p.proposalId) : p;
+    } catch { r = { status: 'refused', code: 'unknown' }; }
+    if (r.status === 'saved') { close('Grants saved.', true); return; }
+    setBusy(false);
+    // the draft stays; stale or unknown needs fresh evidence (Reload grants) before another Save
+    if (r.code === 'unknown' || r.code === 'stale' || r.code === 'revoked') { setMustReload(true); setSaid(r.code === 'unknown' ? `${outcome('unknown')}. Your edits are kept.` : editFail(r.code)); return; }
+    setSaid(editFail(r.code));
+  };
+  const refresh = async () => {
+    if (!reload || busy) return;
+    setBusy(true); setSaid('Loading grants');
+    const e = await reload().catch(() => null);
+    setBusy(false);
+    if (!e || e.profileId !== profileId) { setSaid("Still couldn't load grants. Your edits are kept."); return; }
+    setFresh(e); setMustReload(false); setSaid(`Current grant loaded (revision ${e.revision}). Review your edits, then save.`);
+  };
   const allow = async () => {
     if (!access || busy || !estimates) return;
     setBusy(true); setSaid('Applying changes');
@@ -109,7 +148,7 @@ export function McpOptIn({ open, agent, agentName, profileId, profileLabel, esti
   return (
     <dialog ref={dialog} className="x-dialog x-mcp-sheet" aria-labelledby="mcp-title" aria-describedby="mcp-sentence mcp-can mcp-caution"
       onCancel={(e) => { e.preventDefault(); if (!busy) close(null, false); }}>
-      <h2 id="mcp-title">Let {visible(agentName)} read Xaibo history?</h2>
+      <h2 id="mcp-title">{edit ? <>Change {visible(agentName)} access?</> : <>Let {visible(agentName)} read Xaibo history?</>}</h2>
       <p id="mcp-sentence">Choose what {visible(agentName)} can read.</p>
       <p className="x-hint">{visible(scopeLine(agentName, profileLabel))}{readable.length !== 1 || pairKey(readable[0]!) !== pairKey({ agent, profile: profileId }) ? ` · ${readable.length} readable profiles` : ''}</p>
       <div id="mcp-can" className="x-mcp-capability">
@@ -129,6 +168,8 @@ export function McpOptIn({ open, agent, agentName, profileId, profileLabel, esti
               <details className="x-mcp-why"><summary>Why grouped</summary><span>{visible('why' in c ? c.why : '')}</span></details></label>
           ))}
           {more('projects', projects, filter || null)}
+          {current ? current.items.filter((i) => !i.available && i.kind !== 'usage' && i.kind !== 'profile').map((i) => { const p = projectOf(i as never); return p ? ( /* S3: kept until removed */
+            <label key={'gone-' + projectKey(p)} className="x-radio"><input type="checkbox" checked={picked.some((x) => projectKey(x) === projectKey(p))} onChange={() => toggle(p)} />Unavailable — {visible(i.label)}</label>) : null; }) : null}
         </fieldset>
         <label className="x-radio x-mcp-switch"><input ref={usageSwitch} type="checkbox" role="switch" checked={usageOn} aria-describedby="mcp-usage-help"
           onChange={(e) => { setUsageOn(e.target.checked); if (e.target.checked && usage.state !== 'ready') load('usage', null, null); }} />Usage history</label>
@@ -140,6 +181,8 @@ export function McpOptIn({ open, agent, agentName, profileId, profileLabel, esti
               <label key={c.key} className="x-radio"><input type="checkbox" checked={keys.includes(c.key)} onChange={() => setKeys((ks) => (ks.includes(c.key) ? ks.filter((k) => k !== c.key) : [...ks, c.key]))} />
                 {visible(`${c.agent} · ${c.label} · ${c.key}`)}{c.at !== null ? <span className="x-hint"> · last measured {new Date(c.at).toLocaleString()}</span> : null}</label>) : null))}
             {more('usage', usage, null)}
+            {current ? current.items.filter((i) => i.kind === 'usage' && !i.available).map((i) => (i.kind === 'usage' ? <label key={'gone-' + i.key} className="x-radio"><input type="checkbox" checked={keys.includes(i.key)}
+              onChange={() => setKeys((ks) => (ks.includes(i.key) ? ks.filter((k) => k !== i.key) : [...ks, i.key]))} />Unavailable — {visible(i.key)}</label> : null)) : null}
           </fieldset>
         ) : null}
         <label className="x-radio x-mcp-switch"><input type="checkbox" role="switch" checked={control} aria-describedby="mcp-control-help" onChange={(e) => setControl(e.target.checked)} />Allow interrupts</label>
@@ -153,19 +196,26 @@ export function McpOptIn({ open, agent, agentName, profileId, profileLabel, esti
                 onChange={() => setReadable((rs) => (rs.some((r) => pairKey(r) === pairKey(c)) ? rs.filter((r) => pairKey(r) !== pairKey(c)) : [...rs, { agent: c.agent, profile: c.profile }]))} />
                 {visible(`${c.agent} · ${c.label}`)}</label>) : null))}
             {more('profiles', profiles, null)}
+            {current ? current.items.filter((i) => i.kind === 'profile' && !i.available).map((i) => (i.kind === 'profile' ? ( /* code review T09c 4 */
+              <label key={'gone-' + pairKey(i)} className="x-radio"><input type="checkbox" checked={readable.some((r) => pairKey(r) === pairKey(i))}
+                onChange={() => setReadable((rs) => (rs.some((r) => pairKey(r) === pairKey(i)) ? rs.filter((r) => pairKey(r) !== pairKey(i)) : [...rs, { agent: i.agent, profile: i.profile }]))} />
+                Unavailable — {visible(`${i.agent} · ${i.profile}`)}</label>) : null)) : null}
           </fieldset>
-          <h3>Configuration preview</h3>
-          {!access ? <p className="x-hint">Select session access or a usage scope to see the preview.</p>
+          {edit ? null : <h3>Configuration preview</h3>}
+          {edit ? null : !access ? <p className="x-hint">Select session access or a usage scope to see the preview.</p>
             : !preview || preview.key !== key ? <p className="x-hint">Preparing the preview…</p>
             : 'error' in preview ? <p className="x-hint">{preview.error}</p>
             : <pre className="x-mcp-diff">{preview.lines.map((l) => visible(l)).join('\n')}</pre>}
+          {edit ? <p className="x-hint">Filters can only narrow this grant. Saving any change ends pending interrupt requests from this agent.</p> : null}
           <ul>{DETAILS.map((l) => <li key={l}>{l}</li>)}<li>{MEASURED}</li><li>Credential: stored privately; not displayed</li></ul>
         </details>
       </fieldset>
       <p className="x-hint" aria-live="polite">{why && !busy ? why : visible(said)}</p>
       <div className="x-dialog-actions">
         <button type="button" className="x-btn x-btn-secondary" aria-disabled={busy || undefined} onClick={() => { if (!busy) close(null, false); }}>Cancel</button>
-        <button type="button" className="x-btn x-btn-primary" aria-disabled={!access || busy || !estimates || undefined} aria-busy={busy || undefined} onClick={() => void allow()}>Allow access</button>
+        {edit && mustReload && reload ? <button type="button" className="x-btn x-btn-secondary" aria-disabled={busy || undefined} onClick={() => void refresh()}>Reload grants</button> : null}
+        {edit ? <button type="button" className="x-btn x-btn-primary" aria-disabled={!access || busy || mustReload || undefined} aria-busy={busy || undefined} onClick={() => void save()}>Save grants</button>
+          : <button type="button" className="x-btn x-btn-primary" aria-disabled={!access || busy || !estimates || undefined} aria-busy={busy || undefined} onClick={() => void allow()}>Allow access</button>}
       </div>
     </dialog>
   );

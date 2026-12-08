@@ -1080,6 +1080,10 @@ export type PortRequest = { v: 1; type: 'listSessions'; id: number; cursor: Curs
   | { v: 1; type: 'mcpRevoke'; id: number; profileId: string; revision: number }
   | { v: 1; type: 'mcpRemovalPreview'; id: number; profileId: string }
   | { v: 1; type: 'mcpCandidates'; id: number; list: 'profiles' | 'projects' | 'usage'; cursor: string | null; filter: string | null }
+  /** V1C-T09c: the saved grant in pages (one revision) and a proposed change at the revision read (narrowing saves; widening answers a
+   *  proposal id that only main's confirmation commits, kind mcp-grant). */
+  | { v: 1; type: 'mcpGrant'; id: number; profileId: string; cursor: string | null }
+  | { v: 1; type: 'mcpPropose'; id: number; profileId: string; revision: number; access: McpAccessWire }
   /** XAIBO-PROD-613: a preview of clearing the stale operation lock (nothing else is sent; main alone confirms kind lock-clear). */
   | { v: 1; type: 'lockClearPreview'; id: number }
   /** XAIBO-PROD-622: Remove provisional row (no reply: the provisional push follows). */
@@ -1089,6 +1093,8 @@ export type PortMessage =
   | { v: 1; type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview' | 'notifyRemovalPreview' | 'mcpRemovalPreview'; id: number; result: RemovalReply }
   | { v: 1; type: 'mcpRevoke'; id: number; result: McpRevokeReply }
   | { v: 1; type: 'mcpCandidates'; id: number; result: McpCandidatesReply }
+  | { v: 1; type: 'mcpGrant'; id: number; result: McpGrantPageReply }
+  | { v: 1; type: 'mcpPropose'; id: number; result: McpProposeReply }
   | { v: 1; type: 'cleanupPreview' | 'cleanupApply'; id: number; result: CleanupReply }
   | { v: 1; type: 'lockClearPreview'; id: number; result: LockClearPreviewReply }
   // P5-T17a: failed = the store could not answer (the renderer offers Retry), never an empty ledger
@@ -1668,6 +1674,8 @@ export function parsePortRequest(x: unknown): PortRequest | null {
   }
   // V1C-T09b: Xaibo MCP requests, exact keys; the access is the grant record's shape, re-validated by the service
   if (m?.type === 'mcpPreview') { const access = parseMcpAccess(m.access); return exactKeys(m, ['v', 'type', 'id', 'profileId', 'access']) && count(m.id) && uuid(m.profileId) && access ? { v: 1, type: 'mcpPreview', id: m.id, profileId: m.profileId, access } : null; }
+  if (m?.type === 'mcpGrant') return exactKeys(m, ['v', 'type', 'id', 'profileId', 'cursor']) && count(m.id) && uuid(m.profileId) && (m.cursor === null || text(m.cursor, MCP_CURSOR)) ? { v: 1, type: 'mcpGrant', id: m.id, profileId: m.profileId, cursor: m.cursor as string | null } : null;
+  if (m?.type === 'mcpPropose') { const access = parseMcpAccess(m.access); return exactKeys(m, ['v', 'type', 'id', 'profileId', 'revision', 'access']) && count(m.id) && uuid(m.profileId) && count(m.revision) && m.revision >= 1 && access ? { v: 1, type: 'mcpPropose', id: m.id, profileId: m.profileId, revision: m.revision, access } : null; }
   if (m?.type === 'mcpRevoke') return exactKeys(m, ['v', 'type', 'id', 'profileId', 'revision']) && count(m.id) && uuid(m.profileId) && count(m.revision) && m.revision >= 1 ? { v: 1, type: 'mcpRevoke', id: m.id, profileId: m.profileId, revision: m.revision } : null;
   if (m?.type === 'mcpCandidates') {
     return exactKeys(m, ['v', 'type', 'id', 'list', 'cursor', 'filter']) && count(m.id) && oneOf(['profiles', 'projects', 'usage'] as const, m.list) && (m.cursor === null || text(m.cursor, MCP_CURSOR))
@@ -1786,6 +1794,10 @@ export function parsePortMessage(x: unknown): PortMessage | null {
     // unit 6a review L1: a preview request answers a preview or a refusal, never an outcome
     if (m.type !== 'connectApply' && m.type !== 'telemetryApply' && m.type !== 'notifyApply' && result && result.status !== 'preview' && result.status !== 'refused') return null;
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: m.type, id: m.id, result } : null;
+  }
+  if (m.type === 'mcpGrant' || m.type === 'mcpPropose') { // V1C-T09c
+    const result = m.type === 'mcpGrant' ? parseMcpGrantPage(m.result) : parseMcpProposeReply(m.result);
+    return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: m.type, id: m.id, result } as PortMessage : null;
   }
   if (m.type === 'mcpRevoke' || m.type === 'mcpCandidates') { // V1C-T09b
     const result = m.type === 'mcpRevoke' ? (refusal(m.result) ? m.result as ConnectRefused : exactKeys(m.result, ['status']) && m.result.status === 'revoked' ? { status: 'revoked' as const } : null) : parseMcpCandidatesReply(m.result);
@@ -2231,6 +2243,9 @@ export type McpCandidate =
   | { kind: 'usage'; key: string; agent: string; profile: string; label: string; at: number | null };
 export type McpCandidatesReply = { status: 'page'; items: McpCandidate[]; next: string | null } | ConnectRefused;
 export type McpRevokeReply = { status: 'revoked' } | ConnectRefused;
+export type McpSaved = (McpCandidate | { kind: 'usage'; key: string; label: string }) & { available: boolean };
+export type McpGrantPageReply = { status: 'page'; revision: number; control: boolean; items: McpSaved[]; next: string | null } | ConnectRefused;
+export type McpProposeReply = { status: 'saved'; revision: number } | { status: 'confirm'; proposalId: string } | ConnectRefused;
 const MCP_ID = 1024, MCP_LABEL = 2048, MCP_CURSOR = 2048, MCP_FILTER = 128;
 const mcpId = (x: unknown): x is string => typeof x === 'string' && x.length >= 1 && x.length <= MCP_ID;
 const mcpPair = (x: unknown): x is { agent: string; profile: string } => exactKeys(x, ['agent', 'profile']) && typeof x.agent === 'string' && AGENT_ID.test(x.agent) && typeof x.profile === 'string' && isProfileKey(x.profile);
@@ -2252,6 +2267,26 @@ function parseMcpCandidate(x: unknown): McpCandidate | null {
   if (!isObj(x) || !text(x['why'], MCP_LABEL) || !label(x)) return null;
   const { why, label: l, ...id } = x as Record<string, unknown>;
   return mcpProject(id) ? { ...id, label: l as string, why: why as string } as McpCandidate : null;
+}
+/** V1C-T09c: a saved-grant page; each item a candidate shape (a saved usage key may lack its agent) plus availability. */
+export function parseMcpGrantPage(r: unknown): McpGrantPageReply | null {
+  if (refusal(r)) return r as ConnectRefused;
+  if (!exactKeys(r, ['status', 'revision', 'control', 'items', 'next']) || r.status !== 'page' || !count(r.revision) || r.revision < 1 || typeof r.control !== 'boolean'
+    || !bounded(r.items, 50) || !(r.next === null || text(r.next, MCP_CURSOR))) return null;
+  const items: McpSaved[] = [];
+  for (const x of r.items) {
+    if (!isObj(x) || typeof x['available'] !== 'boolean') return null;
+    const { available, ...rest } = x as Record<string, unknown>;
+    const c = exactKeys(rest, ['kind', 'key', 'label']) && rest.kind === 'usage' && mcpId(rest.key) && text(rest.label, MCP_LABEL) ? { kind: 'usage' as const, key: rest.key, label: rest.label as string } : parseMcpCandidate(rest);
+    if (!c) return null;
+    items.push({ ...c, available: available as boolean });
+  }
+  return { status: 'page', revision: r.revision, control: r.control, items, next: r.next as string | null };
+}
+export function parseMcpProposeReply(r: unknown): McpProposeReply | null {
+  if (refusal(r)) return r as ConnectRefused;
+  if (exactKeys(r, ['status', 'revision']) && r.status === 'saved' && count(r.revision) && r.revision >= 1) return { status: 'saved', revision: r.revision };
+  return exactKeys(r, ['status', 'proposalId']) && r.status === 'confirm' && uuid(r.proposalId) ? { status: 'confirm', proposalId: r.proposalId } : null;
 }
 export function parseMcpCandidatesReply(r: unknown): McpCandidatesReply | null {
   if (refusal(r)) return r as ConnectRefused;

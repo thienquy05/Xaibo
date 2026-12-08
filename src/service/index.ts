@@ -25,8 +25,8 @@ import { StorageMeter } from './storage/meter.ts';
 import { takePerf } from './perf-counters.ts';
 import { createMetricsStore, type Stage } from './metrics/store.ts';
 import { afterDispatch, answerApply, answerIntegrations, connectContext, type Connect } from './integrations-ipc.ts';
-import { parseMcpCandidatesReply, type McpCandidatesReply } from '../shared/ipc.ts';
-import { isCandidate, labelOf, mcpCandidates } from './mcp-scopes.ts';
+import { parseMcpCandidatesReply, parseMcpGrantPage, type McpCandidatesReply, type McpGrantPageReply } from '../shared/ipc.ts';
+import { grantPage, isCandidate, labelOf, mcpCandidates } from './mcp-scopes.ts';
 import { answerIntegrationDetail, answerIntegrationPage, lastReceipt, pageEvidence } from './integrations/state.ts';
 import { createConnect } from './integrations/connect.ts';
 import { compatibility } from './catalog/capabilities.ts';
@@ -282,6 +282,17 @@ const request = accept(parsePortRequest, (req, port: MessagePortMain) => {
         if (r.changed) ledger?.invalidate();
         break;
       }
+      case 'mcpGrant': { // V1C-T09c (record G S4): one page of the saved grant at its revision; never the credential or the registration id
+        let result: McpGrantPageReply;
+        try {
+          const c = integrationsFor(s), p = s.profiles()?.find((x) => x.id === req.profileId);
+          const g = c && c !== 'unavailable' && p ? c.mcpGrantOf(p) : { status: 'refused' as const, code: p ? 'unavailable' : 'profile-not-found' };
+          const page = 'status' in g ? null : grantPage(db, { home: homedir(), grant: g, cursor: req.cursor });
+          result = 'status' in g ? g : page ? parseMcpGrantPage({ status: 'page', ...page }) ?? { status: 'refused', code: 'too-large' } : { status: 'refused', code: 'invalid' };
+        } catch { result = { status: 'refused', code: 'failed' }; }
+        port.postMessage({ v: IPC_VERSION, type: 'mcpGrant', id: req.id, result } satisfies PortMessage);
+        break;
+      }
       case 'mcpCandidates': { // V1C-T09b (record G section 5): one bounded page of grant candidates from this store; failed, never a partial list
         let result: McpCandidatesReply;
         try { result = parseMcpCandidatesReply((() => { const r = mcpCandidates(db, { home: homedir(), list: req.list, cursor: req.cursor, ...(req.filter === null ? {} : { filter: req.filter }) }); return r ? { status: 'page', ...r } : { status: 'refused', code: 'invalid' }; })()) ?? { status: 'refused', code: 'too-large' }; }
@@ -294,7 +305,7 @@ const request = accept(parsePortRequest, (req, port: MessagePortMain) => {
       case 'teePreview': case 'teeRemovalPreview': // XAIBO-PROD-580: the separate tee (R6)
       case 'telemetryPreview': case 'telemetryApply': case 'telemetryRemovalPreview': // XAIBO-PROD-732
       case 'notifyPreview': case 'notifyApply': case 'notifyRemovalPreview': // XAIBO-PROD-739
-      case 'mcpPreview': case 'mcpRevoke': case 'mcpRemovalPreview': // V1C-T09b
+      case 'mcpPreview': case 'mcpRevoke': case 'mcpRemovalPreview': case 'mcpPropose': // V1C-T09b; V1C-T09c
         // part 2a: awaited (the lock is released before the reply); a closed port drops the reply
         void answerIntegrations({ readOnly: s.store.readOnly, connect: () => integrationsFor(s), profile: (id) => s.profiles()?.find((p) => p.id === id), profiles: () => s.profiles() ?? [] }, req, port)
           .then((m) => { try { port.postMessage(m); } catch { /* the window closed */ } }, () => { // code review L-a: never unanswered

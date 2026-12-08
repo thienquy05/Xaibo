@@ -1275,6 +1275,8 @@ export function createConnect(ctx: ConnectContext) {
     });
   }
 
-  return { mcpView, previewMcp, proposeGrant, revokeMcp, dispose: offGrantWrite, previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,
+  /** V1C-T09c: the profile's current grant for the service's saved-grant pages (index.ts); the record never leaves the service. */
+  const mcpGrantOf = (p: Profile): Grant | Refused => { const c = mcpCurrent(p); return 'status' in c ? c : c.g; };
+  return { mcpView, previewMcp, proposeGrant, revokeMcp, mcpGrantOf, dispose: offGrantWrite, previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,
     telemetryState, telemetryView, previewTelemetry, applyTelemetry, notifyState, notifyView, previewNotify, applyNotify };
 }

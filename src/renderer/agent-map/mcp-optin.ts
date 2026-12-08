@@ -2,7 +2,7 @@
 // Can / Can't box follows the current selection (session scope, usage history, interrupts); the caution and the Details sentences are
 // fixed copy; the overhead line leads with the total for the selected definitions; Allow access needs a session scope (at least one
 // project) or at least one usage scope. Interrupts need session access (the grant reader refuses control without it).
-import type { McpAccessWire, McpProjectWire } from '../../shared/ipc.ts';
+import type { McpAccessWire, McpProjectWire, McpSaved } from '../../shared/ipc.ts';
 
 export const CAUTION = "Results go to the agent's model provider. Masking is best effort; agents may act on text in results.";
 export const MEASURED = 'Measured prompt-token delta unavailable — not qualified';
@@ -52,3 +52,12 @@ export const accessKey = (a: McpAccessWire | null) => JSON.stringify(a);
 export const projectOf = (c: { kind: string; uid?: string; key?: string; path?: string }): McpProjectWire | null =>
   (c.kind === 'project' && c.uid ? { kind: 'project', uid: c.uid } : c.kind === 'repo' && c.key ? { kind: 'repo', key: c.key } : c.kind === 'cwd' && c.path ? { kind: 'cwd', path: c.path } : null);
 export const projectKey = (p: McpProjectWire) => `${p.kind}:${p.kind === 'project' ? p.uid : p.kind === 'repo' ? p.key : p.path}`;
+
+/** V1C-T09c (design §6.17.3): the editor's starting selection from the saved grant, exactly (unavailable identities stay selected until
+ *  the owner removes them; an addition must be a current candidate, checked by the service). */
+export function fromSaved(items: readonly McpSaved[], control: boolean, agent: string, profile: string): Selection {
+  const readable = items.flatMap((i) => (i.kind === 'profile' ? [{ agent: i.agent, profile: i.profile }] : []));
+  const projects = items.flatMap((i) => { const p = i.kind === 'usage' || i.kind === 'profile' ? null : projectOf(i); return p ? [p] : []; });
+  const usage = items.flatMap((i) => (i.kind === 'usage' ? [i.key] : []));
+  return { agent, profile, readable, projects, usageOn: usage.length > 0, usage, control };
+}

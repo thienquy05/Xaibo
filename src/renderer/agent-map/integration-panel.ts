@@ -4,7 +4,7 @@
 // the click) and after the current install boundary, so an old or replayed delivery, or one from before a reinstall, never
 // counts. Texts for the reconcile entries and the status-only tee and notify lines. Rendering lives in IntegrationPanel.tsx.
 // ponytail: bounded polling while the panel shows; push delivery only if measured latency warrants it.
-import { INTEGRATION_PAGE_MAX, type IntegrationDetail, type IntegrationKey, type IntegrationPageResult, type IntegrationRow, type RemovalItem } from '../../shared/ipc.ts';
+import { INTEGRATION_PAGE_MAX, type IntegrationDetail, type IntegrationKey, type IntegrationPageResult, type IntegrationRow, type McpControlEntry, type RemovalItem } from '../../shared/ipc.ts';
 import { formatTime } from '../model.ts';
 
 export const TEST_POLL_MS = 2_000, TEST_TIMEOUT_MS = 60_000;
@@ -94,9 +94,12 @@ export const agentRow = (rows: readonly IntegrationRow[], agent: string): Integr
 interface TelemetryRow {
   source: string; state: string; coverage: string; details: string;
   /** target: the notify row's action (XAIBO-PROD-739), the Xaibo MCP row's (V1C-T09b); telemetry rows have none. */
-  action: { kind: 'preview' | 'removal'; label: string; existing: boolean; target?: 'notify' | 'mcp' } | null;
+  /** V1C-T09c: edit opens the Xaibo MCP grant editor; review opens main's interrupt confirmation for request `req`. */
+  action: { kind: 'preview' | 'removal' | 'edit' | 'review'; label: string; existing: boolean; target?: 'notify' | 'mcp'; req?: string } | null;
   /** V1C-T09b: the grant revision a Revoke would remove (Xaibo MCP with a grant). */
   revoke?: number;
+  /** V1C-T09c: Preview removal sits in the row's Details (the trailing action is Edit or Review). */
+  removal?: true;
 }
 const TEL_NAME: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
 const ENTRY_TEXT: Record<NonNullable<NonNullable<IntegrationDetail['telemetry']>['entry']>['state'], string> = {
@@ -148,11 +151,12 @@ export function telemetryRows(d: IntegrationDetail): TelemetryRow[] {
 const MCP_ATTENTION: Record<string, string> = { pending: 'Setup interrupted', drift: 'Configuration changed — review', unknown: "Couldn't read configuration" };
 const MCP_UNAVAILABLE = 'Not verified: Claude, Gemini CLI, agy';
 const MCP_AGENT: Record<string, string> = { claude: 'Claude support not verified yet', gemini: 'Gemini CLI: MCP registration not verified', agy: 'agy: MCP registration not verified' };
-export function mcpRows(d: IntegrationDetail): TelemetryRow[] {
+export function mcpRows(d: IntegrationDetail, requests: readonly McpControlEntry[] = []): TelemetryRow[] {
   const v = d.mcp;
   if (!v || d.row.key.profileId === null) return [];
-  const row = (state: string, coverage: string, action: TelemetryRow['action'] = null, details = '', revoke?: number): TelemetryRow =>
-    ({ source: 'Xaibo MCP', state, coverage, details, action, ...(revoke === undefined ? {} : { revoke }) });
+  const row = (state: string, coverage: string, action: TelemetryRow['action'] = null, details = '', revoke?: number, removable = false): TelemetryRow =>
+    ({ source: 'Xaibo MCP', state, coverage, details, action, ...(revoke === undefined ? {} : { revoke }), ...(removable ? { removal: true as const } : {}) });
+  const edit = { kind: 'edit' as const, label: 'Edit Xaibo MCP access', existing: false, target: 'mcp' as const };
   const removal = { kind: 'removal' as const, label: 'Preview removal of Xaibo MCP', existing: false, target: 'mcp' as const };
   const o = v.offer.state;
   if (o === 'pending-qualification' || o === 'not-verified') return [row('Unavailable', MCP_UNAVAILABLE, null, MCP_AGENT[d.row.key.agent] ?? 'MCP registration not verified for this agent')];
@@ -162,9 +166,14 @@ export function mcpRows(d: IntegrationDetail): TelemetryRow[] {
     if (e.state !== 'configured') return [row('Needs attention', MCP_ATTENTION[e.state]!, removal, '', live)];
     if (g === 'missing') return [row('Needs attention', 'Access removed; configuration needs review', removal)];
     if (g === 'unknown' || g === null) return [row('Needs attention', "Couldn't read grants", removal)];
-    if (!g.sessions && g.usage === 0) return [row('Needs attention', 'Access not set', removal, '', g.revision)];
+    if (!g.sessions && g.usage === 0) return [row('Needs attention', 'Access not set', edit, '', g.revision, true)];
     const scope = [g.sessions ? `${g.sessions.projects} ${g.sessions.projects === 1 ? 'project' : 'projects'}` : null, g.usage ? `${g.usage} usage ${g.usage === 1 ? 'scope' : 'scopes'}` : null].filter(Boolean).join(' · ');
-    return [row(g.control ? 'On · Interrupts on' : 'On', 'Read selected history.', removal, `Reads: ${scope} · Until revoked`, g.revision)];
+    // V1C-T09c (D-C-05 Q4): open interrupt requests from this registration (the requester's row); Review opens the oldest, request id only
+    const open = requests.filter((r) => (r.state === 'pending' || r.state === 'confirming') && r.from.agent === d.row.key.agent && r.from.profile === d.row.key.profileId);
+    // security review T09c 3: a pending request first (one being confirmed answers busy); otherwise list (arrival) order
+    const next = open.find((r) => r.state === 'pending') ?? open[0];
+    if (next) return [row('Interrupt requested', `${open.length} ${open.length === 1 ? 'request' : 'requests'} waiting for review`, { kind: 'review', label: 'Review interrupt request', existing: false, target: 'mcp', req: next.req }, `Reads: ${scope} · Until revoked`, g.revision, true)];
+    return [row(g.control ? 'On · Interrupts on' : 'On', 'Read selected history.', edit, `Reads: ${scope} · Until revoked`, g.revision, true)];
   }
   if (o === 'unverified') return [row('Unavailable', 'Not verified for this version')];
   if (o === 'conflict') return [row('Needs attention', 'A Xaibo MCP entry without its record')];

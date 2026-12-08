@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseMcpView, parsePortMessage, parsePortRequest, type IntegrationDetail, type McpView } from '../../../src/shared/ipc.ts';
 import { mcpRows } from '../../../src/renderer/agent-map/integration-panel.ts';
-import { accessOf, allowReason, capability, CAUTION, DETAILS, MEASURED, overheadText, scopeLine, TOO_MANY } from '../../../src/renderer/agent-map/mcp-optin.ts';
+import { accessOf, allowReason, capability, CAUTION, DETAILS, fromSaved, MEASURED, overheadText, scopeLine, TOO_MANY } from '../../../src/renderer/agent-map/mcp-optin.ts';
+import type { McpControlEntry } from '../../../src/shared/ipc.ts';
 import { answerIntegrations, type Connect } from '../../../src/service/integrations-ipc.ts';
 
 const P = '00000000-0000-4000-8000-0000000f9101', E = '00000000-0000-4000-8000-0000000f91e1', PV = '00000000-0000-4000-8000-0000000f91a1';
@@ -24,7 +25,7 @@ test('row states (design §6.17.1): Off/Preview, On only with a verified registr
   const off = one(view());
   assert.deepEqual([off.source, off.state, off.coverage, off.action?.kind, off.action?.target], ['Xaibo MCP', 'Off', 'Read selected history.', 'preview', 'mcp']);
   const on = one(view({ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: ON }));
-  assert.deepEqual([on.state, on.action?.kind, on.revoke], ['On', 'removal', 2]);
+  assert.deepEqual([on.state, on.action?.kind, on.revoke, on.removal], ['On', 'edit', 2, true]);
   assert.equal(one(view({ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: { ...ON, control: true } })).state, 'On · Interrupts on');
   const attention: [Partial<McpView>, string][] = [
     [{ offer: { state: 'connected' }, entry: { id: E, state: 'pending' }, grant: 'missing' }, 'Setup interrupted'],
@@ -32,7 +33,6 @@ test('row states (design §6.17.1): Off/Preview, On only with a verified registr
     [{ offer: { state: 'connected' }, entry: { id: E, state: 'unknown' }, grant: ON }, "Couldn't read configuration"],
     [{ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: 'missing' }, 'Access removed; configuration needs review'],
     [{ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: 'unknown' }, "Couldn't read grants"],
-    [{ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: { revision: 1, sessions: null, usage: 0, control: false } }, 'Access not set'],
   ];
   for (const [v, why] of attention) {
     const r = one(view(v));
@@ -135,4 +135,52 @@ test('code/security reviews T09b: a readable grant stays revocable in every reco
   assert.equal(allowReason({ ...base, projects: Array.from({ length: 257 }, (_, i) => ({ kind: 'cwd' as const, path: '/p' + i })) }), TOO_MANY);
   assert.equal(allowReason({ ...base, usageOn: true, usage: Array.from({ length: 65 }, (_, i) => 'k' + i) }), TOO_MANY);
   assert.equal(allowReason({ ...base, usageOn: false, usage: Array.from({ length: 65 }, (_, i) => 'k' + i) }), null, 'usage off sends none');
+});
+
+test('T09c rows: On offers Edit (removal and Revoke in Details); Access not set offers Edit; open interrupt requests from this registration only', () => {
+  const unset = one(view({ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: { revision: 1, sessions: null, usage: 0, control: false } }));
+  assert.deepEqual([unset.state, unset.coverage, unset.action?.kind, unset.removal], ['Needs attention', 'Access not set', 'edit', true]);
+  const R1 = '00000000-0000-4000-8000-0000000f9201', R2 = '00000000-0000-4000-8000-0000000f9202', OTHER = '00000000-0000-4000-8000-0000000f9203';
+  const req = (req: string, state: McpControlEntry['state'], from = { agent: 'codex', profile: P }): McpControlEntry =>
+    ({ req, agent: 'claude', profile: OTHER, session: 'k', channel: 'app-server', state, from, title: null });
+  const on = view({ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: { ...ON, control: true } });
+  const r = mcpRows(detail(on), [req(R1, 'pending'), req(R2, 'confirming'), req(OTHER, 'pending', { agent: 'claude', profile: OTHER })])[0]!;
+  assert.deepEqual([r.state, r.action?.kind, r.action?.req], ['Interrupt requested', 'review', R1], 'the first pending request of this registration');
+  assert.equal(mcpRows(detail(on), [req(R2, 'confirming'), req(R1, 'pending')])[0]!.action?.req, R1, 'pending before one being confirmed');
+  assert.match(r.coverage, /2 requests waiting for review/);
+  assert.equal(r.revoke, 2);
+  assert.equal(mcpRows(detail(on), [req(R1, 'requested'), req(R2, 'expired')])[0]!.state, 'On · Interrupts on', 'settled requests are not open');
+  assert.equal(mcpRows(detail(on), [req(OTHER, 'pending', { agent: 'claude', profile: OTHER })])[0]!.state, 'On · Interrupts on', 'another registration');
+});
+
+test('T09c editor: the saved grant rebuilds the selection exactly; unavailable identities stay selected', () => {
+  const items = [{ kind: 'profile' as const, agent: 'codex', profile: P, label: 'Default', available: true }, { kind: 'repo' as const, key: '/r/.git', label: 'r', why: 'Repository /r/.git', available: true },
+    { kind: 'cwd' as const, path: '/gone', label: '/gone', why: 'Folder /gone', available: false }, { kind: 'usage' as const, key: 'k1', label: 'k1', available: false }];
+  assert.deepEqual(fromSaved(items, true, 'codex', P), { agent: 'codex', profile: P, readable: [{ agent: 'codex', profile: P }], projects: [{ kind: 'repo', key: '/r/.git' }, { kind: 'cwd', path: '/gone' }], usageOn: true, usage: ['k1'], control: true });
+  assert.deepEqual(fromSaved([], false, 'codex', P), { agent: 'codex', profile: P, readable: [], projects: [], usageOn: false, usage: [], control: false });
+});
+
+test('T09c ports: mcpGrant pages and mcpPropose; replies carry no credential or registration id', () => {
+  const access = { sessions: null, usage: ['k1'], control: false };
+  assert.deepEqual(parsePortRequest({ v: 1, type: 'mcpGrant', id: 1, profileId: P, cursor: null }), { v: 1, type: 'mcpGrant', id: 1, profileId: P, cursor: null });
+  assert.equal(parsePortRequest({ v: 1, type: 'mcpGrant', id: 1, profileId: P, cursor: 'x'.repeat(2049) }), null);
+  assert.deepEqual(parsePortRequest({ v: 1, type: 'mcpPropose', id: 2, profileId: P, revision: 3, access }), { v: 1, type: 'mcpPropose', id: 2, profileId: P, revision: 3, access });
+  assert.equal(parsePortRequest({ v: 1, type: 'mcpPropose', id: 2, profileId: P, revision: 3, access: { ...access, id: E } }), null);
+  const page = { status: 'page', revision: 4, control: false, items: [{ kind: 'repo', key: '/r/.git', label: 'r', why: 'Repository /r/.git', available: true }, { kind: 'usage', key: 'k1', label: 'k1', available: false }], next: null };
+  assert.deepEqual(parsePortMessage({ v: 1, type: 'mcpGrant', id: 1, result: page }), { v: 1, type: 'mcpGrant', id: 1, result: page });
+  assert.equal(parsePortMessage({ v: 1, type: 'mcpGrant', id: 1, result: { ...page, credential: 'x' } }), null);
+  assert.equal(parsePortMessage({ v: 1, type: 'mcpGrant', id: 1, result: { ...page, items: [{ ...page.items[0], available: 'yes' }] } }), null);
+  for (const result of [{ status: 'saved', revision: 5 }, { status: 'confirm', proposalId: PV }, { status: 'refused', code: 'stale' }]) assert.deepEqual(parsePortMessage({ v: 1, type: 'mcpPropose', id: 2, result }), { v: 1, type: 'mcpPropose', id: 2, result });
+  assert.equal(parsePortMessage({ v: 1, type: 'mcpPropose', id: 2, result: { status: 'confirm', proposalId: 'x' } }), null);
+});
+
+test('T09c service: mcpPropose passes the proposal at the revision read; a read-only store refuses', async () => {
+  const calls: string[] = [];
+  const c = { proposeGrant: (_p: unknown, rev: number, a: unknown) => { calls.push(rev + ':' + JSON.stringify(a)); return { status: 'confirm', proposalId: PV }; } } as unknown as Connect;
+  const prof = { id: P, agent: 'codex', root: '/c', origin: 'manual' as const };
+  const d = { readOnly: false, connect: () => c, profile: (id: string) => (id === P ? prof : undefined), profiles: () => [prof] };
+  const access = { sessions: null, usage: ['k1'], control: false };
+  assert.deepEqual((await answerIntegrations(d, { v: 1, type: 'mcpPropose', id: 1, profileId: P, revision: 3, access }, {}) as { result: unknown }).result, { status: 'confirm', proposalId: PV });
+  assert.deepEqual(calls, ['3:' + JSON.stringify(access)]);
+  assert.deepEqual((await answerIntegrations({ ...d, readOnly: true }, { v: 1, type: 'mcpPropose', id: 1, profileId: P, revision: 3, access }, {}) as { result: unknown }).result, { status: 'refused', code: 'read-only' });
 });

@@ -5,7 +5,7 @@
 // the retention offer goes out without its ops.
 import os from 'node:os';
 import path from 'node:path';
-import { applyRefusal, IPC_VERSION, parseMcpGrantReply, parseCleanupReply, parseConnectReply, parseRemovalReply, type CleanupReply, type ConnectReply, type PortMessage, type PortRequest, type RemovalReply, type LockClearPreviewReply, type LockClearReply, type ApplyAsk, type ApplyConfirmResult, type ApplyOfferResult } from '../shared/ipc.ts';
+import { applyRefusal, IPC_VERSION, parseMcpGrantReply, parseMcpProposeReply, parseCleanupReply, parseConnectReply, parseRemovalReply, type CleanupReply, type ConnectReply, type PortMessage, type PortRequest, type RemovalReply, type LockClearPreviewReply, type LockClearReply, type ApplyAsk, type ApplyConfirmResult, type ApplyOfferResult } from '../shared/ipc.ts';
 import { CLAUDE_MANAGED_DIR } from './adapters/claude/hooks.ts';
 import type { LoginEnv } from './catalog/env.ts';
 import type { Detection, Profile } from './catalog/detect.ts';
@@ -15,7 +15,7 @@ import { agentRootsFrom, deniedRootsFrom, real } from './config/bounds.ts';
 import type { ConnectContext, createConnect } from './integrations/connect.ts';
 
 export type Connect = ReturnType<typeof createConnect>;
-export type IntegrationsRequest = Extract<PortRequest, { type: 'connectPreview' | 'connectApply' | 'removalPreview' | 'removalApply' | 'cleanupPreview' | 'cleanupApply' | 'teePreview' | 'teeRemovalPreview' | 'lockClearPreview' | 'telemetryPreview' | 'telemetryApply' | 'telemetryRemovalPreview' | 'notifyPreview' | 'notifyApply' | 'notifyRemovalPreview' | 'mcpPreview' | 'mcpRevoke' | 'mcpRemovalPreview' }>;
+export type IntegrationsRequest = Extract<PortRequest, { type: 'connectPreview' | 'connectApply' | 'removalPreview' | 'removalApply' | 'cleanupPreview' | 'cleanupApply' | 'teePreview' | 'teeRemovalPreview' | 'lockClearPreview' | 'telemetryPreview' | 'telemetryApply' | 'telemetryRemovalPreview' | 'notifyPreview' | 'notifyApply' | 'notifyRemovalPreview' | 'mcpPreview' | 'mcpRevoke' | 'mcpRemovalPreview' | 'mcpPropose' }>;
 export interface IntegrationsDeps {
   /** The store refused writes (a newer schema may own the manifest): every request is refused. */
   readOnly: boolean;
@@ -82,7 +82,7 @@ function wireOther(type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview'
 /** The reply when a rejection escapes after dispatch (it may follow a write): partial in the request's own shape. */
 export function afterDispatch(type: IntegrationsRequest['type']): ConnectReply | CleanupReply {
   if (type === 'cleanupApply') return { status: 'partial', removed: [], left: [], code: 'failed' };
-  if (type === 'mcpRevoke') return refused('unknown'); // V1C-T09b: the revocation may have been written: reread
+  if (type === 'mcpRevoke' || type === 'mcpPropose') return refused('unknown'); // V1C-T09b: the revocation may have been written: reread
   return type === 'connectApply' || type === 'removalApply' || type === 'telemetryApply' || type === 'notifyApply' ? AFTER_DISPATCH : refused('failed'); // diff review L3: a preview writes nothing
 }
 /** XAIBO-PROD-600 (P6-T12 slice 2): main's applyOffer and applyConfirm (from the parent port only; never a renderer port).
@@ -116,7 +116,7 @@ export async function answerIntegrations(d: IntegrationsDeps, req: IntegrationsR
     c = got;
     if ((req.type === 'connectPreview' || req.type === 'removalPreview' || req.type === 'cleanupPreview' || req.type === 'teePreview' || req.type === 'teeRemovalPreview'
       || req.type === 'telemetryPreview' || req.type === 'telemetryRemovalPreview' || req.type === 'notifyPreview' || req.type === 'notifyRemovalPreview'
-      || req.type === 'mcpPreview' || req.type === 'mcpRevoke' || req.type === 'mcpRemovalPreview') && req.profileId !== null) {
+      || req.type === 'mcpPreview' || req.type === 'mcpRevoke' || req.type === 'mcpRemovalPreview' || req.type === 'mcpPropose') && req.profileId !== null) {
       p = d.profile(req.profileId) ?? null;
       if (!p) return send(refused('profile-not-found'));
     }
@@ -136,6 +136,8 @@ export async function answerIntegrations(d: IntegrationsDeps, req: IntegrationsR
     // preview by profile id (the service resolves the registration; the renderer never names it)
     if (req.type === 'mcpPreview') return send(telemetryWire(c.previewMcp(p!, req.access, owner), false));
     if (req.type === 'mcpRemovalPreview') return send(wireOther(req.type, c.previewRemoval(d.profiles(), p, owner, false, 'codex-mcp'), false));
+    // V1C-T09c: a grant edit at the revision read: saved (narrowing) or a proposal id only main's confirmation commits (kind mcp-grant)
+    if (req.type === 'mcpPropose') return send((parseMcpProposeReply(c.proposeGrant(p!, req.revision, req.access, owner)) ?? { status: 'refused', code: 'failed' }) as never);
     if (req.type === 'mcpRevoke') { const r = c.revokeMcp(p!, req.revision); return send((r.status === 'revoked' ? { status: 'revoked' } : { status: 'refused', code: r.code }) as never); }
     if (req.type === 'connectPreview') return send(wire(c.previewConnect(p!, req.selections, owner), false));
     if (req.type === 'lockClearPreview') return send(c.previewLockClear(owner)); // XAIBO-PROD-613: an opaque id, or why not
