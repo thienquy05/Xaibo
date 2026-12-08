@@ -4,7 +4,7 @@
 // usage, only under the separate usage grant, only for granted scopes that are verified in the store, checked in the same
 // statement; a missing, ungranted or unverified scope answers alike. Never the monthly ledger (setup record G).
 import type { DatabaseSync } from 'node:sqlite';
-import { clean, count, cursors, fail, int, OMITTED, only, page, PAGE, type Json, type ToolResult } from '../envelope.ts';
+import { clean, count, cursors, fail, int, OMITTED, ok, only, page, PAGE, type Json, type ToolResult } from '../envelope.ts';
 import { GRANT_FROM, grantWhere, type Grant } from '../grants.ts';
 import { NOT_INCLUDED_HEAD } from '../live.ts';
 import { money, sessionMoney } from '../money.ts';
@@ -63,8 +63,8 @@ function sessionsKind(db: DatabaseSync, g: Grant, a: Json, now: number, c: C): T
   const tokens = { input: count(t.uncached_input), output: count(t.output), cache_read: count(t.cache_read), cache_write: count(t.cache_write),
     complete: (t.n as number) > 0 && !t.gaps && !undated };
   const cost = money(db, mine.map((id) => sessionMoney(db, id, filter)));
-  return { content: [{ type: 'text', text: JSON.stringify({ as_of: now, live: NOT_INCLUDED_HEAD, kind: 'sessions', tokens, cost, sessions_counted: mine.length, complete: !more, truncated: false,
-    ...(more ? { next: c.encode([mine.at(-1)!]) } : {}) }) }] };
+  return ok({ as_of: now, live: NOT_INCLUDED_HEAD, kind: 'sessions', tokens, cost, sessions_counted: mine.length, complete: !more, truncated: false,
+    ...(more ? { next: c.encode([mine.at(-1)!]) } : {}) });
 }
 
 /** Granted, verified scopes only: the scope's key must be in the grant (parameter: the grant's keys as JSON). */
