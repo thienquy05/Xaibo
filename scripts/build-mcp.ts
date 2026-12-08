@@ -7,7 +7,8 @@ import path from 'node:path';
 import { rolldown } from 'rolldown';
 
 const REPO = path.resolve(import.meta.dirname, '..');
-export const ALLOWED_IMPORTS = ['node:fs', 'node:path', 'node:sqlite'];
+// V1C-T05a (record C r4): node:os for sanitize()'s home directory, node:crypto for the cursor selector digest only
+export const ALLOWED_IMPORTS = ['node:crypto', 'node:fs', 'node:os', 'node:path', 'node:sqlite'];
 
 export async function bundleMcp(): Promise<{ code: string; imports: string[] }> {
   const bundle = await rolldown({ input: path.join(REPO, 'src', 'mcp', 'main.ts'), platform: 'node', external: /^node:/, logLevel: 'silent' });

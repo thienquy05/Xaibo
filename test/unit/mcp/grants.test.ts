@@ -121,7 +121,7 @@ describe('filters narrow, never widen', () => {
 });
 
 describe('the grant is checked before any DB access', () => {
-  const spy = () => { const s = { reads: 0 }; const db: ReadDb = { read: (fn) => { s.reads++; return { ok: true, value: fn(null as never) }; }, close() {} }; return { s, db }; };
+  const spy = () => { const s = { reads: 0 }; const db: ReadDb = { read: (fn) => { s.reads++; try { return { ok: true, value: fn(null as never) }; } catch { return { ok: false, error: 'failed' }; } }, close() {} }; /* as readDb: a throw is 'failed' */ return { s, db }; };
   const text = (r: ReturnType<ReturnType<typeof mcpTools>['call']>) => r?.content[0]?.text;
   test('no record, an invalid file or a revoked record -> denied with no read', () => {
     for (const g of [null]) {
@@ -152,7 +152,7 @@ describe('the grant is checked before any DB access', () => {
     const { s, db } = spy();
     let g: Grant | null = rec() as unknown as Grant;
     const t = mcpTools({ db, grant: () => g });
-    assert.equal(text(t.call('sessions', {})), 'Not implemented');
+    assert.notEqual(text(t.call('sessions', {})), 'Xaibo access not granted'); // reached the store (what it answers is tools.test.ts)
     g = null;
     assert.equal(text(t.call('sessions', {})), 'Xaibo access not granted');
     assert.equal(s.reads, 1);

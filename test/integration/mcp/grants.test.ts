@@ -154,7 +154,9 @@ test('revocation while the app is quit: the next call is denied before the store
   updateGrant(dir, id, 1, { sessions: scope as { profiles: Grant['client'][]; projects: Project[] }, usage: [], control: false });
   const store = readDb(path.join(dir, 'xaibo.db'));
   const t = mcpTools({ db: store, grant: () => loadGrant(dir, id) });
-  assert.equal(t.call('sessions', {})?.content[0]?.text, 'Not implemented'); // the grant check passed and the store was read
+  const ok = t.call('sessions', {})!; // the grant check passed and the store was read (V1C-T05a: a real page)
+  assert.equal(ok.isError, undefined);
+  assert.ok(Array.isArray((JSON.parse(ok.content[0]!.text) as { items: unknown }).items));
   revokeGrant(dir, id, 2);
   assert.equal(t.call('sessions', {})?.content[0]?.text, 'Xaibo access not granted');
   store.close();

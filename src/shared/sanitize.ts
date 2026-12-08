@@ -8,7 +8,11 @@ const MASKED = PATTERNS.filter(([id]) => id.startsWith('secret-') || id === 'ema
   .map(([id, re]) => [new RegExp(re.source, `${re.flags}g`), `[REDACTED:${id}]`] as const);
 
 // key=value / "key": value with a secret-like key name; `token(?!s)` keeps token counts such as input_tokens.
-const SECRET_KEY = String.raw`[A-Za-z0-9_.-]*(?:password|passwd|secret|token(?!s)|api[_-]?key|apikey|authorization|cookie|private[_-]?key|credential)[A-Za-z0-9_.-]*`;
+// V1C-T05a (security review S5-1, T05a code review #1/#2): one attempt per whole name run (the lookbehind), at most 128 characters,
+// and the secret-like keyword must occur inside that run (a bounded lookahead, so a key without it consumes nothing and a secret
+// inside its value is still found): linear time with a small constant on any input. Residual: a key name over 128 characters is not
+// recognized.
+const SECRET_KEY = String.raw`(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]{0,128}?(?:password|passwd|secret|token(?!s)|api[_-]?key|apikey|authorization|cookie|private[_-]?key|credential))[A-Za-z0-9_.-]{1,128}`;
 const KEY_VALUE = new RegExp(String.raw`(["']?)(${SECRET_KEY})\1(\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s,;}&]+)`, 'gi');
 
 const OTHER_HOMES = [

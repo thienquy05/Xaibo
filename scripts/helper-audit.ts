@@ -40,12 +40,13 @@ const HOOK = JSON.stringify({ hook_event_name: 'PreToolUse', session_id: SID, cw
 const STATUS = JSON.stringify({ session_id: SID, model: { id: 'synthetic-model', display_name: 'Synthetic' }, cost: { total_cost_usd: 0.1 } });
 const report = () => JSON.stringify({ v: 1, session_id: SID, producer_id: 'audit-producer', producer_seq: 1, event: 'turn.start', source_ts: '2026-01-01T00:00:00.000Z', payload: {} });
 const MALFORMED = 'this is { not json';
-// V1C-T03 (XAIBO-PROD-751): the MCP server's handshake, a list and one tool call that opens the store (T03 answers "Not implemented"
-// after its schema check, which proves the read path ran); malformed = one bad line, answered -32700 and closed with exit 1
+// V1C-T03 (XAIBO-PROD-751): the MCP server's handshake, a list and one tool call that opens the store (V1C-T05a: a sessions page with
+// an items array, which only the read path after the grant and schema checks produces); malformed = one bad line, answered -32700 and closed with exit 1
 const MCP_UP = `${[{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'audit', version: '1' } } },
   { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' },
   { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'sessions', arguments: {} } }].map((m) => JSON.stringify(m)).join('\n')}\n`;
-type McpFrame = { id: unknown; error?: { code: number }; result?: { content?: { text: string }[] } };
+type McpFrame = { id: unknown; error?: { code: number }; result?: { content?: { text: string }[]; isError?: boolean } };
+const mcpItems = (t: unknown): unknown => { try { return (JSON.parse(String(t)) as { items?: unknown }).items; } catch { return undefined; } };
 const mcpFrames = (s: string): McpFrame[] => { try { return s.trim().split('\n').map((l) => JSON.parse(l) as McpFrame); } catch { return []; } };
 
 type Helper = 'hook' | 'report' | 'tee' | 'notify' | 'mcp';
@@ -154,7 +155,7 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
       tee: { up: envelopes === n, down: true, hung: (undo.connections?.() ?? 0) >= n, 'capture-fail': envelopes === 0 },
       notify: { up: envelopes === n, down: true, hung: (undo.connections?.() ?? 0) >= n, 'capture-fail': envelopes === 0 },
       mcp: {
-        up: outs.every((o) => { const f = mcpFrames(o.stdout); return f.map((x) => x.id).join() === '1,2,3' && f[2]?.result?.content?.[0]?.text === 'Not implemented'; }),
+        up: outs.every((o) => { const f = mcpFrames(o.stdout); return f.map((x) => x.id).join() === '1,2,3' && f[2]?.result?.isError === undefined && Array.isArray(mcpItems(f[2]?.result?.content?.[0]?.text)); }),
         malformed: outs.every((o) => { const f = mcpFrames(o.stdout); return f.length === 1 && f[0]!.error?.code === -32700; }),
       },
     };
