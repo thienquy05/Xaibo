@@ -413,7 +413,7 @@ describe('tools', () => {
     assert.equal(text(b), 'Invalid arguments');
   });
 
-  test('the DB outcome maps to fixed text; a good read is still "Not implemented" in T03', async () => {
+  test('the DB outcome maps to fixed text; a good read runs the tool (V1C-T05c: usage then validates its kind)', async () => {
     const outcome = async (db: ReadDb) => {
       const s = await ready({ db });
       s.send(call(2, { name: 'usage', arguments: {} }));
@@ -423,7 +423,7 @@ describe('tools', () => {
     assert.equal(await outcome({ read: () => ({ ok: false, error: 'version' }), close() {} }), 'Xaibo version mismatch');
     assert.equal(await outcome({ read: () => ({ ok: false, error: 'failed' }), close() {} }), 'Xaibo data unavailable');
     let ran = 0;
-    assert.equal(await outcome({ read: (fn) => { ran++; return { ok: true, value: fn(null as never) }; }, close() {} }), 'Not implemented');
+    assert.equal(await outcome({ read: (fn) => { ran++; return { ok: true, value: fn(null as never) }; }, close() {} }), 'Invalid arguments');
     assert.equal(ran, 1);
   });
 

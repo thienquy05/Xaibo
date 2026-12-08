@@ -62,26 +62,8 @@ export function priceRequest(u: UsageIn, r: PriceRates | null, q: Qualifiers, mo
   return { amountUsd: priced ? sum / 1e6 : null, coverage, gaps, applied: rates, reason: coverage === 'none' ? 'no-priced-component' : null };
 }
 
-export interface CostRow {
-  basis: 'agent_reported' | 'token_table' | 'owner_fallback'; amountUsd: number | null; coverage: string | null;
-  reported: boolean; child: boolean; modelId: string | null;
-}
-export interface SessionCost { amountUsd: number | null; basis: 'agent_reported' | 'token_table'; coverage: 'full' | 'partial' | 'uncertain' | 'unavailable'; opaqueExcluded: boolean }
-
-export function selectSessionCost(rows: CostRow[], filter?: { modelId?: string }): SessionCost {
-  const filtered = filter?.modelId !== undefined;
-  const reported = rows.find((r) => r.reported && r.amountUsd !== null);
-  if (reported && !filtered) {
-    // Inclusion of child work in a reported total is unknown (S13): children are not added, coverage is uncertain.
-    return { amountUsd: reported.amountUsd, basis: 'agent_reported', coverage: rows.some((r) => r.child && !r.reported) ? 'uncertain' : 'full', opaqueExcluded: false };
-  }
-  const requests = rows.filter((r) => !r.reported && (!filtered || r.modelId === filter!.modelId));
-  const known = requests.filter((r) => r.amountUsd !== null);
-  const opaqueExcluded = filtered && reported !== undefined;
-  if (!known.length) return { amountUsd: null, basis: 'token_table', coverage: 'unavailable', opaqueExcluded };
-  const amountUsd = known.reduce((n, r) => n + r.amountUsd!, 0);
-  return { amountUsd, basis: 'token_table', coverage: requests.every((r) => r.amountUsd !== null && r.coverage === 'full') ? 'full' : 'partial', opaqueExcluded };
-}
+// V1C-T05c: session cost selection lives in the import-free leaf session-cost.ts (shared with xaibo-mcp); re-exported by name.
+export { selectSessionCost, sessionCost, type CostRow, type SessionCost } from './session-cost.ts';
 
 type UsageRow = {
   sid: number; agent: string; source: string; identity: string; model_id: string | null; uncached_input: number | null; cache_read: number | null;
@@ -179,12 +161,3 @@ export function priceUsage(db: DatabaseSync, prices: Prices, o: { afterUsageId?:
   return { rows: all.length, lastId, more };
 }
 
-/** The session's selected cost (read time). */
-export function sessionCost(db: DatabaseSync, sessionId: number | bigint, filter?: { modelId?: string }): SessionCost {
-  const rows = (db.prepare('SELECT basis, amount_usd, coverage FROM cost_estimates WHERE session_id = ?').all(sessionId) as
-    { basis: CostRow['basis']; amount_usd: number | null; coverage: string | null }[]).map((r) => {
-    const c = (r.coverage ? JSON.parse(r.coverage) : {}) as { coverage?: string; model?: string | null; child?: boolean };
-    return { basis: r.basis, amountUsd: r.amount_usd, coverage: c.coverage ?? null, reported: r.basis === 'agent_reported', child: c.child === true, modelId: c.model ?? null };
-  });
-  return selectSessionCost(rows, filter);
-}

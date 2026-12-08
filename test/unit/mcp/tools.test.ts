@@ -133,8 +133,8 @@ describe('session', () => {
     assert.equal(sum.view, 'summary');
     assert.ok(Array.isArray(sum.coverage));
     assert.ok(Object.hasOwn(sum, 'context'));
-    assert.deepEqual(sum.cost, null);
-    assert.equal(sum.cost_reason, 'not yet available');
+    assert.equal((sum.cost as { estimated: boolean }).estimated, true); // V1C-T05c: the money object (usage-metadata.test.ts)
+    assert.equal(Object.hasOwn(sum, 'cost_reason'), false);
     assert.equal(sum.truncated, false);
     assert.equal(Object.hasOwn(sum, 'omitted'), false);
   });

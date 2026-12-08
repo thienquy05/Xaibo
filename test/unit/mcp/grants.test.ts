@@ -142,7 +142,7 @@ describe('the grant is checked before any DB access', () => {
     const t = mcpTools({ db, grant: () => usageOnly });
     for (const n of ['sessions', 'session', 'search']) assert.equal(text(t.call(n, {})), 'Xaibo access not granted');
     assert.equal(s.reads, 0);
-    assert.equal(text(t.call('usage', {})), 'Not implemented');
+    assert.notEqual(text(t.call('usage', { kind: 'scopes' })), 'Xaibo access not granted'); // reached the store (answers: usage.test.ts)
     assert.equal(s.reads, 1);
     const none = { ...usageOnly, usage: [] };
     assert.equal(text(mcpTools({ db, grant: () => none }).call('usage', {})), 'Xaibo access not granted');

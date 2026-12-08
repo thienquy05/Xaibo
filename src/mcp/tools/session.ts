@@ -1,13 +1,14 @@
 // V1C-T05a (XAIBO-PROD-753, run 392; PRD FR-40 session, record C r4 sections 1-3, T05a review fixes): one session by its opaque ref.
 // The ref is looked up together with the full grant predicate in one statement, so a ref outside the grant answers exactly like a
 // missing one (record B S-8), and every view statement carries the predicate again (record C section 5). Views: summary (the row,
-// stored coverage codes, the latest context reading; cost arrives with T05c), and forward pages of visible main-transcript
+// stored coverage codes, the latest context reading, the money object: V1C-T05c), and forward pages of visible main-transcript
 // messages, turns, main tool calls (both linked events in this session, not subagent, current: as the app's eachMainCall; no
 // arguments or results; duration from the linked events as callDuration) and message-scope usage rows.
 import type { DatabaseSync } from 'node:sqlite';
 import { VISIBLE } from '../../service/history/visible.ts';
 import { clean, count, cursors, fail, int, OMITTED, only, page, shrink, stored, TEXT, type Json, type ToolResult } from '../envelope.ts';
 import { GRANT_FROM, grantWhere, narrow, type Grant } from '../grants.ts';
+import { money, sessionMoney } from '../money.ts';
 import { item, LIVE, ROW_COLS, TEXT_FIELDS, type Row } from './sessions.ts';
 
 const VIEWS = ['summary', 'messages', 'turns', 'tools', 'usage'] as const;
@@ -93,7 +94,7 @@ export function sessionTool(db: DatabaseSync, g: Grant, a: Json, now: number): T
         percentage: typeof cx.percentage === 'number' && Number.isFinite(cx.percentage) ? Math.min(100, Math.max(0, cx.percentage)) : null };
     } catch { context = null; }
     const { ref: _ref, ...fields } = item(row);
-    return shrink({ ...head, ...fields, live: LIVE, coverage, context, cost: null, cost_reason: 'not yet available' }, TEXT_FIELDS);
+    return shrink({ ...head, ...fields, live: LIVE, coverage, context, cost: money(db, [sessionMoney(db, id)]) }, TEXT_FIELDS);
   }
   const l = LISTS[view];
   const sql = `SELECT ${l.cols} FROM ${GRANT_FROM} ${l.from} WHERE ${G} AND ${l.cond}${key ? ` AND ${l.after}` : ''} ORDER BY ${l.order} LIMIT 21`;
