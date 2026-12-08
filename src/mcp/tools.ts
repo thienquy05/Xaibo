@@ -5,13 +5,13 @@
 // descriptions, T08 fills control. Every read result passes the 8 KiB final check (capped).
 // V1C-T06 (XAIBO-PROD-756; record D r3 sections 4-5): sessions and the session summary read their rows in one read transaction,
 // then (transaction closed) ask the service for live state, then build and cap the page without the DB; with no live source
-// they say "Live state unavailable". control, until T08, is a connection-only probe: "Xaibo app not running" (EC-65) or not
-// implemented.
+// they say "Live state unavailable". V1C-T08a: control asks the service for one interrupt (tools/control.ts).
 import type { DatabaseSync } from 'node:sqlite';
 import type { ReadDb, ReadResult } from './db.ts';
 import { capped, type Json, type ToolResult } from './envelope.ts';
-import { NOT_RUNNING, UNAVAILABLE, type Deferred, type LiveAnswer, type LiveSource } from './live.ts';
+import { UNAVAILABLE, type Deferred, type LiveAnswer, type LiveSource } from './live.ts';
 import type { Grant } from './grants.ts';
+import { CONTROL_DEF, CONTROL_TEXT, controlResult, controlTarget } from './tools/control.ts';
 import { searchTool } from './tools/search.ts';
 import { usageTool } from './tools/usage.ts';
 import { sessionTool } from './tools/session.ts';
@@ -26,7 +26,6 @@ export interface Tools {
   call(name: string, args: Record<string, unknown>, signal?: AbortSignal): ToolResult | null | Promise<ToolResult>;
 }
 
-const empty = { type: 'object', properties: {}, additionalProperties: false };
 const str = { type: 'string' }, ms = { type: 'integer', minimum: 0 }, cursor = { type: 'string', maxLength: 512 };
 const filters = {
   agents: { type: 'array', items: str }, since: ms, until: ms, cursor,
@@ -46,7 +45,7 @@ const READ: ToolDef[] = [
     inputSchema: { type: 'object', properties: { kind: { enum: ['sessions', 'scopes', 'history'] }, ...filters, ref: str, scope: str, stream: { type: 'string', maxLength: 128 } },
       required: ['kind'], additionalProperties: false }, annotations: { readOnlyHint: true } },
 ];
-const CONTROL: ToolDef = { name: 'control', title: 'Control', description: 'Ask the owner to interrupt a session Xaibo controls.', inputSchema: empty };
+const CONTROL: ToolDef = CONTROL_DEF; // V1C-T08a (record F r4 section 1)
 const FAILED: Record<Exclude<ReadResult<unknown>, { ok: true }>['error'], string> = {
   unavailable: 'Xaibo data unavailable', failed: 'Xaibo data unavailable', version: 'Xaibo version mismatch',
 };
@@ -77,11 +76,12 @@ export function mcpTools(o: { db: ReadDb; grant: () => Grant | null; live?: Live
         if (!o.live) return capped(v.finish(NO_SOURCE));
         return o.live.ask(g, v.live, signal).then((a) => capped(v.finish(a)));
       }
-      if (Object.keys(args).length > 0) return error('Invalid arguments');
-      const r = o.db.read(() => undefined);
+      // V1C-T08a: control. The ref is resolved under the grant (nothing sent on any error), then the service and the owner decide.
+      const r = o.db.read((db) => controlTarget(db, g, args));
       if (!r.ok) return error(FAILED[r.error]);
-      if (!o.live) return error('Not implemented');
-      return o.live.running(signal).then((up) => error(up ? 'Not implemented' : NOT_RUNNING));
+      if ('content' in r.value) return r.value;
+      if (!o.live) return error(CONTROL_TEXT.fail);
+      return o.live.control(g, r.value, signal).then(controlResult);
     },
   };
 }

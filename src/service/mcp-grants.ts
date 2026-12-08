@@ -11,6 +11,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { fileKey, GRANT_FROM, grantWhere, GRANTS_FILE, MAX_BYTES, MAX_RECORDS, parseGrants, readGrants, validRecord, type Grant, type Pair, type Scope } from '../mcp/grants.ts';
 import { liveKey, type LiveKey } from '../shared/hook-protocol.ts';
 import type { LiveStatus } from '../shared/ipc.ts';
+import { profileLabel } from './api.ts';
 import { atomicWrite, fsyncDir } from './fs-private.ts';
 
 export class GrantError extends Error {
@@ -30,6 +31,24 @@ function stored(dataDir: string): Grant[] {
   return regs;
 }
 
+/** V1C-T08a (code review 2): every successful grant write in this process is announced with its registration id (the MCP control
+ *  store expires that registration's pending requests). Returns the unsubscribe. */
+const written = new Set<(id: string) => void>();
+export function onGrantWrite(fn: (id: string) => void): () => void { written.add(fn); return () => { written.delete(fn); }; }
+const announce = (id: string) => { for (const fn of written) { try { fn(id); } catch { /* a listener never fails the write */ } } };
+
+/** V1C-T08a (record F r4 section 4): the authoritative requester label: catalog agent name and Xaibo profile label; a client whose
+ *  agent or profile is unknown here is "Unlabeled registration". */
+export function registrationLabel(db: DatabaseSync, displayName: (agent: string) => string | null, home: string): (c: Pair) => string {
+  return (c) => {
+    try {
+      const name = displayName(c.agent);
+      const p = db.prepare('SELECT origin, root FROM profiles WHERE id = ? AND agent = ?').get(c.profile, c.agent) as { origin: string; root: string } | undefined;
+      return name && p ? `${name} · ${profileLabel(p.origin, p.root, home)}` : 'Unlabeled registration';
+    } catch { return 'Unlabeled registration'; }
+  };
+}
+
 function save(dataDir: string, regs: Grant[]): void {
   const text = JSON.stringify({ version: 1, registrations: regs });
   if (regs.length > MAX_RECORDS || Buffer.byteLength(text) > MAX_BYTES) throw new GrantError('full');
@@ -47,6 +66,7 @@ export function createGrant(dataDir: string, o: { client: Pair }, now: () => num
     revision: 1, created_at: now(), sessions: null, usage: [], control: false };
   if (!validRecord(rec)) throw new GrantError('invalid');
   save(dataDir, [...regs, rec]);
+  announce(rec.id);
   return { id: rec.id };
 }
 
@@ -63,6 +83,7 @@ export function updateGrant(dataDir: string, id: string, expectedRevision: numbe
   const rec: Grant = { ...regs[i]!, sessions: next.sessions, usage: next.usage, control: next.control, revision: expectedRevision + 1 };
   if (!validRecord(rec)) throw new GrantError('invalid');
   save(dataDir, regs.with(i, rec));
+  announce(id);
   return { revision: rec.revision };
 }
 
@@ -71,6 +92,7 @@ export function revokeGrant(dataDir: string, id: string, expectedRevision: numbe
   const regs = stored(dataDir);
   const i = at(regs, id, expectedRevision);
   save(dataDir, regs.toSpliced(i, 1));
+  announce(id);
 }
 
 /** V1C-T06 (record D r3 section 2): the MCP channel's verifier. The parsed file is cached on its identity: a cheap lstat per call;
@@ -109,6 +131,19 @@ export function mcpVerifier(dataDir: string): { verify(id: string, credential: s
 
 /** One check without a cache (tests, one-off callers). */
 export const verifyMcp = (dataDir: string, id: string, credential: string): Grant | null => mcpVerifier(dataDir).verify(id, credential);
+
+/** V1C-T08a (record F r4 section 3): the control store's resolve: the row under the record-B predicate with the verified grant on the
+ *  service connection whose liveKey is k (a row id reused after a purge never matches), with its session key and stored title. */
+export function controlResolve(db: DatabaseSync): (g: Grant, id: number, k: string) => { key: { agent: string; profile: string; sessionId: string }; title: string | null } | null {
+  return (g, id, k) => {
+    if (!g.sessions) return null;
+    const w = grantWhere(db, g.sessions);
+    const r = db.prepare(`SELECT s.agent, s.profile_id, s.native_session_id, s.title FROM ${GRANT_FROM} WHERE ${w.where.join(' AND ')} AND s.id = ?`).get(...w.args, id) as
+      { agent: string; profile_id: string; native_session_id: string; title: string | null } | undefined;
+    if (!r || liveKey(r.agent, r.profile_id, r.native_session_id) !== k) return null;
+    return { key: { agent: r.agent, profile: r.profile_id, sessionId: r.native_session_id }, title: r.title };
+  };
+}
 
 export interface LiveReply { as_of: number; live: { id: number; lifecycle: LiveStatus['lifecycle']; health: LiveStatus['health'] }[] }
 /** V1C-T06 (record D r3 section 2): the service's answer to a verified live op. The ids only select: the service runs the record-B

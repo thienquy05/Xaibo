@@ -21,10 +21,11 @@ import path from 'node:path';
 import type { Logger } from '../../shared/log.ts';
 import { atomicWrite, privateDir } from '../fs-private.ts';
 import {
-  createDecoder, encodeFrame, FrameError, MAX_FRAME, MAX_MCP_FRAME, MAX_REPORT_FRAME, parseEnvelope, parseHello, parseLiveOp, parseMcpHello,
+  createDecoder, encodeFrame, FrameError, MAX_FRAME, MAX_MCP_FRAME, MAX_REPORT_FRAME, parseControlOp, parseEnvelope, parseHello, parseLiveOp, parseMcpHello,
   parseRegistrationHello, PROTOCOL_VERSION, type Ack, type Envelope, type LiveKey,
 } from '../../shared/hook-protocol.ts';
 import type { Grant } from '../../mcp/grants.ts';
+import type { ControlStore } from '../mcp-control.ts';
 import type { LiveReply } from '../mcp-grants.ts';
 import type { Registration, Registry } from './registrations.ts';
 import type { ReportIntake } from './report.ts';
@@ -48,7 +49,9 @@ export interface SocketOptions {
   /** P3-T13b: report producers authenticated by their own registration. */
   reports?: { registry: Registry; intake: Pick<ReportIntake, 'deliver' | 'rejected'> };
   /** V1C-T06: MCP live reads. verify: the MCP credential check (mcpVerifier); live: the service's own answer (liveAnswer). */
-  mcp?: { verify(id: string, credential: string): Grant | null; live(g: Grant, sessions: LiveKey[]): LiveReply | null; limits?: McpLimits };
+  mcp?: { verify(id: string, credential: string): Grant | null; live(g: Grant, sessions: LiveKey[]): LiveReply | null; limits?: McpLimits;
+    /** V1C-T08a (record F r4 section 2): the interrupt request store; an admitted request holds its connection until it settles. */
+    control?: Pick<ControlStore, 'admit' | 'closed'> };
 }
 /** Sliding one-second windows: failed MCP verifications (all registrations), requests per verified registration. */
 export interface McpLimits { concurrent: number; failuresPerSecond: number; perRegistrationPerSecond: number }
@@ -216,6 +219,7 @@ export async function startSocketServer(o: SocketOptions): Promise<SocketServer>
     let queuedBytes = 0;
     let timer: NodeJS.Timeout | undefined;
     let answered = false; // an MCP connection's one reply is out
+    let held: string | null = null; // V1C-T08a: the admitted control request this connection waits on
     const arm = (ms = deadlineMs) => {
       clearTimeout(timer);
       timer = setTimeout(() => reject('deadline'), ms);
@@ -255,6 +259,7 @@ export async function startSocketServer(o: SocketOptions): Promise<SocketServer>
       open.delete(c);
       if (reg) { const n = perRegistration.get(reg.id)! - 1; if (n) perRegistration.set(reg.id, n); else perRegistration.delete(reg.id); }
       if (mcpCounted) mcpOpen--;
+      if (held !== null) { const req = held; held = null; o.mcp?.control?.closed(req); } // before the commit: expired (record F r4 section 3)
     });
     /** The one live op of an MCP connection: re-verified, bound to the hello's revision, answered once, then ended. */
     const live = (f: unknown) => {
@@ -271,6 +276,33 @@ export async function startSocketServer(o: SocketOptions): Promise<SocketServer>
       c.end(encodeFrame({ v: PROTOCOL_VERSION, status: 'ok', as_of: a.as_of, live: a.live }));
       setTimeout(() => c.destroy(), REJECT_GRACE_MS).unref(); // a client that never closes cannot hold an MCP slot (record D R2-1)
     };
+    /** The one done frame of a control op, then the end (as a live reply). */
+    const finish = (outcome: string) => {
+      stop();
+      answered = true;
+      c.end(encodeFrame({ v: PROTOCOL_VERSION, status: 'done', outcome }));
+      setTimeout(() => c.destroy(), REJECT_GRACE_MS).unref();
+    };
+    /** V1C-T08a (record F r4 section 2): the control op: re-verified at the op and bound to the hello's revision like live; the store
+     *  admits (denied, busy, not-controlled answer at once) or holds it: then the connection leaves the MCP concurrency count (the
+     *  store caps held requests), its deadline is off, 'pending' goes out and the store's outcome ends it. */
+    const control = (f: unknown) => {
+      const op = parseControlOp(f);
+      if (!op) { reject('shape'); return; }
+      const g = o.mcp!.verify(mcp!.id, mcp!.credential);
+      if (!g || g.revision !== mcp!.revision) { reject('auth'); return; }
+      if (!registrationOk(g.id)) { reject('busy'); return; }
+      const store = o.mcp!.control;
+      if (!store) { finish('unavailable'); return; }
+      const peer = { done: (outcome: string) => { if (held === null) return; held = null; answered = true; c.end(encodeFrame({ v: PROTOCOL_VERSION, status: 'done', outcome })); setTimeout(() => c.destroy(), REJECT_GRACE_MS).unref(); } };
+      let r: ReturnType<ControlStore['admit']>;
+      try { r = store.admit(g, op.session, peer); } catch { r = { status: 'done', outcome: 'unavailable' }; }
+      if (r.status === 'done') { finish(r.outcome); return; }
+      stop();
+      held = r.req;
+      if (mcpCounted) { mcpCounted = false; mcpOpen--; }
+      c.write(encodeFrame({ v: PROTOCOL_VERSION, status: 'pending' }));
+    };
     /** A report frame of the bound registration, run by the scheduler; a revoked registration ends the connection. */
     const report = (r: Registration, f: unknown) => async (): Promise<IntakeResult> => {
       if (done) return CLOSED; // queued work of a closed connection never reaches intake
@@ -278,7 +310,7 @@ export async function startSocketServer(o: SocketOptions): Promise<SocketServer>
       return o.reports!.intake.deliver(r, f);
     };
     c.on('data', (chunk: Buffer) => {
-      if (done) { if (answered) c.destroy(); return; } // input after the one reply: the connection is over
+      if (done) { if (answered || held !== null) c.destroy(); return; } // input after the one reply (or while a control request waits): the connection is over
       let frames: unknown[];
       sizes.length = 0;
       try { frames = push(chunk); } catch (e) {
@@ -329,7 +361,7 @@ export async function startSocketServer(o: SocketOptions): Promise<SocketServer>
           if ((sizes[i] ?? Infinity) > MAX_MCP_FRAME) { reject('oversize'); return; }
           const st = push.state();
           if (i < frames.length - 1 || st.held > 0 || st.need >= 0) { reject('shape'); return; } // exactly one frame after the hello, nothing behind it
-          live(f);
+          if (typeof f === 'object' && f !== null && (f as Record<string, unknown>)['op'] === 'control') control(f); else live(f);
           return;
         }
         if (reg) {

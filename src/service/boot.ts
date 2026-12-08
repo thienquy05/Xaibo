@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { isActive, OUTCOMES, REASONS, RULES, type AgentStatus, type Banner, type ClearUsageResult, type PurgeResult, type ReimportResult, type RetentionSetting, type SaveRetentionResult, type LiveStatus, type NotifyState, type PriceCheck, type RescanResult, type ServiceMetrics, type CatalogImportResult, type ServiceCommand } from '../shared/ipc.ts';
+import { isActive, OUTCOMES, REASONS, RULES, type AgentStatus, type Banner, type ClearUsageResult, type PurgeResult, type ReimportResult, type RetentionSetting, type SaveRetentionResult, type LiveStatus, type NotifyState, type PriceCheck, type RescanResult, type ServiceMetrics, type CatalogImportResult, type ServiceCommand, type ServiceEvent } from '../shared/ipc.ts';
 import { createTerminalFacets, terminalAllowed, terminalEvidence, withTerminal } from './status/terminal.ts';
 import type { Logger } from '../shared/log.ts';
 import { AgyAdapter } from './adapters/agy/index.ts';
@@ -42,7 +42,9 @@ import { createLaunchWorktreeStore, type LaunchWorktreeStore } from './worktrees
 import { retainMissions } from './missions/report.ts';
 import { setAutonomy as writeAutonomy, type Policy, type Problem as PolicyProblem } from './missions/policy.ts';
 import { startHooks, type Hooks } from './receivers/intake.ts';
-import { liveAnswer, mcpVerifier } from './mcp-grants.ts';
+import { controlResolve, liveAnswer, mcpVerifier, onGrantWrite, registrationLabel } from './mcp-grants.ts';
+import { createControlStore, type ControlStore } from './mcp-control.ts';
+import { loadGrant } from '../mcp/grants.ts';
 import { createOtlp, type SweepResult } from './receivers/otlp.ts';
 import { createLossLedger, ingestOtlp, readReceipt } from './adapters/generic/otel.ts';
 import { sweepOtlp } from './integrations/otel.ts';
@@ -69,6 +71,8 @@ export interface BootOptions {
   onAgents?: (agents: AgentStatus[]) => void;
   /** P3-T11: a confirmed wait newly pending (agent display name, approved label, state). */
   onNotify?: (n: { agent: string; label: string | null; state: NotifyState }) => void;
+  /** V1C-T08a: the MCP control store's events for main (mcpControl, mcpControlGone). */
+  onMcpControl?: (e: ServiceEvent) => void;
   /** P3-T16e: watched sessions whose status changed at a settle deadline (the service also re-reads on its tick). */
   onTick?: (keys: string[]) => void;
   /** XAIBO-PROD-445: a pricing job that ran in more than one slice, or had a rerun queued, finished: commits it overlapped
@@ -150,6 +154,8 @@ export interface Service {
   grantOffer(r: GrantRequest): GrantOfferResult;
   /** Main's confirmation of an offer's binding; on success detection and profiles are refreshed before it resolves. */
   grantConfirm(r: GrantRequest, binding: string): Promise<GrantConfirmResult>;
+  /** V1C-T08a (record F r4 section 3): the MCP interrupt request store (null until hooks start, and read-only). */
+  mcpControl(): ControlStore | null;
   /** Removes one stored grant (a root with the grants under it); refreshed before it resolves when something was removed. */
   revoke(agent: string, t: RevokeTarget): Promise<RevokeResult>;
   /** Grant state per declared item of an imported agent (no paths); null for bundled or unknown agents. */
@@ -280,7 +286,9 @@ export async function boot(o: BootOptions): Promise<Service> {
   const onWait = (agent: string, profile: string, sid: string, state: NotifyState) =>
     o.onNotify?.({ agent: catalog?.agents.find((a) => a.id === agent)?.displayName ?? agent, label: approvedLabel(db, agent, profile, sid), state });
   // XAIBO-PROD-701 (V1A-T06): the control registry (T04) for owned channels; main's acp commands are its only binder here
-  const control = createControl();
+  let mcpCtl: ControlStore | null = null; // V1C-T08a: a released or lost generation expires its pending MCP requests
+  const control = createControl((gen) => mcpCtl?.genEnded(gen));
+  const unsubGrants = onGrantWrite((id) => mcpCtl?.grantChanged(id)); // V1C-T08a: a grant write expires that registration's pending requests
   const marked = (agent: string, profile: string, sid: string) => db.prepare('SELECT 1 FROM kv WHERE key = ?').get(acpKey(agent, profile, sid)) !== undefined;
   const engine: StatusEngine | null = readOnly ? null : createEngine({ db, now: clock, settleMs: SETTLE_MS, log: (l) => o.log?.log(l.split(' ')[0]!), onWait, control });
   // review M-1: the sessions an Agent protocol channel of this Xaibo bound are recorded in kv (no new table), so a restarted service
@@ -550,7 +558,11 @@ export async function boot(o: BootOptions): Promise<Service> {
     hooks = await startHooks({
       dataDir: o.dataDir, db, writer, ...(o.log ? { log: o.log } : {}),
       // V1C-T06 (record D r3 section 2): MCP live reads, verified against mcp-grants.json and answered through status() (terminal facets kept)
-      mcp: { verify: mcpVerifier(o.dataDir).verify, live: liveAnswer(db, status, clock) },
+      mcp: { verify: mcpVerifier(o.dataDir).verify, live: liveAnswer(db, status, clock), control: (mcpCtl = createControlStore({ // V1C-T08a (record F r4 section 3)
+        grant: (id) => loadGrant(o.dataDir, id), resolve: controlResolve(db), holder: (k) => control.live(k),
+        label: registrationLabel(db, (agent) => catalog?.agents.find((a) => a.id === agent)?.displayName ?? null, o.home),
+        emit: (e) => o.onMcpControl?.(e), now: clock, setTimer: (fn, ms) => setTimeout(fn, ms).unref(), clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),
+      })) },
       onAccepted: (ms) => { accepted++; if (ms !== null) observe(hookStage, ms); }, // V1B-T12a
       publish: (e, durable) => {
         // only attributed deliveries (a synced profile of the same agent) drive status (security review L1)
@@ -750,6 +762,7 @@ export async function boot(o: BootOptions): Promise<Service> {
     rescan,
     grantOffer: (r) => (grantable() ? grantOffer(o.dataDir, bundled!, r, policy(), grantKey) : { status: 'refused', code: 'unavailable' }),
     grantConfirm,
+    mcpControl: () => mcpCtl,
     revoke,
     grantState: (agent) => (bundled ? grantState(o.dataDir, bundled, agent, policy()) : null),
     // import review L3: a service that cannot import says unavailable (never blames the file)
@@ -790,6 +803,7 @@ export async function boot(o: BootOptions): Promise<Service> {
     signIn: (req) => answerSignIn({ db, writer, readOnly: readOnly || stopped, profile: (id) => (synced ? profiles.some((p) => p.id === id) : null), allow: signInGate }, req, Date.now()),
     stop: () => {
       stopped = true;
+      unsubGrants();
       missions.halt('stopped');
       if (due) clearTimeout(due.timer);
       scheduler.stop();

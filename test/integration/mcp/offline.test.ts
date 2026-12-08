@@ -15,6 +15,7 @@ import { loadGrant } from '../../../src/mcp/grants.ts';
 import { liveClient, NOT_INCLUDED, NOT_RUNNING } from '../../../src/mcp/live.ts';
 import { mcpTools } from '../../../src/mcp/tools.ts';
 import { createGrant, updateGrant } from '../../../src/service/mcp-grants.ts';
+import { CONTROL_TEXT } from '../../../src/mcp/tools/control.ts';
 import { closeAll, mcpStore, R1 } from '../../unit/mcp/helpers.ts';
 
 after(closeAll);
@@ -81,9 +82,10 @@ async function expectOffline(o: Awaited<ReturnType<typeof offline>>) {
   const h = await o.call('usage', { kind: 'history', scope: `u${String(o.s.db.prepare("SELECT id FROM usage_scopes WHERE scope_key = 'scope-a'").get()!.id)}`, stream: 'five_hour' });
   assert.equal(typeof h.json!.as_of, 'number', h.text);
   assert.deepEqual(h.json!.live, { available: false, reason: NOT_INCLUDED });
-  const control = await o.call('control');
+  const control = await o.call('control', { version: 1, action: 'interrupt', ref: `s${o.a}` }); // V1C-T08a: a valid request, so it reaches the connection
   assert.equal(control.r.isError, true);
-  assert.equal(control.text, NOT_RUNNING, 'EC-65: control answers app not running');
+  assert.equal(control.text, CONTROL_TEXT.down, 'EC-65: control answers app not running, nothing interrupted');
+  assert.ok(control.text.startsWith(NOT_RUNNING));
   assert.deepEqual(o.snapshot(), before, 'no file created or changed in the data dir');
 }
 

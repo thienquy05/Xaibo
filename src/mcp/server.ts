@@ -13,6 +13,7 @@
 import type { Readable, Writable } from 'node:stream';
 import { isObj } from '../shared/ipc.ts';
 import type { Tools } from './tools.ts';
+import { CONTROL_TEXT } from './tools/control.ts';
 
 export const VERSIONS = ['2025-11-25', '2025-06-18'] as const;
 export const LIMITS = { line: 64 << 10, queue: 32, drainMs: 30_000 };
@@ -21,7 +22,7 @@ const MESSAGES: Record<number, string> = { [-32700]: 'Parse error', [-32600]: 'I
 
 type Id = string | number;
 type Obj = Record<string, unknown>;
-type Frame = { kind: 'request'; id: Id; method: string; params: Obj | undefined } | { kind: 'notification'; method: string } | { kind: 'response' };
+type Frame = { kind: 'request'; id: Id; method: string; params: Obj | undefined } | { kind: 'notification'; method: string; params: Obj | undefined } | { kind: 'response' };
 
 const idOk = (x: unknown): x is Id => Number.isSafeInteger(x) || (typeof x === 'string' && x.length > 0 && x.length <= 256);
 const only = (o: Obj, keys: string[]) => Object.keys(o).every((k) => keys.includes(k));
@@ -37,7 +38,7 @@ function parse(bytes: Uint8Array): Frame | { error: number; id: Id | null } {
   const has = (k: string) => Object.hasOwn(x, k);
   if (has('method')) {
     if (typeof x.method !== 'string' || x.method.length > 256 || (has('params') && !isObj(x.params)) || !only(x, ['jsonrpc', 'id', 'method', 'params'])) return bad;
-    if (!has('id')) return { kind: 'notification', method: x.method };
+    if (!has('id')) return { kind: 'notification', method: x.method, params: x.params as Obj | undefined };
     return idOk(x.id) ? { kind: 'request', id: x.id, method: x.method, params: x.params as Obj | undefined } : bad;
   }
   if (!idOk(x.id) || has('result') === has('error') || !only(x, ['jsonrpc', 'id', 'result', 'error'])) return bad;
@@ -79,6 +80,7 @@ export function serve(o: ServeOptions): void {
   let pending: Buffer[] = [];
   let pendingBytes = 0;
   let inflight: AbortController | null = null; // the pending asynchronous call
+  let inflightId: Id | null = null, inflightTool: string | null = null; // V1C-T08a: its id and tool name
   const queue: Frame[] = [];
   const queued = new Set<string>();
 
@@ -124,6 +126,17 @@ export function serve(o: ServeOptions): void {
     }
   }
 
+  /** V1C-T08a (record F r4 section 1): the pending call ends now: aborted, its reply never written, its id released, the queue resumes. */
+  function cancelInflight() {
+    if (!inflight || inflightId === null) return;
+    inflight.abort();
+    queued.delete(idKey(inflightId));
+    inflight = null;
+    inflightId = null;
+    inflightTool = null;
+    pump();
+  }
+
   function answer(id: Id, reply: Obj) {
     if (write({ id, ...reply })) queued.delete(idKey(id));
     else {
@@ -140,14 +153,20 @@ export function serve(o: ServeOptions): void {
       const f = queue.shift()!;
       if (f.kind === 'notification') { if (f.method === 'notifications/initialized' && state === 'awaiting-initialized') state = 'ready'; continue; }
       if (f.kind === 'response') continue; // we never send requests
+      // V1C-T08a (code review 1): after EOF a queued control call never starts (its requester is gone): answered expired, id released
+      if (ended && f.method === 'tools/call' && f.params?.name === 'control') { answer(f.id, { result: { content: [{ type: 'text', text: CONTROL_TEXT.expired }], isError: true } }); continue; }
       const ac = new AbortController();
       let reply: Obj | Promise<Obj>;
       try { reply = respond(f, ac.signal); } catch { reply = fail(-32603, f.id); }
       if (reply instanceof Promise) {
         inflight = ac;
+        inflightId = f.id;
+        inflightTool = f.method === 'tools/call' && typeof f.params?.name === 'string' ? f.params.name : null;
         void reply.catch(() => fail(-32603, f.id)).then((r) => {
-          if (inflight !== ac) return; // closed meanwhile: dropped, never written
+          if (inflight !== ac) return; // closed or cancelled meanwhile: dropped, never written
           inflight = null;
+          inflightId = null;
+          inflightTool = null;
           answer(f.id, r);
           pump();
         });
@@ -163,6 +182,11 @@ export function serve(o: ServeOptions): void {
     if (bytes.length === 0) return true;
     const f = parse(bytes);
     if ('error' in f) { close(f.error, f.id); return false; }
+    // V1C-T08a: a cancel for the in-flight id (same JSON type and value) runs at read time, ahead of the queue; any other is queued and ignored
+    if (f.kind === 'notification' && f.method === 'notifications/cancelled' && inflightId !== null) {
+      const id = f.params?.requestId;
+      if (typeof id === typeof inflightId && id === inflightId) { cancelInflight(); return !closed; }
+    }
     if (f.kind === 'request') {
       const k = idKey(f.id);
       if (queued.has(k)) { close(-32600, null); return false; } // null: the first one may already be answered
@@ -188,7 +212,8 @@ export function serve(o: ServeOptions): void {
     if (start < chunk.length) { pending.push(chunk.subarray(start)); pendingBytes += chunk.length - start; }
     pump();
   }
-  function onEnd() { ended = true; pending = []; pump(); }
+  // V1C-T08a: EOF aborts a pending control call (the requester is gone); a pending read call is still answered
+  function onEnd() { ended = true; pending = []; if (inflightTool === 'control') cancelInflight(); pump(); }
 
   o.output.on('drain', () => {
     if (closed || !blocked) return;

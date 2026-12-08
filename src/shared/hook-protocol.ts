@@ -23,6 +23,8 @@ export interface McpHello { v: 1; mcp: string; credential: string }
 /** A session the MCP shows, as a selector: its row id and liveKey (never authority; the service runs its own predicate). */
 export interface LiveKey { id: number; k: string }
 export interface LiveOp { v: 1; op: 'live'; sessions: LiveKey[] }
+/** V1C-T08a (record F r4 sections 1-2; D13): the one control op of an MCP connection: version 1, action interrupt, one session. */
+export interface ControlOp { v: 1; op: 'control'; version: 1; action: 'interrupt'; session: LiveKey }
 /** Every frame after an MCP hello, by its raw length; and the most sessions one live op names (a page). */
 export const MAX_MCP_FRAME = 4096, MAX_LIVE = 20;
 
@@ -117,6 +119,14 @@ export function parseLiveOp(x: unknown): LiveOp | null {
   const ok = s.length <= MAX_LIVE && s.every((e) => isObj(e) && Object.keys(e).length === 2 && Number.isSafeInteger(e['id']) && (e['id'] as number) >= 1
     && typeof e['k'] === 'string' && KEY.test(e['k'])) && new Set(s.map((e) => (e as LiveKey).id)).size === s.length;
   return ok ? (x as unknown as LiveOp) : null;
+}
+
+/** Exactly {v, op: 'control', version: 1, action: 'interrupt', session: {id, k}} (D13: other versions and actions are refused). */
+export function parseControlOp(x: unknown): ControlOp | null {
+  if (!isObj(x) || Object.keys(x).length !== 5 || x['v'] !== PROTOCOL_VERSION || x['op'] !== 'control' || x['version'] !== 1 || x['action'] !== 'interrupt') return null;
+  const s = x['session'];
+  return isObj(s) && Object.keys(s).length === 2 && Number.isSafeInteger(s['id']) && (s['id'] as number) >= 1 && typeof s['k'] === 'string' && KEY.test(s['k'])
+    ? { v: 1, op: 'control', version: 1, action: 'interrupt', session: { id: s['id'] as number, k: s['k'] } } : null;
 }
 
 /** The selector both sides compute for a session row (sessions.id is reused after a purge; this pins the identity). */

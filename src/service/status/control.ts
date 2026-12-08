@@ -21,7 +21,8 @@ export const matches = (h: { key: SessionKey }, agent: string, profile: string, 
 const SPENT = 4096;
 
 /** A release or loss ends only control: the caller (owned.ts, acp.ts end()) ingests the engine's channel.lost itself (T04 review M1). */
-export function createControl() {
+/** V1C-T08a: onEnd hears every generation that is released or lost (the MCP control store expires its pending requests). */
+export function createControl(onEnd?: (gen: string) => void) {
   const bySession = new Map<string, { gen: string; live: boolean }>();
   const byGen = new Map<string, { sk: string; key: SessionKey; channel: Channel }>();
   const spent = new Set<string>();
@@ -33,6 +34,7 @@ export function createControl() {
     if (b === undefined) return;
     byGen.delete(gen);
     if (bySession.get(b.sk)?.gen === gen) { if (keep) bySession.set(b.sk, { gen, live: false }); else bySession.delete(b.sk); }
+    onEnd?.(gen);
   };
   return {
     /** The live binding of a generation (its session and channel), or null once released, lost or never bound. */
@@ -54,6 +56,12 @@ export function createControl() {
     release: (gen: string) => end(gen, false),
     /** The channel was lost (disconnect, service-side loss): control is shown as not live until a new generation binds. */
     lost: (gen: string) => end(gen, true),
+    /** V1C-T08a: the live generation controlling a session and its channel, or null. */
+    live(s: SessionKey): { gen: string; channel: Channel } | null {
+      const c = bySession.get(k(s));
+      const b = c?.live ? byGen.get(c.gen) : undefined;
+      return b ? { gen: c!.gen, channel: b.channel } : null;
+    },
     evidence(s: SessionKey): OwnershipEvidence['control'] {
       const c = bySession.get(k(s));
       return c ? { holder: 'this-xaibo', live: c.live, fresh: c.live } : null;

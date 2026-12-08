@@ -355,6 +355,18 @@ const command = accept(parseServiceCommand, (m, transferred: MessagePortMain[]) 
     const run = m.type === 'grantOffer' ? booted.then((s) => s.grantOffer(m.request)) : booted.then((s) => s.grantConfirm(m.request, m.binding));
     void run.catch((): GrantConfirmResult => ({ status: 'refused', code: 'failed' })).then(reply);
   }
+  // V1C-T08a (record F r4 section 3): main's MCP control offer, confirm and results; parent channel only, never a port; offer and
+  // confirm always get one reply (refused while the store is not running)
+  else if (m.type === 'mcpControlOffer' || m.type === 'mcpControlConfirm') {
+    const c = m;
+    void booted.then((s): Extract<ServiceEvent, { type: 'mcpControlReply' }>['result'] => {
+      const st = s.mcpControl();
+      if (!st) return { status: 'refused' };
+      if (c.type === 'mcpControlOffer') { const offer = st.offer(c.req); return offer ? { status: 'offer', offer } : { status: 'refused' }; }
+      return st.confirm(c.req, c.gen, c.target) ? { status: 'go' } : { status: 'refused' };
+    }).catch(() => ({ status: 'refused' as const })).then((result) => parent.postMessage({ v: IPC_VERSION, type: 'mcpControlReply', id: c.id, result } satisfies ServiceEvent));
+  }
+  else if (m.type === 'mcpControlDone') { const { req, outcome } = m; void booted.then((s) => s.mcpControl()?.done(req, outcome)); }
   // XAIBO-PROD-621 (P7-T04): main's launch flow reads the launch info; the reply goes to main only, never a port, always one
   else if (m.type === 'provisional') { // XAIBO-PROD-622, G7-3: main's row, registered before Terminal opens (acknowledged), or its failed open
     provisional.register(m.row);
@@ -431,6 +443,7 @@ async function main(dataDir: string, log: Logger) {
     onCommit: committed,
     onAgents: (agents) => broadcast({ v: IPC_VERSION, type: 'agents', agents }),
     onNotify: (n) => parent.postMessage({ v: IPC_VERSION, type: 'notify', ...n } satisfies ServiceEvent), // P3-T11
+    onMcpControl: (e) => parent.postMessage(e), // V1C-T08a: ids only, main only (never a port)
     onTick: (keys) => { for (const k of keys) changed(k); }, // P3-T16e: a settle at its deadline, not the next tick
     onPriced: () => { ledger?.invalidate(); if (hub.anyLive()) hub.sessions({ v: IPC_VERSION, type: 'resync' }); }, // XAIBO-PROD-445: one per sliced job
     onRemoved: removed, // XAIBO-PROD-542 G5b2-2: a retention run or manual purge removed sessions, Trash or usage history

@@ -109,7 +109,7 @@ test('canary: mcp', { timeout: 30_000 }, async () => {
     // internal errors carrying canaries: a throwing grant read and a rejecting live source answer the fixed -32603
     const boom = () => { throw new Error(all); };
     const thrown = await frames(mcpTools({ db, grant: boom }), [...up, JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'sessions', arguments: {} } })]);
-    const rejected = await frames(mcpTools({ db, grant: () => grant, live: { ask: () => Promise.reject(new Error(all)), running: () => Promise.reject(new Error(all)) } }),
+    const rejected = await frames(mcpTools({ db, grant: () => grant, live: { ask: () => Promise.reject(new Error(all)), running: () => Promise.reject(new Error(all)), control: () => Promise.reject(new Error(all)) } }),
       [...up, JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'sessions', arguments: {} } })]);
     for (const x of [thrown, rejected]) {
       assert.deepEqual(x.at(-1)!.error, { code: -32603, message: 'Internal error' });

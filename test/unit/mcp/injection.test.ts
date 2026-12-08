@@ -128,6 +128,6 @@ describe('tool definitions', () => {
     };
     const four = est(false), five = est(true);
     assert.ok(four <= 900, `read-only ~est ${four}`);
-    assert.ok(five <= 950 && five > four, `with control ~est ${five}`);
+    assert.ok(five <= 1050 && five > four, `with control ~est ${five}`); // V1C-T08a: the real control definition, ~est 1002 (record F r4 section 1)
   });
 });

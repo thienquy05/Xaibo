@@ -52,7 +52,11 @@ export type ServiceCommand = { v: 1; type: 'quit' | 'wake' | 'port' | 'reloadPri
   /** XAIBO-PROD-702 (V1A-T09): one interactive worktree ask from main's worktree flow (parent channel only); ask.id is main's command id. */
   | { v: 1; type: 'worktree'; id: number; ask: { id: string; op: string } & Record<string, unknown> }
   /** V1B-T12a (XAIBO-PROD-720, review r1 #1): the renderer's paint-stage summary of one 5 s window, checked and forwarded by main. */
-  | { v: 1; type: 'paintStats'; n: number; sumMs: number; maxMs: number };
+  | { v: 1; type: 'paintStats'; n: number; sumMs: number; maxMs: number }
+  /** V1C-T08a (record F r4 sections 3-4): main's MCP control calls (parent channel only; offer/confirm correlated by id). */
+  | { v: 1; type: 'mcpControlOffer'; id: number; req: string }
+  | { v: 1; type: 'mcpControlConfirm'; id: number; req: string; gen: string; target: string }
+  | { v: 1; type: 'mcpControlDone'; req: string; outcome: McpControlResult };
 /** service -> main; notify (P3-T11, EC-59) carries only the agent display name, the approved project label (null until
  *  one exists, FR-10) and the wait state. */
 export type NotifyState = 'waiting-for-permission' | 'needs-input';
@@ -82,7 +86,55 @@ export type ServiceEvent =
   /** XAIBO-PROD-647: the reply to one mission call (never sent to a renderer port). */
   | { v: 1; type: 'mission'; id: number; ok: true; value: unknown } | { v: 1; type: 'mission'; id: number; ok: false; code: string }
   /** XAIBO-PROD-702: the reply to one worktree ask (never sent to a renderer port). */
-  | { v: 1; type: 'worktree'; id: number; result: unknown };
+  | { v: 1; type: 'worktree'; id: number; result: unknown }
+  /** V1C-T08a (record F r4 section 3): an admitted MCP interrupt request (ids only), its service-side expiry, and the reply to main's
+   *  offer or confirm (never sent to a renderer port). */
+  | { v: 1; type: 'mcpControl'; req: string; agent: string; profile: string; session: string; gen: string; channel: McpControlChannel }
+  | { v: 1; type: 'mcpControlGone'; req: string }
+  | { v: 1; type: 'mcpControlReply'; id: number; result: { status: 'offer'; offer: McpControlOffer } | { status: 'go' } | { status: 'refused' } };
+
+/** V1C-T08a (record F r4 section 3): main's results for a request, one union: before the commit not-controlled | no-turn | expired |
+ *  cancelled | busy; after it requested | expired | failed. The store ignores a result its state does not accept. */
+export const MCP_CONTROL_RESULTS = ['not-controlled', 'no-turn', 'expired', 'cancelled', 'busy', 'requested', 'failed'] as const;
+export type McpControlResult = (typeof MCP_CONTROL_RESULTS)[number];
+export type McpControlChannel = 'app-server' | 'acp';
+/** The authoritative facts main shows in the confirmation (title: the stored title, recorded text). */
+export interface McpControlOffer {
+  req: string; title: string | null; agent: string; profile: string; session: string; gen: string; channel: McpControlChannel;
+  registration: { id: string; agent: string; profile: string; label: string };
+}
+const MCP_TITLE_MAX = 8192;
+function parseMcpControlOffer(o: unknown): McpControlOffer | null {
+  if (!exactKeys(o, ['req', 'title', 'agent', 'profile', 'session', 'gen', 'channel', 'registration'])) return null;
+  const r = o.registration;
+  const ok = uuid(o.req) && (o.title === null || text(o.title, MCP_TITLE_MAX)) && boundedId(o.agent) && boundedId(o.profile) && boundedId(o.session) && boundedId(o.gen)
+    && oneOf(['app-server', 'acp'] as const, o.channel) && exactKeys(r, ['id', 'agent', 'profile', 'label']) && uuid(r.id) && boundedId(r.agent) && boundedId(r.profile) && boundedId(r.label);
+  if (!ok) return null;
+  const g = r as { id: string; agent: string; profile: string; label: string };
+  return { req: o.req as string, title: o.title as string | null, agent: o.agent as string, profile: o.profile as string, session: o.session as string, gen: o.gen as string,
+    channel: o.channel as McpControlChannel, registration: { id: g.id, agent: g.agent, profile: g.profile, label: g.label } };
+}
+function parseMcpControlCommand(m: Msg): ServiceCommand | null {
+  if (m.type === 'mcpControlOffer') return exactKeys(m, ['v', 'type', 'id', 'req']) && count(m.id) && uuid(m.req) ? { v: 1, type: 'mcpControlOffer', id: m.id, req: m.req } : null;
+  if (m.type === 'mcpControlConfirm') {
+    return exactKeys(m, ['v', 'type', 'id', 'req', 'gen', 'target']) && count(m.id) && uuid(m.req) && boundedId(m.gen) && boundedId(m.target)
+      ? { v: 1, type: 'mcpControlConfirm', id: m.id, req: m.req, gen: m.gen, target: m.target } : null;
+  }
+  return exactKeys(m, ['v', 'type', 'req', 'outcome']) && uuid(m.req) && oneOf(MCP_CONTROL_RESULTS, m.outcome) ? { v: 1, type: 'mcpControlDone', req: m.req, outcome: m.outcome } : null;
+}
+function parseMcpControlEvent(m: Msg): ServiceEvent | null {
+  if (m.type === 'mcpControl') {
+    return exactKeys(m, ['v', 'type', 'req', 'agent', 'profile', 'session', 'gen', 'channel']) && uuid(m.req) && boundedId(m.agent) && boundedId(m.profile) && boundedId(m.session)
+      && boundedId(m.gen) && oneOf(['app-server', 'acp'] as const, m.channel)
+      ? { v: 1, type: 'mcpControl', req: m.req, agent: m.agent, profile: m.profile, session: m.session, gen: m.gen, channel: m.channel } : null;
+  }
+  if (m.type === 'mcpControlGone') return exactKeys(m, ['v', 'type', 'req']) && uuid(m.req) ? { v: 1, type: 'mcpControlGone', req: m.req } : null;
+  if (!exactKeys(m, ['v', 'type', 'id', 'result']) || !count(m.id) || !isObj(m.result)) return null;
+  const r = m.result;
+  if (r.status === 'go' || r.status === 'refused') return exactKeys(r, ['status']) ? { v: 1, type: 'mcpControlReply', id: m.id, result: { status: r.status } } : null;
+  const offer = r.status === 'offer' && exactKeys(r, ['status', 'offer']) ? parseMcpControlOffer(r.offer) : null;
+  return offer ? { v: 1, type: 'mcpControlReply', id: m.id, result: { status: 'offer', offer } } : null;
+}
 
 /** XAIBO-PROD-647 (V1M-T15b; design v2 B, review L9): exactly the mission port operations main may call. The parent channel is the
  *  authentication: only main holds process.parentPort, and no renderer request type exists for these. */
@@ -460,6 +512,7 @@ export function parseServiceCommand(x: unknown): ServiceCommand | null {
   const m = envelope(x);
   if (!m) return null;
   if (oneOf(['quit', 'wake', 'port', 'reloadPrices'] as const, m.type)) return { v: 1, type: m.type };
+  if (oneOf(['mcpControlOffer', 'mcpControlConfirm', 'mcpControlDone'] as const, m.type)) return parseMcpControlCommand(m); // V1C-T08a
   if (m.type === 'suspend') return Number.isFinite(m.at) && (m.at as number) > 0 ? { v: 1, type: 'suspend', at: m.at as number } : null;
   if (m.type === 'paintStats') { // V1B-T12a: exact keys, numbers only
     const { v: _v, type: _t, ...rest } = m;
@@ -535,6 +588,7 @@ export function parseServiceCommand(x: unknown): ServiceCommand | null {
 
 export function parseServiceEvent(x: unknown): ServiceEvent | null {
   const m = envelope(x);
+  if (m && oneOf(['mcpControl', 'mcpControlGone', 'mcpControlReply'] as const, m.type)) return parseMcpControlEvent(m); // V1C-T08a
   if (m?.type === 'notify') {
     if (!text(m.agent, 64) || !m.agent || !(m.label === null || text(m.label, 128))) return null;
     return oneOf(['waiting-for-permission', 'needs-input'] as const, m.state) ? { v: 1, type: 'notify', agent: m.agent, label: m.label, state: m.state } : null;
