@@ -308,7 +308,8 @@ const cli = (o: PluginOptions, exe: string, args: string[]) => {
     PATH: absPath(o.path), HOME: home, TMPDIR: path.join(home, 'tmp'), CLAUDE_CONFIG_DIR: o.configDir,
     DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
   };
-  return run(exe, args, { timeoutMs: o.timeoutMs ?? CLI_MS, maxBytes: CLI_BYTES, env, cwd: home, ...(o.log ? { log: o.log } : {}) });
+  // V1C-J-E0: the CLI's process group never outlives the service (record M section 2; P6-T12 item 2 b)
+  return run(exe, args, { timeoutMs: o.timeoutMs ?? CLI_MS, maxBytes: CLI_BYTES, env, cwd: home, liveness: true, ...(o.log ? { log: o.log } : {}) });
 };
 
 /** The plugin is enabled in settings.json and both registries name it; the tree is re-confined first (review M6). */
