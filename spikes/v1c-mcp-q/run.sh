@@ -103,7 +103,7 @@ if [ "$part" = codex ]; then
 fi
 
 claude_bin="$(command -v claude)" || { echo "claude is not on PATH" >&2; exit 2; }
-claude_bin="$(/usr/bin/realpath "$claude_bin")"
+claude_bin="$(node -e 'console.log(require("node:fs").realpathSync(process.argv[1]))' "$claude_bin")" # no realpath(1) on this macOS
 node_bin="$(command -v node)"
 cli="$raw/claude/data/integrations/cli-home"
 "${ip[@]}" claude a -- claude --version > /dev/null
