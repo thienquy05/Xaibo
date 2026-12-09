@@ -1,4 +1,4 @@
-// V1C-J-Q (XAIBO-PROD-769; record L r2.1; design §6.17.1-6.17.3): the Xaibo MCP opt-in for agy 1.5.6 in the packaged app over the real
+// V1C-J-R/J-F (XAIBO-PROD-770; record L r2.1; design §6.17.1-6.17.3): the Xaibo MCP opt-in for agy 1.5.6 in the packaged app over the real
 // service and the packaged helpers. agy is offered only for its default profile (<home>/.gemini/antigravity-cli, here the run's synthetic
 // HOME, a real-class root), so every apply goes through main's native confirmation. Two synthetic agy conversations (the 1.5.6 basic brain
 // fixture) in two plain project folders, their workspaces from a synthetic history.jsonl. The Optional sources "Xaibo MCP" row is Off
