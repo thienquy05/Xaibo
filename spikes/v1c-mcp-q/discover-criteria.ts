@@ -215,7 +215,7 @@ export function evaluateDiscover(c: DCaptures): DRow[] {
     rows.push(load(l, l.p1, 'D-L'));
     rows.push(!l.p1 ? R(T, 'D-Ls', 'not-run', 'no-prompt') : !launched ? R(T, 'D-Ls', 'invalid', 'no-sampler') : launched.some((x) => x !== l.id) ? R(T, 'D-Ls', 'negative', 'other-registration')
       : launched.length === 0 ? R(T, 'D-Ls', 'negative', 'not-launched') : R(T, 'D-Ls', 'verified', 'launched-own'));
-    rows.push(l.p2 ? load(l, l.p2, 'D-L2') : s1?.state !== 'required' ? R(T, 'D-L2', 'not-run', 'not-needed') : R(T, 'D-L2', 'not-run', c.agent === 'agy' ? 'no-allow-flag' : 'budget'));
+    rows.push(l.p2 ? load(l, l.p2, 'D-L2') : s1?.state !== 'required' ? R(T, 'D-L2', 'not-run', 'not-needed') : R(T, 'D-L2', 'not-run', 'budget'));
   }
   const loads = c.l.filter((l) => !l.probe);
   rows.push(eRow('l', c.controls.l, c.l.flatMap((l) => [...l.ops, ...(l.list ? [l.list.exit] : [])]), loads.length > 0 && loads.every((l) => l.hits?.length === 1 && !!l.list?.shows)));

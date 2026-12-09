@@ -214,7 +214,7 @@ test('D-L2: the exact-tool allowance run is supplementary, separate from D-C; no
   assert.deepEqual(rr(rows, 'D-L', 'home'), ['unverified', 'confirmation-required']);
   assert.deepEqual(rr(rows, 'D-L2', 'home'), ['verified', 'h2']);
   assert.deepEqual(rr(evaluateDiscover(good({ l: [ltrial('home', { p1: p(blocked()) })] })), 'D-L2', 'home'), ['not-run', 'budget']);
-  assert.deepEqual(rr(evaluateDiscover(good({ agent: 'agy', version: '1.5.6', r: [], l: [ltrial('agy', { p1: p(blocked()) })] })), 'D-L2', 'agy'), ['not-run', 'no-allow-flag']);
+  assert.deepEqual(rr(evaluateDiscover(good({ agent: 'agy', version: '1.5.6', r: [], l: [ltrial('agy', { p1: p(blocked()) })] })), 'D-L2', 'agy'), ['not-run', 'budget']);
   assert.deepEqual(rr(evaluateDiscover(good({ l: [ltrial('home', { p1: p(gs(guse(), gres({ status: 'error', error: { message: 'access denied' } }))) })] })), 'D-C', 'home'), ['verified', 'denied']);
   assert.deepEqual(rr(evaluateDiscover(good({ l: [ltrial('home', { p1: p(gs()) })] })), 'D-C', 'home'), ['negative', 'no-call']);
   assert.deepEqual(rr(evaluateDiscover(good({ l: [ltrial('home', { p1: p('x') })] })), 'D-C', 'home'), ['invalid', 'stream-malformed']);

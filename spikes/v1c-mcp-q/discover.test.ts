@@ -11,7 +11,7 @@ import { mcpCommand } from '../../src/service/integrations/mcp.ts';
 import { readGrants } from '../../src/mcp/grants.ts';
 import { PROMPT_C, ctx, put, type Ctx } from './block.ts';
 import { PINNED, evaluateDiscover, type DAgent } from './discover-criteria.ts';
-import { argvFor, callD, dactive, dfinish, dinit, djournal, dload, done, launchedIds, lBlocked, lCheck, lEnd, lGrant, lOp, lPlace, lPlan, lPrompt, lProbe, lSnap, lSole,
+import { argvFor, callD, dactive, lAllow, dfinish, dinit, djournal, dload, done, launchedIds, lBlocked, lCheck, lEnd, lGrant, lOp, lPlace, lPlan, lPrompt, lProbe, lSnap, lSole,
   market, rOp, rRestore, rSnap, waitsup } from './discover.ts';
 
 const dirs: string[] = [];
@@ -174,6 +174,38 @@ test('sole source [L3]: an existing entry, a plugin marker or a project-level re
   assert.throws(() => lSole(w3, 'claude', 'mcp-json'), /step is refused/);
 });
 
+test('agy allowance (record K amendment): the settings rule only after a blocked xaibo/sessions stream, once, never through a link; l-end restores', async () => {
+  const w = world();
+  const dir = join(w.home('agy'), '.gemini', 'antigravity-cli'), f = join(dir, 'settings.json');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(f, JSON.stringify({ colorScheme: 'dark', permissions: { allow: ['view_file(*)'] } }));
+  const orig = readFileSync(f);
+  await dinit(w, 'agy');
+  lSnap(w, 'agy');
+  assert.throws(() => lAllow(w, 'agy', 'agy'), /no blocked first stream/);
+  assert.throws(() => argvFor(w, 'agy', 'prompt-allow', 'agy'), /l-allow first/);
+  const C = '00000000-0000-4000-8000-0000000000c1', st = (state: string, extra = {}) => JSON.stringify({ event: 'step_update', step_update: { conversation_id: C, step_index: 4, state, step_type: 'tool',
+    tool_name: 'call_mcp_tool', tool_info: { parameters: { ServerName: 'xaibo', ToolName: 'sessions' }, ...extra } } });
+  writeFileSync(dfile(w, 'agy', 'agy-p1.out'), [st('ACTIVE'), st('ERROR', { error: { message: 'permission check failed: user denied permission for mcp(xaibo/sessions)' } })].join('\n'));
+  assert.throws(() => lAllow(w, 'gemini', 'agy'), /./);
+  lAllow(w, 'agy', 'agy');
+  assert.deepEqual(json(f), { colorScheme: 'dark', permissions: { allow: ['view_file(*)', 'mcp(xaibo/sessions)'] } });
+  assert.equal(argvFor(w, 'agy', 'prompt-allow', 'agy').includes('--dangerously-skip-permissions'), false);
+  writeFileSync(dfile(w, 'agy', 'agy-p2.out'), '');
+  assert.throws(() => lAllow(w, 'agy', 'agy'), /allowance run is spent/);
+  lEnd(w, 'agy', 'agy');
+  assert.deepEqual(readFileSync(f), orig);
+  const w2 = world(); // a link at the settings path is never written through
+  const d2 = join(w2.home('agy'), '.gemini', 'antigravity-cli');
+  mkdirSync(d2, { recursive: true });
+  await dinit(w2, 'agy');
+  lSnap(w2, 'agy');
+  writeFileSync(dfile(w2, 'agy', 'agy-p1.out'), [st('ACTIVE'), st('ERROR', { error: { message: 'user denied permission' } })].join('\n'));
+  symlinkSync(join(w2.base, 'elsewhere.json'), join(d2, 'settings.json'));
+  assert.throws(() => lAllow(w2, 'agy', 'agy'));
+  assert.equal(existsSync(join(w2.base, 'elsewhere.json')), false);
+});
+
 test('Gemini: plan from step R, placement and exact check per candidate; the precedence probe gives every candidate its own id and grant', async () => {
   const w = world();
   await dinit(w, 'gemini');
@@ -258,9 +290,10 @@ test('argv: exact agent commands, no injected config or bypass flag; the allowan
   const ag = (k: string) => { const x = argvFor(w, 'agy', k, 'agy'); all.push(x); return x; };
   assert.deepEqual(tail(ag('add'), 8), ['agy', 'mcp', 'add', 'xaibo', '--', shim(w, 'agy'), '--registration', aid]);
   assert.deepEqual(tail(ag('prompt'), 5), ['agy', '--print', PROMPT_C, '--output-format', 'stream-json']);
-  assert.throws(() => ag('prompt-allow'), /no exact-tool allowance/);
+  assert.throws(() => ag('prompt-allow'), /l-allow first/); // agy's allowance is the settings rule, never a flag
   writeFileSync(dfile(w, 'agy', 'agy-p1.out'), blocked);
-  assert.equal(lBlocked(w, 'agy', 'agy'), false);
+  assert.equal(lBlocked(w, 'agy', 'agy'), true); // agy amendment: one settings-rule allowance per trial
+  assert.throws(() => lAllow(w, 'agy', 'agy'), /not exactly xaibo\/sessions/); // a family-G name never becomes an agy rule
   await dfinish(w);
   await dinit(w, 'claude');
   mkProfile(w.profiles, 'claude', 'b');

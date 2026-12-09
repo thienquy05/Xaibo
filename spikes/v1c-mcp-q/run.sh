@@ -174,7 +174,9 @@ if [ "$part" = discover ]; then
     dprompt "$trial" p1 prompt
     set +e; d l-blocked "$agent" "$trial"; bl=$?; set -e
     case "$bl" in
-      0) echo "== $trial: the native confirmation blocked the call: one exact-tool allowance prompt (supplementary)"; dprompt "$trial" p2 prompt-allow ;;
+      0) echo "== $trial: the native confirmation blocked the call: one exact-tool allowance prompt (supplementary)"
+         if [ "$agent" = agy ]; then d l-allow "$agent" "$trial"; fi
+         dprompt "$trial" p2 prompt-allow ;;
       1) ;;
       *) stop "the first stream could not be judged." ;;
     esac

@@ -7,6 +7,7 @@
 //   Step L (signed-in <agent>-a profile):
 //     l-snap <agent> | l-sole <agent> <trial> | l-grant <agent> <trial> | l-plan <trial> | l-place <trial> | l-probe   (plan/place/probe: Gemini)
 //     l-check <agent> <trial> | l-op <agent> <trial> <name> <exit> | l-prompt <agent> <trial> p1|p2 <exit> | l-blocked <agent> <trial> | l-end <agent> <trial>
+//     l-allow agy <trial>   (agy's exact-tool allowance is a settings rule, written only after a blocked first stream)
 //   market <trial> (Claude C2 plugin dir) | argv <agent> <kind> <trial> [claude] | watch <agent> <trial> p1|p2 <seconds>
 //   done <agent> | finish | recover | active | reduce
 // Reuses block.ts (record H r5): noLinks confinement from a trusted ancestor, complete bounded inventories, journal before mutation,
@@ -449,18 +450,39 @@ const promptOf = (c: Ctx, a: DAgent, trial: string, label: 'p1' | 'p2', exit: nu
   const text = bounded(f);
   return { stream: text, truncated: text === null || existsSync(f + '.truncated'), exit: exit ?? -1, launched: w && w.samples > 0 ? w.ids : null };
 };
-/** The exact-tool allowance run is offered only when the first stream shows the native confirmation blocked our call, never for agy,
- *  and within record K's budget (Gemini: one in total; Claude: one per declaration trial). */
+/** The exact-tool allowance run is offered only when the first stream shows the native confirmation blocked our call, and within
+ *  record K's budget (Gemini: one in total; Claude and agy: one per trial; agy amendment, owner 2026-12-09). */
 export function lBlocked(c: Ctx, a: DAgent, trial: string): boolean {
-  if (a === 'agy') return false;
   const p1 = promptOf(c, a, trialOk(a, trial), 'p1', 0), s = p1 && parseDStream(a, p1.stream, p1.truncated);
   if (!s || !s.valid || s.state !== 'required' || !s.name) return false;
-  return a === 'claude' ? !existsSync(dp(c, a, trial + '-p2.out')) : !TRIALS.gemini.some((t) => existsSync(dp(c, a, t + '-p2.out')));
+  return a !== 'gemini' ? !existsSync(dp(c, a, trial + '-p2.out')) : !TRIALS.gemini.some((t) => existsSync(dp(c, a, t + '-p2.out')));
 }
 const allowName = (c: Ctx, a: DAgent, trial: string) => {
   const p1 = promptOf(c, a, trial, 'p1', 0), s = p1 && parseDStream(a, p1.stream, p1.truncated);
   return s?.valid && s.state === 'required' && s.name ? s.name : die('no blocked call with an exact tool name in the first stream', 6);
 };
+/** Record K amendment (owner 2026-12-09): agy 1.5.6 has no allowance flag; its headless denial names the rule instead: permissions.allow
+ *  "mcp(<server>/<tool>)" in ~/.gemini/antigravity-cli/settings.json. Written into agy-a's checked home (backed up in full at l-snap) only
+ *  after a blocked first stream naming exactly xaibo/sessions; l-end restores the file like every other change. Never through a link. */
+export const AGY_SETTINGS = '.gemini/antigravity-cli/settings.json';
+export function lAllow(c: Ctx, a: DAgent, trial: string) {
+  const j = open(c, a);
+  if (a !== 'agy') die('l-allow: agy only (Gemini and Claude take an allowance flag)', 2);
+  if (!lBlocked(c, a, trialOk(a, trial))) die('no blocked first stream for this trial, or its allowance run is spent', 6);
+  const name = allowName(c, a, trial);
+  if (name !== 'xaibo/sessions') die('the blocked call is not exactly xaibo/sessions', 6);
+  const f = noLinks(c.profilesBase, join(profile(c, a, 'a').home, ...AGY_SETTINGS.split('/'))), had = existsSync(f);
+  if (had && !lstatSync(f).isFile()) die(UNREADABLE, 6);
+  const cur = had ? parse(readFileSync(f)) : {};
+  if (!obj(cur) || ('permissions' in cur && !obj(cur.permissions))) die(UNREADABLE, 6);
+  const perms = obj(cur.permissions) ? cur.permissions : {};
+  if ('allow' in perms && !Array.isArray(perms.allow)) die(UNREADABLE, 6);
+  const allow = Array.isArray(perms.allow) ? perms.allow : [];
+  step(c, j, 'l-allow-intent-' + trial);
+  const fd = openSync(f, constants.O_WRONLY | constants.O_NOFOLLOW | (had ? constants.O_TRUNC : constants.O_CREAT | constants.O_EXCL), 0o600);
+  try { writeFileSync(fd, JSON.stringify({ ...cur, permissions: { ...perms, allow: [...allow, 'mcp(' + name + ')'] } }, null, 2) + '\n'); } finally { closeSync(fd); }
+  step(c, j, 'l-allow-' + trial);
+}
 export function lEnd(c: Ctx, a: DAgent, trial: string) {
   const j = open(c, a), data = dataOf(c, a);
   for (const [k, id] of Object.entries(j.ids)) if (k === trial || (trial === 'probe' && k.startsWith('probe-'))) dropGrant(data, id);
@@ -525,8 +547,10 @@ export function argvFor(c: Ctx, a: DAgent, kind: string, trial: string, claude =
   if (a === 'agy') { // agy 1.5.6: flags before the name, -- before args starting with -; add = add or update
     const cmds: Record<string, () => string[]> = {
       add: () => ['agy', 'mcp', 'add', 'xaibo', '--', shim, '--registration', id()], list: () => ['agy', 'mcp', 'list'],
-      remove: () => ['agy', 'mcp', 'remove', 'xaibo'], prompt: () => ['agy', '--print', PROMPT_C, '--output-format', 'stream-json'] };
-    return [...cwdCheck(proj), ...(cmds[kind] ?? (() => die('kind: ' + Object.keys(cmds).join('|') + ' (agy has no exact-tool allowance)')))()];
+      remove: () => ['agy', 'mcp', 'remove', 'xaibo'], prompt: () => ['agy', '--print', PROMPT_C, '--output-format', 'stream-json'],
+      // the same argv: the allowance is the settings rule l-allow wrote (no flag, never --dangerously-skip-permissions)
+      'prompt-allow': () => (j.steps.includes('l-allow-' + trial) ? ['agy', '--print', PROMPT_C, '--output-format', 'stream-json'] : die('l-allow first', 4)) };
+    return [...cwdCheck(proj), ...(cmds[kind] ?? (() => die('kind: ' + Object.keys(cmds).join('|'))))()];
   }
   if (!isAbsolute(claude) || !statSync(claude).isFile()) die('claude must be an absolute path to a file', 2);
   if (kind === 'prompt' || kind === 'prompt-allow') return [...cwdCheck(proj), claude, '-p', PROMPT_C, '--output-format', 'stream-json', '--verbose', ...(kind === 'prompt-allow' ? ['--allowedTools', allowName(c, a, trial)] : [])];
@@ -730,6 +754,7 @@ if (import.meta.main) {
     else if (cmd === 'l-prompt') lPrompt(c, agent(x), word(y), label(z), int(w));
     else if (cmd === 'l-blocked') { if (!lBlocked(c, agent(x), word(y))) process.exitCode = 1; }
     else if (cmd === 'l-end') lEnd(c, agent(x), word(y));
+    else if (cmd === 'l-allow') lAllow(c, agent(x), word(y));
     else if (cmd === 'market') market(c, word(x));
     else if (cmd === 'call') { // call <agent> <a|b> <0|1> <proj|cli> <capture> [--gemini-layout unset|custom] -- argv...; collector failures exit 3 (judge: stop)
       const sep = rest.indexOf('--');
