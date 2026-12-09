@@ -35,7 +35,7 @@ type Proposal = { sessions: Scope | null; usage: string[]; control: boolean };
 const SCOPE: Proposal = { sessions: { profiles: [{ agent: 'codex', profile: CX }], projects: [{ kind: 'repo', key: R1 }, { kind: 'repo', key: R2 }] }, usage: [], control: false };
 const ORIGINAL = 'model = "o3"\n\n[tui]\nx = 1\n';
 
-async function world(o: { verified?: readonly string[] | null; codexRoot?: (base: string) => string; candidate?: (c: unknown) => boolean; afterMcpApply?: () => void; afterRename?: (f: string) => void } = {}) {
+async function world(o: { verified?: readonly string[] | null; codexVersion?: string; codexRoot?: (base: string) => string; candidate?: (c: unknown) => boolean; afterMcpApply?: () => void; afterRename?: (f: string) => void } = {}) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'xmr-')));
   dirs.push(base);
   const helpers = join(base, 'helpers'), managed = join(base, 'managed'), dataDir = join(base, 'data'), project = join(base, 'proj');
@@ -44,7 +44,7 @@ async function world(o: { verified?: readonly string[] | null; codexRoot?: (base
   writeFileSync(join(project, '.mcp.json'), '{"mcpServers":{}}\n');
   for (const h of ['xaibo-hook', 'xaibo-report', 'xaibo-forwarder', 'xaibo-statusline', 'xaibo-notify', 'xaibo-mcp', 'xaibo-mcp-server']) writeFileSync(join(helpers, h), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const c = await claudeContext({ version: '2.1.337' });
-  const codexDet = { agent: 'codex', state: 'detected' as const, path: join(helpers, 'xaibo-hook'), manual: false, version: '0.160.0', id: { dev: 1, ino: 1, size: 1, mtimeMs: 1, ctimeMs: 1 } };
+  const codexDet = { agent: 'codex', state: 'detected' as const, path: join(helpers, 'xaibo-hook'), manual: false, version: o.codexVersion ?? '0.160.0', id: { dev: 1, ino: 1, size: 1, mtimeMs: 1, ctimeMs: 1 } };
   const otlp = { hold: async () => ({ port: 39318, release: () => {} }), sync: async () => {}, receiver: () => ({ port: 39318 }) };
   let t = 1000;
   const ctx: ConnectContext = { dataDir, denied: [join(base, 'real')], allowed: [base], claudeManagedDir: managed, ...c,
@@ -121,11 +121,13 @@ test('EC-37: opt-in with a repository as cwd changes only config.toml and privat
   assert.deepEqual(tree(w.project), proj);
 });
 
-test('Q1/X10: no verified Codex version, no offer; MCP_VERIFIED ships empty', async () => {
-  assert.deepEqual(MCP_VERIFIED.codex, []);
-  const w = await world({ verified: null });
-  assert.deepEqual(w.c.previewMcp(w.p(CX), SCOPE, {}), { status: 'refused', code: 'unverified' });
-  assert.deepEqual((w.c.mcpView(w.p(CX)) as { offer: unknown }).offer, { state: 'unverified' });
+test('Q1/X10 (V1C-T09e, D-C-09): MCP_VERIFIED.codex lists exactly 0.160.0; the shipped default offers 0.160.0 and no other version', async () => {
+  assert.deepEqual(MCP_VERIFIED.codex, ['0.160.0']);
+  const w = await world({ verified: null }); // no test override: the shipped list decides
+  assert.deepEqual((w.c.mcpView(w.p(CX)) as { offer: unknown }).offer, { state: 'absent' });
+  const other = await world({ verified: null, codexVersion: '0.160.1' });
+  assert.deepEqual(other.c.previewMcp(other.p(CX), SCOPE, {}), { status: 'refused', code: 'unverified' });
+  assert.deepEqual((other.c.mcpView(other.p(CX)) as { offer: unknown }).offer, { state: 'unverified' });
   const w2 = await world({ verified: ['0.159.0'] });
   assert.deepEqual(w2.c.previewMcp(w2.p(CX), SCOPE, {}), { status: 'refused', code: 'unverified' });
   assert.deepEqual((w.c.mcpView(w.p(P1)) as { offer: unknown }).offer, { state: 'pending-qualification' });
