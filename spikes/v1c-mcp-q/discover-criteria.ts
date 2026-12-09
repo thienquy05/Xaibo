@@ -58,15 +58,23 @@ export type State = 'completed' | 'required' | 'denied' | 'failed' | 'none';
 export interface DParsed { valid: boolean; reason: string; name: string | null; state: State; text: string | null; listed: boolean }
 const CONFIRM = /permission|approv|confirm|haven't granted|not granted/i, DENY = /denied|not allowed|disallowed|blocked|rejected/i;
 const KNOWN_A = new Set(['system', 'assistant', 'user', 'result']), KNOWN_G = new Set(['init', 'message', 'tool_use', 'tool_result', 'error', 'result']);
+/** Family X (agy 1.5.6, live, record K amendment): events carry `event` instead of `type`; a tool step is step_update {step_type: tool,
+ *  tool_name, state ACTIVE|DONE|ERROR, tool_info {parameters, output | error}} keyed by conversation_id + step_index; an MCP call is
+ *  call_mcp_tool {ServerName, ToolName}, named here ServerName/ToolName. */
+const KNOWN_X = new Set(['init', 'step_update', 'result']);
+const agyTyped = (text: string | null) => text === null ? null : text.split('\n').map((l) => {
+  try { const e: unknown = JSON.parse(l); return obj(e) && typeof e.event === 'string' && !('type' in e) ? JSON.stringify({ ...e, type: e.event }) : l; } catch { return l; }
+}).join('\n');
 /** Family A (claude -p stream-json; an agy candidate): assistant tool_use / user tool_result / result.permission_denials / system init tools.
  *  Family G (gemini -o stream-json candidate; an agy candidate): top-level tool_use {tool_name, tool_id} / tool_result {tool_id, status}.
  *  Review #5: the name, the result and the confirmation all bind to ONE exact Xaibo call id; a second Xaibo call, a second result for it,
  *  a denial not tied to its id, or a sessions call that names no server is ambiguous attribution: invalid. */
 export function parseDStream(agent: DAgent, text: string | null, truncated: boolean): DParsed {
   const bad = (reason: string): DParsed => ({ valid: false, reason, name: null, state: 'none', text: null, listed: false });
-  const ev = events(text, truncated);
+  const ev = events(agent === 'agy' ? agyTyped(text) : text, truncated);
   if ('reason' in ev) return bad(ev.reason);
-  const famA = agent !== 'gemini', famG = agent !== 'claude';
+  const famA = agent !== 'gemini', famG = agent !== 'claude', famX = agent === 'agy';
+  const steps = new Map<string, string>(); // family X: a step's ACTIVE and its DONE/ERROR are one use of one fixed tool
   let id: string | null = null, name: string | null = null, listed = false, denial = false, ambiguous = false;
   let res: { ok: boolean; text: string | null } | null = null;
   const seen = new Set<string>(); // fix-check #3: a tool-use id may appear once across all tools
@@ -84,7 +92,7 @@ export function parseDStream(agent: DAgent, text: string | null, truncated: bool
   const result = (i: unknown, r: { ok: boolean; text: string | null }) => { if (id === null || i !== id) return; if (res) ambiguous = true; res = r; };
   for (const e of ev.list) {
     const t = e.type as string;
-    if (!(famA && KNOWN_A.has(t)) && !(famG && KNOWN_G.has(t))) { if (JSON.stringify(e).includes('xaibo')) return bad('unknown-shape'); continue; }
+    if (!(famA && KNOWN_A.has(t)) && !(famG && KNOWN_G.has(t)) && !(famX && KNOWN_X.has(t))) { if (JSON.stringify(e).includes('xaibo')) return bad('unknown-shape'); continue; }
     if (t === 'system' && Array.isArray(e.tools) && e.tools.some((x) => typeof x === 'string' && ours(x) && namesServer(x))) listed = true;
     if (t === 'result' && Array.isArray(e.permission_denials)) for (const d of e.permission_denials) {
       if (!obj(d) || typeof d.tool_name !== 'string' || !ours(d.tool_name) || !namesServer(d.tool_name)) continue;
@@ -98,6 +106,23 @@ export function parseDStream(agent: DAgent, text: string | null, truncated: bool
           result(b.tool_use_id, { ok: b.is_error !== true, text: txt });
         }
       }
+    }
+    if (t === 'step_update') { // review: the envelope is checked before any filtering; identity is exact and fixed per step
+      const s = obj(e.step_update) ? e.step_update : null;
+      const okEnv = s && typeof s.conversation_id === 'string' && Number.isInteger(s.step_index) && typeof s.step_type === 'string' && typeof s.state === 'string';
+      if (!okEnv) { if (JSON.stringify(e).includes('xaibo')) return bad('unknown-shape'); continue; }
+      if (s.step_type !== 'tool') continue;
+      const info = obj(s.tool_info) ? s.tool_info : {}, p = obj(info.parameters) ? info.parameters : {};
+      const i = (s.conversation_id as string) + ':' + String(s.step_index);
+      // only call_mcp_tool {ServerName: "xaibo", ToolName: "sessions"} is ours; every other tool gets a fixed name that never matches
+      const n = typeof s.tool_name !== 'string' ? null : s.tool_name !== 'call_mcp_tool' ? 'native'
+        : typeof p.ServerName !== 'string' || typeof p.ToolName !== 'string' ? null : p.ServerName === 'xaibo' && p.ToolName === 'sessions' ? 'xaibo/sessions' : 'call_mcp_tool';
+      if (n === null || (s.state !== 'ACTIVE' && s.state !== 'DONE' && s.state !== 'ERROR')) { if (JSON.stringify(e).includes('xaibo')) return bad('unknown-shape'); continue; }
+      const known = steps.get(i);
+      if (known === undefined) { if (!use(n, i)) return bad('unknown-shape'); steps.set(i, n); }
+      else if (known !== n || s.state === 'ACTIVE') ambiguous = true; // a second ACTIVE, or a later update naming another tool
+      if (s.state === 'DONE') result(i, { ok: true, text: typeof info.output === 'string' ? info.output : null });
+      if (s.state === 'ERROR') result(i, { ok: false, text: obj(info.error) ? [info.error.type, info.error.message].filter((x) => typeof x === 'string').join(' ') : null });
     }
     if (t === 'tool_use' && !use(e.tool_name, e.tool_id)) return bad('unknown-shape');
     if (t === 'tool_result') {

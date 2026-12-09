@@ -80,6 +80,35 @@ test('parseDStream gemini (candidate shapes, unverified): success, confirmation,
   assert.equal(parseDStream('agy', gs(guse(), gres({ output: env(EXP) })), false).state, 'completed');
 });
 
+// agy 1.5.6 family X (live shape, record K amendment): `event` instead of `type`, step_update tool steps keyed by conversation + step
+const CONV = '00000000-0000-4000-8000-0000000000c1';
+const xstep = (i: number, state: string, info: Record<string, unknown> = {}, tool = 'call_mcp_tool') => JSON.stringify({ event: 'step_update',
+  step_update: { conversation_id: CONV, step_index: i, state, step_type: 'tool', tool_name: tool, tool_info: { name: tool, parameters: { Arguments: {}, ServerName: 'xaibo', ToolName: 'sessions' }, ...info } } });
+const xs = (...l: string[]) => [JSON.stringify({ event: 'init', conversation_id: CONV, init: { tools: ['call_mcp_tool'] } }), ...l,
+  JSON.stringify({ event: 'result', result: { conversation_id: CONV, status: 'SUCCESS', denied_actions: [{ action: 'mcp' }] } })].join('\n');
+test('parseDStream agy family X: ACTIVE then DONE/ERROR is one call; the headless permission denial is required; ambiguity stays invalid', () => {
+  const ok = parseDStream('agy', xs(xstep(4, 'ACTIVE'), xstep(4, 'DONE', { output: env(EXP) })), false);
+  assert.deepEqual([ok.valid, ok.name, ok.state, ok.text], [true, 'xaibo/sessions', 'completed', env(EXP)]);
+  const denied = xs(xstep(4, 'ACTIVE'), xstep(4, 'ERROR', { error: { type: 'TOOL_ERROR', message: 'permission check failed for mcp "xaibo/sessions": user denied permission for mcp(xaibo/sessions)' } }));
+  assert.equal(parseDStream('agy', denied, false).state, 'required');
+  assert.equal(parseDStream('agy', xs(xstep(2, 'ACTIVE', {}, 'read_file'), xstep(2, 'DONE', { output: 'x' }, 'read_file')), false).state, 'none');
+  assert.equal(parseDStream('agy', xs(xstep(4, 'DONE', { output: env(EXP) })), false).state, 'completed'); // a step seen only when done
+  assert.equal(parseDStream('agy', xs(xstep(4, 'ACTIVE'), xstep(4, 'ACTIVE')), false).reason, 'ambiguous-call');
+  assert.equal(parseDStream('agy', xs(xstep(4, 'ACTIVE'), xstep(5, 'ACTIVE'), xstep(5, 'DONE', { output: env(EXP) })), false).reason, 'ambiguous-call');
+  assert.equal(parseDStream('agy', xs(xstep(4, 'ACTIVE'), xstep(4, 'DONE', { output: env(EXP) }), xstep(4, 'ERROR')), false).reason, 'ambiguous-call');
+  assert.equal(parseDStream('agy', xs(JSON.stringify({ event: 'step_update', step_update: { step_type: 'tool', state: 'ACTIVE', tool_name: 'call_mcp_tool', tool_info: { parameters: { ServerName: 'xaibo', ToolName: 'sessions' } } } })), false).reason, 'unknown-shape'); // no step key
+  assert.equal(parseDStream('agy', xs(JSON.stringify({ event: 'tool_call', server: 'xaibo' })), false).reason, 'unknown-shape');
+  // fix-check: identity fixed per step; exact ServerName/ToolName; the envelope is checked before filtering
+  assert.equal(parseDStream('agy', xs(xstep(4, 'ACTIVE'), xstep(4, 'DONE', { output: env(EXP) }, 'read_file')), false).reason, 'ambiguous-call');
+  const other = (srv: string, i = 4, state = 'ACTIVE', info: Record<string, unknown> = {}) => JSON.stringify({ event: 'step_update', step_update: { conversation_id: CONV, step_index: i, state, step_type: 'tool',
+    tool_name: 'call_mcp_tool', tool_info: { parameters: { ServerName: srv, ToolName: 'sessions' }, ...info } } });
+  assert.equal(parseDStream('agy', xs(other('other_xaibo'), other('other_xaibo', 4, 'DONE', { output: env(EXP) })), false).state, 'none');
+  assert.equal(parseDStream('agy', xs(xstep(4, 'ACTIVE'), other('other_xaibo', 4, 'DONE', { output: env(EXP) })), false).reason, 'ambiguous-call');
+  assert.equal(parseDStream('agy', xs(xstep(4, 'ACTIVE'), xstep(4, 'DONE', { output: env(EXP) }), JSON.stringify({ event: 'step_update', step_update: { state: 'DONE', note: 'xaibo' } })), false).reason, 'unknown-shape');
+  assert.equal(parseDStream('agy', xs(xstep(4, 'ACTIVE'), xstep(4, 'CANCELLED')), false).reason, 'unknown-shape');
+  assert.equal(parseDStream('claude', xs(xstep(4, 'ACTIVE')), false).reason, 'stream-malformed'); // family X only for agy
+});
+
 const op = (o: Partial<DOp> = {}): DOp => ({ exit: 0, changes: [{ tree: 'home', rel: '.gemini/settings.json', kind: 'modified' }], keys: [{ tree: 'home', rel: '.gemini/settings.json', diff: { added: ['/mcpServers/xaibo/command', '/mcpServers/xaibo/args/0', '/mcpServers/xaibo/args/1'], removed: [], changed: [] } }], ...o });
 const hit = { tree: 'home' as const, rel: '.gemini/settings.json', path: '/mcpServers/xaibo', command: true, args: true, types: ['args:array', 'command:string'], env: false, trust: false };
 const rm0 = { exit: 0, changes: [], keys: [], equalS0: true, left: 0 };
