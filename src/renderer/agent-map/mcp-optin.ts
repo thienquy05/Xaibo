@@ -48,6 +48,15 @@ export const allowReason = (s: Selection): string | null => {
 };
 /** A stable key for comparing the access a preview was made for with the current selection. */
 export const accessKey = (a: McpAccessWire | null) => JSON.stringify(a);
+
+/** V1C-T09f (XAIBO-PROD-766): the opt-in's debounced configuration preview. run() replaces any pending call; each call gets current(),
+ *  false once a newer run() or cancel() happened, so a late reply never lands. Allow access cancels first: the service keeps one preview
+ *  per profile, so a late preview would evict the one being applied (preview-invalid). */
+export function previewer(ms: number): { run(fn: (current: () => boolean) => void): void; cancel(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined, gen = 0;
+  const cancel = () => { clearTimeout(timer); timer = undefined; gen++; };
+  return { cancel, run(fn) { cancel(); const g = gen; timer = setTimeout(() => { timer = undefined; fn(() => g === gen); }, ms); } };
+}
 /** A project candidate's identity as the grant holds it. */
 export const projectOf = (c: { kind: string; uid?: string; key?: string; path?: string }): McpProjectWire | null =>
   (c.kind === 'project' && c.uid ? { kind: 'project', uid: c.uid } : c.kind === 'repo' && c.key ? { kind: 'repo', key: c.key } : c.kind === 'cwd' && c.path ? { kind: 'cwd', path: c.path } : null);

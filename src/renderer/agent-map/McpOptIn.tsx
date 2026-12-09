@@ -10,7 +10,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ConnectReply, McpCandidate, McpCandidatesReply, McpGrantReply, McpProjectWire, McpProposeReply, McpSaved } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
-import { accessKey, accessOf, allowReason, capability, CAUTION, DETAILS, fromSaved, MEASURED, overheadText, projectKey, projectOf, scopeLine } from './mcp-optin.ts';
+import { accessKey, accessOf, allowReason, capability, CAUTION, DETAILS, fromSaved, MEASURED, overheadText, previewer, projectKey, projectOf, scopeLine } from './mcp-optin.ts';
 
 export interface McpOptInApi {
   mcpCandidates(list: 'profiles' | 'projects' | 'usage', cursor: string | null, filter: string | null): Promise<McpCandidatesReply>;
@@ -84,13 +84,14 @@ export function McpOptIn({ open, edit: given, reload, agent, agentName, profileI
   const access = accessOf(sel), key = accessKey(access), why = allowReason(sel);
   const keyRef = useRef(key);
   keyRef.current = key;
-  useEffect(() => { // the configuration preview for the current selection (debounced); a superseded one is dropped
+  const previews = useRef(previewer(300)).current; // V1C-T09f: Allow cancels it; a late reply never lands
+  useEffect(() => { // the configuration preview for the current selection (debounced); a superseded or cancelled one is dropped
     if (open === null || !access || busy || edit) return; // the editor changes no configuration
-    const t = setTimeout(() => {
-      within(api.mcpPreview(profileId, access)).then((r) => { if (keyRef.current === key) setPreview(r.status === 'preview' ? { key, previewId: r.previewId, lines: r.steps.flatMap((s) => [s.target, ...s.diff.map((d) => `+ ${d.pointer} = ${JSON.stringify(d.new)}`)]) } : { key, error: outcome(r.status === 'refused' ? r.code : 'failed') }); },
-        () => { if (keyRef.current === key) setPreview({ key, error: "Couldn't prepare the preview. Nothing was changed." }); });
-    }, 300);
-    return () => clearTimeout(t);
+    previews.run((current) => {
+      within(api.mcpPreview(profileId, access)).then((r) => { if (current() && keyRef.current === key) setPreview(r.status === 'preview' ? { key, previewId: r.previewId, lines: r.steps.flatMap((s) => [s.target, ...s.diff.map((d) => `+ ${d.pointer} = ${JSON.stringify(d.new)}`)]) } : { key, error: outcome(r.status === 'refused' ? r.code : 'failed') }); },
+        () => { if (current() && keyRef.current === key) setPreview({ key, error: "Couldn't prepare the preview. Nothing was changed." }); });
+    });
+    return () => previews.cancel();
   }, [key, open]);
   if (open === null) return null;
   const cap = capability({ sessions: !!access?.sessions, usage: !!access?.usage.length, control: !!access?.control });
@@ -122,6 +123,7 @@ export function McpOptIn({ open, edit: given, reload, agent, agentName, profileI
     setFresh(e); setMustReload(false); setSaid(`Current grant loaded (revision ${e.revision}). Review your edits, then save.`);
   };
   const allow = async () => {
+    previews.cancel(); // V1C-T09f: before the preview is read, so no late preview evicts the one applied
     if (!access || busy || !estimates) return;
     setBusy(true); setSaid('Applying changes');
     let id = preview && preview.key === key && 'previewId' in preview ? preview.previewId : null;

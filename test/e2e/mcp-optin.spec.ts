@@ -312,12 +312,20 @@ test('Xaibo MCP: an interrupt request shows Interrupt requested on the requestin
   const row = () => pane.getByRole('table').getByRole('row', { name: /Xaibo MCP/ });
   await pane.getByRole('button', { name: 'Preview Xaibo MCP' }).click();
   const sheet = page.getByRole('dialog', { name: 'Let Codex read Xaibo history?' });
-  await sheet.getByRole('checkbox', { name: /owned mcp/ }).first().check({ timeout: 20_000 });
-  await sheet.getByRole('switch', { name: 'Allow interrupts' }).check();
-  await sheet.getByText('Details', { exact: true }).click();
-  await expect(sheet.locator('pre')).toContainText('/mcp_servers/xaibo', { timeout: 20_000 }); // the preview for this selection has settled: an Allow within the 300 ms preview debounce races it (the late preview evicts the one being applied: preview-invalid)
   await answer(r.app!, [1]);
+  // V1C-T09f: the renderer clock (installed before the first selection change, so every debounce timer is on it) holds the 300 ms preview
+  // debounce pending, so Allow certainly starts inside it; the clock then runs while main's confirmation is open (the stub answers after
+  // 900 ms of real time). Before the fix the pending preview fired there and evicted the preview being applied: "Couldn't enable Xaibo MCP
+  // (preview-invalid)".
+  await sheet.getByRole('checkbox', { name: /owned mcp/ }).first().waitFor({ timeout: 20_000 });
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000)); // paused: nothing on the fake clock fires until runFor
+  await sheet.getByRole('checkbox', { name: /owned mcp/ }).first().check();
+  await sheet.getByRole('switch', { name: 'Allow interrupts' }).check(); // the preview stays pending on the fake clock
   await sheet.getByRole('button', { name: 'Allow access' }).click();
+  await page.clock.runFor(1_000);
+  await page.clock.resume();
+  await expect(sheet.getByText(/preview-invalid/)).toHaveCount(0);
   await expect(sheet).toBeHidden({ timeout: 20_000 });
   await expect(row()).toContainText('On · Interrupts on', { timeout: 20_000 });
   const reg = block(codexHome)!.args[1]!;

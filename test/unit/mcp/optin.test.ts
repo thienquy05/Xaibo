@@ -2,9 +2,10 @@
 // opt-in sheet's selection-aware disclosure and overhead line, the renderer port requests (exact keys, bounds) and the service answers.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { parseMcpView, parsePortMessage, parsePortRequest, type IntegrationDetail, type McpView } from '../../../src/shared/ipc.ts';
 import { mcpRows } from '../../../src/renderer/agent-map/integration-panel.ts';
-import { accessOf, allowReason, capability, CAUTION, DETAILS, fromSaved, MEASURED, overheadText, scopeLine, TOO_MANY } from '../../../src/renderer/agent-map/mcp-optin.ts';
+import { accessOf, allowReason, capability, CAUTION, DETAILS, fromSaved, MEASURED, overheadText, previewer, scopeLine, TOO_MANY } from '../../../src/renderer/agent-map/mcp-optin.ts';
 import type { McpControlEntry } from '../../../src/shared/ipc.ts';
 import { answerIntegrations, type Connect } from '../../../src/service/integrations-ipc.ts';
 
@@ -118,7 +119,7 @@ test('service answers: preview in the telemetry shapes, revoke, removal preview;
   assert.equal(r1.result.steps?.length, 1);
   assert.deepEqual((await answerIntegrations(d, { v: 1, type: 'mcpRevoke', id: 2, profileId: P, revision: 3 }, {}) as { result: unknown }).result, { status: 'revoked' });
   assert.deepEqual((await answerIntegrations(d, { v: 1, type: 'mcpRemovalPreview', id: 3, profileId: P }, {}) as { result: unknown }).result, { status: 'refused', code: 'not-connected' });
-  assert.deepEqual(calls, ['preview:' + JSON.stringify(access), 'revoke:3', 'removal:codex-mcp']);
+  assert.deepEqual([...calls], ['preview:' + JSON.stringify(access), 'revoke:3', 'removal:codex-mcp']);
   const Q = '00000000-0000-4000-8000-0000000f9199';
   assert.deepEqual((await answerIntegrations(d, { v: 1, type: 'mcpPreview', id: 4, profileId: Q, access }, {}) as { result: unknown }).result, { status: 'refused', code: 'profile-not-found' });
   assert.deepEqual((await answerIntegrations({ ...d, readOnly: true }, { v: 1, type: 'mcpRevoke', id: 5, profileId: P, revision: 3 }, {}) as { result: unknown }).result, { status: 'refused', code: 'read-only' });
@@ -181,6 +182,43 @@ test('T09c service: mcpPropose passes the proposal at the revision read; a read-
   const d = { readOnly: false, connect: () => c, profile: (id: string) => (id === P ? prof : undefined), profiles: () => [prof] };
   const access = { sessions: null, usage: ['k1'], control: false };
   assert.deepEqual((await answerIntegrations(d, { v: 1, type: 'mcpPropose', id: 1, profileId: P, revision: 3, access }, {}) as { result: unknown }).result, { status: 'confirm', proposalId: PV });
-  assert.deepEqual(calls, ['3:' + JSON.stringify(access)]);
+  assert.deepEqual([...calls], ['3:' + JSON.stringify(access)]);
   assert.deepEqual((await answerIntegrations({ ...d, readOnly: true }, { v: 1, type: 'mcpPropose', id: 1, profileId: P, revision: 3, access }, {}) as { result: unknown }).result, { status: 'refused', code: 'read-only' });
 });
+
+test('V1C-T09f: the preview debounce: only the latest selection previews; cancel() stops a pending call; a late reply after cancel or a newer run is dropped', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const p = previewer(300), calls: string[] = [];
+  p.run(() => calls.push('a'));
+  p.run(() => calls.push('b'));
+  t.mock.timers.tick(299);
+  assert.deepEqual([...calls], []);
+  t.mock.timers.tick(1);
+  assert.deepEqual([...calls], ['b']); // 300 ms after the last change, the latest selection only
+  p.run(() => calls.push('c'));
+  p.cancel(); // Allow starts
+  t.mock.timers.tick(1_000);
+  assert.deepEqual([...calls], ['b']); // the pending preview never fires
+  let current = () => true;
+  p.run((c) => { current = c; });
+  t.mock.timers.tick(300);
+  assert.equal(current(), true); // in flight
+  p.cancel();
+  assert.equal(current(), false); // its late reply is dropped (security review 1)
+  let older = () => true, newer = () => false;
+  p.run((c) => { older = c; });
+  t.mock.timers.tick(300);
+  p.run((c) => { newer = c; });
+  t.mock.timers.tick(300);
+  assert.deepEqual([older(), newer()], [false, true]);
+});
+
+test('V1C-T09f: allow() cancels the pending preview before anything else; the preview effect cancels on cleanup (close, unmount, a new selection)', () => {
+  const src = readFileSync(new URL('../../../src/renderer/agent-map/McpOptIn.tsx', import.meta.url), 'utf8');
+  const allow = src.slice(src.indexOf('const allow = async () => {'));
+  assert.match(allow, /^const allow = async \(\) => \{\n\s*previews\.cancel\(\);/); // security review 2: first line, before the preview is read
+  assert.match(src, /previews\.run\(\(current\) => \{/);
+  assert.match(src, /return \(\) => previews\.cancel\(\);/); // security review 4
+  assert.equal((src.match(/if \(current\(\) && keyRef\.current === key\)/g) ?? []).length, 2); // both reply paths check the generation
+});
+
