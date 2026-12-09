@@ -18,6 +18,7 @@ import { randomInt } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { constants, copyFileSync, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
+import { parse as parseToml } from 'smol-toml';
 import { openStore } from '../../src/service/store/db.ts';
 import { BlockError, activePart, ctx, die, finish as bfinish, guardCompare as bguardCompare, init as binit, journal as bjournal, lsofNonLoopback, mk, noLinks, put, qInstall, qRemove, readJson,
   snapGuard as bsnapGuard, version as bversion, done as bdone, type Ctx } from './block.ts';
@@ -114,8 +115,19 @@ function codexSole(c: Ctx): boolean {
     noLinks(f.startsWith(c.profiles) ? c.profilesBase : c.projectBase, f);
     if (!existsSync(f)) return true;
     const st = lstatSync(f);
-    return st.isFile() && st.size <= 1 << 20 && !/xaibo/i.test(readFileSync(f, 'utf8'));
+    return st.isFile() && st.size <= 1 << 20 && codexTomlSole(readFileSync(f, 'utf8'));
   });
+}
+/** Live run 2026-12-09: a bare /xaibo/i matched a project trust entry for a path under the repo. A competing registration is an
+ *  mcp_servers entry whose name, command or args mention xaibo, or Part Q's marker block (other tables, e.g. project trust paths, are ignored); an unparsable file refuses. */
+export function codexTomlSole(text: string): boolean {
+  if (/^\s*#\s*>>>\s*xaibo/im.test(text)) return false;
+  let t: Record<string, unknown>;
+  try { t = parseToml(text) as Record<string, unknown>; } catch { return false; }
+  const s = t.mcp_servers;
+  if (s === undefined) return true;
+  if (typeof s !== 'object' || s === null || Array.isArray(s)) return false;
+  return Object.entries(s).every(([name, v]) => !/xaibo/i.test(name) && !/xaibo/i.test(JSON.stringify(v)));
 }
 
 /** agy b2's allowance: the four exact rules in agy-a's settings.json (backed up at snap; jq.ts restore puts the file back). */

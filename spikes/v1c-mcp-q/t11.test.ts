@@ -15,7 +15,7 @@ import { writeFakeClaude } from '../../test/helpers/fake-claude.ts';
 import { ctx, type Ctx } from './block.ts';
 import { jqCtx, jsnap } from './jq.ts';
 import { CLAUDE_ALLOW, NO_TOOL_SEARCH, READ_TOOLS, evaluateT11, toolName, type Label, type TAgent } from './t11-criteria.ts';
-import { tactive, tallow, tcall, tctx, tdone, tfinish, tinit, tinstall, tload, tp, tremove, trestore, tsole, tversion } from './t11.ts';
+import { codexTomlSole, tactive, tallow, tcall, tctx, tdone, tfinish, tinit, tinstall, tload, tp, tremove, trestore, tsole, tversion } from './t11.ts';
 
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -210,4 +210,15 @@ test('one run at a time across parts; the live CLI refuses test overrides', asyn
   assert.equal(await tfinish(x, true), true);
   await assert.rejects(tinit(x, 'codex'), /earlier t11 raw dir/);
   assert.equal(existsSync(join(jqCtx(tctx(x)).raw, 'discover', 'codex', 'journal.json')), true); // block's codex part lives in t11's tree
+});
+
+// Live run 2026-12-09: a Codex project trust entry for a path under the repo (named Xaibo) refused the sole check; only a real registration may
+test('codex sole-source: a trust entry naming a path with xaibo passes; an mcp server, the marker block or an unparsable file refuses', () => {
+  assert.equal(codexTomlSole('model = "o3"\n[projects."/tmp/Xaibo/x"]\ntrust_level = "trusted"\n'), true);
+  assert.equal(codexTomlSole(''), true);
+  assert.equal(codexTomlSole('[mcp_servers.xaibo]\ncommand = "/bin/true"\n'), false);
+  assert.equal(codexTomlSole('[mcp_servers.Other]\ncommand = "/d/integrations/bin/xaibo-mcp"\n'), false);
+  assert.equal(codexTomlSole('[mcp_servers.other]\ncommand = "/bin/sh"\nargs = ["/d/bin/xaibo-mcp", "--registration", "x"]\n'), false);
+  assert.equal(codexTomlSole('# >>> xaibo mcp\n# <<< xaibo mcp\n'), false);
+  assert.equal(codexTomlSole('this is = = not toml'), false);
 });
