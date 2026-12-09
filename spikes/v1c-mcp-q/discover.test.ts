@@ -11,7 +11,7 @@ import { mcpCommand } from '../../src/service/integrations/mcp.ts';
 import { readGrants } from '../../src/mcp/grants.ts';
 import { PROMPT_C, ctx, put, type Ctx } from './block.ts';
 import { PINNED, evaluateDiscover, type DAgent } from './discover-criteria.ts';
-import { argvFor, callD, dactive, lAllow, dfinish, dinit, djournal, dload, done, launchedIds, lBlocked, lCheck, lEnd, lGrant, lOp, lPlace, lPlan, lPrompt, lProbe, lSnap, lSole,
+import { PROMPT_CN, argvFor, callD, dactive, lAllow, dfinish, dinit, djournal, dload, done, launchedIds, lBlocked, lCheck, lEnd, lGrant, lOp, lPlace, lPlan, lPrompt, lProbe, lSnap, lSole,
   market, rOp, rRestore, rSnap, waitsup } from './discover.ts';
 
 const dirs: string[] = [];
@@ -308,7 +308,7 @@ test('argv: exact agent commands, no injected config or bypass flag; the allowan
   assert.ok(argvFor(w, 'claude', 'install', 'r-mcp-json', bin).includes('CLAUDE_CONFIG_DIR=' + join(w.home('claude', 'b'), '.claude')));
   const prompt = argvFor(w, 'claude', 'prompt', 'mcp-json', bin);
   all.push(prompt);
-  assert.deepEqual(tail(prompt, 6), [bin, '-p', PROMPT_C, '--output-format', 'stream-json', '--verbose']);
+  assert.deepEqual(tail(prompt, 6), [bin, '-p', PROMPT_CN, '--output-format', 'stream-json', '--verbose']); // D-C-11: names the exact tool
   assert.equal(prompt.includes('/usr/bin/env'), false);
   assert.throws(() => argvFor(w, 'claude', 'prompt', 'mcp-json', 'claude'), /absolute path/);
   for (const x of all) for (const f of FORBIDDEN) assert.equal(x.includes(f), false, f);

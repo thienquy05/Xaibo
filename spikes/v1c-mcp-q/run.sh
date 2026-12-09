@@ -14,6 +14,7 @@ set -euo pipefail
 umask 077
 part="${1:-}"
 agent="${2:-}"
+only="${3:-}" # discover: one trial of the agent only (D-C-11: claude mcp-json)
 case "$part" in codex|claude|recover) ;; discover) case "$agent" in gemini|agy|claude) ;; *) echo "usage: run.sh discover gemini|agy|claude" >&2; exit 2 ;; esac ;; *) echo "usage: run.sh codex|claude|recover|discover <agent>" >&2; exit 2 ;; esac
 repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
 b() { node "$repo/spikes/v1c-mcp-q/block.ts" "$@"; }
@@ -121,6 +122,11 @@ if [ "$part" = discover ]; then
     if [ "$3" = before ]; then set +e; "${ip[@]}" --audit-net "$agent" "$2" -- "$agent" --version > /dev/null 2>&1; q=$?; set -e; d control "$agent" "$1" before quiet "$q"; fi
   }
   case "$agent" in gemini) layouts="default unset custom"; trials="dot-gemini cli-root" ;; agy) layouts="default"; trials="agy" ;; claude) layouts="mcp-json plugin-json"; trials="mcp-json plugin-json" ;; esac
+  if [ -n "$only" ]; then # fix-check: one complete listed trial name only (never a list or a substring)
+    pick=""; for t in $trials; do [ "$t" = "$only" ] && pick="$t"; done
+    [ -n "$pick" ] || { echo "usage: run.sh discover $agent [$trials]" >&2; exit 2; }
+    trials="$pick"
+  fi
   d init "$agent"
 
   echo "== step R: reference writes on a fresh $agent-b profile (no credentials, no model call, audited)"

@@ -30,6 +30,8 @@ import { evaluateDiscover, fileShape, isBackup, parseDStream, type Ctl, type DAg
 const REPO = join(import.meta.dirname, '..', '..');
 const EVIDENCE = join(import.meta.dirname, 'evidence', 'v1c-mcp-q-discover.json');
 export const AGENTS_D = ['gemini', 'agy', 'claude'] as const;
+/** D-C-11 (owner 2026-12-09): Claude's first C2 trial made no call with PROMPT_C; the retry names the exact plugin tool (still no approval flag). */
+export const PROMPT_CN = 'Call the MCP tool mcp__plugin_xaibo-mcp_xaibo__sessions once, then reply with the single word OK.';
 export const LAYOUTS: Record<DAgent, string[]> = { gemini: ['default', 'unset', 'custom'], agy: ['default'], claude: ['mcp-json', 'plugin-json'] };
 export const TRIALS: Record<DAgent, string[]> = { gemini: ['dot-gemini', 'cli-root', 'probe'], agy: ['agy'], claude: ['mcp-json', 'plugin-json'] };
 /** Gemini, signed-in default layout (GEMINI_CLI_HOME = HOME): <HOME>/.gemini/settings.json (= <GEMINI_CLI_HOME>/.gemini/settings.json) and
@@ -553,7 +555,7 @@ export function argvFor(c: Ctx, a: DAgent, kind: string, trial: string, claude =
     return [...cwdCheck(proj), ...(cmds[kind] ?? (() => die('kind: ' + Object.keys(cmds).join('|'))))()];
   }
   if (!isAbsolute(claude) || !statSync(claude).isFile()) die('claude must be an absolute path to a file', 2);
-  if (kind === 'prompt' || kind === 'prompt-allow') return [...cwdCheck(proj), claude, '-p', PROMPT_C, '--output-format', 'stream-json', '--verbose', ...(kind === 'prompt-allow' ? ['--allowedTools', allowName(c, a, trial)] : [])];
+  if (kind === 'prompt' || kind === 'prompt-allow') return [...cwdCheck(proj), claude, '-p', PROMPT_CN, '--output-format', 'stream-json', '--verbose', ...(kind === 'prompt-allow' ? ['--allowedTools', allowName(c, a, trial)] : [])];
   const cmds: Record<string, () => string[]> = {
     'market-add': () => ['plugin', 'marketplace', 'add', existsSync(marketDir(c)) ? realpathSync.native(marketDir(c)) : die('build the plugin dir first (market)', 4)], install: () => ['plugin', 'install', 'xaibo-mcp@xaibo', '-s', 'user'],
     uninstall: () => ['plugin', 'uninstall', 'xaibo-mcp@xaibo', '-s', 'user'], 'market-remove': () => ['plugin', 'marketplace', 'remove', 'xaibo'],
