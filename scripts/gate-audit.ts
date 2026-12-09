@@ -17,6 +17,10 @@
 // setuid /bin/ps cannot run, so main's PTY teardown fails closed (pty_teardown_failed, reported): leftover PTY processes are killed by
 // pid (pid, start time and command still matching) after main exits. The Codex app-server and Agent protocol (ACP) launches need /bin/ps for their
 // identity and refuse under the profile, so they are not audited here (owner 2026-12-03, as owned-controls/acp E2E).
+// V1C-T11 (--mcp; record N r2.1, D-C-15): scripts/gate-audit-mcp.ts drives direct clients of the deployed xaibo-mcp under the same profile
+// across startup, idle, service kill and quit (rows A1-A8), with positive controls through the MCP chain before, during quit and after.
+// Shutdown [N1]: the service needs its clean service_exit (code 0) at quit; Electron helpers that end during quit have no terminal record
+// (main logs no child-process-gone), so they are reported as helpersUnverifiedAtQuit for an explicit gate disposition, never as a pass.
 // XAIBO-PROD-670 (V1M-T17c2, GM-M6): --missions seeds the T17c1 declared mission load (and a running run) into the data dir first, so
 // the service's mission store, boot reconciliation (both boots) and 2 s report scan run under the profile. Limit (review 3): without
 // provisioned principals main starts no mission children (admission, supervisor, launcher), and those children are not logged, so a kill
@@ -30,8 +34,9 @@ import { parseArgs } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { gitStatus, parseNetLog, treeHashes } from '../test/e2e/audit.ts';
 import { addRunningRun, seedMissions } from '../test/perf/missions-load.ts';
+import { mcpAudit } from './gate-audit-mcp.ts';
 
-const { values } = parseArgs({ options: { 'idle-s': { type: 'string', default: '300' }, missions: { type: 'boolean', default: false }, pty: { type: 'boolean', default: false } } });
+const { values } = parseArgs({ options: { 'idle-s': { type: 'string', default: '300' }, missions: { type: 'boolean', default: false }, pty: { type: 'boolean', default: false }, mcp: { type: 'boolean', default: false } } });
 const IDLE_MS = Number(values['idle-s']) * 1000;
 const REPO = path.resolve(import.meta.dirname, '..');
 const BIN = path.join(REPO, 'release', 'mac-arm64', 'Xaibo.app', 'Contents', 'MacOS', 'Xaibo');
@@ -78,6 +83,9 @@ const controlQuit = await Promise.race([controlClosed, sleep(20_000).then(() => 
 if (!controlQuit) { control.kill('SIGKILL'); await controlClosed; }
 script('claude', 'echo "2.1.319 (Claude Code)"');
 
+const mcp = values.mcp ? await mcpAudit({ root, home, dataDir, profile: PROFILE, resources: path.join(path.dirname(path.dirname(BIN)), 'Resources', 'bin'),
+  seaNode: path.join(REPO, '.cache', 'node-official', 'node-v26.10.0-darwin-arm64', 'bin', 'node'), control: path.join(REPO, 'spikes', 's10', 'control.ts') }) : null;
+if (mcp) await mcp.controls('before');
 const seeded = values.missions ? await seedMissions(dataDir) : null;
 if (seeded) await addRunningRun(dataDir, 0);
 /** What the app made of the seeded load: the running runs were paused at boot (journal rows added, none left running). */
@@ -151,6 +159,7 @@ const servicePid = () => [...descendants()].find(([, cmd]) => cmd.includes('node
 const reached: Record<string, boolean> = {};
 reached.startup = await until(() => count('service_ready') >= 1, 30_000);
 sample();
+if (mcp) await mcp.startup();
 const idleStart = Date.now();
 let ptyControl: { written: string | null; shellPid: number; status: number } | null = null;
 if (pw) {
@@ -181,17 +190,23 @@ if (pw) {
 }
 await sleep(Math.max(0, IDLE_MS - (Date.now() - idleStart)));
 reached.idle = app.exitCode === null && app.signalCode === null;
+if (mcp) await mcp.afterIdle();
 // gate r1 j3: the PTY root (same pid and start) must still be live just before the service kill, so the restart is seen with a live PTY
 const ptyRootAlive = pw !== null && ptyRoot !== undefined && table().some((r) => r.pid === ptyRoot && ident(r) === ptyRootId);
 const killed = servicePid();
 if (killed) process.kill(killed, 'SIGKILL');
+if (mcp) await mcp.outage();
 reached['service kill and restart'] = killed !== undefined && await until(() => count('service_ready') >= 2, 30_000);
 await sleep(5_000);
 sample();
+if (mcp) { await mcp.afterRestart(); await mcp.beforeQuit(); }
+const helpersAtQuit = [...descendants().values()].filter((c) => c.includes('--type=')).length;
 running = false; // shutdown: every process is expected to go
 clearInterval(timer);
 app.kill('SIGTERM');
+const quitControl = mcp?.controls('quit');
 const exit = await Promise.race([exited, sleep(20_000).then(() => null)]);
+await quitControl;
 reached.shutdown = exit !== null;
 if (!exit) app.kill('SIGKILL');
 // V1A-T08: PTY processes main could not tear down (ps unavailable under the profile), killed by pid while pid, start and command still match
@@ -200,6 +215,10 @@ if (pw) {
   for (const r of table()) if (ptySeen.get(r.pid) === ident(r)) { try { process.kill(r.pid, 'SIGKILL'); ptyLeftoversKilled++; } catch { /* gone */ } }
   await Promise.race([pw.close().catch(() => undefined), sleep(5_000)]);
 }
+let mcpResult: Awaited<ReturnType<NonNullable<typeof mcp>['finish']>> | null = null;
+if (mcp) { await mcp.afterExit(); await mcp.controls('after'); mcpResult = await mcp.finish(); }
+const serviceExits = log().filter((e) => e.event === 'service_exit') as { event: string; code?: unknown }[];
+const serviceExitAtQuit = serviceExits.at(-1)?.code ?? null;
 const controlAttributed = ptyControl !== null && ptyRoot !== undefined && ptyControl.shellPid === ptyRoot && ptyControl.status === 128 + 9;
 
 const unexpected = vanished.filter((pid) => pid !== killed);
@@ -216,6 +235,7 @@ const result = {
   netlog: { parsed: nl.parsed, events: nl.events, nonLoopback: nl.nonLocal, types: nl.types }, // types: the non-loopback event types (diagnosis)
   repoUnchanged: gitStatus(REPO) === gitBefore, fixtureStoresUnchanged: stores() === storesBefore,
   ...(seeded ? { missions: { seeded, rowsAtLaunch, ...missionsAfter(rowsAtLaunch) } } : {}),
+  ...(mcpResult ? { mcp: mcpResult, quit: { serviceExitAtQuit, helpersUnverifiedAtQuit: helpersAtQuit } } : {}),
   // V1A-T08: agent children (P2), outside Xaibo's checks; the control's kill is the one expected death
   ...(pw ? { agentChildren: { ptyRootSeen: ptyRoot !== undefined, ptyRootAliveBeforeServiceKill: ptyRootAlive, processesSeen: ptySeen.size, vanishedWhileRunning: ptyVanished.length,
     killed: controlAttributed ? 1 : 0, control: { inputWritten: ptyControl?.written ?? null, inPtySubtree: ptyControl !== null && ptyControl.shellPid === ptyRoot,
@@ -223,7 +243,7 @@ const result = {
     ptyTeardownFailedLogged: count('pty_teardown_failed'), leftoversKilled: ptyLeftoversKilled },
   unaudited: 'Codex app-server and Agent protocol (ACP) launches: setuid /bin/ps cannot run under sandbox-exec, so they refuse; not audited here (owner 2026-12-03)' } : {}),
 };
-const pass = (!pw || (controlAttributed && ptyRootAlive)) && (!result.missions || result.missions.processedAtBoot) && Object.values(reached).every(Boolean) && result.killedServiceDetected && controlDetected && controlQuit && result.childrenKilled === 0 && unexpected.length === 0 && exit?.code === 0 && exit.signal === null
+const pass = (!mcpResult || (mcpResult.pass && serviceExitAtQuit === 0)) && (!pw || (controlAttributed && ptyRootAlive)) && (!result.missions || result.missions.processedAtBoot) && Object.values(reached).every(Boolean) && result.killedServiceDetected && controlDetected && controlQuit && result.childrenKilled === 0 && unexpected.length === 0 && exit?.code === 0 && exit.signal === null
   && result.serviceRestarts === 1 && nl.parsed && nl.nonLocal === 0 && result.repoUnchanged && result.fixtureStoresUnchanged;
 const out = path.join(REPO, '.cache', 'gate-audit');
 mkdirSync(out, { recursive: true });
