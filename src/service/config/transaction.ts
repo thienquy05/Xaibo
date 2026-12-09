@@ -34,7 +34,8 @@ export type Route = (typeof ROUTES)[number];
 /** The OTel routes: each entry names the otlp registration it provisioned, and its file holds a token (written owner-only). */
 export const OTEL_ROUTES: ReadonlySet<Route> = new Set<Route>(['claude-otel', 'codex-otel']);
 /** Routes whose entry names an MCP grant (revoked first by revert). */
-export const MCP_ROUTES: ReadonlySet<string> = new Set<Route>(['codex-mcp', 'agy-mcp']);
+// V1C-J-E2: claude-mcp-plugin too (revoke-first removal and cleanup, sweepMcp keeps its registration); apply()/revert() still refuse it
+export const MCP_ROUTES: ReadonlySet<string> = new Set<Route>(['codex-mcp', 'agy-mcp', 'claude-mcp-plugin']);
 /** P6-T02 (EC-73, FR-33): the retention offer's target value. */
 export const RETENTION_DAYS = 45;
 export type Op = { op: 'set' | 'append'; pointer: string; value: unknown };

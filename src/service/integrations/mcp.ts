@@ -18,11 +18,12 @@ import { twoEolBlock } from '../catalog/setup-plans.ts';
 import { codexMcpEdit, REG_PLACEHOLDER } from '../config/toml-mcp.ts';
 import { apply, ConfigError, MCP_ROUTES, plan, planText, readFile, readManifest, resolveTarget, revert, type Bounds, type ManifestEntry, type Plan } from '../config/transaction.ts';
 import { createGrant, dropGrant, updateGrant } from '../mcp-grants.ts';
+import { mcpPluginRegistered } from '../adapters/claude/setup.ts';
 
 /** The agents whose MCP grants Connect manages (R9); every grant of these agents is Connect-managed (sweepMcp drops one no entry names). */
-export const MCP_CONNECT_AGENTS: ReadonlySet<string> = new Set(['codex', 'agy']);
+export const MCP_CONNECT_AGENTS: ReadonlySet<string> = new Set(['codex', 'agy', 'claude']); // V1C-J-E2: claude
 /** V1C-J-C2 (security review 3): the one route per agent; the route is always derived from the profile's agent, never from a request. */
-export const MCP_ROUTE = { codex: 'codex-mcp', agy: 'agy-mcp' } as const;
+export const MCP_ROUTE = { codex: 'codex-mcp', agy: 'agy-mcp', claude: 'claude-mcp-plugin' } as const; // V1C-J-E2: the Claude MCP plugin route
 export type McpAgent = keyof typeof MCP_ROUTE;
 export const isMcpAgent = (a: string): a is McpAgent => Object.hasOwn(MCP_ROUTE, a);
 export interface McpAccess { sessions: Scope | null; usage: string[]; control: boolean }
@@ -31,7 +32,7 @@ export interface McpOptions {
   /** codex: the profile's CODEX_HOME; agy: its <home>/.gemini/config folder; inside `bounds`. */
   dir: string; bounds: Bounds;
   /** V1C-J-C2: the profile's agent (default codex); picks the route and the grant's client agent. */
-  agent?: McpAgent;
+  agent?: Exclude<McpAgent, 'claude'>; // V1C-J-E2: Claude installs through its plugin route (connect.ts applyMcp), never here
   afterRename?: (file: string) => void;
   /** Test only: runs after the config holds the block, before the scope is written. */
   afterApply?: () => void;
@@ -90,7 +91,7 @@ export function installMcp(o: McpOptions, preview: Plan, access: McpAccess): Man
   }
   try {
     o.afterApply?.();
-    if (registered(entry) !== 'yes') fail('changed');
+    if (registered(entry, o.dataDir) !== 'yes') fail('changed');
     updateGrant(o.dataDir, id, 1, access);
   } catch (e) {
     try { revert(entry, { dataDir: o.dataDir, bounds: o.bounds }); } catch { dropGrant(o.dataDir, id); } // revert revokes first
@@ -99,8 +100,13 @@ export function installMcp(o: McpOptions, preview: Plan, access: McpAccess): Man
   return entry;
 }
 
-/** R2: whether config.toml still registers exactly this entry's command and grant ('unknown': unreadable). Advisory (X3). */
-export function registered(e: ManifestEntry): 'yes' | 'drift' | 'unknown' {
+/** R2: whether config.toml still registers exactly this entry's command and grant ('unknown': unreadable). Advisory (X3).
+ *  V1C-J-E2 (scope section 5, security review S7): claude-mcp-plugin reads the profile's plugin evidence and the cached .mcp.json files
+ *  (setup.ts mcpPluginRegistered, confined first); `dataDir` names Xaibo's plugin dir. Callers check the profile is permitted first. */
+export function registered(e: ManifestEntry, dataDir: string): 'yes' | 'drift' | 'unknown' {
+  if (e.route === 'claude-mcp-plugin') {
+    return e.profileKey && isProfileKey(e.profileKey) && e.registration ? mcpPluginRegistered(path.dirname(e.target), dataDir, e.profileKey, e.registration) : 'unknown';
+  }
   if (e.route === 'agy-mcp') { // V1C-J-C2 (security review 8): JSON; missing -> drift; 0 bytes or invalid -> unknown
     let j: unknown;
     try {

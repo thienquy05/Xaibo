@@ -180,7 +180,11 @@ export function codexNotifyOffer(codexHome: string, version: string | null, entr
  *  on 2026-12-09 (V1C-T09e, D-C-09; spikes/v1c-mcp-q/evidence/v1c-mcp-q.json, part q, pass by H2). An unlisted version is never verified. */
 /** V1C-J-C2 (record L r2.1): agy is offered only for a version its own production qualification (J-Q) lists. 1.5.6 passed on 2026-12-09
  *  (XAIBO-PROD-769; spikes/v1c-mcp-q/evidence/v1c-mcp-q-jq-agy.json, pass). An unlisted version is never verified. */
-export const MCP_VERIFIED: Readonly<Record<'codex' | 'agy', readonly string[]>> = { codex: ['0.160.0'], agy: ['1.5.6'] };
+/** V1C-J-E2 (record M r2.1 section 3): Claude's MCP plugin route ships with an empty list until its J-Q qualification passes. */
+export const MCP_VERIFIED: Readonly<Record<'codex' | 'agy' | 'claude', readonly string[]>> = { codex: ['0.160.0'], agy: ['1.5.6'], claude: [] };
+/** V1C-J-E2 (record M r2.1 section 2, [M5]): the MCP plugin route stays refused on real profiles until P6-T12 item 2 (a) passes; flipping it
+ *  is its own owner-approved run. Independent of the hooks plugin's D-P6-21 A state. */
+export const MCP_PLUGIN_REAL = false;
 /** connected: Xaibo's entry is recorded; conflict: an mcp_servers.xaibo without it (never overwritten); layout: a file the block cannot
  *  be appended to safely; unknown: unreadable; pending-qualification: Claude until C1 (T09d); not-verified: Gemini CLI and agy. */
 export type McpOffer = { state: 'unverified' | 'connected' | 'conflict' | 'layout' | 'unknown' | 'absent' | 'pending-qualification' | 'not-verified' };
@@ -221,6 +225,15 @@ export function agyMcpOffer(file: string, version: string | null, entries: Manif
   const servers = isObj(doc) ? doc['mcpServers'] : null;
   if (!isObj(doc) || (servers !== undefined && !isObj(servers))) return { state: 'layout' };
   return isObj(servers) && Object.hasOwn(servers, 'xaibo') ? { state: 'conflict' } : { state: 'absent' };
+}
+
+/** V1C-J-E2 (scope section 2): Claude's offer for the profile's settings.json. A recorded claude-mcp-plugin entry stays connected whatever the
+ *  version (Revoke and removal reachable); a real profile while MCP_PLUGIN_REAL is false is refused before this (connect.ts mcpBase); a manual, out-of-range or
+ *  undetected executable is not-verified; an unlisted version unverified. Foreign or leftover traces refuse at preview (previewMcpPlugin). */
+export function claudeMcpOffer(file: string, catalog: Catalog | null, d: Detection | undefined, entries: ManifestEntry[], verified: readonly string[] = MCP_VERIFIED.claude): McpOffer {
+  if (entries.some((e) => e.route === 'claude-mcp-plugin' && e.target === file)) return { state: 'connected' };
+  if (!catalog || claudeConnectRoute(catalog, d, true) !== 'claude-plugin') return { state: 'not-verified' };
+  return d?.state === 'detected' && d.version && verified.includes(d.version) ? { state: 'absent' } : { state: 'unverified' };
 }
 
 /** The S8 Claude env keys (user settings.json, D-B-08): logs and metrics over OTLP/HTTP JSON to the loopback receiver; no traces

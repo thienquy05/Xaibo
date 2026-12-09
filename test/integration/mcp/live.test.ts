@@ -396,7 +396,8 @@ test('production wiring: a booted service answers MCP live reads on its own sock
   const dataDir = path.join(base, 'd'), home = path.join(base, 'h');
   mkdirSync(dataDir);
   mkdirSync(home);
-  const grant = createGrant(dataDir, { client: { agent: 'claude', profile: 'p1' } }).id;
+  // V1C-J-E2: claude grants are Connect-managed now (boot's sweep drops one no entry names): a non-Connect client here
+  const grant = createGrant(dataDir, { client: { agent: 'gemini', profile: 'p1' } }).id;
   updateGrant(dataDir, grant, 1, { sessions: { profiles: [{ agent: 'fakeacp', profile: 'p1' }], projects: [{ kind: 'cwd', path: '/tmp/xaibo-fixture/w' }] }, usage: [], control: false });
   const svc = await boot({ dataDir, home, catalog: { ...loadCatalog(), agents: [] }, now: () => NOW });
   try {

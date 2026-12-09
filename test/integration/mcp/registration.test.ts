@@ -130,7 +130,8 @@ test('Q1/X10 (V1C-T09e, D-C-09): MCP_VERIFIED.codex lists exactly 0.160.0; the s
   assert.deepEqual((other.c.mcpView(other.p(CX)) as { offer: unknown }).offer, { state: 'unverified' });
   const w2 = await world({ verified: ['0.159.0'] });
   assert.deepEqual(w2.c.previewMcp(w2.p(CX), SCOPE, {}), { status: 'refused', code: 'unverified' });
-  assert.deepEqual((w.c.mcpView(w.p(P1)) as { offer: unknown }).offer, { state: 'pending-qualification' });
+  // V1C-J-E2 (scope section 2): Claude goes through its own offer; this fixture qualifies only the settings fallback, so the plugin route is not-verified
+  assert.deepEqual((w.c.mcpView(w.p(P1)) as { offer: unknown }).offer, { state: 'not-verified' });
   assert.deepEqual((w.c.mcpView(w.p(AG)) as { offer: unknown }).offer, { state: 'not-verified' });
 });
 
@@ -182,7 +183,7 @@ test('two-phase: a failure before the scope persists reverts the config and revo
 test('sweepMcp revokes Connect-managed (Codex client) grants no entry names and keeps other clients', async () => {
   const w = await world();
   const orphan = createGrant(w.dataDir, { client: { agent: 'codex', profile: CX } });
-  const other = createGrant(w.dataDir, { client: { agent: 'claude', profile: P1 } });
+  const other = createGrant(w.dataDir, { client: { agent: 'gemini', profile: P1 } }); // V1C-J-E2: claude grants are Connect-managed now
   assert.equal(sweepMcp(w.dataDir), 1);
   const ids = (readGrants(w.dataDir) ?? []).map((g) => g.id);
   assert.ok(!ids.includes(orphan.id) && ids.includes(other.id));

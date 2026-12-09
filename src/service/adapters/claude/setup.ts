@@ -728,6 +728,29 @@ function mcpEffect(o: PluginOptions, dir: string, registration: string): boolean
   } catch { return false; }
 }
 
+/** V1C-J-E2 (scope section 5): the read-only reconcile state of Xaibo's MCP plugin in a profile: connected (enabled true, registered, the
+ *  marketplace exactly ours, no conflict), disconnected-externally (no trace: removal finishes it), else drifted; an unreadable file or a
+ *  link throws. */
+export function mcpPluginEvidence(configDir: string, dataDir: string, profileKey: string): 'connected' | 'drifted' | 'disconnected-externally' {
+  // V1C-J-E2 (Codex review 1): confined first (no link anywhere in the config dir, plugins/ or backups/; all inside it), failing closed
+  confine({ dataDir, profileKey, configDir, claude: '', bounds: { root: configDir, denied: [] }, path: '' });
+  const left = mcpLeftovers(configDir);
+  if (left.some((l) => l.startsWith('unreadable:'))) fail('unreadable');
+  if (!left.length) return 'disconnected-externally';
+  const own = mcpOwnership(configDir, mcpDir(dataDir, profileKey));
+  return own.enabled && own.registered && own.marketplace && !own.conflicts.length ? 'connected' : 'drifted';
+}
+/** V1C-J-E2 (security review S7): the registration evidence for registered(): confined first (no link, everything inside the config dir),
+ *  then connected and every cached .mcp.json naming exactly our command and this registration (the J-E1 effect reader). Read-only. */
+export function mcpPluginRegistered(configDir: string, dataDir: string, profileKey: string, registration: string): 'yes' | 'drift' | 'unknown' {
+  const o: PluginOptions = { dataDir, profileKey, configDir, claude: '', bounds: { root: configDir, denied: [] }, path: '' };
+  try {
+    confine(o);
+    if (mcpPluginEvidence(configDir, dataDir, profileKey) !== 'connected') return 'drift';
+  } catch { return 'unknown'; }
+  return mcpEffect(o, mcpDir(dataDir, profileKey), registration) ? 'yes' : 'drift';
+}
+
 // [N6]/M1: evidence snapshot. For settings.json and both registries a hash per top-level key (and per child of the containers that hold
 // plugin and marketplace refs); for .claude.json its hash and top-level key names; the backups/ file names. Never a value or a byte.
 const SNAP_FILES = ['settings.json', 'plugins/known_marketplaces.json', 'plugins/installed_plugins.json'] as const;
@@ -969,9 +992,6 @@ export async function uninstallMcpPlugin(o: PluginOptions): Promise<McpPluginRem
     const ev = capped(evidence(o, snap, entry.claudeKey));
     return { result: 'removed', ...ev, conflicts: [], kept: mcpCleanup(o, entry, dir, ev) };
   }
-  const exe = bind(o.claude);
-  if (o.expect && !isDeepStrictEqual(exe.id, o.expect)) fail('unverified');
-  const bound = { exe, interp: interpreter(exe.path, o.path) };
   const unchanged = (conflicts: { pointer: string }[]): McpPluginRemoval => ({ result: 'unchanged', residue: mcpLeftovers(o.configDir), conflicts, kept: [], changes: [] });
   /** [N3]/[P2]: owned files and ownership, before every destructive step. */
   const check = () => {
@@ -985,11 +1005,19 @@ export async function uninstallMcpPlugin(o: PluginOptions): Promise<McpPluginRem
   const steps: [string[], McpStep][] = [];
   if (own.enabled || own.registered) steps.push([['plugin', 'uninstall', MCP_PLUGIN_REF, '-s', 'user'], 'uninstall']);
   if (own.marketplace) steps.push([['plugin', 'marketplace', 'remove', MCP_MARKETPLACE], 'marketplace-remove']);
+  // V1C-J-E2 (security review S4): the executable is bound only when a CLI step will run (nothing left: no Claude needed)
+  let bound: { exe: Bound; interp: Bound | null } | null = null;
+  if (steps.length) {
+    if (!o.claude || !o.path) fail('unverified');
+    const exe = bind(o.claude);
+    if (o.expect && !isDeepStrictEqual(exe.id, o.expect)) fail('unverified');
+    bound = { exe, interp: interpreter(exe.path, o.path) };
+  }
   const ran = [];
   for (const [i, [args, name]] of steps.entries()) {
     if (i > 0) { bad = check(); if (bad.length) return unchanged(bad); }
-    if (!sameExe(bound, o.path)) fail('changed');
-    ran.push(await cli(o, exe.path, args));
+    if (!sameExe(bound!, o.path)) fail('changed');
+    ran.push(await cli(o, bound!.exe.path, args));
     o.afterStep?.(name);
   }
   confine(o); // after the last step

@@ -121,9 +121,9 @@ export function install(c: Ctx) {
   const servers = b && obj(b.mcpServers) ? b.mcpServers : null, rest = b && structuredClone(b);
   if (rest && obj(rest.mcpServers)) { delete rest.mcpServers.xaibo; if (!a || !('mcpServers' in a)) { if (!Object.keys(rest.mcpServers).length) delete rest.mcpServers; } }
   const grants = readGrants(o.dataDir) ?? [];
-  rec(k, 'install.json', { offer, registered: registered(j.entry), changes, exact: !!servers && isDeepStrictEqual(servers.xaibo, want), othersKept: !!a && isDeepStrictEqual(rest, a),
+  rec(k, 'install.json', { offer, registered: registered(j.entry, o.dataDir), changes, exact: !!servers && isDeepStrictEqual(servers.xaibo, want), othersKept: !!a && isDeepStrictEqual(rest, a),
     soleGrant: grants.length === 1 && grants[0]!.id === j.entry.registration });
-  if (registered(j.entry) !== 'yes') die('the entry is not registered after install: stop', 5);
+  if (registered(j.entry, o.dataDir) !== 'yes') die('the entry is not registered after install: stop', 5);
   lCheck(k, A, T); // every xaibo entry agy can read after install, compared with the exact command and registration
 }
 
@@ -165,7 +165,7 @@ export function removeOther(c: Ctx) {
     step(k, j, p + '-install-intent');
     const e = j.entry1 = installMcp(o, mcpPlan(o), scopeOf('A'));
     step(k, j, p + '-installed');
-    const reg = registered(e);
+    const reg = registered(e, o.dataDir);
     step(k, j, p + '-remove-intent');
     const r = revert(e, { dataDir: o.dataDir, bounds: o.bounds });
     around(k, p + '-b');

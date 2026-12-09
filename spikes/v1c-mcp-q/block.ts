@@ -284,7 +284,7 @@ export function qInstall(c: Ctx) {
   step(c, j, 'install-intent');
   j.entry = installMcp(o, mcpPlan(o), ACCESS);
   step(c, j, 'installed');
-  if (registered(j.entry) !== 'yes') die('the entry is not registered after install: stop', 5);
+  if (registered(j.entry, o.dataDir) !== 'yes') die('the entry is not registered after install: stop', 5);
 }
 const configNow = (c: Ctx, p: Prof) => regular(c.profilesBase, join(p.codexHome, 'config.toml'));
 const configOriginal = (c: Ctx) => { const b = readJson<{ existed: boolean; b64?: string }>(rawp(c, 'codex', 'backup', 'config.json')) ?? die('missing config backup', 4); return b.existed ? Buffer.from(b.b64!, 'base64') : null; };
@@ -495,7 +495,7 @@ export async function finish(c: Ctx, recovering = false): Promise<boolean> {
   const dataDir = dataOf(c, part);
   if (!j.finished) {
     if (part === 'codex' && existsSync(rawp(c, 'codex', 'backup', 'config.json'))) { // no backup: refused before any change
-      if (j.entry && !j.steps.includes('removed')) { try { if (registered(j.entry) === 'yes') qRemove(c); } catch { /* emergency below */ } }
+      if (j.entry && !j.steps.includes('removed')) { try { if (registered(j.entry, dataDir) === 'yes') qRemove(c); } catch { /* emergency below */ } }
       const p = profileOf(c, 'codex'), orig = configOriginal(c);
       if (!sameBytes(configNow(c, p), orig)) {
         j.emergency = true;
