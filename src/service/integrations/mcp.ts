@@ -16,16 +16,22 @@ import { isObj } from '../../shared/ipc.ts';
 import { readGrants, type Scope } from '../../mcp/grants.ts';
 import { twoEolBlock } from '../catalog/setup-plans.ts';
 import { codexMcpEdit, REG_PLACEHOLDER } from '../config/toml-mcp.ts';
-import { apply, ConfigError, planText, readFile, readManifest, resolveTarget, revert, type Bounds, type ManifestEntry, type Plan } from '../config/transaction.ts';
+import { apply, ConfigError, MCP_ROUTES, plan, planText, readFile, readManifest, resolveTarget, revert, type Bounds, type ManifestEntry, type Plan } from '../config/transaction.ts';
 import { createGrant, dropGrant, updateGrant } from '../mcp-grants.ts';
 
-/** The agents whose MCP grants Connect manages (R9). */
-export const MCP_CONNECT_AGENTS: ReadonlySet<string> = new Set(['codex']);
+/** The agents whose MCP grants Connect manages (R9); every grant of these agents is Connect-managed (sweepMcp drops one no entry names). */
+export const MCP_CONNECT_AGENTS: ReadonlySet<string> = new Set(['codex', 'agy']);
+/** V1C-J-C2 (security review 3): the one route per agent; the route is always derived from the profile's agent, never from a request. */
+export const MCP_ROUTE = { codex: 'codex-mcp', agy: 'agy-mcp' } as const;
+export type McpAgent = keyof typeof MCP_ROUTE;
+export const isMcpAgent = (a: string): a is McpAgent => Object.hasOwn(MCP_ROUTE, a);
 export interface McpAccess { sessions: Scope | null; usage: string[]; control: boolean }
 export interface McpOptions {
   dataDir: string; profileKey: string;
-  /** The profile's CODEX_HOME, inside `bounds`. */
+  /** codex: the profile's CODEX_HOME; agy: its <home>/.gemini/config folder; inside `bounds`. */
   dir: string; bounds: Bounds;
+  /** V1C-J-C2: the profile's agent (default codex); picks the route and the grant's client agent. */
+  agent?: McpAgent;
   afterRename?: (file: string) => void;
   /** Test only: runs after the config holds the block, before the scope is written. */
   afterApply?: () => void;
@@ -49,6 +55,12 @@ export function inRepository(dir: string): boolean {
 
 export function mcpPlan(o: McpOptions, registration = REG_PLACEHOLDER): Plan {
   if (!isProfileKey(o.profileKey)) fail('ops');
+  if (o.agent === 'agy') { // V1C-J-C2 (record L r2.1): agy's one file, exactly Xaibo's entry (the engine pins the op and the target shape)
+    const target = resolveTarget(path.join(o.dir, 'mcp_config.json'), o.bounds);
+    if (inRepository(path.dirname(target))) fail('repository');
+    if (readManifest(o.dataDir).some((e) => e.target === target && e.route === 'agy-mcp')) fail('duplicate');
+    return plan(target, 'agy-mcp', [{ op: 'set', pointer: '/mcpServers/xaibo', value: { command: mcpCommand(o.dataDir), args: ['--registration', registration] } }], o.bounds);
+  }
   const target = resolveTarget(path.join(o.dir, 'config.toml'), o.bounds);
   if (inRepository(path.dirname(target))) fail('repository');
   const entries = readManifest(o.dataDir);
@@ -64,7 +76,9 @@ const identity = (p: Plan) => ({ route: p.route, owned: p.owned, ...file(p) });
  *  MCP helpers. The returned entry names the grant; its credential never leaves the grant file. */
 export function installMcp(o: McpOptions, preview: Plan, access: McpAccess): ManifestEntry {
   if (!isDeepStrictEqual(identity(mcpPlan(o)), identity(preview))) fail('changed');
-  const { id } = createGrant(o.dataDir, { client: { agent: 'codex', profile: o.profileKey } });
+  const agent = o.agent ?? 'codex';
+  if (preview.route !== MCP_ROUTE[agent]) fail('changed'); // security review 3: the grant's agent is the route's
+  const { id } = createGrant(o.dataDir, { client: { agent, profile: o.profileKey } });
   let entry: ManifestEntry;
   try {
     const real = mcpPlan(o, id);
@@ -87,6 +101,20 @@ export function installMcp(o: McpOptions, preview: Plan, access: McpAccess): Man
 
 /** R2: whether config.toml still registers exactly this entry's command and grant ('unknown': unreadable). Advisory (X3). */
 export function registered(e: ManifestEntry): 'yes' | 'drift' | 'unknown' {
+  if (e.route === 'agy-mcp') { // V1C-J-C2 (security review 8): JSON; missing -> drift; 0 bytes or invalid -> unknown
+    let j: unknown;
+    try {
+      const cur = readFile(e.target);
+      if (!cur) return 'drift';
+      if (!cur.bytes.length) return 'unknown';
+      j = JSON.parse(cur.bytes.toString('utf8'));
+    } catch { return 'unknown'; }
+    const servers = isObj(j) ? j['mcpServers'] : undefined;
+    const v = isObj(servers) && Object.hasOwn(servers, 'xaibo') ? servers['xaibo'] : undefined;
+    const owned = e.owned[0]?.value as { args?: unknown } | undefined;
+    return e.owned.length === 1 && isDeepStrictEqual(v, owned) && isDeepStrictEqual(owned?.args, ['--registration', e.registration]) ? 'yes' : 'drift';
+  }
+  if (e.route !== 'codex-mcp') return 'unknown';
   let d: unknown;
   try {
     const cur = readFile(e.target);
@@ -102,7 +130,7 @@ export function registered(e: ManifestEntry): 'yes' | 'drift' | 'unknown' {
  *  operation lock. */
 export function sweepMcp(dataDir: string): number | null {
   let keep: Set<string>;
-  try { keep = new Set(readManifest(dataDir).flatMap((e) => (e.route === 'codex-mcp' && e.registration ? [e.registration] : []))); } catch { return null; }
+  try { keep = new Set(readManifest(dataDir).flatMap((e) => (MCP_ROUTES.has(e.route) && e.registration ? [e.registration] : []))); } catch { return null; }
   const regs = readGrants(dataDir);
   if (!regs) return null;
   let n = 0;

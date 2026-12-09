@@ -3,7 +3,7 @@
 // claude-retention route (plan() guards it: only that value, never over a higher or unreadable one); managed policy wins
 // and is shown; one retention entry per settings.json. Disconnect is the engine's revert (the prior value back or the key
 // removed only while Xaibo's value is unchanged, else a conflict). Gemini: no offer until S11 runtime-verifies retention.
-import { readdirSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { readFile, RETENTION_DAYS, type ManifestEntry, type Op } from '../config/transaction.ts';
@@ -178,7 +178,8 @@ export function codexNotifyOffer(codexHome: string, version: string | null, entr
 
 /** Q1 (D-C-05): a Codex version is offered only after the owner's disposable-profile Codex check qualifies it. 0.160.0 passed the SG block
  *  on 2026-12-09 (V1C-T09e, D-C-09; spikes/v1c-mcp-q/evidence/v1c-mcp-q.json, part q, pass by H2). An unlisted version is never verified. */
-export const MCP_VERIFIED: Readonly<Record<'codex', readonly string[]>> = { codex: ['0.160.0'] };
+/** V1C-J-C2 (record L r2.1): agy ships empty, so it is never offered until its own production qualification (J-Q) lists a version. */
+export const MCP_VERIFIED: Readonly<Record<'codex' | 'agy', readonly string[]>> = { codex: ['0.160.0'], agy: [] };
 /** connected: Xaibo's entry is recorded; conflict: an mcp_servers.xaibo without it (never overwritten); layout: a file the block cannot
  *  be appended to safely; unknown: unreadable; pending-qualification: Claude until C1 (T09d); not-verified: Gemini CLI and agy. */
 export type McpOffer = { state: 'unverified' | 'connected' | 'conflict' | 'layout' | 'unknown' | 'absent' | 'pending-qualification' | 'not-verified' };
@@ -199,6 +200,26 @@ export function codexMcpOffer(codexHome: string, version: string | null, entries
   } catch { return { state: 'unknown' }; }
   if (layout === 'conflict') return { state: 'conflict' };
   return { state: layout === 'unsupported' || twoEolBlock(entries, file) ? 'layout' : 'absent' };
+}
+
+/** V1C-J-C2 (record L r2.1; security review 2): agy's offer for its one file <home>/.gemini/config/mcp_config.json. A recorded entry stays
+ *  connected whatever the version (Revoke and removal reachable); an exact listed version only; never absent while unverified; a missing
+ *  config folder, a non-object document or mcpServers is layout; an existing xaibo server is conflict; 0 bytes (agy's own empty file) is absent. */
+export function agyMcpOffer(file: string, version: string | null, entries: ManifestEntry[], verified: readonly string[] = MCP_VERIFIED.agy): McpOffer {
+  if (entries.some((e) => e.route === 'agy-mcp' && e.target === file)) return { state: 'connected' };
+  if (!version || !verified.includes(version)) return { state: 'unverified' };
+  let text: string | null;
+  try {
+    if (!lstatSync(path.dirname(file)).isDirectory()) return { state: 'layout' };
+    const cur = readFile(file);
+    text = cur ? cur.bytes.toString('utf8') : null;
+  } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { state: 'layout' } : { state: 'unknown' }; }
+  if (text === null || text === '') return { state: 'absent' };
+  let doc: unknown;
+  try { doc = JSON.parse(text); } catch { return { state: 'layout' }; }
+  const servers = isObj(doc) ? doc['mcpServers'] : null;
+  if (!isObj(doc) || (servers !== undefined && !isObj(servers))) return { state: 'layout' };
+  return isObj(servers) && Object.hasOwn(servers, 'xaibo') ? { state: 'conflict' } : { state: 'absent' };
 }
 
 /** The S8 Claude env keys (user settings.json, D-B-08): logs and metrics over OTLP/HTTP JSON to the loopback receiver; no traces

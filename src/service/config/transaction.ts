@@ -632,7 +632,11 @@ export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bound
     }
   }
   const text = encode(stripped, style);
-  if (!isDeepStrictEqual(stripped, doc)) {
+  // V1C-J-C2 (security review J-C1 #8): Xaibo's agy entry removed outside Xaibo (agy mcp remove, an emptied file): nothing of it is left to
+  // revert, so the record is forgotten (the grant was revoked first) and the file is not written; a changed entry stays a conflict below
+  if (entry.route === 'agy-mcp' && conflicts.length && entry.owned.every((x) => get(doc, segments(x.pointer)) === undefined)) return done('structural');
+  // V1C-J-C1/J-C2 (record L r2.1 M2): an agy-mcp owned-value conflict writes nothing (an empty mcpServers the user left stays as it is)
+  if (!isDeepStrictEqual(stripped, doc) && !(entry.route === 'agy-mcp' && conflicts.length)) {
     atomicWrite(entry.target, text, widen && !conflicts.length ? entry.preMode! : cur.mode, unchangedSince);
     fsyncDir(path.dirname(entry.target));
   }

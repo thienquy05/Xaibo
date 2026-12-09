@@ -25,10 +25,10 @@ export interface Reconciled {
 }
 export type ReconcileReport = { status: 'ready'; entries: Reconciled[] } | { status: 'blocked'; code: 'busy' | 'stale-lock' | 'lock-unknown' | 'bounds-unavailable' | 'manifest' };
 /** XAIBO-PROD-731 (V1B-T04b, review r1 #7): \`config\`: Codex config.toml (route codex-otel), in the same folder as \`file\`, so the same bounds. */
-export interface Target { dir: string; file: string; routes: Route[]; config?: string }
+export interface Target { dir: string; file: string; routes: Route[]; config?: string; /** V1C-J-C2: the routes `config` may hold (by agent) */ configRoutes?: Route[] }
 /** Whether a recorded entry belongs to this target (its file and route, or Codex's config.toml and codex-otel). */
 export const owns = (t: Target, e: ManifestEntry): boolean => (e.target === t.file && t.routes.includes(e.route))
-  || (!!t.config && path.dirname(t.config) === path.dirname(t.file) && e.target === t.config && (e.route === 'codex-otel' || e.route === 'codex-notify' || e.route === 'codex-mcp')); // review 7: same folder; XAIBO-PROD-736; V1C-T09a
+  || (!!t.config && path.dirname(t.config) === path.dirname(t.file) && e.target === t.config && !!t.configRoutes?.includes(e.route)); // review 7: same folder; XAIBO-PROD-736; V1C-T09a; V1C-J-C2: by agent
 
 /** Any Xaibo hook shim for `agent`, whatever its quoting (moved from connect.ts). */
 export const XAIBO_SHIM = (agent: string) => new RegExp(`xaibo-hook['"]?\\s+hook\\s+${agent}(\\s|$)`);

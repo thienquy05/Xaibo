@@ -13,6 +13,7 @@ import type { Catalog } from './catalog/validate.ts';
 import type { RetentionOffer } from './catalog/setup-plans.ts';
 import { agentRootsFrom, deniedRootsFrom, real } from './config/bounds.ts';
 import type { ConnectContext, createConnect } from './integrations/connect.ts';
+import { isMcpAgent, MCP_ROUTE } from './integrations/mcp.ts';
 
 export type Connect = ReturnType<typeof createConnect>;
 export type IntegrationsRequest = Extract<PortRequest, { type: 'connectPreview' | 'connectApply' | 'removalPreview' | 'removalApply' | 'cleanupPreview' | 'cleanupApply' | 'teePreview' | 'teeRemovalPreview' | 'lockClearPreview' | 'telemetryPreview' | 'telemetryApply' | 'telemetryRemovalPreview' | 'notifyPreview' | 'notifyApply' | 'notifyRemovalPreview' | 'mcpPreview' | 'mcpRevoke' | 'mcpRemovalPreview' | 'mcpPropose' }>;
@@ -135,7 +136,8 @@ export async function answerIntegrations(d: IntegrationsDeps, req: IntegrationsR
     // V1C-T09b (record G): Xaibo MCP; the opt-in preview in the telemetry shapes, applied only through main (kind mcp); Revoke and the removal
     // preview by profile id (the service resolves the registration; the renderer never names it)
     if (req.type === 'mcpPreview') return send(telemetryWire(c.previewMcp(p!, req.access, owner), false));
-    if (req.type === 'mcpRemovalPreview') return send(wireOther(req.type, c.previewRemoval(d.profiles(), p, owner, false, 'codex-mcp'), false));
+    // V1C-J-C2 (security review 7): the route from the profile's agent, never from the renderer; any other agent is unsupported
+    if (req.type === 'mcpRemovalPreview') return send(p && isMcpAgent(p.agent) ? wireOther(req.type, c.previewRemoval(d.profiles(), p, owner, false, MCP_ROUTE[p.agent]), false) : refused('unsupported'));
     // V1C-T09c: a grant edit at the revision read: saved (narrowing) or a proposal id only main's confirmation commits (kind mcp-grant)
     if (req.type === 'mcpPropose') return send((parseMcpProposeReply(c.proposeGrant(p!, req.revision, req.access, owner)) ?? { status: 'refused', code: 'failed' }) as never);
     if (req.type === 'mcpRevoke') { const r = c.revokeMcp(p!, req.revision); return send((r.status === 'revoked' ? { status: 'revoked' } : { status: 'refused', code: r.code }) as never); }

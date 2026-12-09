@@ -24,10 +24,10 @@ import { deployShim, installPlugin, PLUGIN_REF, pluginHooks, previewPlugin, teeP
 import { codexHookOps, codexTrustSteps, shimPath } from '../adapters/codex/setup.ts';
 import type { Detection, Profile } from '../catalog/detect.ts';
 import type { Catalog } from '../catalog/validate.ts';
-import { claudeConnectRoute, claudeOtelOffer, claudeRetentionOffer, codexMcpOffer, codexNotifyOffer, codexOtelOffer, reportOps, retentionOps, type McpOffer, type NotifyOffer, type OtelOffer, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
+import { agyMcpOffer, claudeConnectRoute, claudeOtelOffer, claudeRetentionOffer, codexMcpOffer, codexNotifyOffer, codexOtelOffer, reportOps, retentionOps, type McpOffer, type NotifyOffer, type OtelOffer, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
 import { genericOtlpAgent, installOtel, otelPlan, type OtelOptions } from './otel.ts';
 import { installNotify, notifyPlan, type NotifyOptions } from './notify.ts';
-import { installMcp, mcpCommand, mcpPlan, registered, type McpAccess, type McpOptions } from './mcp.ts';
+import { installMcp, isMcpAgent, MCP_ROUTE, mcpCommand, mcpPlan, registered, type McpAccess, type McpAgent, type McpOptions } from './mcp.ts';
 import { dropGrant, GrantError, onGrantWrite, revokeGrant, updateGrant, widens } from '../mcp-grants.ts';
 import { readGrants, validRecord, type Grant, type Project } from '../../mcp/grants.ts';
 import { mcpEstimate } from '../mcp-estimate.ts';
@@ -36,7 +36,7 @@ import { readRegistrations, removeRegistration } from '../receivers/registration
 import { privateDir, real, REAL_PROFILE_ENABLED, writable } from '../config/bounds.ts';
 import { acquireLock, judge, lockState, type Writer } from '../config/lock.ts';
 import {
-  apply, BACKUP_NAME, ConfigError, dropEntry, OTEL_ROUTES, plan, privateDirs, readFile, readManifest, retireNotify, revert, within, type Bounds, type DiffLine, type ManifestEntry, type Op, type Plan, type Route,
+  apply, BACKUP_NAME, ConfigError, dropEntry, MCP_ROUTES, OTEL_ROUTES, plan, privateDirs, readFile, readManifest, retireNotify, revert, within, type Bounds, type DiffLine, type ManifestEntry, type Op, type Plan, type Route,
 } from '../config/transaction.ts';
 import { owns, reconcile as scan, runsShim, XAIBO_SHIM, type Leftover, type ReconcileReport, type Target } from './reconcile.ts';
 
@@ -76,6 +76,8 @@ export interface ConnectContext {
   mcpLabel?: (c: Check) => string | null;
   /** Test only (Q1): the Codex versions MCP registration is offered for (default MCP_VERIFIED.codex). The service never sets it. */
   mcpVerified?: readonly string[];
+  /** Test only (V1C-J-C2): the agy versions MCP registration is offered for (default MCP_VERIFIED.agy, empty). Never shared with codex. */
+  mcpVerifiedAgy?: readonly string[];
   /** Test only: injected after the MCP config holds the block, before the scope is written. The service never sets it. */
   afterMcpApply?: () => void;
 }
@@ -117,11 +119,12 @@ export function targetOf(p: Profile): Target | null {
   try { root = realpathSync.native(p.root); } catch { return null; }
   // XAIBO-PROD-731: claude-otel writes the same settings.json; codex-otel writes config.toml beside hooks.json (same folder, same bounds)
   if (p.agent === 'claude') return { dir: root, file: path.join(root, 'settings.json'), routes: ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'claude-otel'] };
-  if (p.agent === 'codex') return { dir: root, file: path.join(root, 'hooks.json'), routes: ['codex-hooks'], config: path.join(root, 'config.toml') };
+  if (p.agent === 'codex') return { dir: root, file: path.join(root, 'hooks.json'), routes: ['codex-hooks'], config: path.join(root, 'config.toml'), configRoutes: ['codex-otel', 'codex-notify', 'codex-mcp'] };
   // agy's catalog root is <home>/.gemini/antigravity-cli, its hooks file <home>/.gemini/config/hooks.json (default origin only)
   if (p.agent === 'agy' && p.origin === 'default' && path.basename(root) === 'antigravity-cli' && path.basename(path.dirname(root)) === '.gemini') {
     const home = path.dirname(path.dirname(root));
-    return { dir: home, file: agyHooksFile(home), routes: ['agy-hooks'] };
+    // V1C-J-C2 (record L r2.1 M1): mcp_config.json beside hooks.json is agy's second exact file, for agy-mcp only
+    return { dir: home, file: agyHooksFile(home), routes: ['agy-hooks'], config: path.join(home, '.gemini', 'config', 'mcp_config.json'), configRoutes: ['agy-mcp'] };
   }
   return null; // Gemini (and anything else): not offered until verified (PRD EC-90, D-19, §6)
 }
@@ -430,7 +433,7 @@ export function createConnect(ctx: ConnectContext) {
       // XAIBO-PROD-741 (GB-1 b1): access is revoked for every selected telemetry entry, even one a refusal or a newer conflict leaves in place
       if (OTEL_ROUTES.has(e.route) && e.registration) { try { removeRegistration(ctx.dataDir, e.registration); } catch { /* revert or the sweep revokes it */ } }
       // V1C-T09a (record G R1): the same for an MCP entry's grant; revert() then refuses `grant` when that did not persist
-      if (e.route === 'codex-mcp' && e.registration) dropGrant(ctx.dataDir, e.registration);
+      if (MCP_ROUTES.has(e.route) && e.registration) dropGrant(ctx.dataDir, e.registration);
       const stop = (reason: string) => { out.remaining.push({ ...at, reason }); stopped.add(e.target); };
       const b = entryBounds(e, d, profiles);
       if (!b) { stop('refused'); continue; }
@@ -575,7 +578,7 @@ export function createConnect(ctx: ConnectContext) {
         const e = h.entries.find((x) => x.id === id)!;
         if (e.route === 'codex-notify') { try { retireNotify(ctx.dataDir, e); } catch { /* disclosed */ } }
         // V1C-T09a (record G R1): an MCP record is forgotten only after its grant's revocation persisted
-        if (e.route === 'codex-mcp' && (!e.registration || !dropGrant(ctx.dataDir, e.registration))) { refresh(); return { status: 'partial', removed, left, code: 'grant' }; }
+        if (MCP_ROUTES.has(e.route) && (!e.registration || !dropGrant(ctx.dataDir, e.registration))) { refresh(); return { status: 'partial', removed, left, code: 'grant' }; }
         try { dropEntry(ctx.dataDir, id); } catch (err) {
           refresh();
           return { status: 'partial', removed, left, code: err instanceof ConfigError ? err.code : 'failed' };
@@ -797,7 +800,7 @@ export function createConnect(ctx: ConnectContext) {
       if (at > h.expiresAt) return refused('preview-expired');
       const p = h.profile;
       const items: [ApplyLabel, string][] = [['agent', p.agent], ['profile', p.id], ['folder', p.root], ['file', h.plan.target],
-        ['change', `${h.plan.route}: ${h.plan.preHash === null ? 'create' : 'modify'}, 1 owned`], ['value', `/mcp_servers/xaibo = ${JSON.stringify(h.plan.owned[0]?.value)}`],
+        ['change', `${h.plan.route}: ${h.plan.preHash === null ? 'create' : 'modify'}, 1 owned`], ['value', `${h.plan.owned[0]?.pointer ?? ''} = ${JSON.stringify(h.plan.owned[0]?.value)}`], // V1C-J-C2 (code review 1): the route's own pointer
         ['grant', 'Credential: stored privately; not displayed'], ['grant', 'Before — no access'],
         ...accessLines(h.access).map((l): [ApplyLabel, string] => ['grant', `After — ${l}`]), ['grant', `After — Control: ${h.access.control ? 'On' : 'Off'}`], ['helper', mcpCommand(ctx.dataDir)]];
       const digest = JSON.stringify({ p, offer: h.offer, access: h.access, route: h.plan.route, target: h.plan.target, owned: h.plan.owned, preHash: h.plan.preHash, dev: h.plan.dev, ino: h.plan.ino, mode: h.plan.mode });
@@ -1102,18 +1105,21 @@ export function createConnect(ctx: ConnectContext) {
   type McpBase = { t: Target; bounds: Bounds; offer: McpOffer; entry: ManifestEntry | undefined };
   function mcpBase(p: Profile): McpBase | Refused {
     if (!denied) return refused('bounds-unavailable');
-    if (p.agent !== 'codex') return refused('unsupported');
+    if (!isMcpAgent(p.agent)) return refused('unsupported');
     const t = targetOf(p);
-    if (!t?.config) return refused('unverified');
+    if (!t?.config) return refused(p.agent === 'agy' ? 'not-verified' : 'unverified'); // V1C-J-C2: an agy manual origin has no proven file
     const bounds = boundsFor(p, t);
     if (!bounds) return refusal(); // before any read
     let manifest: ManifestEntry[];
     try { manifest = readManifest(ctx.dataDir); } catch { return refused('manifest'); }
     if (manifest.some((e) => e.route === 'report-setup' && e.target === t.config)) return refused('duplicate');
-    const d = ctx.detection(p.agent), version = d?.state === 'detected' ? d.version : null;
-    return { t, bounds, offer: codexMcpOffer(t.dir, version, manifest, ctx.mcpVerified), entry: manifest.find((e) => e.route === 'codex-mcp' && e.target === t.config) };
+    const d = ctx.detection(p.agent), version = d?.state === 'detected' ? d.version : null, route = MCP_ROUTE[p.agent], file = t.config;
+    // V1C-J-C2 (security review 1, 3): each agent its own verified list and its own route
+    const offer = p.agent === 'agy' ? agyMcpOffer(file, version, manifest, ctx.mcpVerifiedAgy) : codexMcpOffer(t.dir, version, manifest, ctx.mcpVerified);
+    return { t, bounds, offer, entry: manifest.find((e) => e.route === route && e.target === file) };
   }
-  const mcpOpts = (p: Profile, b: McpBase): McpOptions => ({ dataDir: ctx.dataDir, profileKey: isProfileKey(p.id) ? p.id : fail('ops'), dir: b.t.dir, bounds: b.bounds,
+  const mcpOpts = (p: Profile, b: McpBase): McpOptions => ({ dataDir: ctx.dataDir, profileKey: isProfileKey(p.id) ? p.id : fail('ops'), bounds: b.bounds,
+    ...(p.agent === 'agy' ? { agent: 'agy' as const, dir: path.dirname(b.t.config!) } : { dir: b.t.dir }),
     ...(ctx.afterRename ? { afterRename: ctx.afterRename } : {}), ...(ctx.afterMcpApply ? { afterApply: ctx.afterMcpApply } : {}) });
   /** X5: the bundled helpers main gave the service, each a regular file (never a path from IPC); else null. */
   const mcpHelpers = () => { const { mcp, mcpServer } = ctx.helpers; return mcp && mcpServer && [mcp, mcpServer, ctx.helpers.hook, ctx.helpers.forwarder].every(regularFile) ? { mcp, mcpServer } : null; };
@@ -1152,10 +1158,10 @@ export function createConnect(ctx: ConnectContext) {
   /** The row's view: counts and enums only. Claude waits for C1 (T09d); Gemini CLI and agy are not verified. */
   function mcpView(p: Profile): McpView {
     const estimates = mcpEstimate();
-    if (p.agent !== 'codex') return { offer: { state: p.agent === 'claude' ? 'pending-qualification' : 'not-verified' }, entry: null, grant: null, estimates };
+    if (!isMcpAgent(p.agent)) return { offer: { state: p.agent === 'claude' ? 'pending-qualification' : 'not-verified' }, entry: null, grant: null, estimates };
     let b: McpBase | Refused;
     try { b = mcpBase(p); } catch { b = refused('failed'); }
-    if ('code' in b) return { offer: { state: b.code === 'unverified' ? 'unverified' : 'unknown' }, entry: null, grant: null, estimates };
+    if ('code' in b) return { offer: { state: b.code === 'unverified' || b.code === 'not-verified' ? b.code : 'unknown' }, entry: null, grant: null, estimates };
     const e = b.entry;
     if (!e) return { offer: b.offer, entry: null, grant: null, estimates };
     const reg = e.state === 'pending' ? null : registered(e), state = reg === null ? 'pending' : reg === 'yes' ? 'configured' : reg;
@@ -1202,6 +1208,8 @@ export function createConnect(ctx: ConnectContext) {
       const b = mcpBase(h.profile);
       if ('status' in b) return b;
       if (!isDeepStrictEqual(b.offer, h.offer)) return again();
+      // V1C-J-C2 (security review 5, 10): the held plan is still this profile's file and its agent's route
+      if (h.plan.target !== b.t.config || h.plan.route !== MCP_ROUTE[h.profile.agent as McpAgent]) return again();
       if (!candidatesOk(h.access, null)) return refused('scope');
       const helpers = mcpHelpers();
       if (!helpers) return refused('helpers-unavailable');
@@ -1226,6 +1234,7 @@ export function createConnect(ctx: ConnectContext) {
     const regs = readGrants(ctx.dataDir);
     if (!regs) return refused('grant');
     const g = regs.find((x) => x.id === e.registration);
+    if (g && (g.client.agent !== p.agent || g.client.profile !== p.id)) return refused('grant'); // V1C-J-C2 (security review 4)
     return g ? { e, g } : refused('revoked');
   }
   /** Code review C1: a GrantError is refused before anything is written; any other throw may follow the rename (the write may have

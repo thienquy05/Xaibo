@@ -193,12 +193,12 @@ test('agy-mcp apply validates the entry before the pending write; a change betwe
   }
 });
 
-test('agy-mcp revert: a file truncated to 0 bytes is a conflict, not an error; a missing 0-byte backup falls back to {}; {} pre-states are written, never unlinked', () => {
+test('agy-mcp revert: a file emptied outside Xaibo forgets the record and writes nothing; a missing 0-byte backup falls back to {}; {} pre-states are written, never unlinked', () => {
   let b = sandbox();
   let r = install(b);
   writeFileSync(b.target, '');
-  assert.deepEqual(revert(r.entry, { dataDir: b.dataDir, bounds: b.bounds }).conflicts, [{ pointer: '/mcpServers/xaibo' }]);
-  assert.equal(readFileSync(b.target).length, 0);
+  assert.deepEqual(revert(r.entry, { dataDir: b.dataDir, bounds: b.bounds }).conflicts, []);
+  assert.deepEqual([readFileSync(b.target).length, readManifest(b.dataDir)], [0, []]);
   b = sandbox();
   writeFileSync(b.target, '');
   r = install(b);
