@@ -3,18 +3,10 @@
   "part": "discover",
   "record": "K r2.1",
   "versions": {
-    "gemini": null,
     "agy": "1.5.6",
     "claude": "2.1.340"
   },
   "rows": [
-    {
-      "agent": "gemini",
-      "trial": "-",
-      "criterion": "run",
-      "result": "invalid",
-      "reason": "recovered"
-    },
     {
       "agent": "agy",
       "trial": "-",
@@ -393,22 +385,25 @@
       "agent": "claude",
       "trial": "mcp-json",
       "criterion": "D-C",
-      "result": "negative",
-      "reason": "no-call"
+      "result": "verified",
+      "reason": "required"
     },
     {
       "agent": "claude",
       "trial": "mcp-json",
       "criterion": "D-N",
-      "result": "not-run",
-      "reason": "no-call"
+      "result": "verified",
+      "reason": "names-server",
+      "paths": [
+        "mcp__plugin_xaibo-mcp_xaibo__sessions"
+      ]
     },
     {
       "agent": "claude",
       "trial": "mcp-json",
       "criterion": "D-L",
-      "result": "negative",
-      "reason": "no-call"
+      "result": "unverified",
+      "reason": "confirmation-required"
     },
     {
       "agent": "claude",
@@ -421,50 +416,8 @@
       "agent": "claude",
       "trial": "mcp-json",
       "criterion": "D-L2",
-      "result": "not-run",
-      "reason": "not-needed"
-    },
-    {
-      "agent": "claude",
-      "trial": "plugin-json",
-      "criterion": "D-S",
-      "result": "negative",
-      "reason": "egress-attempt"
-    },
-    {
-      "agent": "claude",
-      "trial": "plugin-json",
-      "criterion": "D-C",
-      "result": "negative",
-      "reason": "no-call"
-    },
-    {
-      "agent": "claude",
-      "trial": "plugin-json",
-      "criterion": "D-N",
-      "result": "not-run",
-      "reason": "no-call"
-    },
-    {
-      "agent": "claude",
-      "trial": "plugin-json",
-      "criterion": "D-L",
-      "result": "negative",
-      "reason": "no-call"
-    },
-    {
-      "agent": "claude",
-      "trial": "plugin-json",
-      "criterion": "D-Ls",
       "result": "verified",
-      "reason": "launched-own"
-    },
-    {
-      "agent": "claude",
-      "trial": "plugin-json",
-      "criterion": "D-L2",
-      "result": "not-run",
-      "reason": "not-needed"
+      "reason": "exact-answer"
     },
     {
       "agent": "claude",
@@ -492,7 +445,7 @@
       "trial": "-",
       "criterion": "credential-changed",
       "result": "verified",
-      "reason": "yes"
+      "reason": "no"
     }
   ]
 }
