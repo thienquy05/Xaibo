@@ -1,5 +1,5 @@
 // V1C-J-E2 (record M r2.1, D-C-14; scope .handoff/v1c-je2-scope.md sections 1-8, security review S1-S10): the Claude MCP plugin route
-// (claude-mcp-plugin, xaibo-mcp@xaibo-mcp) wired into Connect: offer states behind MCP_VERIFIED.claude (2.1.340 since J-Q, XAIBO-PROD-774) and MCP_PLUGIN_REAL
+// (claude-mcp-plugin, xaibo-mcp@xaibo-mcp) wired into Connect: offer states behind MCP_VERIFIED.claude (2.1.340 since J-Q, XAIBO-PROD-774; 2.1.341, XAIBO-PROD-776) and MCP_PLUGIN_REAL
 // (shipped false), preview and main's confirmation (kind mcp), an empty Claude grant before the first CLI step and the consented scope after
 // it, the whole CLI transaction under the external writer lock, revoke-first removal (a failed revocation runs no CLI), Disconnect and
 // Uninstall beside the hooks plugin, reconcile, sweep and no-CLI recovery. Engine cases stay in test/unit/claude-mcp-plugin.test.ts. A fake
@@ -129,11 +129,11 @@ const crashAt = (at: string): Partial<PluginOptions> => ({ afterStep: (s) => { i
 
 // --- gates and offers -------------------------------------------------------------------------------------------------------------
 
-test('J-E2 gates: the claude route, agent and transaction route; MCP_VERIFIED.claude lists exactly 2.1.340 (J-Q, XAIBO-PROD-774) and MCP_PLUGIN_REAL stays false ((a) negative); the service context sets no test-only override (S3)', () => {
+test('J-E2 gates: the claude route, agent and transaction route; MCP_VERIFIED.claude lists exactly 2.1.340 and 2.1.341 (J-Q, XAIBO-PROD-774, XAIBO-PROD-776) and MCP_PLUGIN_REAL stays false ((a) negative); the service context sets no test-only override (S3)', () => {
   assert.equal(MCP_ROUTE.claude, ROUTE);
   assert.ok(MCP_CONNECT_AGENTS.has('claude'));
   assert.ok(MCP_ROUTES.has(ROUTE));
-  assert.deepEqual(plans.MCP_VERIFIED.claude, ['2.1.340']); // J-Q pass on claude-a, evidence spikes/v1c-mcp-q/evidence/v1c-mcp-q-jq-claude.json
+  assert.deepEqual(plans.MCP_VERIFIED.claude, ['2.1.340', '2.1.341']); // J-Q passes on claude-a (774: 9953d17; 776: cd153e4), spikes/v1c-mcp-q/evidence/v1c-mcp-q-jq-claude.json
   assert.equal(plans.MCP_PLUGIN_REAL, false); // a namespace import: a missing export fails this test, not the file
   const ctx = connectContext({ dataDir: iso, login: { PATH: '/usr/bin:/bin' }, bin: '', catalog: null, detection: () => undefined });
   assert.ok(!('mcpVerifiedClaude' in ctx) && !('mcpPluginReal' in ctx));
@@ -141,13 +141,14 @@ test('J-E2 gates: the claude route, agent and transaction route; MCP_VERIFIED.cl
   assert.ok(!ipc.includes('mcpVerifiedClaude') && !ipc.includes('mcpPluginReal'), 'never set by the production context');
 });
 
-test('offer: the shipped list offers exactly 2.1.340 on a disposable profile (never a real one) and is unverified for an inexact version or an empty list; absent with the override; not-verified for a manual, out-of-range or undetected Claude; another agent\'s list never qualifies Claude', { timeout: 60_000 }, async () => {
+test('offer: the shipped list offers exactly 2.1.340 and 2.1.341 on a disposable profile (never a real one) and is unverified for an inexact version or an empty list; absent with the override; not-verified for a manual, out-of-range or undetected Claude; another agent\'s list never qualifies Claude', { timeout: 60_000 }, async () => {
   const w0 = await world({ verified: null }); // the shipped MCP_VERIFIED.claude
   assert.deepEqual(offerOf(w0), { state: 'absent' });
   const wr = await world({ verified: null, real: true }); // MCP_PLUGIN_REAL false: a real profile is never offered
   assert.deepEqual(offerOf(wr), { state: 'pending-qualification' }); // V1C-J-R Claude (XAIBO-PROD-775): the row's real-profile reason
   assert.equal((wr.c.previewMcp(wr.p, SCOPE, {}) as R).status, 'refused');
-  for (const v of ['2.1.3400', '2.1.341']) assert.deepEqual(offerOf(await world({ version: v, verified: null })), { state: 'unverified' }, v);
+  assert.deepEqual(offerOf(await world({ version: '2.1.341', verified: null })), { state: 'absent' }); // XAIBO-PROD-776
+  for (const v of ['2.1.3400', '2.1.342']) assert.deepEqual(offerOf(await world({ version: v, verified: null })), { state: 'unverified' }, v);
   const we = await world({ verified: [] });
   assert.deepEqual(offerOf(we), { state: 'unverified' });
   assert.deepEqual(we.c.previewMcp(we.p, SCOPE, {}), { status: 'refused', code: 'unverified' });
