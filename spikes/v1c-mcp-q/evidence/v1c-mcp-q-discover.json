@@ -120,8 +120,8 @@
       "agent": "agy",
       "trial": "agy",
       "criterion": "D-L2",
-      "result": "not-run",
-      "reason": "no-allow-flag"
+      "result": "verified",
+      "reason": "h2"
     },
     {
       "agent": "agy",
@@ -149,7 +149,7 @@
       "trial": "-",
       "criterion": "credential-changed",
       "result": "verified",
-      "reason": "yes"
+      "reason": "no"
     },
     {
       "agent": "claude",
