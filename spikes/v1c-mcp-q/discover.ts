@@ -15,9 +15,9 @@
 // reduce writes numberless rows only. Spike code: never imported by src/.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lchmodSync, lstatSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { constants as osc } from 'node:os';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, normalize, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { mcpCommand, type McpAccess } from '../../src/service/integrations/mcp.ts';
 import { openStore } from '../../src/service/store/db.ts';
@@ -137,7 +137,15 @@ export function treesOf(c: Ctx, a: DAgent, slot: Slot): Partial<Record<DTree, Sp
 export function snapD(c: Ctx, a: DAgent, slot: Slot, name: string, backup?: string): Snap {
   const ts = treesOf(c, a, slot), out: Snap = {};
   for (const [tree, t] of entries(ts)) { noLinks(t.base, t.root); out[tree] = inventory(t.root, t.descend, t.cap); }
-  if (Object.values(out).some((inv) => Object.values(inv!).some((e) => e.t === 'l' || e.t === 'o'))) die('a symbolic link or special file in a checked tree: refused', 3);
+  const links: Partial<Record<DTree, Record<string, string>>> = {};
+  for (const [tree, t] of entries(ts)) for (const [rel, e] of Object.entries(out[tree]!)) {
+    if (e.t === 'o') die('a symbolic link or special file in a checked tree: refused', 3);
+    if (e.t !== 'l') continue;
+    const target = readlinkSync(join(t.root, rel));
+    if (!containedLink(t.root, rel, target)) die('a symbolic link or special file in a checked tree: refused', 3);
+    (links[tree] ??= {})[rel] = target; // raw only: restore recreates a changed or removed contained link from it
+  }
+  put(dp(c, a, 'links-' + name + '.json'), JSON.stringify(links));
   for (const [tree, t] of entries(ts)) for (const [rel, e] of Object.entries(out[tree]!)) {
     if (e.t !== 'f' || DCRED.test(rel)) continue;
     const src = join(t.root, rel);
@@ -146,6 +154,25 @@ export function snapD(c: Ctx, a: DAgent, slot: Slot, name: string, backup?: stri
   }
   put(dp(c, a, 'inv-' + name + '.json'), JSON.stringify(out));
   return out;
+}
+/** Live amendment (agy's own log link): a link in a checked tree is allowed only when its target is relative, resolves lexically inside the
+ *  SAME tree root, and every existing component of that resolution (the final target too) is a real entry, never another link; a
+ *  credential-named link or target never is. Recorded as a link (target hashed), never followed. */
+export function containedLink(root: string, rel: string, target: string): boolean {
+  if (!target || isAbsolute(target) || target.includes('\0') || DCRED.test(rel) || DCRED.test(target)) return false;
+  // fix-check: '..', '.' and empty components are refused on the raw target, before any normalization ('..' through a link escapes)
+  if (target.split('/').some((p) => p === '..' || p === '.' || p === '')) return false;
+  const lex = normalize(join(dirname(rel), target));
+  if (lex === '.' || lex === '..' || lex.startsWith('../') || isAbsolute(lex)) return false;
+  const parts = lex.split('/');
+  let cur = root;
+  for (const [i, p] of parts.entries()) {
+    cur = join(cur, p);
+    let st;
+    try { st = lstatSync(cur); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return true; return false; } // dangling inside: allowed
+    if (st.isSymbolicLink() || (i < parts.length - 1 && !st.isDirectory())) return false;
+  }
+  return true;
 }
 const loadSnap = (c: Ctx, a: DAgent, name: string): Snap => rj<Snap>(c, a, 'inv-' + name + '.json') ?? die('missing snapshot ' + name, 4);
 /** The JSON bytes of an entry in a named snapshot: null when absent there, undefined when present but not copied (too big). */
@@ -159,7 +186,7 @@ function bytesOf(c: Ctx, a: DAgent, name: string, snap: Snap, tree: DTree, rel: 
  *  added directory is walked in full (bounded) before anything in it is deleted, so a credential in an unwalked part of a tree is found.
  *  A credential-named link or special file, and any other mismatch, stops (5). credential = a credential entry differs from S0. */
 export function restoreD(c: Ctx, a: DAgent, slot: Slot, s0name: string, backup: string): { changed: boolean; credential: boolean } {
-  const s0 = loadSnap(c, a, s0name);
+  const s0 = loadSnap(c, a, s0name), links = rj<Partial<Record<DTree, Record<string, string>>>>(c, a, 'links-' + s0name + '.json') ?? {};
   let changed = false, credential = false;
   for (const [tree, t] of entries(treesOf(c, a, slot))) {
     const before = s0[tree] ?? {}, now = inventory(t.root, t.descend, t.cap), diffs = diffInv(tree, before, now);
@@ -184,7 +211,19 @@ export function restoreD(c: Ctx, a: DAgent, slot: Slot, s0name: string, backup: 
     for (const rel of tops) prune(rel);
     for (const d of diffs.filter((x) => x.kind !== 'added')) {
       if (DCRED.test(d.rel)) { credential = true; continue; }
-      const e = before[d.rel]!, f = noLinks(t.base, join(t.root, d.rel)), bk = dp(c, a, backup, tree, ...d.rel.split('/'));
+      const e = before[d.rel]!, abs = join(t.root, d.rel);
+      if (e.t === 'l') { // a contained link: recreated with its recorded target after re-checking containment
+        const target = links[tree]?.[d.rel];
+        noLinks(t.base, dirname(abs));
+        if (target === undefined || !containedLink(t.root, d.rel, target)) die('a recorded link cannot be restored inside its tree: stop and tell Claude', 5);
+        if (existsSync(abs) || d.kind === 'modified') { if (lstatSync(abs).isDirectory()) die('a recorded link was replaced by a directory: stop and tell Claude', 5); rmSync(abs, { force: true }); }
+        mk(dirname(abs));
+        symlinkSync(target, abs);
+        lchmodSync(abs, e.mode);
+        changed = true;
+        continue;
+      }
+      const f = noLinks(t.base, abs), bk = dp(c, a, backup, tree, ...d.rel.split('/'));
       if (e.t === 'd') { mk(f); chmodSync(f, e.mode); }
       else if (e.t === 'f' && existsSync(bk)) { mk(dirname(f)); copyFileSync(bk, f); chmodSync(f, e.mode); }
       else die('a changed entry cannot be restored (no backup, link or special file): stop and tell Claude', 5);

@@ -4,7 +4,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mcpCommand } from '../../src/service/integrations/mcp.ts';
@@ -378,6 +378,54 @@ test('final cleanup of the data dir keeps credential files and their directories
   assert.deepEqual([existsSync(join(data, 'other.json')), existsSync(join(data, 'xaibo.db')), existsSync(join(data, 'integrations', 'bin'))], [false, false, false]);
   assert.equal(djournal(w, 'claude').credentialChanged, true);
   assert.equal(dactive(w), null);
+});
+
+test('contained relative links (agy log amendment): recorded as links, never followed; restore removes added ones and recreates changed or removed ones', async () => {
+  const w = world(), cli = join(w.home('agy'), '.gemini', 'antigravity-cli');
+  mkdirSync(join(cli, 'log'), { recursive: true });
+  writeFileSync(join(cli, 'log', 'cli-1_1.log'), 'old');
+  symlinkSync('log/cli-1_1.log', join(cli, 'cli.log'));
+  symlinkSync('log/rotated-away.log', join(cli, 'dangling.log')); // a dangling contained target is allowed (agy rotates)
+  await dinit(w, 'agy');
+  lSnap(w, 'agy');
+  const inv = json(dfile(w, 'agy', 'inv-l-s0.json'));
+  assert.equal(inv.home['.gemini/antigravity-cli/cli.log'].t, 'l');
+  writeFileSync(join(cli, 'log', 'cli-2_2.log'), 'new'); // the "agent" rotates its log
+  rmSync(join(cli, 'cli.log'));
+  symlinkSync('log/cli-2_2.log', join(cli, 'cli.log'));
+  symlinkSync('log/cli-2_2.log', join(cli, 'extra.log'));
+  rmSync(join(cli, 'dangling.log'));
+  lEnd(w, 'agy', 'agy');
+  assert.equal(readlinkSync(join(cli, 'cli.log')), 'log/cli-1_1.log');
+  assert.equal(readlinkSync(join(cli, 'dangling.log')), 'log/rotated-away.log');
+  assert.deepEqual([existsSync(join(cli, 'extra.log')), existsSync(join(cli, 'log', 'cli-2_2.log'))], [false, false]);
+  assert.equal(readFileSync(join(cli, 'log', 'cli-1_1.log'), 'utf8'), 'old');
+  rmSync(join(cli, 'cli.log'));
+  symlinkSync('/etc/hosts', join(cli, 'cli.log')); // changed to an absolute target: put back to the recorded one
+  done(w, 'agy');
+  assert.equal(dfinish(w), true);
+  assert.equal(readlinkSync(join(cli, 'cli.log')), 'log/cli-1_1.log');
+});
+
+test('links that stay refused: absolute, escaping, through another link, credential-named', async () => {
+  const refused = async (make: (g: string) => void) => {
+    const w = world(), g = join(w.home('agy'), '.gemini');
+    mkdirSync(join(g, 'sub'), { recursive: true });
+    writeFileSync(join(g, 'sub', 'f.log'), 'x');
+    make(g);
+    await dinit(w, 'agy');
+    assert.throws(() => lSnap(w, 'agy'), /symbolic link or special file/);
+    assert.equal(existsSync(join(w.raw, 'discover', 'agy', 'backup-l')), false);
+  };
+  await refused((g) => symlinkSync('/etc/hosts', join(g, 'abs.log')));
+  await refused((g) => symlinkSync('../../../outside', join(g, 'up.log')));
+  await refused((g) => { symlinkSync('sub', join(g, 'dirlink')); symlinkSync('dirlink/f.log', join(g, 'via.log')); });
+  await refused((g) => { symlinkSync('sub/f.log', join(g, 'a.log')); symlinkSync('a.log', join(g, 'b.log')); }); // a link to a link
+  await refused((g) => symlinkSync('sub/f.log', join(g, 'oauth_token')));
+  await refused((g) => { mkdirSync(join(g, 'real')); symlinkSync('../real', join(g, 'sub', 'alias')); symlinkSync('alias/../../outside', join(g, 'sub', 'leak')); }); // '..' never, even if it normalizes inside
+  await refused((g) => symlinkSync('sub/../sub/f.log', join(g, 'inner.log')));
+  await refused((g) => symlinkSync('./sub/f.log', join(g, 'dot.log')));
+  await refused((g) => symlinkSync('sub//f.log', join(g, 'empty.log')));
 });
 
 test('captures (review #1): opened O_NOFOLLOW|O_CREAT|O_EXCL by the collector, never through a planted link; exit codes and the size cap pass through', async () => {
