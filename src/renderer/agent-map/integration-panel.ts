@@ -36,6 +36,7 @@ export const ROUTE: Record<RemovalItem['route'], string> = {
   'report-setup': 'Report setup', // XAIBO-PROD-589; ponytail: the panel offers no report Connect yet (P6-T08/T12), only lists entries
   'codex-mcp': 'Xaibo MCP', // V1C-T09a
   'agy-mcp': 'Xaibo MCP', // V1C-J-C1
+  'claude-mcp-plugin': 'Xaibo MCP', // V1C-J-E1
   'claude-otel': 'Claude telemetry', 'codex-otel': 'Codex telemetry', // XAIBO-PROD-730: listed in removal items; the rows are T04c (§6.16.4)
   'codex-notify': 'Codex notify', // XAIBO-PROD-736: listed in removal items; the row is T06c
 };

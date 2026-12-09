@@ -29,7 +29,7 @@ import { removeRegistration } from '../receivers/registrations.ts';
 // notifier argv is the owned old value, read later by the notify runtime (T06b); a revert records it in notify-retired.json
 // V1C-T09a (XAIBO-PROD-762, record G): codex-mcp (config.toml [mcp_servers.xaibo] block, toml-mcp.ts): the entry's registration is the MCP grant
 // it names; revert() revokes that grant first, for every caller
-const ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-tee', 'codex-hooks', 'agy-hooks', 'claude-retention', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify', 'codex-mcp', 'agy-mcp'] as const;
+const ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-tee', 'codex-hooks', 'agy-hooks', 'claude-retention', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify', 'codex-mcp', 'agy-mcp', 'claude-mcp-plugin'] as const;
 export type Route = (typeof ROUTES)[number];
 /** The OTel routes: each entry names the otlp registration it provisioned, and its file holds a token (written owner-only). */
 export const OTEL_ROUTES: ReadonlySet<Route> = new Set<Route>(['claude-otel', 'codex-otel']);
@@ -89,7 +89,7 @@ export interface ManifestEntry {
   seen?: { hash: string; since: number };
   /** claude-plugin (P6-T03 part 2b): the last CLI step started (a lower bound: a crash may follow a step that succeeded) and
    *  the executable the CLI ran as. Never logged, never on the wire. */
-  phase?: 'marketplace' | 'install';
+  phase?: 'marketplace' | 'install' | 'prepare' | 'cleanup';
   exe?: { path: string; id: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number } };
   /** claude-plugin (part 2c): the profile key the plugin copy was written for, and settings.json's mode before install. */
   profileKey?: string;
@@ -97,6 +97,17 @@ export interface ManifestEntry {
   /** XAIBO-PROD-730 (otel routes): the otlp registration this entry provisioned; codex-otel's text edit. */
   registration?: string;
   text?: TextOwned;
+  /** V1C-J-E1 (claude-mcp-plugin, record M r2.1 [N3]/[N6]): the SHA-256 of each owned file of Xaibo's plugin dir, and the ids of the private
+   *  evidence snapshots (BACKUP_NAME, in the backups dir; key names and hashes only, never bytes). */
+  files?: Record<string, string>;
+  snapshots?: string[];
+  /** Review 5: the pointers of unrelated changes seen during the install (never values); review 6: the one .claude.json key it added. */
+  changes?: string[];
+  /** Fix-check 2: how many change pointers did not fit in changes. */
+  changesOmitted?: number;
+  claudeKey?: string;
+  /** Review 4: the removal report, persisted when the cleanup phase begins (labels and pointers only). */
+  report?: { residue: string[]; changes: string[]; evidence: 'complete' | 'missing' | 'truncated'; omitted?: number };
 }
 export interface RevertResult { result: 'restored' | 'removed' | 'structural' | 'unchanged'; conflicts: Array<{ pointer: string }> }
 
@@ -447,7 +458,7 @@ export interface ApplyOptions {
 export function apply(p: Plan, o: ApplyOptions): ManifestEntry {
   if (resolveTarget(p.target, o.bounds) !== p.target) fail('changed');
   const dirs = privateDirs(o.dataDir);
-  if (p.route === 'claude-plugin') fail('route'); // installs through `claude plugin` (adapters/claude/setup.ts)
+  if (p.route === 'claude-plugin' || p.route === 'claude-mcp-plugin') fail('route'); // installs through `claude plugin` (adapters/claude/setup.ts)
   const others = readManifest(o.dataDir);
   assertExclusive(others, p.target, p.route);
   // P6-T02 design review H2, generalised by P6-T03 review H2: one entry per file and route, so a revert can never remove a
@@ -498,7 +509,12 @@ export function apply(p: Plan, o: ApplyOptions): ManifestEntry {
   return applied;
 }
 
-function checkEntry(e: ManifestEntry) {
+/** V1C-J-E1: the owned files of the claude-mcp-plugin route's plugin dir, relative to it. */
+export const MCP_PLUGIN_FILES = ['.claude-plugin/marketplace.json', 'xaibo-mcp/.claude-plugin/plugin.json', 'xaibo-mcp/.mcp.json'] as const;
+const MCP_PLUGIN_PHASES = new Set(['prepare', 'marketplace', 'install', 'cleanup']);
+const HEX64 = /^[0-9a-f]{64}$/;
+
+export function checkEntry(e: ManifestEntry) {
   if (!(ROUTES as readonly string[]).includes(e.route)) fail('manifest'); // P6-T02 design review L1: revert branches on the route
   if (e.backup !== null && !BACKUP_NAME.test(e.backup)) fail('manifest');
   if (e.registration !== undefined && (typeof e.registration !== 'string' || !UUID.test(e.registration))) fail('manifest');
@@ -528,6 +544,25 @@ function checkEntry(e: ManifestEntry) {
     if (!(e.owned.length === 1 && e.owned[0]!.pointer === '/mcp_servers/xaibo' && !('old' in e.owned[0]!) && isObj(v) && Object.keys(v).length === 2 && mcpCommandOk(v.command)
       && isDeepStrictEqual(v.args, ['--registration', e.registration]) && !e.created.length && !e.text?.kept.length && e.text?.prefix === '')) fail('manifest');
   }
+  // V1C-J-E1 (security review H3, L4): claude-mcp-plugin names no file path of its own (its plugin dir comes from the data dir and the profile
+  // key); exactly the three owned hashes, a uuid registration, snapshot ids in their own field, a known phase; no backup, values or text
+  const f = e.files as unknown, snaps = e.snapshots as unknown, changes = e.changes as unknown, ck = e.claudeKey as unknown, rep = e.report as unknown;
+  const cut = e.changesOmitted as unknown;
+  const count = (x: unknown) => Number.isSafeInteger(x) && (x as number) > 0;
+  const labels = (x: unknown) => Array.isArray(x) && x.length <= 256 && x.every((s) => typeof s === 'string' && s.length <= 512);
+  if (e.route === 'claude-mcp-plugin') {
+    const names = isObj(f) ? Object.keys(f).sort() : [];
+    if (!(e.backup === null && Array.isArray(e.owned) && !e.owned.length && Array.isArray(e.created) && !e.created.length && e.text === undefined
+      && typeof e.registration === 'string' && UUID.test(e.registration) && typeof e.profileKey === 'string' && isProfileKey(e.profileKey)
+      && typeof e.phase === 'string' && MCP_PLUGIN_PHASES.has(e.phase)
+      && isObj(f) && isDeepStrictEqual(names, [...MCP_PLUGIN_FILES].sort()) && names.every((k) => typeof f[k] === 'string' && HEX64.test(f[k]))
+      && Array.isArray(snaps) && snaps.length <= 4 && snaps.every((s) => typeof s === 'string' && BACKUP_NAME.test(s))
+      && (changes === undefined || labels(changes)) && (ck === undefined || (typeof ck === 'string' && ck.length > 0 && ck.length <= 256))
+      && (cut === undefined || count(cut))
+      && (rep === undefined || (isObj(rep) && Object.keys(rep).length === (rep['omitted'] === undefined ? 3 : 4) && labels(rep['residue']) && labels(rep['changes'])
+        && (rep['omitted'] === undefined || count(rep['omitted']))
+        && (rep['evidence'] === 'complete' || rep['evidence'] === 'missing' || rep['evidence'] === 'truncated'))))) fail('manifest');
+  } else if (f !== undefined || snaps !== undefined || changes !== undefined || cut !== undefined || ck !== undefined || rep !== undefined) fail('manifest');
   [...e.owned.map((x) => x.pointer), ...e.created].forEach(segments);
 }
 
@@ -560,7 +595,7 @@ export function retireNotify(dataDir: string, e: ManifestEntry) { // XAIBO-PROD-
 }
 
 export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bounds }): RevertResult {
-  if (entry.route === 'claude-plugin') fail('route'); // uninstalls through `claude plugin`
+  if (entry.route === 'claude-plugin' || entry.route === 'claude-mcp-plugin') fail('route'); // uninstalls through `claude plugin`
   // V1C-J-C1 (security review 7): an MCP grant is revoked before any refusal, a malformed entry's too when its registration is a uuid
   const mcp = MCP_ROUTES.has(entry.route);
   const revoked = mcp && typeof entry.registration === 'string' && UUID.test(entry.registration) && dropGrant(o.dataDir, entry.registration);

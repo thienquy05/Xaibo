@@ -48,6 +48,7 @@ const AGENT: Record<Route, string> = {
   'codex-notify': 'codex', // XAIBO-PROD-736: the root notify argv, a set value
   'codex-mcp': 'codex', // V1C-T09a: the [mcp_servers.xaibo] table, a set value
   'agy-mcp': 'agy', // V1C-J-C1: /mcpServers/xaibo in .gemini/config/mcp_config.json, a set value
+  'claude-mcp-plugin': 'claude', // V1C-J-E1: the engine only; reading it through pluginEvidence with the MCP names is J-E2
 };
 const exists = (p: string) => { try { lstatSync(p); return true; } catch { return false; } };
 const at = (doc: unknown, segs: string[]): unknown => segs.reduce<unknown>((v, k) => (Array.isArray(v) || isObj(v) ? (v as Record<string, unknown>)[k] : undefined), doc);
