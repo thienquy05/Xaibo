@@ -76,7 +76,7 @@ export interface ConnectContext {
   mcpLabel?: (c: Check) => string | null;
   /** Test only (Q1): the Codex versions MCP registration is offered for (default MCP_VERIFIED.codex). The service never sets it. */
   mcpVerified?: readonly string[];
-  /** Test only (V1C-J-C2): the agy versions MCP registration is offered for (default MCP_VERIFIED.agy, empty). Never shared with codex. */
+  /** Test only (V1C-J-C2): the agy versions MCP registration is offered for (default MCP_VERIFIED.agy). Never shared with codex. */
   mcpVerifiedAgy?: readonly string[];
   /** Test only: injected after the MCP config holds the block, before the scope is written. The service never sets it. */
   afterMcpApply?: () => void;

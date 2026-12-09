@@ -178,8 +178,9 @@ export function codexNotifyOffer(codexHome: string, version: string | null, entr
 
 /** Q1 (D-C-05): a Codex version is offered only after the owner's disposable-profile Codex check qualifies it. 0.160.0 passed the SG block
  *  on 2026-12-09 (V1C-T09e, D-C-09; spikes/v1c-mcp-q/evidence/v1c-mcp-q.json, part q, pass by H2). An unlisted version is never verified. */
-/** V1C-J-C2 (record L r2.1): agy ships empty, so it is never offered until its own production qualification (J-Q) lists a version. */
-export const MCP_VERIFIED: Readonly<Record<'codex' | 'agy', readonly string[]>> = { codex: ['0.160.0'], agy: [] };
+/** V1C-J-C2 (record L r2.1): agy is offered only for a version its own production qualification (J-Q) lists. 1.5.6 passed on 2026-12-09
+ *  (XAIBO-PROD-769; spikes/v1c-mcp-q/evidence/v1c-mcp-q-jq-agy.json, pass). An unlisted version is never verified. */
+export const MCP_VERIFIED: Readonly<Record<'codex' | 'agy', readonly string[]>> = { codex: ['0.160.0'], agy: ['1.5.6'] };
 /** connected: Xaibo's entry is recorded; conflict: an mcp_servers.xaibo without it (never overwritten); layout: a file the block cannot
  *  be appended to safely; unknown: unreadable; pending-qualification: Claude until C1 (T09d); not-verified: Gemini CLI and agy. */
 export type McpOffer = { state: 'unverified' | 'connected' | 'conflict' | 'layout' | 'unknown' | 'absent' | 'pending-qualification' | 'not-verified' };

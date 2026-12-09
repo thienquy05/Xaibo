@@ -76,12 +76,17 @@ async function remove(w: W) {
   return await w.c.applyRemoval(rm['previewId'] as string, owner, w.profiles) as R;
 }
 
-test('J-C2: the shipped MCP_VERIFIED.agy is empty, so agy is never offered by default; manual origins are not verified', async () => {
-  assert.deepEqual(MCP_VERIFIED.agy, []);
+test('J-Q (XAIBO-PROD-769): the shipped MCP_VERIFIED.agy lists exactly 1.5.6: offered by default for 1.5.6 only; manual origins are not verified', async () => {
+  assert.deepEqual(MCP_VERIFIED.agy, ['1.5.6']);
+  assert.deepEqual(MCP_VERIFIED.codex, ['0.160.0']);
   const w = await world({ verified: null });
   writeFileSync(w.file, '');
-  assert.deepEqual(offer(w), { state: 'unverified' });
-  assert.deepEqual(w.c.previewMcp(w.p(AG), SCOPE, {}), { status: 'refused', code: 'unverified' });
+  assert.deepEqual(offer(w), { state: 'absent' });
+  const w0 = await world({ verified: null, agyVersion: '1.5.7' });
+  writeFileSync(w0.file, '');
+  assert.deepEqual(offer(w0), { state: 'unverified' });
+  assert.deepEqual(w0.c.previewMcp(w0.p(AG), SCOPE, {}), { status: 'refused', code: 'unverified' });
+  for (const v of ['1.5.60', '1.5.6-beta', ' 1.5.6']) { const wv = await world({ verified: null, agyVersion: v }); writeFileSync(wv.file, ''); assert.deepEqual(offer(wv), { state: 'unverified' }, v); }
   const w2 = await world();
   assert.deepEqual(offer(w2, AM), { state: 'not-verified' });
   assert.equal((w2.c.previewMcp(w2.p(AM), SCOPE, {}) as R).status, 'refused');
@@ -185,7 +190,7 @@ test('J-C2: Disconnect revokes the agy grant and puts the file back', async () =
 });
 
 test('J-C2 (security review 1, 3, 4): a codex-only override never qualifies agy; Gemini is refused; a grant of another agent is never acted on', async () => {
-  const w = await world({ verified: null, codexVerified: ['0.160.0', '1.5.6'] });
+  const w = await world({ verified: [], codexVerified: ['0.160.0', '1.5.6'] }); // agy's own list empty, codex's lists 1.5.6
   writeFileSync(w.file, '');
   assert.deepEqual(offer(w), { state: 'unverified' });
   assert.equal((w.c.previewMcp(w.p(GM), SCOPE, {}) as R).status, 'refused');
