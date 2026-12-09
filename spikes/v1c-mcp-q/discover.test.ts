@@ -157,6 +157,15 @@ test('sole source [L3]: an existing entry, a plugin marker or a project-level re
   await dinit(w5, 'gemini');
   lSnap(w5, 'gemini');
   assert.throws(() => lSole(w5, 'gemini', 'dot-gemini'), /cannot be completely read/);
+  const w6 = world(); // agy's own empty mcp_config.json (0 bytes) is no entry; whitespace is still not JSON and refuses
+  mkdirSync(join(w6.home('agy'), '.gemini', 'config'), { recursive: true });
+  writeFileSync(join(w6.home('agy'), '.gemini', 'config', 'mcp_config.json'), '');
+  await dinit(w6, 'agy');
+  lSnap(w6, 'agy');
+  lSole(w6, 'agy', 'agy');
+  assert.equal(json(dfile(w6, 'agy', 'l-agy.json')).sole, true);
+  writeFileSync(join(w6.home('agy'), '.gemini', 'config', 'mcp_config.json'), ' \n');
+  assert.throws(() => lSole(w6, 'agy', 'agy'), /cannot be completely read/);
   const w3 = world();
   mkdirSync(join(w3.home('claude'), '.claude', 'plugins'), { recursive: true });
   writeFileSync(join(w3.home('claude'), '.claude', 'plugins', 'known_marketplaces.json'), JSON.stringify({ xaibo: { source: {} } }));

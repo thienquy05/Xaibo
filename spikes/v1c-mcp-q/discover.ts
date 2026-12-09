@@ -269,7 +269,9 @@ export function scanD(c: Ctx, a: DAgent, slot: Slot, want: { command: string; ar
   };
   const read = (tree: DTree, rel: string, f: string, size: number, required: boolean) => {
     if (size > (required ? REQ_CAP : SMALL)) { if (required) unreadable++; return; }
-    const d = parse(readFileSync(f));
+    const b = readFileSync(f);
+    if (b.length === 0) return; // completely read and holds no entry: agy keeps an empty mcp_config.json until its first add
+    const d = parse(b);
     if (d === undefined) { if (required) unreadable++; return; }
     visit(tree, rel, d);
   };
