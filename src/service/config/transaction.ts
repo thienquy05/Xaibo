@@ -18,7 +18,7 @@ import { isObj } from '../../shared/ipc.ts';
 import { atomicWrite, fsyncDir, privateDir, writeExclusive } from '../fs-private.ts';
 import { codexOtelRevert, type CodexOtelEdit } from './toml-otel.ts';
 import { codexNotifyRevert, isArgv, isWrapperArgv } from './toml-notify.ts';
-import { codexMcpRevert, mcpCommandOk } from './toml-mcp.ts';
+import { codexMcpRevert, mcpCommandOk, REG_PLACEHOLDER } from './toml-mcp.ts';
 import { dropGrant } from '../mcp-grants.ts';
 import { isProfileKey, UUID } from '../../shared/hook-protocol.ts';
 import { removeRegistration } from '../receivers/registrations.ts';
@@ -29,10 +29,12 @@ import { removeRegistration } from '../receivers/registrations.ts';
 // notifier argv is the owned old value, read later by the notify runtime (T06b); a revert records it in notify-retired.json
 // V1C-T09a (XAIBO-PROD-762, record G): codex-mcp (config.toml [mcp_servers.xaibo] block, toml-mcp.ts): the entry's registration is the MCP grant
 // it names; revert() revokes that grant first, for every caller
-const ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-tee', 'codex-hooks', 'agy-hooks', 'claude-retention', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify', 'codex-mcp'] as const;
+const ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-tee', 'codex-hooks', 'agy-hooks', 'claude-retention', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify', 'codex-mcp', 'agy-mcp'] as const;
 export type Route = (typeof ROUTES)[number];
 /** The OTel routes: each entry names the otlp registration it provisioned, and its file holds a token (written owner-only). */
 export const OTEL_ROUTES: ReadonlySet<Route> = new Set<Route>(['claude-otel', 'codex-otel']);
+/** Routes whose entry names an MCP grant (revoked first by revert). */
+export const MCP_ROUTES: ReadonlySet<string> = new Set<Route>(['codex-mcp', 'agy-mcp']);
 /** P6-T02 (EC-73, FR-33): the retention offer's target value. */
 export const RETENTION_DAYS = 45;
 export type Op = { op: 'set' | 'append'; pointer: string; value: unknown };
@@ -191,7 +193,9 @@ export function privateDirs(dataDir: string) {
 interface Style { indent: string; eol: string; trailing: boolean }
 const DEFAULT_STYLE: Style = { indent: '  ', eol: '\n', trailing: true };
 
-function decode(bytes: Buffer): { doc: Record<string, unknown>; style: Style } {
+/** `empty` (V1C-J-C1, record L: agy-mcp only): a 0-byte file is the empty document, as agy keeps it before its first add. */
+function decode(bytes: Buffer, empty = false): { doc: Record<string, unknown>; style: Style } {
+  if (empty && bytes.length === 0) return { doc: {}, style: DEFAULT_STYLE };
   const text = bytes.toString('utf8');
   if (text.startsWith('﻿')) fail('bom');
   let doc: unknown;
@@ -301,12 +305,26 @@ export function validateOps(x: unknown): Op[] {
 
 // --- transactions ------------------------------------------------------------------------------------------------
 
+/** V1C-J-C1 (record L r2.1; security review 1, 3): agy's one file, reached without a linked folder, and exactly Xaibo's entry: one `set`
+ *  of /mcpServers/xaibo = {command, args: ["--registration", <uuid or the preview placeholder>]}; an existing entry is never replaced. */
+const agyMcpTarget = (f: string) => f.split(path.sep).slice(-3).join('/') === '.gemini/config/mcp_config.json';
+function checkAgyMcp(target: string, file: string, ops: Op[], base: Record<string, unknown>) {
+  if (file !== path.resolve(target) || !agyMcpTarget(file)) fail('outside-root');
+  const o = ops[0], v = o?.value;
+  if (ops.length !== 1 || o!.op !== 'set' || o!.pointer !== '/mcpServers/xaibo' || !isObj(v) || Object.keys(v).length !== 2 || !mcpCommandOk(v['command'])
+    || !Array.isArray(v['args']) || v['args'].length !== 2 || v['args'][0] !== '--registration'
+    || !(v['args'][1] === REG_PLACEHOLDER || (typeof v['args'][1] === 'string' && UUID.test(v['args'][1])))) fail('ops');
+  const servers = base['mcpServers'];
+  if (isObj(servers) && Object.hasOwn(servers, 'xaibo')) fail('existing');
+}
+
 export function plan(target: string, route: Route, ops: Op[], bounds: Bounds): Plan {
   validateOps(ops);
   const file = resolveTarget(target, bounds);
   const cur = readFile(file);
-  const { doc: base, style } = cur ? decode(cur.bytes) : { doc: {}, style: DEFAULT_STYLE };
+  const { doc: base, style } = cur ? decode(cur.bytes, route === 'agy-mcp') : { doc: {}, style: DEFAULT_STYLE };
   if (route === 'claude-retention') checkRetention(ops, base);
+  if (route === 'agy-mcp') checkAgyMcp(target, file, ops, base);
   const doc = structuredClone(base);
   const owned: Owned[] = [];
   const created: string[] = [];
@@ -414,7 +432,7 @@ function selfCheck(file: string, p: Plan): boolean {
     const cur = readFile(file);
     if (!cur) return false;
     if (p.text) return cur.bytes.toString('utf8') === p.after; // codex-otel: the inverse was proven at plan time
-    const stripped = strip(decode(cur.bytes).doc, p.owned, p.created, p.route === 'codex-hooks');
+    const stripped = strip(decode(cur.bytes, p.route === 'agy-mcp').doc, p.owned, p.created, p.route === 'codex-hooks');
     return !stripped.conflicts.length && isDeepStrictEqual(stripped.doc, p.base);
   } catch {
     return false;
@@ -445,6 +463,9 @@ export function apply(p: Plan, o: ApplyOptions): ManifestEntry {
     ...(o.registration ? { registration: o.registration } : {}), ...(o.profileKey ? { profileKey: o.profileKey } : {}), ...(p.text ? { text: p.text } : {}),
     ...(p.existed && p.writeMode !== undefined && p.writeMode !== p.mode ? { preMode: p.mode } : {}),
   };
+  if (MCP_ROUTES.has(entry.route)) { // security review 2: never a pending entry revert would refuse for ever
+    try { checkEntry(entry); } catch (e) { if (backup) unlinkSync(path.join(dirs.backups, backup)); throw e; }
+  }
   try {
     writeManifest(o.dataDir, [...others, entry]); // pending first: a crash after the rename still leaves a revertable entry
   } catch (e) {
@@ -493,6 +514,15 @@ function checkEntry(e: ManifestEntry) {
     && !e.created.length && (('old' in e.owned[0]!) ? isArgv(e.owned[0]!.old) && !isWrapperArgv(e.owned[0]!.old) && !!e.text?.kept.length : !e.text?.kept.length))) fail('manifest'); // review L5
   if (e.route === 'codex-otel' && !e.owned.every((x) => /^\/otel\/(log_user_prompt|exporter|metrics_exporter)$/.test(x.pointer))) fail('manifest');
   // V1C-T09a: exactly our command and its own registration, appended (no kept lines, no separator)
+  // V1C-J-C1 (record L r2.1, security review 3, 5, 9): exactly Xaibo's entry in agy's one file; no text, mode or plugin fields
+  if (e.route === 'agy-mcp') {
+    const o = e.owned[0], v = o?.value;
+    if (!(e.owned.length === 1 && o!.pointer === '/mcpServers/xaibo' && !('old' in o!) && isObj(v) && Object.keys(v).length === 2 && mcpCommandOk(v['command'])
+      && typeof e.registration === 'string' && isDeepStrictEqual(v['args'], ['--registration', e.registration])
+      && (e.created.length === 0 || (e.created.length === 1 && e.created[0] === '/mcpServers'))
+      && e.text === undefined && e.preMode === undefined && e.phase === undefined && e.exe === undefined && e.profileKey === undefined
+      && (e.backup === null) === !e.existed && agyMcpTarget(e.target))) fail('manifest');
+  }
   if (e.route === 'codex-mcp') {
     const v = e.owned[0]?.value as { command?: unknown; args?: unknown } | undefined;
     if (!(e.owned.length === 1 && e.owned[0]!.pointer === '/mcp_servers/xaibo' && !('old' in e.owned[0]!) && isObj(v) && Object.keys(v).length === 2 && mcpCommandOk(v.command)
@@ -531,6 +561,9 @@ export function retireNotify(dataDir: string, e: ManifestEntry) { // XAIBO-PROD-
 
 export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bounds }): RevertResult {
   if (entry.route === 'claude-plugin') fail('route'); // uninstalls through `claude plugin`
+  // V1C-J-C1 (security review 7): an MCP grant is revoked before any refusal, a malformed entry's too when its registration is a uuid
+  const mcp = MCP_ROUTES.has(entry.route);
+  const revoked = mcp && typeof entry.registration === 'string' && UUID.test(entry.registration) && dropGrant(o.dataDir, entry.registration);
   checkEntry(entry);
   // XAIBO-PROD-730 (review M1): an otel entry's access is revoked first, for every caller (removal, Disconnect, Uninstall, the dev
   // CLI), whatever happens to its config below; revoking is always safe (the receiver answers 401)
@@ -540,14 +573,15 @@ export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bound
   if (entry.route === 'codex-notify') { try { retireNotify(o.dataDir, entry); } catch { /* disclosed */ } }
   // V1C-T09a (record G r4 section 2): an MCP entry's grant is revoked first; a revocation that did not persist (an unreadable grant file)
   // writes nothing here and keeps the entry
-  if (entry.route === 'codex-mcp' && (!entry.registration || !dropGrant(o.dataDir, entry.registration))) fail('grant');
+  if (mcp && !revoked) fail('grant');
   if (resolveTarget(entry.target, o.bounds) !== entry.target) fail('outside-root');
   const dirs = privateDirs(o.dataDir);
   const others = readManifest(o.dataDir).filter((e) => e.id !== entry.id);
   const backupFile = entry.backup ? path.join(dirs.backups, entry.backup) : null;
   const done = (result: RevertResult['result']): RevertResult => {
     writeManifest(o.dataDir, others);
-    if (backupFile) unlinkSync(backupFile);
+    // V1C-J-C1: an agy-mcp {} fallback ran because the 0-byte backup was missing or did not verify
+    if (backupFile) { try { unlinkSync(backupFile); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; } }
     return { result, conflicts: [] };
   };
   const cur = readFile(entry.target);
@@ -579,8 +613,24 @@ export function revert(entry: ManifestEntry, o: { dataDir: string; bounds: Bound
     fsyncDir(path.dirname(entry.target));
     return done('structural');
   }
-  const { doc, style } = decode(cur.bytes);
+  const { doc, style } = decode(cur.bytes, entry.route === 'agy-mcp');
   const { doc: stripped, conflicts } = strip(doc, entry.owned, entry.created, entry.route === 'codex-hooks', true);
+  // V1C-J-C1 (record L r2.1 M2; security review 5, 6): nothing of the document left: a file Xaibo created goes (same file, same bytes);
+  // a 0-byte original comes back only from its verified empty backup; anything else is written as {} below
+  if (entry.route === 'agy-mcp' && !conflicts.length && !Object.keys(stripped).length) {
+    if (!entry.existed) {
+      const now = readFile(entry.target);
+      if (!now || sha256(now.bytes) !== hash || now.dev !== cur.dev || now.ino !== cur.ino) fail('changed');
+      removeFile(entry.target); // ponytail: the recheck-to-unlink window is the one revert's writes accept
+      return done('removed');
+    }
+    const b = backupFile ? readFile(backupFile) : null;
+    if (b && b.bytes.length === 0 && entry.preHash === sha256(b.bytes)) {
+      atomicWrite(entry.target, b.bytes, cur.mode, unchangedSince);
+      fsyncDir(path.dirname(entry.target));
+      return done('restored');
+    }
+  }
   const text = encode(stripped, style);
   if (!isDeepStrictEqual(stripped, doc)) {
     atomicWrite(entry.target, text, widen && !conflicts.length ? entry.preMode! : cur.mode, unchangedSince);
