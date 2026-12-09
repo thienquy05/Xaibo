@@ -22,7 +22,8 @@ import { writeFileSync } from 'node:fs';
 const NODE = process.versions['electron'] ? (process.env['npm_node_execpath'] || process.env['NODE'] || process.execPath) : process.execPath;
 export const FAKE_CLAUDE = `#!${NODE}
 const fs = require('fs'), path = require('path');
-const a = process.argv.slice(2), dir = process.env.CLAUDE_CONFIG_DIR, side = path.dirname(dir);
+// without CLAUDE_CONFIG_DIR the config dir is HOME/.claude and .claude.json sits in HOME (2.1.340, the J-Q claude no-relocation runs)
+const a = process.argv.slice(2), dir = process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME, '.claude'), side = path.dirname(dir);
 fs.appendFileSync(path.join(side, 'fake-claude.log'), JSON.stringify({ argv: a, dir }) + '\\n');
 fs.appendFileSync(path.join(side, 'fake-claude.env'), JSON.stringify({ keys: Object.keys(process.env).sort(), env: process.env, cwd: process.cwd() }) + '\\n');
 const mode = fs.existsSync(path.join(side, 'fake-claude.mode')) ? fs.readFileSync(path.join(side, 'fake-claude.mode'), 'utf8').trim() : '';
@@ -63,7 +64,7 @@ if (cmd === 'plugin uninstall xaibo-hooks@xaibo -s user') {
   }
 }
 const MP = 'xaibo-mcp', REF = 'xaibo-mcp@xaibo-mcp';
-const km = path.join(plugins, 'known_marketplaces.json'), ip = path.join(plugins, 'installed_plugins.json'), cj = path.join(dir, '.claude.json');
+const km = path.join(plugins, 'known_marketplaces.json'), ip = path.join(plugins, 'installed_plugins.json'), cj = process.env.CLAUDE_CONFIG_DIR ? path.join(dir, '.claude.json') : path.join(process.env.HOME, '.claude.json');
 const readJ = (p, d) => (fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : d);
 const writeJ = (p, o) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(o, null, 2)); };
 const pluginsOf = (r) => (r.plugins && typeof r.plugins === 'object' ? r.plugins : r);

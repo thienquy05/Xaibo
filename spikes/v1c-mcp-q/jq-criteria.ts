@@ -32,7 +32,7 @@ export interface JQCaptures {
   cases: Partial<Record<PairState, Removal & { registered: string; restored: boolean }>>;
   foreign: { offer: string; refused: string | null; unchanged: boolean; restored: boolean; untouched: boolean } | null;
   changed: { conflict: boolean; kept: boolean; grantGone: boolean; restored: boolean; untouched: boolean } | null;
-  audit: { before: Control; after: Control; quiet: boolean; revoked: boolean; scoped: JCall; empty: JCall; ungranted: JCall; revoke: JCall } | null;
+  audit: AuditCapture | null;
   guards: Record<string, 'MATCH' | 'DIFF' | null>; recovered: boolean; emergency: boolean; credentialChanged: boolean; projectChanged: boolean | null;
 }
 export interface JRow { agent: 'agy'; criterion: string; result: Result; reason: string }
@@ -83,6 +83,26 @@ export function judgeExchange(x: { frames: unknown[]; code: number | null; signa
     denied: r.isError === true && text === DENIED_TEXT && !leak, exit };
 }
 
+/** The audited direct client's exchanges (H1) as jq.ts auditAgent records them; cached: J-Q claude's revoked registrations, if any. */
+export interface AuditCapture { before: Control; after: Control; quiet: boolean; revoked: boolean; scoped: JCall; empty: JCall; ungranted: JCall; revoke: JCall; cached?: JCall[] }
+/** Q-A rows (H1, agent-independent; the J-Q claude part reuses them): list, call, empty, ungranted, revoke, egress, controls. */
+export function auditRows<T extends { result: Result }>(a: AuditCapture | null, expected: string[], R: (criterion: string, result: Result, reason: string) => T): T[] {
+  if (!a) return ['Q-A-list', 'Q-A-call', 'Q-A-empty', 'Q-A-ungranted', 'Q-A-revoke', 'Q-A-egress', 'Q-A-controls'].map((k) => R(k, 'not-run', 'no-audit'));
+  const rows: T[] = [];
+  const calls = [a.scoped, a.empty, a.ungranted, a.revoke, ...(a.cached ?? [])], detected = (t: Control) => t.tcp && t.dns;
+  const ctl = !detected(a.before) || !detected(a.after) ? R('Q-A-controls', 'invalid', 'control-missed') : !a.quiet ? R('Q-A-controls', 'invalid', 'quiet-baseline') : R('Q-A-controls', 'verified', 'detected');
+  const v = (k: string, j: JCall, row: () => T) => (j.valid ? row() : R(k, 'invalid', 'malformed-exchange'));
+  const denied = (k: string, j: JCall) => v(k, j, () => (j.denied && j.refs === null ? R(k, 'verified', 'denied') : R(k, 'negative', 'answered')));
+  rows.push(v('Q-A-list', a.scoped, () => (a.scoped.list ? R('Q-A-list', 'verified', 'sessions-listed') : R('Q-A-list', 'negative', 'not-listed'))));
+  rows.push(v('Q-A-call', a.scoped, () => (exact(a.scoped.refs, expected) ? R('Q-A-call', 'verified', 'exact-answer') : R('Q-A-call', 'negative', 'answer-mismatch'))));
+  rows.push(denied('Q-A-empty', a.empty), denied('Q-A-ungranted', a.ungranted));
+  rows.push(a.revoke.valid && (!a.revoke.list || !a.revoked) ? R('Q-A-revoke', 'invalid', 'not-revoked-after-initialize') : denied('Q-A-revoke', a.revoke));
+  rows.push(calls.some((j) => j.exit.signal === 'SIGKILL') ? R('Q-A-egress', 'negative', 'egress-attempt') : ctl.result !== 'verified' ? R('Q-A-egress', 'invalid', 'controls')
+    : calls.some((j) => j.exit.signal !== null || j.exit.code !== 0) ? R('Q-A-egress', 'invalid', 'helper-exit') : R('Q-A-egress', 'verified', 'zero-attempts'));
+  rows.push(ctl);
+  return rows;
+}
+
 export function evaluateJQ(c: JQCaptures): JRow[] {
   const R = (criterion: string, result: Result, reason: string): JRow => ({ agent: 'agy', criterion, result, reason });
   if (c.recovered) return [R('run', 'invalid', 'recovered')];
@@ -125,21 +145,7 @@ export function evaluateJQ(c: JQCaptures): JRow[] {
   const x = c.changed;
   rows.push(!x ? R('Q-X', 'not-run', 'no-case') : !x.conflict ? R('Q-X', 'negative', 'no-conflict') : !x.kept ? R('Q-X', 'negative', 'changed-value-removed')
     : !x.grantGone ? R('Q-X', 'negative', 'grant-left') : !x.restored ? R('Q-X', 'negative', 'not-restored') : R('Q-X', 'verified', 'conflict-kept-revoked'));
-  const a = c.audit;
-  if (!a) rows.push(...['Q-A-list', 'Q-A-call', 'Q-A-empty', 'Q-A-ungranted', 'Q-A-revoke', 'Q-A-egress', 'Q-A-controls'].map((k) => R(k, 'not-run', 'no-audit')));
-  else {
-    const calls = [a.scoped, a.empty, a.ungranted, a.revoke], detected = (t: Control) => t.tcp && t.dns;
-    const ctl = !detected(a.before) || !detected(a.after) ? R('Q-A-controls', 'invalid', 'control-missed') : !a.quiet ? R('Q-A-controls', 'invalid', 'quiet-baseline') : R('Q-A-controls', 'verified', 'detected');
-    const v = (k: string, j: JCall, row: () => JRow) => (j.valid ? row() : R(k, 'invalid', 'malformed-exchange'));
-    const denied = (k: string, j: JCall) => v(k, j, () => (j.denied && j.refs === null ? R(k, 'verified', 'denied') : R(k, 'negative', 'answered')));
-    rows.push(v('Q-A-list', a.scoped, () => (a.scoped.list ? R('Q-A-list', 'verified', 'sessions-listed') : R('Q-A-list', 'negative', 'not-listed'))));
-    rows.push(v('Q-A-call', a.scoped, () => (exact(a.scoped.refs, c.expected) ? R('Q-A-call', 'verified', 'exact-answer') : R('Q-A-call', 'negative', 'answer-mismatch'))));
-    rows.push(denied('Q-A-empty', a.empty), denied('Q-A-ungranted', a.ungranted));
-    rows.push(a.revoke.valid && (!a.revoke.list || !a.revoked) ? R('Q-A-revoke', 'invalid', 'not-revoked-after-initialize') : denied('Q-A-revoke', a.revoke));
-    rows.push(calls.some((j) => j.exit.signal === 'SIGKILL') ? R('Q-A-egress', 'negative', 'egress-attempt') : ctl.result !== 'verified' ? R('Q-A-egress', 'invalid', 'controls')
-      : calls.some((j) => j.exit.signal !== null || j.exit.code !== 0) ? R('Q-A-egress', 'invalid', 'helper-exit') : R('Q-A-egress', 'verified', 'zero-attempts'));
-    rows.push(ctl);
-  }
+  rows.push(...auditRows(c.audit, c.expected, R));
   // review #1: unrelated settings judged around every production operation (install, both removals, both conflict cases), before any
   // spike restoration; the project over the whole run (EC-37)
   const ms = [c.removal?.untouched, c.foreign?.untouched, c.changed?.untouched, ...Object.values(c.cases).map((s) => s.untouched)];

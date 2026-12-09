@@ -123,6 +123,114 @@ cases) from snapshots taken before any spike restoration: nothing in agy-a's hom
 5. **Send Claude** the MATCH lines and the rows printed after "reduce" only.
 6. After Claude's review, delete `.cache/spike-results/v1c-mcp-q/raw/jq` (check for kept credential-named files first, as for discover).
 
+## J-Q Claude part (record M r2.1 section 5; P6-T12 item 2 (a) by section 2; record J section 2; D-C-12)
+
+The production qualification of Xaibo's `claude-mcp-plugin` route (`xaibo-mcp@xaibo-mcp`, src/service/adapters/claude/setup.ts
+`previewMcpPlugin` / `installMcpPlugin` / `uninstallMcpPlugin`, `mcpPluginEvidence` / `mcpPluginRegistered`) on the signed-in disposable
+`claude-a`, run the way Connect runs it (connect.ts `applyMcp` / `removeMcpPlugin`: empty grant, external writer lock, install, consented
+scope; removal revokes first), with the spike's own verified list (`PINNED.claude`), never `MCP_VERIFIED`. Plus the P6-T12 item 2 (a)
+evidence as its own row group: a J-Q pass (`pass`) is the evidence for `MCP_VERIFIED.claude = ['2.1.340']`, an (a) pass (`pass-a`) for
+`MCP_PLUGIN_REAL = true`; each is its own owner-approved harness run. This part changes no product code.
+
+| File | Role |
+|---|---|
+| `jq-claude-criteria.test.ts` | Every row branch of both groups, pass and pass-a separable, the report-channel parser and classes, control rules, numberless rows |
+| `jq-claude-criteria.ts` | Pure `evaluateCQ`: group `jq` (version, Q-I, Q-L, Q-P1, Q-P2, Q-Ls, Q-R, Q-R-changes, Q-F-marketplace, Q-F-plugin, Q-X-file, Q-X-enabled, Q-C-final, Q-A-* (jq-criteria `auditRows`) + Q-A-cached, cli-writes, project, guard, credential-changed, pass) and group `a` (a-controls, a-verbs, a-keychain, a-credential, a-network, a-nr, a-guard, a-keychain-list, pass-a) |
+| `jq-claude.ts` | Collector: discover.ts's journal, snapshots and step L prompt helpers (agent `claude`, rebased under `raw/jq`), the route as Connect runs it, Xaibo's own fs writes recorded around every route call, the seeded cases, jq.ts `auditAgent` (H1), the (a) group, cleanup/finish/recover, reduce |
+| `jq-claude.test.ts` | Temp profiles + `test/helpers/fake-claude.ts` only: the whole sequence, refusals, recover with seeds and a recorded entry, finish keeping a left entry, override refusal |
+| `jq-claude.unsandboxed-test.ts` | The generated (a) profile under sandbox-exec: compiles; planted credential read, Keychain stat and lookup, a descendant reader and a network attempt killed (`npm run spike:test:unsandboxed`) |
+| `evidence/v1c-mcp-q-jq-claude.json` | Written by reduce: numberless rows, each with its group |
+
+Sequence. S0 of claude-a, the CLI home, the project and the data dir (complete inventories, **no backup**: D-C-12, nothing of Claude's is
+restored) -> profiles: `deny.sb` (claude-a's in-profile real-root deny rules, no network rules) and `a.sb` (the same + the (a) rules +
+audit.sb's network rules, one profile) -> **Q-I** under `deny.sb`: discover's sole-source scan (the CLI's stale plugin cache is no load
+source) and no `xaibo-mcp` trace; offer absent; empty grant, external lock, preview, `installMcpPlugin`, scope; applied, `mcpPluginRegistered`
+yes, evidence connected, Xaibo's plugin dir exactly the three 0600 files with their recorded hashes, the grant scoped and the only one, the
+lock held at every CLI step, Xaibo's process wrote nothing outside its data dir -> **Q-L / Q-P1** one fresh normal start without an allowance:
+the init event lists exactly `mcp__plugin_xaibo-mcp_xaibo__{search,session,sessions,usage}`, the exact-tool call is blocked -> **Q-P2** only
+then, one start with the disposable `--allowedTools mcp__plugin_xaibo-mcp_xaibo__sessions` (qualification only): the exact granted refs;
+**Q-Ls** the ps sampler saw only our registration launched -> **Q-R** removal under `deny.sb`: grant gone before and at every CLI step,
+uninstall + marketplace remove, entry/dir/snapshots gone, no Xaibo write to Claude's files, the engine's residue labels exactly the D-C-12
+set, its unknown-cause changes `.claude.json` only (the prompts' own churn) or none -> **Q-F / Q-X** (`cases`): a spike-seeded foreign
+`xaibo-mcp` marketplace refuses the preview; a second route install, then three seeded removal attempts each refused with its conflict and
+no CLI step (a foreign `other@xaibo-mcp` plugin, a changed owned `.mcp.json`, `enabledPlugins` false); every seed put back; the clean
+removal -> **Q-A** jq.ts `auditAgent` on claude-a (H1) plus the revoked Q-I registration as a cached client -> version post, guard ->
+**(a)** (`agroup`, guard label `jq-claude-a`): see below.
+
+(a) method (record M section 2 [N2] [P1]). `a.sb` denies, with `(with send-signal SIGKILL) (with message "xaibo-v1cq-a-<run>")`, Keychain access
+(mach-lookup of the Security/securityd services, file reads under `~/Library/Keychains`) and reads of every credential file the guard
+recognizes (real roots and their env overrides, claude-a's own) and of any `.credentials.json`; Seatbelt applies it to every descendant. A
+deny is always reported to the unified log (sandbox-exec refuses `(with report)` on a deny); the kernel appends the message on the report's
+second line (measured on macOS 27.2), so a tagged report came from a process under that profile. The positive controls run under their own `ctl.sb`: the same rules with a
+distinct per-run tag `xaibo-v1cq-ctl-<run>` (Codex second fix-check 1), so every report says whether a verb or a control produced it. In one window: a disposable keychain item (a
+keychain file in raw; `create-keychain` extends the user search list, which is put back at once and compared at the end) and planted
+disposable `.credentials.json` files; three positive controls (`security find-generic-password` on the disposable item, a reader spawned by a
+child shell, a direct read of the planted file) each denied **and** reported, before and after, else `a-controls` is invalid and (a) fails;
+the engine's four verbs on claude-a in the production CLI environment (marketplace add and install from `previewMcpPlugin`'s own argv,
+uninstall, marketplace remove; a failed sequence is cleaned up under `deny.sb`); the same verbs in a fresh HOME
+(`~/.xaibo-spike-profiles/claude-nr`, no credentials) without and with `CLAUDE_CONFIG_DIR=<HOME>/.claude` (no-relocation: identical normalized
+written paths; the Keychain under `a.sb` too, so a lookup is a violation, never a read of a real item); then `log show` of the window. A
+keychain, credential or network denial that is not a control's own is an attempt when tagged or from a verb's polled process tree,
+`unverified` when it cannot be attributed. `a-guard` = guard MATCH around the group (no Keychain item change).
+
+Violation accounting (Codex review 1). Kernel reports can drop (spikes/s10/audit.sb), and the positive controls prove only that their own
+reports arrived, so a missing report is never read as zero. `a.sb` also reports every process creation under it
+(`(allow process-fork|process-exec* (with report) (with message "xaibo-v1cq-a"))`, measured to compile and log on macOS 27.2), and the
+controls are judged from control-tagged reports only, identity and multiplicity exact (each control's own exec once; the descendant
+control's shell forks once and its reader, the pid whose denial names that control's planted file, execs `/bin/cat` once; no other
+control-tagged process creation; `a-controls` invalid otherwise). `a-keychain`/`a-credential`/`a-network` are
+`verified` zero only when the accounting is complete: no report marker from Sandbox or logd in the window (case-insensitive
+`duplicate`, `dropp*`, `coalesc*`, `rate limit`/`rate-limit`, `suppress*`, `quarantin*`, `throttl*`); every verb root's own exec report
+(sandbox-exec replacing itself with the command, same pid) present exactly once; no other verb-tagged fork or exec report at all (no
+exemption: the controls carry their own tag); no descendant seen by the 25 ms poll; and every
+verb's own process exited normally. Otherwise they stay `unverified` (`report-dropped`, `report-missing`, `descendants-unaccounted`,
+`exit-abnormal`): a descendant whose exit status this unprivileged spike cannot observe can never support a verified zero. So if the CLI's
+plugin verbs spawn any helper, (a) cannot pass by this method; a complete channel would need root (`eslogger` fork/exec/exit events with
+sequence-gap checks), an owner decision. No-relocation (Codex review 5): `a-nr` compares footprints only after both layouts show the install
+(enabled, registered, marketplace known) and its removal in their config dir and an observed `.claude.json` (HOME or config dir); empty or
+effect-less observations are `invalid`, a different `.claude.json` location is `claude-json-relocated`.
+
+Launch handshake (Codex second fix-check 2, 3; block.ts `gated`, used by the (a) group, the cleanup and every direct-client exchange,
+jq agy included): the intent (command) is journaled; a detached `/bin/sh` gate is spawned that execs the command only after reading "go" on
+fd 3, a pipe only the collector holds; its pid (= its process group) and start time are journaled; only then "go" is written. If the
+collector dies before that, the gate reads EOF and exits 70 without running anything; if the start time or the journal write fails, the
+gate is closed without "go", its exit awaited and its group verified gone, and the run stops with the record kept. Recovery (`endOwned`): an
+intent without a pid never ran; for every launch with a pid the whole group must be gone (`kill -0 -pgid` answering ESRCH, polled 5 s,
+fail closed). Signals (Codex third fix-check 1, `signalGroup`): a group is signalled only while its leader is alive with the journaled start
+time, rechecked immediately before each signal (a live leader keeps the group id from being reused); a leader gone, reused or
+unidentifiable is never signalled by number: the group is only waited for. The same rule holds for a verb's deadline, after a verb exits
+(members left behind make the run stop, fail closed) and in recovery. A deadline always ends in a bounded wait (3 s for the exit, 2 s
+for the group's absence) and a stop with the record kept, whether or not a signal could be sent (Codex fourth fix-check 2); the abandoned child is released (stdio destroyed, listeners removed,
+handle unref'd) so the collector process itself exits and run.sh reaches recovery; the same holds for a direct-client helper that outlives
+its SIGTERM by 5 s and a gate that does not exit (fifth fix-check). The disposable
+keychain is removed only after every journaled launch is confirmed gone; otherwise it stays with the journal and recover removes it after
+`stop` has resolved every launch (fourth fix-check 1). Anything else stops recover before any seed or route step; nothing is killed by
+guess.
+
+Notes: Claude's own writes (settings.json, `.claude.json`, registries, cache, backups, session files of the two prompts) are classified in
+`cli-writes`, never restored. On every exit path, in this order: every journaled helper and verb group is stopped and verified gone (`jc
+stop`, pid + start time, fail closed; Codex review 3), then the spike's own seeds are put back, then the route cleanup (`sbx cleanup`), then
+finish. Seeds are written and restored atomically (temp file in the same folder + rename, never through a link; Codex review 4), so a target
+holds its original or the seeded bytes; anything else is a conflict that is never overwritten. The disposable keychain counts as cleaned
+only when the file is gone and the user search list equals the recorded one (Codex review 2). Finish keeps the active marker, journal,
+backups and data dir (recover retries) while a route entry, an unresolved seed, the disposable keychain or a changed search list remains.
+
+### Owner runbook (J-Q Claude)
+
+1. `npm run dist:mac` if the packaged app is older than the last src/ change (Claude says when).
+2. **claude-a signed in?** (`bash spikes/shared/signin.sh claude`, ending with MATCH). Close every Claude Code session (this one too) and
+   other agent sessions: the (a) report channel is the system log, and their sandbox denials would only make rows `unverified`.
+3. If `~/.xaibo-spike-profiles/claude-nr` exists from an earlier run, delete it (the run refuses to start otherwise).
+4. `bash spikes/v1c-mcp-q/run.sh jq claude` (**2 prompts**, budget 3: p1 without an allowance, p2 with the disposable `--allowedTools` only
+   when p1 was blocked; ~5 min; no typing). Your user must be able to run `log show` (an admin account can).
+5. If it stops or is killed: `bash spikes/v1c-mcp-q/run.sh recover` and tell Claude. A message about a left route entry, a seed that could
+   not be put back or a changed credential file: tell Claude before anything else.
+6. **Send Claude** the MATCH lines and the rows printed after "reduce" only (group, criterion, result, reason, shapes).
+7. After Claude's review delete `.cache/spike-results/v1c-mcp-q/raw/jq` (check kept credential-named files first, as for discover) and, if
+   still there, `~/.xaibo-spike-profiles/claude-nr`. What the CLI left in claude-a (the plugin cache with a revoked registration, backups, an
+   empty `enabledPlugins`/registry structure, a `.claude.json` key) is Claude's D-C-12 residue: it is harmless and stays unless you remove it
+   yourself (`cli-writes` lists the classes).
+
 ## Privacy
 
 Raw (`.cache/spike-results/v1c-mcp-q/raw`, 0700/0600) holds the event streams, inventories (hashes), journal and backups of the

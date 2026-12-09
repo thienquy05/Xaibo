@@ -9,7 +9,8 @@
 // sentinel profiles are touched. Raw stays in the git-ignored .cache (0700/0600); reduce writes the numberless evidence. No network: the
 // only sockets are the helper's own loopback/Unix ones under the audit profile. Nothing reads real agent stores.
 import { createHash } from 'node:crypto';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import type { Writable } from 'node:stream';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
@@ -311,59 +312,121 @@ export function qArgv(c: Ctx): string[] {
   const proj = realpathSync.native(c.project);
   return ['/bin/sh', '-c', '[ "$(pwd -P)" = "$1" ] || exit 99; shift; exec "$@"', 'sh', proj, 'codex', 'exec', '--json', '--skip-git-repo-check', '-s', 'read-only', '-C', proj, PROMPT_Q];
 }
-/** Review #3: start A's helpers run in their own process group; pid + start time go to raw/codex/a-pids.json before any exchange. */
-let ownedFile: string | null = null;
-/** J-Q (jq.ts): the file the next exchanges record their helper processes in (endOwned ends them). */
-export const ownTo = (f: string) => { ownedFile = f; };
-const lstartOf = (pid: number) => (spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '').trim();
+/** Review #3: start A's helpers run in their own process group, behind the launch gate (journal: raw/codex/a-pids.json). */
 // ps lstart, e.g. 'Tue Dec  9 02:25:47 2026': whole field, real names and ranges (as s8 waitsup r6-1)
 export const LSTART = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( [1-9]|[12]\d|3[01]) ([01]\d|2[0-3]):[0-5]\d:[0-5]\d \d{4}$/;
-function owned(pid: number | undefined) {
-  if (!pid || !ownedFile) die('start A could not record its helper process', 5);
-  const cur = readJson<{ pid: number; lstart: string }[]>(ownedFile) ?? [], lstart = lstartOf(pid);
-  if (!LSTART.test(lstart)) die('start A could not identify its helper process', 5); // review #3 r2: a valid identity or nothing runs on
-  put(ownedFile, JSON.stringify([...cur, { pid, lstart }]));
+export const lstartOf = (pid: number): string | null => { const q = spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }); return !q.error && q.status === 0 ? q.stdout.trim() : null; };
+
+// ---- launch handshake (J-Q claude, Codex second fix-check 2 and 3) ------------------------------------------------------------------
+/** The gate: a detached shell waits on fd 3 (a pipe whose write end only the collector holds) and execs the command only after reading
+ *  "go"; EOF (the collector died or refused) exits 70 and the command never runs. fd 3 is closed in the command. As src/service/spawn.ts's
+ *  liveness wrapper, copied, not imported (different semantics). */
+export const GATE = 'IFS= read -r go <&3 && [ "$go" = go ] && exec "$@" 3<&-; exit 70';
+/** One launch in a journal: the intent (command) before the spawn; then the gate's pid (= its process group, detached) and start time.
+ *  lstart null: never identified, so never told to go. Legacy records ({pid, lstart}) read the same way. */
+export interface Launch { cmd?: string[]; pid?: number; pgid?: number; lstart?: string | null }
+const errno = (f: () => void) => { try { f(); return null; } catch (e) { return (e as NodeJS.ErrnoException).code ?? 'error'; } };
+/** The whole process group is gone (kill -0 -pgid answers ESRCH), polled until ms; any other answer counts as present (fail closed). */
+export async function groupGone(pgid: number, ms = 5000): Promise<boolean> {
+  for (const until = Date.now() + ms; ; await new Promise((r) => setTimeout(r, 50))) {
+    if (errno(() => process.kill(-pgid, 0)) === 'ESRCH') return true;
+    if (Date.now() >= until) return false;
+  }
 }
+/** Codex fifth fix-check: lets go of a child the collector abandons (its journal record stays): every stdio stream destroyed, listeners
+ *  removed, the handle unref'd, so nothing keeps this process alive and run.sh reaches recovery. */
+export function release(child: ChildProcess) {
+  for (const s of child.stdio) s?.destroy();
+  child.removeAllListeners();
+  child.unref();
+}
+/** Starts cmd behind the gate: the intent is journaled, the gate spawned (detached), its pid, group and start time journaled, and only then
+ *  "go" is written. When the identity or the journal write fails the gate is closed without "go" (the command never runs), its exit awaited
+ *  and its group verified gone; the run stops (5), the record stays for recovery. ident: test seam for the start-time probe. */
+export async function gated(cmd: string[], o: { env: Record<string, string>; cwd: string; stdin: 'pipe' | 'ignore'; journal: string; ident?: (pid: number) => string | null }): Promise<{ child: ChildProcess; lstart: string }> {
+  const recs = readJson<Launch[]>(o.journal) ?? [], i = recs.length;
+  recs.push({ cmd });
+  put(o.journal, JSON.stringify(recs)); // before the spawn: an intent without a pid is a launch that never got "go"
+  const child = spawn('/bin/sh', ['-c', GATE, 'sh', ...cmd], { env: o.env, cwd: o.cwd, detached: true, stdio: [o.stdin, 'pipe', 'ignore', 'pipe'] });
+  child.on('error', () => { /* no pid: nothing ran */ });
+  const pid = child.pid, gate = child.stdio[3] as Writable | null;
+  if (!pid || !gate) { gate?.destroy(); return die('a launch could not be started (nothing ran)', 5); }
+  gate.on('error', () => { /* the gate exited */ });
+  const exited = new Promise((r) => child.once('exit', r));
+  let ok = false;
+  try {
+    const l = (o.ident ?? lstartOf)(pid);
+    recs[i] = { cmd, pid, pgid: pid, lstart: l && LSTART.test(l) ? l : null };
+    put(o.journal, JSON.stringify(recs));
+    ok = !!recs[i]!.lstart;
+  } catch { /* refused below */ }
+  if (!ok) {
+    gate.end(); // EOF without "go": the shell exits 70 without exec'ing
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 5000))]);
+    release(child); // a gate that did not exit is never waited for beyond the bound
+    if (!await groupGone(pid)) die('a launch that never ran still has a live process group: stop', 1);
+    return die('a launch could not be identified or journaled: it never ran', 5);
+  }
+  gate.end('go\n');
+  return { child, lstart: recs[i]!.lstart! };
+}
+/** J-Q (jq.ts, jq-claude.ts): the journal the next exchanges record their launches in (endOwned ends them). */
+let ownedFile: string | null = null;
+export const ownTo = (f: string) => { ownedFile = f; };
 /** Ends start A's recorded process groups that still run (same pid AND start time), fail closed when one cannot be identified or ended. */
 export async function endA(c: Ctx) { await endOwned(rawp(c, 'codex', 'a-pids.json')); }
-/** endA for any recorded pid file (J-Q: raw/jq/.../a-pids.json). */
-export async function endOwned(f: string) {
-  for (const { pid, lstart } of existsSync(f) ? readJson<{ pid: number; lstart: string }[]>(f) ?? die('a-pids unreadable', 5) : []) {
+/** Every launch in a journal: an intent without a pid never got "go" (the command cannot have started); an identified one is ended by pid +
+ *  start time (endRecords); for every launch with a pid the whole group must then be gone (polled, fail closed, record kept). */
+export async function endOwned(f: string, ident: (pid: number) => string | null = lstartOf) {
+  const recs = existsSync(f) ? readJson<Launch[]>(f) ?? die('a launch journal is unreadable: stop', 5) : [];
+  if (!Array.isArray(recs)) die('a launch journal is damaged: stop', 5);
+  for (const r of recs) {
+    if (typeof r !== 'object' || r === null) die('a start A record is damaged: stop', 5);
+    if (r.pid === undefined) continue;
+    if (!Number.isInteger(r.pid) || r.pid <= 1 || (r.pgid !== undefined && r.pgid !== r.pid)) die('a start A record is damaged: stop', 5);
+    if (typeof r.lstart === 'string') await endRecords([{ pid: r.pid, lstart: r.lstart }], ident);
+    else if (r.lstart !== null) die('a start A record is damaged: stop', 5);
+    if (!await groupGone(r.pid)) die('a launched process group is still present: stop', 1);
+  }
+}
+/** Codex third fix-check 1: a process group is signalled ONLY while its leader is alive with the journaled start time (a live leader keeps
+ *  its pgid from being reused), rechecked immediately before each signal; false (nothing sent) when the leader is gone, reused or cannot be
+ *  identified: a group is never signalled by number alone. */
+export function signalGroup(pid: number, lstart: string, sig: NodeJS.Signals, ident: (pid: number) => string | null = lstartOf): boolean {
+  if (!LSTART.test(lstart) || ident(pid) !== lstart) return false;
+  try { process.kill(-pid, sig); return true; } catch { return false; }
+}
+/** endOwned's identified launches: SIGTERM, then SIGKILL, each sent only through signalGroup (the leader alive with its start time); then
+ *  the whole group must be gone (polled 5 s; zombies answering EPERM count as present). A leader gone, reused or unidentifiable is never
+ *  signalled: the group is only waited for, and a group still present at the deadline stops (1) with the record kept. */
+export async function endRecords(recs: { pid: number; lstart: string }[], ident: (pid: number) => string | null = lstartOf) {
+  for (const { pid, lstart } of recs) {
     if (!Number.isInteger(pid) || pid <= 1 || typeof lstart !== 'string' || !LSTART.test(lstart)) die('a start A record is damaged: stop', 5);
-    /** Review #3 r2, fail closed: our group exists while the leader is ours (same start time) or, once the leader is gone, while any
-     *  member keeps the group id (a group id is never reused while it has members). A reused leader pid means our group is gone. */
-    const alive = (): boolean => {
-      const code = (e: unknown) => (e as NodeJS.ErrnoException).code;
-      let leader = true;
-      try { process.kill(pid, 0); } catch (e) { if (code(e) !== 'ESRCH') die('a start A helper cannot be checked: stop', 1); leader = false; }
-      if (leader) {
-        const q = spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }), now = (q.stdout ?? '').trim();
-        if (!q.error && q.status === 0 && LSTART.test(now)) { if (now !== lstart) return false; } // a valid different start time: pid reused
-        else { // no usable answer: only a confirmed exit (ESRCH on a second probe) counts as the leader gone
-          try { process.kill(pid, 0); return die('a start A helper cannot be identified: stop', 1); } catch (e) { if (code(e) !== 'ESRCH') die('a start A helper cannot be checked: stop', 1); }
-        }
-      }
-      try { process.kill(-pid, 0); return true; } catch (e) { if (code(e) === 'ESRCH') return false; return die('a start A group cannot be checked: stop', 1); }
-    };
     for (const sig of ['SIGTERM', 'SIGKILL'] as const) {
-      if (!alive()) break;
-      try { process.kill(-pid, sig); } catch { /* group gone */ }
-      for (let i = 0; i < 50 && alive(); i++) await new Promise((r) => setTimeout(r, 100));
+      if (await groupGone(pid, 0) || !signalGroup(pid, lstart, sig, ident)) break;
+      await groupGone(pid, 5000);
     }
-    if (alive()) die('a start A helper is still running: stop', 1);
+    if (!await groupGone(pid, 5000)) die('a start A group is still present and its leader is not identifiably ours (never signalled by number): stop', 1);
   }
 }
 /** tail (J-Q fix-check): stdout bytes after the last newline, never parsed into a frame; part Q ignores it, jq judges it. */
 export interface Exchange { frames: unknown[]; code: number | null; signal: string | null; tail: string }
 /** mid (J-Q offline revoke): when the frame with id `after` arrives, run() and then write `input` (the client stays initialized). */
-export function exchange(sb: string, shim: string, id: string, cwd: string, home: string, input: string, closeAfter: number | null,
+export async function exchange(sb: string, shim: string, id: string, cwd: string, home: string, input: string, closeAfter: number | null,
   mid?: { after: number; run: () => void; input: string }): Promise<Exchange> {
+  // Codex second fix-check 3: the helper runs only after its launch is journaled (the gate); a failed identity stops before it ever runs
+  const { child } = await gated(['/usr/bin/sandbox-exec', '-f', sb, shim, '--registration', id], { cwd, env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: join(home, '..', 'tmp') },
+    stdin: 'pipe', journal: ownedFile ?? die('start A could not record its helper process', 5) });
   return new Promise((resolve) => {
-    const child = spawn('/usr/bin/sandbox-exec', ['-f', sb, shim, '--registration', id], { cwd, env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: join(home, '..', 'tmp') }, stdio: ['pipe', 'pipe', 'ignore'], detached: true });
-    owned(child.pid);
     const frames: unknown[] = [];
     let buf = '';
-    const timer = setTimeout(() => child.kill('SIGTERM'), 30_000);
+    // the deadline: SIGTERM through the child's handle (a no-op once it has been reaped, never a number); a helper still there 5 s later is
+    // abandoned (fifth fix-check: released, its record kept, the exchange judged malformed since it has no exit) so the collector can exit
+    let abandon: NodeJS.Timeout | undefined;
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM');
+      abandon = setTimeout(() => { release(child); resolve({ frames, code: null, signal: null, tail: buf }); }, 5000);
+    }, 30_000);
     child.stdout!.on('data', (d: Buffer) => {
       buf += d.toString('utf8');
       for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) {
@@ -375,7 +438,7 @@ export function exchange(sb: string, shim: string, id: string, cwd: string, home
       }
     });
     child.stdin!.on('error', () => { /* the helper may close first */ });
-    child.on('close', (code, signal) => { clearTimeout(timer); resolve({ frames, code, signal, tail: buf }); });
+    child.on('close', (code, signal) => { clearTimeout(timer); clearTimeout(abandon); resolve({ frames, code, signal, tail: buf }); });
     child.stdin!.write(input);
     if (closeAfter === null) child.stdin!.end();
   });

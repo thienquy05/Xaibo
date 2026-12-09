@@ -3,12 +3,12 @@
 // inventories, key diffs and restore.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readGrants } from '../../src/mcp/grants.ts';
-import { activePart, ctx, diffInv, finish, init, inventory, journal, keyDiff, noLinks, op, qInstall, qRemove, restoreS0, seedCase, snap, version, type Ctx } from './block.ts';
+import { activePart, ctx, diffInv, endOwned, finish, gated, init, inventory, journal, keyDiff, noLinks, op, qInstall, qRemove, restoreS0, seedCase, snap, version, type Ctx, type Launch } from './block.ts';
 
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -144,4 +144,46 @@ test('review #1/#2: the live CLI refuses test overrides; a symbolic link in a ch
   symlinkSync('/etc/hosts', join(w.profiles, 'claude-a', 'home', '.claude', 'linked.json'));
   await assert.rejects(init(w, 'claude'), /symbolic link or special file/);
   assert.equal(existsSync(join(w.raw, 'claude', 'backup')), false);
+});
+
+test('J-Q second fix-check 3: a helper launch is journaled before it can run; a failed identity never runs it and verifies its group gone', { timeout: 60_000 }, async () => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'v1cq-gate-')));
+  dirs.push(base);
+  const j = join(base, 'a-pids.json'), marker = join(base, 'ran'), env = { PATH: '/usr/bin:/bin' };
+  await assert.rejects(gated(['/usr/bin/touch', marker], { env, cwd: base, stdin: 'pipe', journal: j, ident: () => null }), /never ran/);
+  const [r] = JSON.parse(readFileSync(j, 'utf8')) as Launch[];
+  assert.deepEqual([r!.cmd, r!.lstart, r!.pgid === r!.pid], [['/usr/bin/touch', marker], null, true]); // the unresolved launch stays journaled
+  assert.equal(existsSync(marker), false);
+  assert.throws(() => process.kill(-r!.pid!, 0), /ESRCH/);
+  await endOwned(j); // its group is gone: resolved
+  // identified: the record (pid, group, start time) is written before "go", then the command runs
+  const { child: ok } = await gated(['/usr/bin/touch', marker], { env, cwd: base, stdin: 'pipe', journal: j, ident: () => 'Tue Dec  9 02:25:47 2026' });
+  await new Promise((res) => ok.on('exit', res));
+  const recs = JSON.parse(readFileSync(j, 'utf8')) as Launch[];
+  assert.deepEqual([recs.length, recs[1]!.pid === ok.pid, recs[1]!.lstart, existsSync(marker)], [2, true, 'Tue Dec  9 02:25:47 2026', true]);
+  // a live group behind a never-identified record keeps endOwned failing (fail closed); legacy {pid, lstart} records still read
+  const live = spawn('/bin/sleep', ['30'], { detached: true, stdio: 'ignore' }), exited = new Promise((res) => live.on('exit', res));
+  writeFileSync(j, JSON.stringify([{ pid: live.pid, pgid: live.pid, lstart: null }]));
+  await assert.rejects(endOwned(j), /still present/);
+  process.kill(-live.pid!, 'SIGKILL');
+  await exited;
+  await endOwned(j);
+  writeFileSync(j, JSON.stringify([{ pid: live.pid, lstart: 'Tue Dec  9 02:25:47 2026' }]));
+  await endOwned(j);
+});
+
+test('J-Q third fix-check 1: a group is signalled only while its leader is alive with the journaled start time; a reused id is never signalled', { timeout: 60_000 }, async () => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'v1cq-sig-')));
+  dirs.push(base);
+  const LS = 'Tue Dec  9 02:25:47 2026', j = join(base, 'a-pids.json');
+  const live = spawn('/bin/sleep', ['30'], { detached: true, stdio: 'ignore' }), exited = new Promise((res) => live.on('exit', res));
+  writeFileSync(j, JSON.stringify([{ cmd: ['/bin/sleep', '30'], pid: live.pid, pgid: live.pid, lstart: LS }]));
+  // the probe sees another start time: the journaled leader is gone and its id reused, so nothing is sent and recovery fails closed
+  await assert.rejects(endOwned(j, () => 'Wed Dec 10 03:00:00 2026'), /never signalled by number/);
+  process.kill(live.pid!, 0); // still running: no signal reached it
+  await assert.rejects(endOwned(j, () => null), /never signalled by number/); // an unidentifiable leader: the same
+  process.kill(live.pid!, 0);
+  await endOwned(j, () => LS); // the leader identifiably ours: its group is ended and verified gone
+  await exited;
+  assert.throws(() => process.kill(-live.pid!, 0), /ESRCH/);
 });

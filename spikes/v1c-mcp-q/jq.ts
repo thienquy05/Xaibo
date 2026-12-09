@@ -24,7 +24,7 @@ import { withAuditNet } from '../shared/in-profile.ts';
 import { BlockError, UP, activePart, controls, ctx, die, diffInv, endOwned, exchange, mk, noLinks, ownTo, put, readJson, type Ctx } from './block.ts';
 import { DCRED, PROFILE, argvFor, callD, dactive, dataOf, dfinish, dinit, djournal, done, dp, expectedOf, guardCompare, lAllow, lBlocked, lCheck, lEnd, lPrompt, lSnap, lSole, loadSnap,
   profile, promptOf, scopeOf, snapD, snapGuard, step, version, watch, type DJournal } from './discover.ts';
-import { PINNED, type DTree, type Hit } from './discover-criteria.ts';
+import { PINNED, type DAgent, type DTree, type Hit } from './discover-criteria.ts';
 import { AGY_FILE, PAIR, evaluateJQ, judgeExchange, type JQCaptures, type PreState } from './jq-criteria.ts';
 
 const REPO = join(import.meta.dirname, '..', '..');
@@ -91,13 +91,17 @@ export async function jinit(c: Ctx) {
   if (activePart(c) || dactive(c) || dactive(k)) die('an earlier run did not finish: run  bash spikes/v1c-mcp-q/run.sh recover  first', 4);
   if (existsSync(dp(k, A))) die('an earlier jq raw dir exists: review it, then delete .cache/spike-results/v1c-mcp-q/raw/jq', 3);
   await dinit(k, A);
-  // review #3: run-specific session ids, so the refs this run's grant answers exist in no other store or fixture (raw only)
-  const off = randomInt(100_000_000, 900_000_000), data = dataOf(k, A), exp = expectedOf(k, A);
+  await rekey(k, A);
+}
+/** Review #3: run-specific session ids, so the refs this run's grant answers exist in no other store or fixture (raw only). Shared with
+ *  the J-Q claude part (jq-claude.ts). */
+export async function rekey(k: Ctx, a: DAgent) {
+  const off = randomInt(100_000_000, 900_000_000), data = dataOf(k, a), exp = expectedOf(k, a);
   const { db } = await openStore({ file: join(data, 'xaibo.db'), backupDir: join(data, 'backups') });
   db.prepare('UPDATE sessions SET id = id + ?').run(off);
   db.close();
-  put(dp(k, A, 'expected.json'), JSON.stringify(Object.fromEntries(Object.entries(exp).map(([s, refs]) => [s, refs.map((r) => 's' + (Number(r.slice(1)) + off))]))));
-  step(k, djournal(k, A), 'rekeyed');
+  put(dp(k, a, 'expected.json'), JSON.stringify(Object.fromEntries(Object.entries(exp).map(([s, refs]) => [s, refs.map((r) => 's' + (Number(r.slice(1)) + off))]))));
+  step(k, djournal(k, a), 'rekeyed');
 }
 export const jsnap = (c: Ctx) => lSnap(jqCtx(c), A);
 
@@ -227,17 +231,20 @@ export const restore = (c: Ctx) => lEnd(jqCtx(c), A, T);
 /** Q-A (H1, agent-independent): the deployed shim driven directly under agy-a's deny profile + audit.sb's network rules. Controls before
  *  and after; quiet baseline; scoped grant (list + exact call); empty grant; an ungranted registration; a client initialized, then its
  *  grant revoked offline, then called. */
-export async function audit(c: Ctx) {
-  const k = jqCtx(c), j = opened(k), p = profile(k, A, 'a'), data = dataOf(k, A);
+export async function audit(c: Ctx) { const k = jqCtx(c); await auditAgent(k, A, opened(k)); }
+/** audit() for any discover agent's -a profile (the J-Q claude part too); cached: registrations already revoked that an agent's own cache
+ *  may still name (claude's plugin cache .mcp.json after removal), each driven like the ungranted one. */
+export async function auditAgent(k: Ctx, a: DAgent, j: DJournal, cached: string[] = []) {
+  const p = profile(k, a, 'a'), data = dataOf(k, a);
   const f = noLinks(k.profilesBase, join(p.dir, 'sandbox.sb'));
-  if (!existsSync(f) || !lstatSync(f).isFile() || lstatSync(f).size > 1 << 20) die('no in-profile sandbox profile for agy-a', 4);
+  if (!existsSync(f) || !lstatSync(f).isFile() || lstatSync(f).size > 1 << 20) die('no in-profile sandbox profile for ' + a + '-a', 4);
   // the last in-profile call may have been --audit-net: its network rules are dropped before audit.sb's are added once
   const deny = readFileSync(f, 'utf8').split('\n').filter((l) => !/^\((deny|allow) network-outbound /.test(l)).join('\n');
-  const sb = dp(k, A, 'audit-combined.sb');
+  const sb = dp(k, a, 'audit-combined.sb');
   put(sb, withAuditNet(deny, readFileSync(AUDIT, 'utf8')));
   const grant = (key: string, scoped: boolean) => {
     step(k, j, 'audit-grant-intent-' + key);
-    const id = createGrant(data, { client: { agent: A, profile: PROFILE(A) } }).id;
+    const id = createGrant(data, { client: { agent: a, profile: PROFILE(a) } }).id;
     if (scoped) updateGrant(data, id, 1, scopeOf('A'));
     j.ids[key] = id;
     step(k, j, 'audit-grant-' + key);
@@ -245,7 +252,7 @@ export async function audit(c: Ctx) {
   };
   const scoped = grant('audit-scoped', true), empty = grant('audit-empty', false), revoked = grant('audit-revoke', true), none = randomUUID();
   const shim = mcpCommand(data), cwd = realpathSync.native(k.project), call = UP.split('\n').filter(Boolean);
-  ownTo(dp(k, A, 'a-pids.json'));
+  ownTo(dp(k, a, 'a-pids.json'));
   const before = controls(sb);
   const quiet = await exchange(sb, shim, scoped, cwd, p.home, 'this is { not json\n', null);
   const xs = await exchange(sb, shim, scoped, cwd, p.home, UP, 3), xe = await exchange(sb, shim, empty, cwd, p.home, UP, 3);
@@ -253,12 +260,15 @@ export async function audit(c: Ctx) {
   let didRevoke = false;
   const xr = await exchange(sb, shim, revoked, cwd, p.home, call.slice(0, 3).join('\n') + '\n', 3,
     { after: 2, run: () => { try { revokeGrant(data, revoked, 2); didRevoke = true; } catch { /* recorded: not revoked */ } }, input: call[3] + '\n' });
+  const xc = [];
+  for (const id of cached) xc.push(await exchange(sb, shim, id, cwd, p.home, UP, 3));
   const after = controls(sb);
   for (const id of [scoped, empty]) dropGrant(data, id);
   step(k, j, 'audit-done');
   // review #2: each exchange judged whole; a denial must carry no seeded ref (any scope) anywhere
-  const seeded = Object.values(expectedOf(k, A)).flat(), one = (x: Awaited<ReturnType<typeof exchange>>) => judgeExchange(x, seeded);
-  rec(k, 'audit.json', { before, after, quiet: quiet.code === 1 && quiet.signal === null, revoked: didRevoke, scoped: one(xs), empty: one(xe), ungranted: one(xu), revoke: one(xr) });
+  const seeded = Object.values(expectedOf(k, a)).flat(), one = (x: Awaited<ReturnType<typeof exchange>>) => judgeExchange(x, seeded);
+  put(dp(k, a, 'audit.json'), JSON.stringify({ before, after, quiet: quiet.code === 1 && quiet.signal === null, revoked: didRevoke, scoped: one(xs), empty: one(xe), ungranted: one(xu),
+    revoke: one(xr), ...(cached.length ? { cached: xc.map(one) } : {}) }));
 }
 
 /** run.sh calls this only after its cleanup and fail-closed waits: start A's helper groups end first, then discover's finish restores agy-a,
