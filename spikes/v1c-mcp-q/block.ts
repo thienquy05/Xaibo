@@ -33,6 +33,9 @@ const REPO_A = '/tmp/xaibo-fixture/v1cq-a/.git', REPO_B = '/tmp/xaibo-fixture/v1
 const ACCESS: McpAccess = { sessions: { profiles: [{ agent: 'codex', profile: PROFILE_KEY.codex }], projects: [{ kind: 'repo', key: REPO_A }] }, usage: [], control: false };
 const CREDENTIAL = /credential|auth\.json|token|keychain|\.key$/i; // never copied into raw; a change to one cannot be restored (stop)
 const CAP = 8 << 20;
+// Owner 2026-12-09: codex-a's CODEX_HOME holds earlier spikes' session data (> 64 MiB); its detection inventory keeps content hashes
+// with a larger budget (2 GiB); over it the block still stops.
+const CODEX_HOME_CAP = { entries: 20_000, bytes: 2 * 1024 ** 3 };
 export type Part = 'codex' | 'claude';
 type Tree = Change['tree'];
 
@@ -221,7 +224,7 @@ export async function init(c: Ctx, part: Part) {
     const text = cur?.toString('utf8') ?? '';
     if (/^\s*\[mcp_servers\.xaibo\]/m.test(text) || text.includes('# >>> xaibo')) die('the profile config already has a Xaibo block: refused', 3);
     put(rawp(c, part, 'backup', 'config.json'), JSON.stringify(cur ? { existed: true, b64: cur.toString('base64') } : { existed: false }));
-    put(rawp(c, part, 'codex-home-s0.json'), JSON.stringify(inventory(noLinks(c.profilesBase, p.codexHome)))); // review #4: detection, raw only
+    put(rawp(c, part, 'codex-home-s0.json'), JSON.stringify(inventory(noLinks(c.profilesBase, p.codexHome), () => true, CODEX_HOME_CAP))); // review #4: detection, raw only
   }
   const dataDir = dataOf(c, part);
   mk(dataDir);
@@ -497,7 +500,7 @@ export async function finish(c: Ctx, recovering = false): Promise<boolean> {
   }
   for (const g of existsSync(dataDir) ? readGrants(dataDir) ?? [] : []) dropGrant(dataDir, g.id);
   if (existsSync(rawp(c, part, 'proj-s0.json'))) put(rawp(c, part, 'proj-end.json'), JSON.stringify(inventory(c.project)));
-  if (part === 'codex' && existsSync(rawp(c, part, 'codex-home-s0.json'))) put(rawp(c, part, 'codex-home-end.json'), JSON.stringify(inventory(noLinks(c.profilesBase, profileOf(c, 'codex').codexHome))));
+  if (part === 'codex' && existsSync(rawp(c, part, 'codex-home-s0.json'))) put(rawp(c, part, 'codex-home-end.json'), JSON.stringify(inventory(noLinks(c.profilesBase, profileOf(c, 'codex').codexHome), () => true, CODEX_HOME_CAP)));
   let okay = true;
   for (const label of j.guards) okay = guardCompare(c, label) && okay;
   const after = journal(c, part);
