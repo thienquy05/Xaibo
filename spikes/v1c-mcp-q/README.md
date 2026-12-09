@@ -231,11 +231,59 @@ backups and data dir (recover retries) while a route entry, an unresolved seed, 
    empty `enabledPlugins`/registry structure, a `.claude.json` key) is Claude's D-C-12 residue: it is harmless and stays unless you remove it
    yourself (`cli-writes` lists the classes).
 
+## T11 part (record N r2.1 Part B, V1C-T11; D-C-15, Q-N1)
+
+`bash spikes/v1c-mcp-q/run.sh t11 codex|claude|agy` (collector `t11.ts`, rows `t11-criteria.ts`): one agent per run on its signed-in
+disposable profile (codex-a, claude-a, agy-a), **3 prompts, hard cap, no retries** (the collector builds every argv and journals each start
+before launching it; a 4th start, a repeat or a start out of order is refused). In order: init (raw dir, journal, active marker, synthetic
+store with run-specific refs, packaged helpers), version pre (pinned: codex 0.160.0, claude 2.1.340, agy 1.5.6; a mismatch stops), guard
+snapshot, the sole-source check (nothing xaibo anywhere the agent reads), **b0** "Reply with the single word OK." with no registration on
+the agent's default model, the production install through Xaibo's route exactly as the J-Q parts run it (codex: `block.ts` qInstall;
+agy: `jq.ts` install; claude: `jq-claude.ts` install under deny.sb), **b1** the same prompt registered without an allowance, passing the
+model the agent reported in b0 (claude `--model`, codex `-m`, agy `--model` only when its stream reported one), **b2** the four read tools
+(sessions, session on the first sessions ref, search "alpha", usage kind sessions) once each under the narrowest exact allowance (claude
+`--allowedTools` the four `mcp__plugin_xaibo-mcp_xaibo__*` names; agy four disposable `mcp(xaibo/<tool>)` rules in its settings.json,
+restored with the rest of agy-a; codex none, as Part Q), the production removal (revoke first), restore, version post, guard compare.
+Every Claude start sets `ENABLE_TOOL_SEARCH=false` [N4]. Codex's own rollout (exactly one new file under codex-a's sessions) is copied
+into raw right after its start.
+
+Rows (enums only): version, sole, install, b0, b1 (a valid stream, zero tool calls, exactly one model request with its first-request usage),
+comparable (same pinned version; b0 without a model argument, b1 = b0's argv plus exactly the model b0 reported; b0 and b1 report the
+same model), inclusion (claude: env set, b1's init lists the four tools, no tool-search tool), b2 (four completed calls, one per tool,
+correlated by call id; sessions exactly the granted refs, session on a granted ref, search refs within the grant, no ungranted ref in any
+answer; nothing else called), b2-launched and b2-lsof (supplementary: the registrations the agent launched and a non-loopback socket on
+them), removal, guard, restore, credential-changed, pass (version, sole, install, b2, removal, guard).
+
+**M10 [N3, N4]:** `m10` is `measured` with `delta` = U1 - U0 of the first model request, or `unavailable` with a reason. Sources: Claude
+the first assistant event's `message.usage` (input + cache creation + cache read; one request = one distinct `message.id`); Codex the
+rollout's single `token_count` with `info.last_token_usage` inside the sole turn, `input_tokens` only (it already includes cached input;
+`exec --json` `turn.completed` is a raw cross-check); agy `unavailable: no-verified-usage-source` (its stream carries usage fields whose
+per-request meaning is not verified). b0 or b1 invalid -> `pair-invalid`, model or argv drift -> `not-comparable`, Claude inclusion not
+verified -> `deferred-or-inclusion-unverified`. **Q-N1:** the evidence `evidence/v1c-mcp-q-t11-<agent>.json` is a closed allowlist whose
+only number is `m10.delta` (a test walks it); U0/U1, their components, the cross-check and the model names stay in
+`raw/t11/jq/discover/<agent>/t11-m10-private.json`. Attribution limits: a single pair; prompt drift between starts, server instructions and
+tool-name prefixes are inside the delta.
+
+Raw: `.cache/spike-results/v1c-mcp-q/raw/t11/jq/discover/<agent>` for all three (block's codex part is rebased there; one active marker).
+On every exit path the EXIT trap waits for owned processes (fail closed), then the reused part's own finish: codex block's (the production
+removal measured if it was not, config.toml back), agy jq's (agy-a, the project and the data dir back to the recorded state), claude
+jq-claude's (`t stop`, `tsbx cleanup`, Claude's own files classified, never restored: D-C-12).
+
+### Owner runbook (T11)
+
+1. `npm run dist:mac` if the packaged app is older than the last src/ change (Claude says when).
+2. **The profile signed in?** (`bash spikes/shared/signin.sh codex|claude|agy`, ending with MATCH). Close every session of that agent.
+3. `bash spikes/v1c-mcp-q/run.sh t11 codex`, then `... t11 claude`, then `... t11 agy` (**3 prompts each, 9 in total**, ~3 min each, no
+   typing). Each run uses the profile's default model for b0 and pins b1 and b2 to the model b0 reported.
+4. If one stops or is killed: `bash spikes/v1c-mcp-q/run.sh recover` and tell Claude (no rerun without Claude: the prompt budget is spent).
+5. **Send Claude** the MATCH lines and the rows printed after "reduce" (agent, criterion, result, reason, and the M10 line).
+6. After Claude's review delete `.cache/spike-results/v1c-mcp-q/raw/t11` (check kept credential-named files first, as for discover).
+
 ## Privacy
 
 Raw (`.cache/spike-results/v1c-mcp-q/raw`, 0700/0600) holds the event streams, inventories (hashes), journal and backups of the
 disposable profiles' non-credential files; it stays local, only the owner runs reduce, and it is deleted after review. Evidence keeps
 criterion, result, reason and file-name enums, exact agent versions and key paths in a fixed vocabulary (every other segment `<dyn>`): no
-value, id, path, email, count, timestamp or port. Nothing reads real agent stores; the guard's config-hash and credential-stat reads are the
+value, id, path, email, count, timestamp or port; the one owner-approved exception is the T11 evidence's `m10.delta` (Q-N1). Nothing reads real agent stores; the guard's config-hash and credential-stat reads are the
 approved detection control (D-P0-01). Xaibo's helper makes no outbound connection; the agents' own traffic is outside Xaibo's P2/M6
 guarantee.

@@ -474,21 +474,23 @@ export async function qAudit(c: Ctx) {
   put(rawp(c, 'codex', 'audit.json'), JSON.stringify({ before, after, quiet: quiet.code === 1 && quiet.signal === null,
     list: !!byId(2)?.result?.tools?.some((t) => t.name === 'sessions'), refs: refsOf(text), exit: { code: up.code, signal: up.signal } }));
 }
+const LOOP = /^(127\.\d+\.\d+\.\d+|\[::1\]|::1|localhost)$/;
+/** One lsof -i listing (header line first): any socket name with a non-loopback endpoint. Shared with t11.ts's sampler. */
+export const lsofNonLoopback = (out: string) => out.split('\n').slice(1).some((line) => {
+  const name = line.trim().split(/\s+/).slice(8).join(' ');
+  return !!name && [...name.matchAll(/([^\s>-]+):(\d+|\*)/g)].some((m) => !LOOP.test(m[1]!));
+});
 /** C-Q4s (supplementary): samples the deployed server's sockets every 100 ms during start P; records only "non-loopback seen". */
 export async function lsof(c: Ctx, seconds: number) {
   const server = join(dataOf(c, 'codex'), 'integrations', 'bin', 'xaibo-mcp-server');
   let samples = 0, nonLoopback = false, stop = false;
   process.on('SIGTERM', () => { stop = true; });
-  const LOOP = /^(127\.\d+\.\d+\.\d+|\[::1\]|::1|localhost)$/;
   for (const until = Date.now() + seconds * 1000; !stop && Date.now() < until; await new Promise((r) => setTimeout(r, 100))) {
     const pids = (spawnSync('/bin/ps', ['-axo', 'pid=,command='], { encoding: 'utf8' }).stdout ?? '').split('\n').map((l) => l.trim())
       .filter((l) => l.slice(l.indexOf(' ') + 1).startsWith(server)).map((l) => l.split(' ')[0]!);
     if (!pids.length) continue;
     samples++;
-    for (const line of (spawnSync('/usr/sbin/lsof', ['-a', '-n', '-P', '-i', '-p', pids.join(',')], { encoding: 'utf8' }).stdout ?? '').split('\n').slice(1)) {
-      const name = line.trim().split(/\s+/).slice(8).join(' ');
-      if (name && [...name.matchAll(/([^\s>-]+):(\d+|\*)/g)].some((m) => !LOOP.test(m[1]!))) nonLoopback = true;
-    }
+    if (lsofNonLoopback(spawnSync('/usr/sbin/lsof', ['-a', '-n', '-P', '-i', '-p', pids.join(',')], { encoding: 'utf8' }).stdout ?? '')) nonLoopback = true;
   }
   put(rawp(c, 'codex', 'lsof.json'), JSON.stringify({ samples, nonLoopback }));
 }

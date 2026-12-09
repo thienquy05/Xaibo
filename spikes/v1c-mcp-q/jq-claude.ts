@@ -235,15 +235,20 @@ export function profiles(c: Ctx, env: Partial<Record<'CLAUDE_CONFIG_DIR' | 'CODE
 }
 
 // ---- Q-I, Q-R, Q-F, Q-X (run.sh runs these under deny.sb) ------------------------------------------------------------------------
+/** Q-I's sole-source check (also t11.ts's, before its b0): discover's scan finds no xaibo entry, plugin or marketplace claude-a reads
+ *  except the CLI's stale plugin cache (no load source), and the engine's evidence shows no xaibo-mcp trace. */
+export function soleOf(k: Ctx, j: CJournal): { sole: boolean; ev: string } {
+  const o = optsOf(k, j), s = scanD(k, A, 'a', null);
+  let ev = 'unreadable';
+  try { ev = mcpPluginEvidence(o.configDir, o.dataDir, o.profileKey); } catch { /* not sole */ }
+  return { sole: s.unreadable === 0 && s.markers === 0 && ev === 'disconnected-externally' && s.hits.every((h) => /^\.claude\/plugins\/cache\//.test(h.rel) && h.tree === 'home'), ev };
+}
 /** Q-I: discover's sole-source scan (any other xaibo entry, plugin or marketplace anywhere claude reads; the CLI's stale plugin cache is
  *  no load source) and no xaibo-mcp trace, then the production install through Xaibo's route. */
 export async function install(c: Ctx) {
   const k = jqCtx(c), j = cj(k);
   if (j.entry) die('already installed', 4);
-  const o = optsOf(k, j), s = scanD(k, A, 'a', null);
-  let ev = 'unreadable';
-  try { ev = mcpPluginEvidence(o.configDir, o.dataDir, o.profileKey); } catch { /* not sole */ }
-  const sole = s.unreadable === 0 && s.markers === 0 && ev === 'disconnected-externally' && s.hits.every((h) => /^\.claude\/plugins\/cache\//.test(h.rel) && h.tree === 'home');
+  const o = optsOf(k, j), { sole, ev } = soleOf(k, j);
   if (!sole) { rec(k, 'install.json', { sole: false, offer: 'unknown', applied: false, error: null, registered: 'unknown', evidence: ev, dirOurs: false, grantScoped: false, soleGrant: false, lock: false, steps: [], xaibo: [] } satisfies Install); die('a competing xaibo registration, plugin or marketplace exists in claude-a: refused', 6); }
   const i = await routeInstall(k, j, o, 'entry');
   rec(k, 'install.json', i);

@@ -77,7 +77,7 @@ export const dp = (c: Ctx, ...parts: string[]) => noLinks(c.rawBase, join(c.raw,
 export const dataOf = (c: Ctx, a: DAgent) => dp(c, a, 'data');
 const cliHome = (c: Ctx) => join(dataOf(c, 'claude'), 'integrations', 'cli-home');
 const marketDir = (c: Ctx) => join(dataOf(c, 'claude'), 'integrations', 'claude-market');
-export function profile(c: Ctx, a: DAgent, slot: Slot) {
+export function profile(c: Ctx, a: DAgent | 'codex', slot: Slot) { // codex: t11.ts (its own -a profile, same sentinel rule)
   const dir = join(c.profiles, a + '-' + slot);
   noLinks(c.profilesBase, join(dir, '.xaibo-temp-profile'));
   if (!existsSync(join(dir, '.xaibo-temp-profile'))) die('not a disposable profile (no sentinel)', 3);
@@ -473,6 +473,13 @@ export function lAllow(c: Ctx, a: DAgent, trial: string) {
   if (!lBlocked(c, a, trialOk(a, trial))) die('no blocked first stream for this trial, or its allowance run is spent', 6);
   const name = allowName(c, a, trial);
   if (name !== 'xaibo/sessions') die('the blocked call is not exactly xaibo/sessions', 6);
+  agyAllow(c, a, [name], () => step(c, j, 'l-allow-intent-' + trial));
+  step(c, j, 'l-allow-' + trial);
+}
+/** The settings rule write itself (lAllow; t11.ts's four exact rules): permissions.allow += mcp(<name>) per name in agy-a's checked home,
+ *  never through a link; the file must read as a JSON object with an allow list (else UNREADABLE, nothing written); intent runs right
+ *  before the write. */
+export function agyAllow(c: Ctx, a: DAgent, names: string[], intent: () => void) {
   const f = noLinks(c.profilesBase, join(profile(c, a, 'a').home, ...AGY_SETTINGS.split('/'))), had = existsSync(f);
   if (had && !lstatSync(f).isFile()) die(UNREADABLE, 6);
   const cur = had ? parse(readFileSync(f)) : {};
@@ -480,10 +487,9 @@ export function lAllow(c: Ctx, a: DAgent, trial: string) {
   const perms = obj(cur.permissions) ? cur.permissions : {};
   if ('allow' in perms && !Array.isArray(perms.allow)) die(UNREADABLE, 6);
   const allow = Array.isArray(perms.allow) ? perms.allow : [];
-  step(c, j, 'l-allow-intent-' + trial);
+  intent();
   const fd = openSync(f, constants.O_WRONLY | constants.O_NOFOLLOW | (had ? constants.O_TRUNC : constants.O_CREAT | constants.O_EXCL), 0o600);
-  try { writeFileSync(fd, JSON.stringify({ ...cur, permissions: { ...perms, allow: [...allow, 'mcp(' + name + ')'] } }, null, 2) + '\n'); } finally { closeSync(fd); }
-  step(c, j, 'l-allow-' + trial);
+  try { writeFileSync(fd, JSON.stringify({ ...cur, permissions: { ...perms, allow: [...allow, ...names.map((n) => 'mcp(' + n + ')')] } }, null, 2) + '\n'); } finally { closeSync(fd); }
 }
 export function lEnd(c: Ctx, a: DAgent, trial: string) {
   const j = open(c, a), data = dataOf(c, a);
@@ -517,11 +523,11 @@ export function market(c: Ctx, trial: string): string {
 }
 
 // ---- one supervised agent call; captures through confined O_NOFOLLOW descriptors (review #1) ---------------------------------------
-const capture = (c: Ctx, a: DAgent, name: string) => openSync(dp(c, a, name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+const capture = (c: Ctx, a: DAgent | 'codex', name: string) => openSync(dp(c, a, name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
 /** Runs  in-profile.sh --spike v1c-mcp-q [--audit-net] [layout] <agent> <slot> -- argv  under bash (ulimit -f = the capture cap, cwd = the
  *  project or Claude's cli-home, 120 s deadline as before) with stdout/stderr on descriptors the collector opened itself: a fresh confined
  *  path, O_CREAT|O_EXCL|O_NOFOLLOW, so a link a child planted under raw is never followed or truncated. Returns the exit code (128+signal). */
-export async function callD(c: Ctx, a: DAgent, slot: Slot, audit: boolean, where: 'proj' | 'cli', name: string, layout: string[], argv: string[], launcher = IN_PROFILE, capBytes = CAP_BYTES): Promise<number> {
+export async function callD(c: Ctx, a: DAgent | 'codex', slot: Slot, audit: boolean, where: 'proj' | 'cli', name: string, layout: string[], argv: string[], launcher = IN_PROFILE, capBytes = CAP_BYTES): Promise<number> {
   if (!/^[a-z0-9-]+$/.test(name)) die('bad capture name', 3);
   if (layout.length && !(layout.length === 2 && layout[0] === '--gemini-layout' && (layout[1] === 'unset' || layout[1] === 'custom'))) die('bad layout', 3);
   const dir = realpathSync.native(where === 'cli' ? cliHome(c) : c.project), out = capture(c, a, name + '.out'), err = capture(c, a, name + '.err');

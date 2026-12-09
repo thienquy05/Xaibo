@@ -62,7 +62,7 @@ const KNOWN_A = new Set(['system', 'assistant', 'user', 'result']), KNOWN_G = ne
  *  tool_name, state ACTIVE|DONE|ERROR, tool_info {parameters, output | error}} keyed by conversation_id + step_index; an MCP call is
  *  call_mcp_tool {ServerName, ToolName}, named here ServerName/ToolName. */
 const KNOWN_X = new Set(['init', 'step_update', 'result']);
-const agyTyped = (text: string | null) => text === null ? null : text.split('\n').map((l) => {
+export const agyTyped = (text: string | null) => text === null ? null : text.split('\n').map((l) => {
   try { const e: unknown = JSON.parse(l); return obj(e) && typeof e.event === 'string' && !('type' in e) ? JSON.stringify({ ...e, type: e.event }) : l; } catch { return l; }
 }).join('\n');
 /** Family A (claude -p stream-json; an agy candidate): assistant tool_use / user tool_result / result.permission_denials / system init tools.

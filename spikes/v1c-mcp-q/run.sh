@@ -11,6 +11,8 @@
 #   bash spikes/v1c-mcp-q/run.sh jq claude J-Q production qualification of the claude-mcp-plugin route on claude-a (record M r2.1 section 5)
 #                                          plus P6-T12 item 2 (a) (section 2): route install/removal under deny.sb, 2 prompts, refused cases,
 #                                          audited direct-client start, the plugin verbs under the (a) profile with positive controls, no-relocation
+#   bash spikes/v1c-mcp-q/run.sh t11 codex|claude|agy   record N r2.1 Part B (V1C-T11): b0 unregistered, the route's install, b1 registered,
+#                                          b2 the four read tools under the exact allowance, the route's removal; 3 prompts, no retries (M10)
 #   bash spikes/v1c-mcp-q/run.sh recover   after a run that was killed or stopped before its own cleanup finished
 # The EXIT trap is set before anything changes: it stops owned processes, waits for them fail-closed, then block.ts finish measures the
 # production removal if it was not measured, restores anything still differing (emergency: no pass), compares every journaled guard
@@ -20,15 +22,20 @@ umask 077
 part="${1:-}"
 agent="${2:-}"
 only="${3:-}" # discover: one trial of the agent only (D-C-11: claude mcp-json)
-case "$part" in codex|claude|recover) ;; jq) case "$agent" in agy|claude) ;; *) echo "usage: run.sh jq agy|claude" >&2; exit 2 ;; esac ;; discover) case "$agent" in gemini|agy|claude) ;; *) echo "usage: run.sh discover gemini|agy|claude" >&2; exit 2 ;; esac ;; *) echo "usage: run.sh codex|claude|recover|discover <agent>|jq agy|claude" >&2; exit 2 ;; esac
+case "$part" in codex|claude|recover) ;; t11) case "$agent" in codex|claude|agy) ;; *) echo "usage: run.sh t11 codex|claude|agy" >&2; exit 2 ;; esac ;; jq) case "$agent" in agy|claude) ;; *) echo "usage: run.sh jq agy|claude" >&2; exit 2 ;; esac ;; discover) case "$agent" in gemini|agy|claude) ;; *) echo "usage: run.sh discover gemini|agy|claude" >&2; exit 2 ;; esac ;; *) echo "usage: run.sh codex|claude|recover|discover <agent>|jq agy|claude|t11 codex|claude|agy" >&2; exit 2 ;; esac
 repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
 b() { node "$repo/spikes/v1c-mcp-q/block.ts" "$@"; }
 d() { node "$repo/spikes/v1c-mcp-q/discover.ts" "$@"; }
 j() { node "$repo/spikes/v1c-mcp-q/jq.ts" "$@"; }
 jc() { node "$repo/spikes/v1c-mcp-q/jq-claude.ts" "$@"; }
+t() { node "$repo/spikes/v1c-mcp-q/t11.ts" "$@"; }
 deny_sb="$repo/.cache/spike-results/v1c-mcp-q/raw/jq/discover/claude/deny.sb"
 sbx() { # jq claude: the route's engine (and the claude CLI it spawns) confined by claude-a's real-root deny rules, clean environment
   /usr/bin/env -i PATH="$PATH" HOME="$HOME" /usr/bin/sandbox-exec -f "$deny_sb" "$(command -v node)" "$repo/spikes/v1c-mcp-q/jq-claude.ts" "$@"
+}
+t11_deny="$repo/.cache/spike-results/v1c-mcp-q/raw/t11/jq/discover/claude/deny.sb"
+tsbx() { # t11 claude: the route's install and removal confined as sbx() confines the J-Q claude part
+  /usr/bin/env -i PATH="$PATH" HOME="$HOME" /usr/bin/sandbox-exec -f "$t11_deny" "$(command -v node)" "$repo/spikes/v1c-mcp-q/t11.ts" "$@"
 }
 ip=("$repo/spikes/shared/in-profile.sh" --spike v1c-mcp-q)
 raw="$repo/.cache/spike-results/v1c-mcp-q/raw"
@@ -54,6 +61,17 @@ judge() { # the exit code of one in-profile call
 }
 
 if [ "$part" = recover ]; then
+  tact="$(t active)"
+  if [ -n "$tact" ]; then # a t11 run (record N Part B)
+    if [ "$tact" = codex ]; then wait_owned codex || stop "an owned codex process is still running; let it exit, then run recover again."
+    else dwait "$tact" a || stop "an owned $tact process is still running; let it exit, then run recover again."; fi
+    if [ "$tact" = claude ]; then
+      t stop || stop "a journaled helper group is still running or its record is damaged: nothing was restored; run recover again once it has exited."
+      if [ -f "$t11_deny" ]; then tsbx cleanup || echo "cleanup through the route did not finish: tell Claude" >&2; fi
+    fi
+    if t recover; then echo "RECOVERED: the run's own changes matched their recorded originals again; this run gives no rows."; else stop "recover did not finish; do not delete the raw dir."; fi
+    exit 0
+  fi
   if [ "$(j active)" = claude ]; then
     dwait claude a || stop "an owned claude process is still running; let it exit, then run recover again."
     jc stop || stop "a journaled helper or verb group is still running or its record is damaged: nothing was restored; run recover again once it has exited."
@@ -85,7 +103,15 @@ finish() {
   set +e
   if [ -n "$spid" ]; then kill "$spid" 2> /dev/null; wait "$spid" 2> /dev/null; fi
   if [ "$started" = 1 ]; then
-    if [ "$part" = jq ] && [ "$agent" = claude ]; then
+    if [ "$part" = t11 ]; then
+      tw=1
+      if [ "$agent" = codex ]; then wait_owned codex || tw=0; else dwait "$agent" a || tw=0; fi
+      if [ "$tw" = 1 ] && [ "$agent" = claude ]; then t stop || tw=0; fi
+      if [ "$tw" = 1 ]; then
+        if [ "$agent" = claude ] && [ -f "$t11_deny" ]; then tsbx cleanup || { echo "FINISH: the route cleanup did not finish: tell Claude" >&2; rc=1; }; fi
+        t finish || { echo "FINISH: a guard did not MATCH, a restore failed, a route entry is left or a credential file changed: tell Claude, do not send rows" >&2; rc=1; }
+      else echo "STOP: an owned agent process is still running, so nothing was restored. When it has exited run: bash spikes/v1c-mcp-q/run.sh recover" >&2; rc=1; fi
+    elif [ "$part" = jq ] && [ "$agent" = claude ]; then
       if dwait claude a && jc stop; then # every journaled helper/verb group stopped and verified before any restore or cleanup
         if [ -f "$deny_sb" ]; then sbx cleanup || { echo "FINISH: the route cleanup did not finish: tell Claude" >&2; rc=1; }; fi
         jc finish || { echo "FINISH: a guard did not MATCH, a route entry is left, a seed could not be restored or a credential file changed: tell Claude, do not send rows" >&2; rc=1; }
@@ -102,16 +128,58 @@ finish() {
   fi
   if [ "$rc" = 0 ] && [ "$finished" = 1 ]; then
     echo "== reduce (numberless rows; raw captures stay in .cache/spike-results/v1c-mcp-q/raw)"
-    if [ "$part" = jq ] && [ "$agent" = claude ]; then jc reduce || rc=1; elif [ "$part" = jq ]; then j reduce || rc=1; elif [ "$part" = discover ]; then d reduce || rc=1; else b reduce || rc=1; fi
+    if [ "$part" = t11 ]; then t reduce "$agent" || rc=1; elif [ "$part" = jq ] && [ "$agent" = claude ]; then jc reduce || rc=1; elif [ "$part" = jq ]; then j reduce || rc=1; elif [ "$part" = discover ]; then d reduce || rc=1; else b reduce || rc=1; fi
     [ "$rc" = 0 ] && echo "DONE: send Claude the MATCH lines and the rows above."
   fi
   exit "$rc"
 }
 trap finish EXIT
 trap 'exit 130' INT TERM
-[ -z "$(b active)$(d active)$(j active)" ] || { echo "an earlier run did not finish: run  bash spikes/v1c-mcp-q/run.sh recover  first" >&2; exit 4; }
+[ -z "$(b active)$(d active)$(j active)$(t active)" ] || { echo "an earlier run did not finish: run  bash spikes/v1c-mcp-q/run.sh recover  first" >&2; exit 4; }
 node "$repo/spikes/shared/in-profile.ts" block-start v1c-mcp-q > /dev/null
 started=1
+if [ "$part" = t11 ]; then
+  # record N r2.1 Part B (V1C-T11, D-C-15). Prompts: exactly 3 on $agent-a (b0, b1, b2); the collector builds every argv and refuses a 4th
+  # start (no retries). b0 runs on the agent's default model; b1 and b2 pass the model b0 reported. Everything else makes no model call.
+  x=0
+  tprompt() { # <b0|b1|b2>: one fresh normal start in the project (network available, never --audit-net); b2 samples launched registrations
+    if [ "$1" = b2 ]; then node "$repo/spikes/v1c-mcp-q/t11.ts" watch 150 & spid=$!; fi # node itself, not t(): kill must reach the sampler
+    set +e; t call "$1"; x=$?; set -e
+    if [ -n "$spid" ]; then kill "$spid" 2> /dev/null || true; wait "$spid" 2> /dev/null || true; spid=""; fi
+    if [ "$agent" = codex ]; then wait_owned codex || stop "an owned agent process outlived cleanup."; else dwait "$agent" a || stop "an owned agent process outlived cleanup."; fi
+    judge "$x"
+  }
+  if [ "$agent" = claude ]; then
+    claude_bin="$(command -v claude)" || { echo "claude is not on PATH" >&2; exit 2; }
+    claude_bin="$(node -e 'console.log(require("node:fs").realpathSync(process.argv[1]))' "$claude_bin")" # no realpath(1) on this macOS
+    t init claude "$claude_bin"
+  else t init "$agent"; fi
+  "${ip[@]}" "$agent" a -- "$agent" --version > /dev/null
+  t version pre
+  t snap-guard "t11-$agent"
+  [ "$agent" = agy ] && t snap
+  [ "$agent" = claude ] && t profiles
+  echo "== sole source: no xaibo registration anywhere $agent-a reads"
+  t sole || stop "a competing xaibo registration exists in $agent-a: refused."
+  echo "== b0: one start, no registration, the agent's default model (deadline 120 s, no typing)"
+  tprompt b0
+  echo "== production install through Xaibo's route"
+  if [ "$agent" = claude ]; then tsbx install; else t install; fi
+  echo "== b1: the same prompt, registered, no allowance, the model b0 reported"
+  tprompt b1
+  if [ "$agent" = agy ]; then echo "== the four disposable permissions.allow rules (restored afterwards)"; t allow; fi
+  echo "== b2: the four read tools once each under the narrowest exact allowance"
+  tprompt b2
+  echo "== production removal through Xaibo's route (revoke first)"
+  if [ "$agent" = claude ]; then tsbx remove; else t remove; fi
+  if [ "$agent" = agy ]; then echo "== restore agy-a, the project and the data dir to the recorded state"; t restore; fi
+  "${ip[@]}" "$agent" a -- "$agent" --version > /dev/null
+  t version post
+  t guard-compare "t11-$agent" || stop "guard did not MATCH after T11."
+  t done
+  finished=1
+  exit 0
+fi
 if [ "$part" = jq ] && [ "$agent" = claude ]; then
   # J-Q Claude (record M r2.1 section 5) + P6-T12 item 2 (a) (section 2). Prompts: 2 (budget 3): p1 without an allowance, p2 with the
   # disposable --allowedTools only when p1 was blocked. Everything else makes no model call.
