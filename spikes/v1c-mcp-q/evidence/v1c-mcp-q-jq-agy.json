@@ -1,0 +1,142 @@
+{
+  "block": "v1c-mcp-q",
+  "part": "jq",
+  "record": "J section 2, L r2.1 section 4",
+  "versions": {
+    "agy": "1.5.6"
+  },
+  "rows": [
+    {
+      "agent": "agy",
+      "criterion": "version",
+      "result": "verified",
+      "reason": "pinned"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-I",
+      "result": "verified",
+      "reason": "one-file-exact-entry"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-L",
+      "result": "verified",
+      "reason": "entry-listed"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-P1",
+      "result": "verified",
+      "reason": "required"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-P2",
+      "result": "verified",
+      "reason": "exact-answer"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-Ls",
+      "result": "verified",
+      "reason": "launched-own"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-R0",
+      "result": "verified",
+      "reason": "byte-identical-zero-byte"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-R-zero-byte",
+      "result": "verified",
+      "reason": "byte-identical-original"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-R-empty-object",
+      "result": "verified",
+      "reason": "byte-identical-spike-set"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-F",
+      "result": "verified",
+      "reason": "refused-unchanged"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-X",
+      "result": "verified",
+      "reason": "conflict-kept-revoked"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-A-list",
+      "result": "verified",
+      "reason": "sessions-listed"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-A-call",
+      "result": "verified",
+      "reason": "exact-answer"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-A-empty",
+      "result": "verified",
+      "reason": "denied"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-A-ungranted",
+      "result": "verified",
+      "reason": "denied"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-A-revoke",
+      "result": "verified",
+      "reason": "denied"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-A-egress",
+      "result": "verified",
+      "reason": "zero-attempts"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-A-controls",
+      "result": "verified",
+      "reason": "detected"
+    },
+    {
+      "agent": "agy",
+      "criterion": "Q-K",
+      "result": "verified",
+      "reason": "kept"
+    },
+    {
+      "agent": "agy",
+      "criterion": "guard",
+      "result": "verified",
+      "reason": "match"
+    },
+    {
+      "agent": "agy",
+      "criterion": "credential-changed",
+      "result": "verified",
+      "reason": "yes"
+    },
+    {
+      "agent": "agy",
+      "criterion": "pass",
+      "result": "verified",
+      "reason": "all"
+    }
+  ]
+}
