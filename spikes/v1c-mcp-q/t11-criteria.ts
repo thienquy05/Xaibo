@@ -306,7 +306,10 @@ function b2Row(a: TAgent, c: T11Captures): [Result, string] {
   if (!s.valid) return ['invalid', s.reason];
   const ours = s.calls.filter((x) => x.ours);
   if (!ours.length) return ['negative', 'no-call'];
-  if (s.calls.length !== ours.length || new Set(ours.map((x) => x.ours)).size !== ours.length) return ['negative', 'extra-call'];
+  // live agy run 2026-12-09: the agent's own tools (agy read_file, Claude Read) are agent behaviour, reported in b2-other-calls; only a repeated
+  // Xaibo call is extra (another server's same-named tool is never ours, so it leaves one of ours missing)
+  const xaibo = (x: TCall) => (a === 'claude' ? x.name.startsWith(TOOL_PREFIX) : a === 'agy' ? x.name.startsWith('xaibo/') : !/^(mcp|item):/.test(x.name)); // Xaibo's own server
+  if (new Set(ours.map((x) => x.ours)).size !== ours.length || s.calls.some((x) => !x.ours && xaibo(x))) return ['negative', 'extra-call'];
   if (ours.length !== READ_TOOLS.length) return ['negative', 'missing-call'];
   if (ours.some((x) => x.ok === null)) return ['negative', 'no-result'];
   if (ours.some((x) => !x.ok)) return ['negative', 'call-failed'];
@@ -352,6 +355,9 @@ export function evaluateT11(c: T11Captures): { rows: TRow[]; m10: M10; raw: T11R
     rows.push(R('inclusion', ...r));
   }
   rows.push(R('b2', ...b2Row(a, c)));
+  const s2 = c.b2 ? parse(a, c.b2) : null; // supplementary: calls that are not Xaibo's (the agent's own tools), never part of the pass
+  rows.push(!s2 ? R('b2-other-calls', 'not-run', 'no-prompt') : !s2.valid ? R('b2-other-calls', 'invalid', s2.reason)
+    : R('b2-other-calls', 'verified', s2.calls.some((x) => !x.ours) ? 'other-calls' : 'none'));
   const l = c.b2?.launched;
   rows.push(!c.b2 ? R('b2-launched', 'not-run', 'no-prompt') : !l || !l.sampled ? R('b2-launched', 'invalid', 'no-sampler')
     : !c.id || l.ids.some((x) => x !== c.id) ? R('b2-launched', 'negative', 'other-registration') : !l.ids.includes(c.id) ? R('b2-launched', 'negative', 'not-launched')

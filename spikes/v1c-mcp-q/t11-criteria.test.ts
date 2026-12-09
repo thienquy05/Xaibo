@@ -72,7 +72,7 @@ test('claude: every row verified, inclusion eager, M10 = U1 - U0 of the first re
   const out = run(cap('claude'));
   assert.deepEqual(out.rows.map((r) => r.criterion + '=' + r.result + ':' + r.reason), ['version=verified:pinned', 'sole=verified:sole', 'install=verified:route-installed',
     'b0=verified:one-request-no-tools', 'b1=verified:one-request-no-tools', 'comparable=verified:same-version-model-argv-context', 'inclusion=verified:eager-listed',
-    'b2=verified:four-calls-grant-exact', 'b2-launched=verified:launched-own', 'b2-lsof=verified:loopback-only', 'removal=verified:route-removed', 'guard=verified:match',
+    'b2=verified:four-calls-grant-exact', 'b2-other-calls=verified:none', 'b2-launched=verified:launched-own', 'b2-lsof=verified:loopback-only', 'removal=verified:route-removed', 'guard=verified:match',
     'credential-changed=verified:no', 'pass=verified:all']);
   assert.deepEqual(out.m10, { status: 'measured', reason: 'single-pair-delta', delta: 1010 - 115 });
   assert.deepEqual(out.raw.u0, { total: 115, parts: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 100 } }); // components: raw only
@@ -235,7 +235,15 @@ test('b2 judge: four completed calls, one per tool, by call id; answers grant-ex
   assert.equal(row(four((x, i) => (x === 'usage' ? ['tu' + i, t(x), null] : ok(x, i))), 'b2'), 'negative:no-result');
   assert.equal(row(four((x, i) => (x === 'usage' ? ['tu' + i, t('sessions'), ANS.sessions!] : ok(x, i))), 'b2'), 'negative:extra-call'); // sessions twice
   const extra = cap('claude', { b2: { ...cap('claude').b2!, stream: cB2([...READ_TOOLS.map(ok), ['tu9', 'Read', 'x']]) } });
-  assert.equal(row(extra, 'b2'), 'negative:extra-call');
+  // live agy run 2026-12-09: the agent's own tools (agy read_file, Claude Read) are agent behaviour, allowed and reported apart
+  assert.equal(row(extra, 'b2'), 'verified:four-calls-grant-exact');
+  assert.equal(row(extra, 'b2-other-calls'), 'verified:other-calls');
+  assert.equal(row(cap('claude'), 'b2-other-calls'), 'verified:none');
+  // ... but any other call on Xaibo's own server (control, an unknown tool) is extra (Codex review)
+  const xc = cap('claude', { b2: { ...cap('claude').b2!, stream: cB2([...READ_TOOLS.map(ok), ['tu9', 'mcp__plugin_xaibo-mcp_xaibo__control', 'x']]) } });
+  assert.equal(row(xc, 'b2'), 'negative:extra-call');
+  const xx = cap('codex', { b2: { ...cap('codex').b2!, stream: lines(...READ_TOOLS.map((n, i) => xItem('i' + i, n, ANS[n]!)), xItem('i9', 'control', 'x')) } });
+  assert.equal(row(xx, 'b2'), 'negative:extra-call');
   const three = cap('claude', { b2: { ...cap('claude').b2!, stream: cB2(READ_TOOLS.slice(0, 3).map(ok)) } });
   assert.equal(row(three, 'b2'), 'negative:missing-call');
   assert.equal(row(cap('claude', { b2: { ...cap('claude').b2!, stream: cQuiet(XT) } }), 'b2'), 'negative:no-call');
@@ -249,7 +257,7 @@ test('b2 judge: four completed calls, one per tool, by call id; answers grant-ex
   const xf = cap('codex', { b2: { ...cap('codex').b2!, stream: lines(...READ_TOOLS.map((n, i) => xItem('i' + i, n, ANS[n]!, n === 'search' ? 'failed' : 'completed'))) } });
   assert.equal(row(xf, 'b2'), 'negative:call-failed');
   const xo = cap('codex', { b2: { ...cap('codex').b2!, stream: lines(...READ_TOOLS.map((n, i) => xItem('i' + i, n, ANS[n]!, 'completed', n === 'usage' ? 'other' : 'xaibo'))) } });
-  assert.equal(row(xo, 'b2'), 'negative:extra-call'); // another server's usage tool is never ours
+  assert.equal(row(xo, 'b2'), 'negative:missing-call'); // another server's usage tool is never ours
 });
 
 test('agy: b2 four steps verified under the four rules; M10 unavailable (no verified usage source); an unknown shape naming xaibo is invalid', () => {

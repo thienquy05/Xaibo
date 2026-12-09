@@ -43,6 +43,11 @@
       "reason": "four-calls-grant-exact"
     },
     {
+      "criterion": "b2-other-calls",
+      "result": "verified",
+      "reason": "none"
+    },
+    {
       "criterion": "b2-launched",
       "result": "verified",
       "reason": "launched-own"
