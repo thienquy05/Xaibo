@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
 import { resolveReal } from './in-profile.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AGENTS, buildEnv, checkTargets, denyProfile, layoutFor, realRoots, targetsFor } from './in-profile.ts';
+import { AGENTS, buildEnv, checkTargets, denyProfile, layoutFor, realRoots, targetsFor, withAuditNet } from './in-profile.ts';
 
 const ALLOWED = new Set(['PATH', 'TERM', 'LANG', 'USER', 'LOGNAME', 'SHELL', 'HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME',
   'GEMINI_CLI_HOME', 'XAIBO_DATA_DIR', 'TMPDIR', 'XAIBO_SPIKE_RAW', 'XAIBO_RUN_TOKEN', 'DISABLE_AUTOUPDATER', 'GEMINI_FORCE_FILE_STORAGE', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'AGY_CLI_DISABLE_AUTO_UPDATE']);
@@ -119,4 +119,17 @@ test('deny rules carry the on-disk letter case of an existing root given in othe
   assert.ok(sb.includes(`(subpath "${join(w.home, 'Work-Dir')}")`), 'on-disk case missing');
   assert.equal(resolveReal(join(w.home, 'work-dir', 'x')), join(w.home, 'Work-Dir', 'x'));
   w.done();
+});
+
+test('withAuditNet: audit.sb network rules appended once, loopback allow last; malformed audit text refused (record H r5)', () => {
+  const audit = readFileSync(join(import.meta.dirname, '..', 's10', 'audit.sb'), 'utf8');
+  const sb = denyProfile([{ path: '/x/dir', file: false }]);
+  const out = withAuditNet(sb, audit);
+  assert.ok(out.startsWith(sb.trimEnd()));
+  const net = out.split('\n').filter((l) => l.includes('network-outbound'));
+  assert.equal(net.length, 3);
+  assert.match(net[2]!, /^\(allow network-outbound \(remote ip "localhost:\*"\)\)/);
+  assert.equal(out.split('\n').filter(Boolean).at(-1), net[2]);
+  assert.throws(() => withAuditNet(sb, '(version 1)\n(allow default)\n'));
+  assert.throws(() => withAuditNet(sb, audit.replaceAll(' (with send-signal SIGKILL)', '')));
 });

@@ -12,5 +12,5 @@
     "outDir": "app/build"
   },
   "include": ["**/*.ts", "**/*.cts", "**/*.mts"],
-  "exclude": ["app/build", "s14"]
+  "exclude": ["app/build", "s14", "v1c-mcp-q"]
 }

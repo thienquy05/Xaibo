@@ -11,6 +11,6 @@
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["src/**/*.ts", "src/**/*.cts", "scripts/**/*.ts", "test/**/*.ts", "vite.config.ts", "spikes/s14/**/*.ts"],
+  "include": ["src/**/*.ts", "src/**/*.cts", "scripts/**/*.ts", "test/**/*.ts", "vite.config.ts", "spikes/s14/**/*.ts", "spikes/v1c-mcp-q/**/*.ts"],
   "exclude": ["src/renderer"]
 }
