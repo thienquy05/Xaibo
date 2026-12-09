@@ -79,7 +79,7 @@ if [ "$part" = codex ]; then
   b q-parse "$pc"
   echo "== start P: one prompt (deadline 120 s, no typing)"
   nularr b q-argv
-  b lsof 150 &
+  node "$repo/spikes/v1c-mcp-q/block.ts" lsof 150 & # node itself, not the b() function: kill must reach the sampler
   spid=$!
   set +e
   (ulimit -f "$cap_blocks"; cd "$proj" && /usr/bin/perl -e 'alarm shift; exec @ARGV' 120 "${ip[@]}" codex a -- "${argv[@]}") > "$raw/codex/p.jsonl" 2> "$raw/codex/p.err"; code=$?
