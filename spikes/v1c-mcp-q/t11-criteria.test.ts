@@ -57,7 +57,7 @@ const aB2 = (tools: readonly string[] = READ_TOOLS) => lines({ event: 'init', co
 const P = (stream: string, argv: string[], more: Partial<TPrompt> = {}): TPrompt => ({ stream, truncated: false, exit: 0, argv, ...more });
 function cap(a: TAgent, over: Partial<T11Captures> = {}): T11Captures {
   const launched = { sampled: true, ids: [ID], nonLoopback: false };
-  const v = { codex: '0.160.0', claude: '2.1.340', agy: '1.5.6' }[a];
+  const v = { codex: '0.160.0', claude: '2.1.341', agy: '1.5.6' }[a];
   const b = a === 'claude' ? { b0: P(cQuiet([]), argvOf(a, 'b0')), b1: P(cQuiet(XT, { input_tokens: 10, cache_creation_input_tokens: 900, cache_read_input_tokens: 100 }), argvOf(a, 'b1')), b2: P(cGood(), argvOf(a, 'b2'), { launched }) }
     : a === 'codex' ? { b0: P(xQuiet(1000), argvOf(a, 'b0'), { rollout: rGood(1000) }), b1: P(xQuiet(1800), argvOf(a, 'b1'), { rollout: rGood(1800) }), b2: P(xB2(), argvOf(a, 'b2'), { rollout: rGood(5), launched }) }
     : { b0: P(aQuiet, argvOf(a, 'b0', null)), b1: P(aQuiet, argvOf(a, 'b1', null)), b2: P(aB2(), argvOf(a, 'b2', null), { launched }) };
@@ -82,7 +82,7 @@ test('claude: every row verified, inclusion eager, M10 = U1 - U0 of the first re
 test('Q-N1: the evidence is a closed allowlist and m10.delta is its only number; unavailable has no delta', () => {
   const nums: string[] = [];
   const walk = (v: unknown, p: string) => { if (typeof v === 'number') nums.push(p); else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, p + '/' + k); };
-  const e = evidenceOf('claude', '2.1.340', run(cap('claude')));
+  const e = evidenceOf('claude', '2.1.341', run(cap('claude')));
   walk(JSON.parse(JSON.stringify(e)), '');
   assert.deepEqual(nums, ['/m10/delta']);
   assert.deepEqual(Object.keys(e).sort(), ['agent', 'block', 'm10', 'part', 'record', 'rows', 'versions']);
@@ -136,7 +136,7 @@ test('comparability [N3]: b0 and b1 report different or no models, argv drift, a
     [cap('claude', { b0: { ...c.b0!, argv: argvOf('claude', 'b1') } }), 'argv-differs'], // b0 must run the default model (no argument)
     [cap('claude', { b1: { ...c.b1!, argv: argvOf('claude', 'b1', 'model-y') } }), 'argv-differs'], // b1 passes exactly what b0 reported
     [cap('codex', { b1: { ...x.b1!, rollout: rGood(1800, 'model-y') } }), 'model-differs'],
-    [cap('claude', { version: '2.1.341' }), 'version']];
+    [cap('claude', { version: '2.1.339' }), 'version']];
   for (const [y, want] of cases) { assert.equal(row(y, 'comparable'), 'invalid:' + want); assert.equal(m10(y), 'unavailable:not-comparable', want); }
 });
 

@@ -178,7 +178,7 @@ test('step L rows: D-S, D-C, D-N, D-L from the exact answer of the trial scope (
   assert.deepEqual(rr(rows, 'D-L2', 'home'), ['not-run', 'not-needed']);
   assert.deepEqual(rr(rows, 'D-P'), ['verified', 'unchanged']);
   assert.deepEqual(rr(rows, 'guard'), ['verified', 'match']);
-  const claude = evaluateDiscover(good({ agent: 'claude', version: '2.1.340', r: [], l: [ltrial('mcp-json', { p1: p(cs(init(), use(), res(env(EXP)), done())) })] }));
+  const claude = evaluateDiscover(good({ agent: 'claude', version: '2.1.341', r: [], l: [ltrial('mcp-json', { p1: p(cs(init(), use(), res(env(EXP)), done())) })] }));
   assert.deepEqual(rr(claude, 'D-L', 'mcp-json'), ['verified', 'exact-answer']);
   const l = (o: Partial<LTrial>) => rr(evaluateDiscover(good({ l: [ltrial('home', o)] })), 'D-L', 'home');
   assert.deepEqual(l({ sole: false }), ['not-run', 'sole-source-refused']);
@@ -249,17 +249,17 @@ test('Claude C2: D-W records the plugin files, D-RF the registry files, D-K per 
   const ch: DOp['changes'] = [{ tree: 'home', rel: '.claude/settings.json', kind: 'modified' }, { tree: 'home', rel: '.claude/plugins/known_marketplaces.json', kind: 'added' },
     { tree: 'home', rel: '.claude/plugins/installed_plugins.json', kind: 'added' }, { tree: 'home', rel: '.claude/plugins/cache/xaibo/xaibo-mcp/1.0.0/.mcp.json', kind: 'added' }];
   const keys: DOp['keys'] = [{ tree: 'home', rel: '.claude/settings.json', diff: { added: ['/enabledPlugins/xaibo-mcp@xaibo'], removed: [], changed: [] } }];
-  const rows = evaluateDiscover(good({ agent: 'claude', version: '2.1.340', r: [rtrial('mcp-json', { add: op({ changes: ch, keys }), hits: [{ ...hit, rel: '.claude/plugins/cache/xaibo/xaibo-mcp/1.0.0/.mcp.json' }] })], l: [] }));
+  const rows = evaluateDiscover(good({ agent: 'claude', version: '2.1.341', r: [rtrial('mcp-json', { add: op({ changes: ch, keys }), hits: [{ ...hit, rel: '.claude/plugins/cache/xaibo/xaibo-mcp/1.0.0/.mcp.json' }] })], l: [] }));
   assert.deepEqual(rr(rows, 'D-W', 'mcp-json'), ['verified', 'recorded']);
   assert.ok(row(rows, 'D-W', 'mcp-json').paths!.includes('home:.claude/plugins/cache/xaibo/xaibo-mcp/<dyn>/.mcp.json'));
   assert.deepEqual([...rr(rows, 'D-RF', 'mcp-json'), row(rows, 'D-RF', 'mcp-json').paths], ['verified', 'recorded', ['known_marketplaces.json', 'installed_plugins.json', 'settings.json', 'plugins-cache'].sort()]);
   assert.deepEqual([...rr(rows, 'D-K', 'mcp-json'), row(rows, 'D-K', 'mcp-json').paths], ['verified', 'recorded', ['settings.json#/enabledPlugins/xaibo-mcp@xaibo']]);
   assert.deepEqual(rr(rows, 'D-T', 'mcp-json'), ['verified', 'no-env-no-trust']);
-  const bad = evaluateDiscover(good({ agent: 'claude', version: '2.1.340', r: [rtrial('mcp-json', { add: op({ changes: [...ch, { tree: 'project', rel: '.mcp.json', kind: 'added' }], keys }) })], l: [] }));
+  const bad = evaluateDiscover(good({ agent: 'claude', version: '2.1.341', r: [rtrial('mcp-json', { add: op({ changes: [...ch, { tree: 'project', rel: '.mcp.json', kind: 'added' }], keys }) })], l: [] }));
   assert.deepEqual(rr(bad, 'D-W', 'mcp-json'), ['negative', 'project-write']);
-  const out = evaluateDiscover(good({ agent: 'claude', version: '2.1.340', r: [rtrial('mcp-json', { add: op({ changes: [...ch, { tree: 'home', rel: '.claude.json', kind: 'added' }], keys }) })], l: [] }));
+  const out = evaluateDiscover(good({ agent: 'claude', version: '2.1.341', r: [rtrial('mcp-json', { add: op({ changes: [...ch, { tree: 'home', rel: '.claude.json', kind: 'added' }], keys }) })], l: [] }));
   assert.deepEqual(rr(out, 'D-W', 'mcp-json'), ['negative', 'outside-config']);
-  assert.deepEqual(rr(evaluateDiscover(good({ agent: 'claude', version: '2.1.340', r: [rtrial('mcp-json', { add: op({ changes: [], keys: [] }) })], l: [] })), 'D-RF', 'mcp-json'), ['negative', 'no-registry-write']);
+  assert.deepEqual(rr(evaluateDiscover(good({ agent: 'claude', version: '2.1.341', r: [rtrial('mcp-json', { add: op({ changes: [], keys: [] }) })], l: [] })), 'D-RF', 'mcp-json'), ['negative', 'no-registry-write']);
 });
 
 test('run state: recovered gives one invalid row; emergency, credential-changed yes/no, project change, guard, version', () => {

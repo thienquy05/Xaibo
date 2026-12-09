@@ -85,7 +85,7 @@ test('Part Q: removal, grant, egress, guards, recovery and emergency restore', (
 });
 
 const add = { exit: 0, changes: [{ tree: 'profile' as const, rel: '.claude/.claude.json', kind: 'modified' as const }], keys: { added: ['/mcpServers/xaibo/command', '/mcpServers/xaibo/args/0'], removed: [], changed: [] } };
-const goodC = (): C1Captures => ({ version: '2.1.340', add, remove: { exit: 0, changes: [], keys: { added: [], removed: [], changed: [] }, equalS0: true, sameParse: true },
+const goodC = (): C1Captures => ({ version: '2.1.341', add, remove: { exit: 0, changes: [], keys: { added: [], removed: [], changed: [] }, equalS0: true, sameParse: true },
   foreign: { exit: 1, changes: [] }, changed: { exit: 1, changes: [] }, controls: { before: ctl, after: ctl, quiet: true }, optional: null, expected: EXP,
   guards: { 'c1-claude': 'MATCH' }, recovered: false, emergency: false });
 

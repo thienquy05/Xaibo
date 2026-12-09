@@ -32,7 +32,7 @@ function world(o: { settings?: object; staleCache?: boolean; version?: string } 
   const profiles = join(base, 'profiles'), res = join(base, 'res'), p = join(profiles, 'claude-a'), home = join(p, 'home'), cfg = join(home, '.claude');
   mkdirSync(cfg, { recursive: true });
   writeFileSync(join(p, '.xaibo-temp-profile'), '');
-  const v = o.version ?? '2.1.340';
+  const v = o.version ?? '2.1.341';
   writeFileSync(join(p, 'versions.log'), 'd\t' + v + ' (Claude Code)\t' + v + ' (Claude Code)\n');
   writeFileSync(join(cfg, 'settings.json'), JSON.stringify(o.settings ?? SETTINGS, null, 2));
   writeFileSync(join(cfg, '.claude.json'), JSON.stringify({ numStartups: 3 }));
@@ -130,7 +130,7 @@ test('the whole sequence through the fake CLI: route install, prompts, revoke-fi
   assert.equal(existsSync(kc.made[0]!), false);
   assert.equal(readdirSync(cf(w, 'a-plant'), { recursive: true }).filter((f) => String(f).endsWith('.credentials.json')).length, 0); // the planted files are gone
   assert.equal(mcpPluginEvidence(w.cfg, data(w), 'v1cq-claude'), 'disconnected-externally');
-  writeFileSync(join(w.p, 'versions.log'), 'd\t2.1.340 (Claude Code)\t2.1.340 (Claude Code)\n');
+  writeFileSync(join(w.p, 'versions.log'), 'd\t2.1.341 (Claude Code)\t2.1.341 (Claude Code)\n');
   version(jqCtx(w), 'claude', 'a', 'post');
   done(jqCtx(w), 'claude');
   assert.equal(await cfinish(w, false, kc), true);
@@ -146,7 +146,7 @@ test('the whole sequence through the fake CLI: route install, prompts, revoke-fi
 });
 
 test('refusals before any change: version not under test, a competing registration (sole source), a claude-nr folder left over', { timeout: 60_000 }, async () => {
-  const w = world({ version: '2.1.341' });
+  const w = world({ version: '2.1.339' });
   await started(w);
   await assert.rejects(install(w), /not the one under test/);
   assert.equal(json(join(w.cfg, 'settings.json')).enabledPlugins, undefined);

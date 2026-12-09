@@ -20,7 +20,7 @@ import { codexTomlSole, tactive, tallow, tcall, tctx, tdone, tfinish, tinit, tin
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const M = 'model-x', TOML = 'model = "o3"\n\n[tui]\nx = 1\n', SETTINGS = JSON.stringify({ colorScheme: 'dark', permissions: { allow: ['view_file(*)'] } });
-const V = { codex: '0.160.0', claude: '2.1.340', agy: '1.5.6' };
+const V = { codex: '0.160.0', claude: '2.1.341', agy: '1.5.6' };
 function world(a: TAgent) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'v1ct11-')));
   dirs.push(base);

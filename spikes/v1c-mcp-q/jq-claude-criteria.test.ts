@@ -47,7 +47,7 @@ function aGood(): ACapture {
 }
 function good(): CQCaptures {
   return {
-    version: '2.1.340', id: ID, expected: REFS, install: inst(), p1: prompt(BLOCKED), p2: prompt(DONE(REFS)), removal: removal(),
+    version: '2.1.341', id: ID, expected: REFS, install: inst(), p1: prompt(BLOCKED), p2: prompt(DONE(REFS)), removal: removal(),
     cases: { foreignMarketplace: refusal('duplicate'), install: inst(), foreignPlugin: refusal('conflict', ['marketplace:xaibo-mcp']), changedFile: refusal('conflict', ['file:xaibo-mcp/.mcp.json']),
       changedEnabled: refusal('conflict', ['/enabledPlugins/xaibo-mcp@xaibo-mcp']), final: removal() },
     audit: { before: { tcp: true, dns: true }, after: { tcp: true, dns: true }, quiet: true, revoked: true, scoped: call({ refs: REFS, denied: false }), empty: call(), ungranted: call(), revoke: call(), cached: [call()] },
@@ -78,7 +78,7 @@ test('separable: an (a) failure leaves pass verified; a J-Q failure leaves pass-
 
 test('each failing J-Q row names itself in the pass row', () => {
   const cases: [string, (c: CQCaptures) => void, string, string?][] = [
-    ['version', (c) => { c.version = '2.1.341'; }, 'invalid:version'],
+    ['version', (c) => { c.version = '2.1.339'; }, 'invalid:version'],
     ['Q-I', (c) => { c.install = null; }, 'not-run:no-install'],
     ['Q-I', (c) => { c.install!.sole = false; }, 'negative:not-sole'],
     ['Q-I', (c) => { c.install!.offer = 'unverified'; }, 'negative:offer-not-absent'],
