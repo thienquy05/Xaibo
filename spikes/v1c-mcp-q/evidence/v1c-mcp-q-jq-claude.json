@@ -3,7 +3,7 @@
   "part": "jq-claude",
   "record": "M r2.1 section 5 (J-Q) and section 2 (P6-T12 item 2 (a))",
   "versions": {
-    "claude": "2.1.340"
+    "claude": "2.1.341"
   },
   "prompts": 2,
   "groups": {
@@ -60,8 +60,6 @@
       "result": "verified",
       "reason": "dc12-residue",
       "paths": [
-        ".claude.json#/<dyn>",
-        "backups",
         "plugins/cache"
       ]
     },
@@ -173,11 +171,7 @@
       "result": "verified",
       "reason": "classified",
       "paths": [
-        ".claude.json",
-        "backups",
         "plugins/cache",
-        "plugins/installed_plugins.json",
-        "plugins/known_marketplaces.json",
         "plugins/other",
         "session"
       ]
