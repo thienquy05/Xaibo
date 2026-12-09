@@ -1,0 +1,152 @@
+{
+  "block": "v1c-mcp-q",
+  "record": "H r5",
+  "versions": {
+    "codex": "0.160.0",
+    "claude": "2.1.340"
+  },
+  "rows": [
+    {
+      "part": "q",
+      "criterion": "version",
+      "result": "verified",
+      "reason": "pinned"
+    },
+    {
+      "part": "q",
+      "criterion": "C-Q1",
+      "result": "verified",
+      "reason": "block-accepted"
+    },
+    {
+      "part": "q",
+      "criterion": "C-Q2",
+      "result": "unverified",
+      "reason": "no-list-event"
+    },
+    {
+      "part": "q",
+      "criterion": "C-Q3",
+      "result": "verified",
+      "reason": "exact-answer"
+    },
+    {
+      "part": "q",
+      "criterion": "C-Q2d",
+      "result": "verified",
+      "reason": "direct-client"
+    },
+    {
+      "part": "q",
+      "criterion": "C-Q4s",
+      "result": "verified",
+      "reason": "supplementary"
+    },
+    {
+      "part": "q",
+      "criterion": "C-Q4a",
+      "result": "verified",
+      "reason": "direct-client-audited"
+    },
+    {
+      "part": "q",
+      "criterion": "C-Q5",
+      "result": "verified",
+      "reason": "byte-identical"
+    },
+    {
+      "part": "q",
+      "criterion": "C-Q6",
+      "result": "verified",
+      "reason": "revoked"
+    },
+    {
+      "part": "q",
+      "criterion": "guard",
+      "result": "verified",
+      "reason": "match"
+    },
+    {
+      "part": "q",
+      "criterion": "pass",
+      "result": "verified",
+      "reason": "h2"
+    },
+    {
+      "part": "c1",
+      "criterion": "version",
+      "result": "verified",
+      "reason": "pinned"
+    },
+    {
+      "part": "c1",
+      "criterion": "C1-W",
+      "result": "verified",
+      "reason": "one-config-file",
+      "file": ".claude.json"
+    },
+    {
+      "part": "c1",
+      "criterion": "C1-K",
+      "result": "verified",
+      "reason": "only-entry-added",
+      "paths": [
+        "/mcpServers/xaibo/type",
+        "/mcpServers/xaibo/command",
+        "/mcpServers/xaibo/args/<dyn>",
+        "/mcpServers/xaibo/env"
+      ]
+    },
+    {
+      "part": "c1",
+      "criterion": "C1-B",
+      "result": "verified",
+      "reason": "backup-created"
+    },
+    {
+      "part": "c1",
+      "criterion": "C1-R",
+      "result": "negative",
+      "reason": "residue",
+      "paths": [
+        "/mcpServers"
+      ]
+    },
+    {
+      "part": "c1",
+      "criterion": "C1-E",
+      "result": "verified",
+      "reason": "zero-attempts"
+    },
+    {
+      "part": "c1",
+      "criterion": "C1-F",
+      "result": "verified",
+      "reason": "refused-unchanged"
+    },
+    {
+      "part": "c1",
+      "criterion": "C1-X",
+      "result": "negative",
+      "reason": "removes-changed-entry"
+    },
+    {
+      "part": "c1",
+      "criterion": "C1-A",
+      "result": "not-run",
+      "reason": "skipped"
+    },
+    {
+      "part": "c1",
+      "criterion": "guard",
+      "result": "verified",
+      "reason": "match"
+    },
+    {
+      "part": "c1",
+      "criterion": "qualified",
+      "result": "negative",
+      "reason": "C1-R"
+    }
+  ]
+}
