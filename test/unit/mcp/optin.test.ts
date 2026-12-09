@@ -46,10 +46,20 @@ test('row states (design §6.17.1): Off/Preview, On only with a verified registr
   const u = one(view({ offer: { state: 'unverified' } }));
   assert.deepEqual([u.state, u.coverage, u.action], ['Unavailable', 'Not verified for this version', null]);
   const c = one(view({ offer: { state: 'pending-qualification' } }), 'claude');
-  assert.deepEqual([c.state, c.coverage, c.details, c.action], ['Unavailable', 'Not verified: Claude, Gemini CLI, agy', 'Claude support not verified yet', null]);
+  assert.deepEqual([c.state, c.coverage, c.details, c.action], ['Unavailable', 'Not verified: Claude, Gemini CLI', 'Claude support not verified yet', null]);
   assert.match(one(view({ offer: { state: 'not-verified' } }), 'gemini').details, /Gemini CLI: MCP registration not verified/);
-  assert.match(one(view({ offer: { state: 'not-verified' } }), 'agy').details, /agy: MCP registration not verified/);
+  assert.match(one(view({ offer: { state: 'not-verified' } }), 'agy').details, /^agy: MCP registration is verified for the default agy profile only$/); // V1C-J-R: a manual origin
   assert.ok(!JSON.stringify(mcpRows(detail(view({ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: ON })))).includes(E), 'no entry id in the row');
+});
+
+test('V1C-J-R (XAIBO-PROD-770): agy rows state that agy\'s own permission check also applies; codex rows do not', () => {
+  const NOTE = "agy's own permission check also applies: headless runs deny Xaibo tools unless you allow them in agy";
+  const off = one(view(), 'agy');
+  assert.deepEqual([off.state, off.action?.kind, off.details], ['Off', 'preview', NOTE]);
+  const on = one(view({ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: ON }), 'agy');
+  assert.deepEqual([on.state, on.details], ['On', `Reads: 2 projects · Until revoked · ${NOTE}`]);
+  assert.equal(one(view()).details, '', 'codex Off row unchanged');
+  assert.equal(one(view({ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: ON })).details, 'Reads: 2 projects · Until revoked', 'codex On row unchanged');
 });
 
 test('opt-in sheet copy (design §6.17.2): Can/Cant follow the selection; overhead leads with the selected total; Allow needs a valid scope', () => {

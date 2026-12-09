@@ -150,8 +150,10 @@ export function telemetryRows(d: IntegrationDetail): TelemetryRow[] {
  *  with a verified registration and a non-empty valid grant; every other recorded state is Needs attention with one reason and Preview
  *  removal; Claude, Gemini CLI and agy are unavailable with their reason in Details. No id or path reaches the row. */
 const MCP_ATTENTION: Record<string, string> = { pending: 'Setup interrupted', drift: 'Configuration changed — review', unknown: "Couldn't read configuration" };
-const MCP_UNAVAILABLE = 'Not verified: Claude, Gemini CLI, agy';
-const MCP_AGENT: Record<string, string> = { claude: 'Claude support not verified yet', gemini: 'Gemini CLI: MCP registration not verified', agy: 'agy: MCP registration not verified' };
+const MCP_UNAVAILABLE = 'Not verified: Claude, Gemini CLI'; // V1C-J-R: agy 1.5.6 is verified (XAIBO-PROD-769)
+const MCP_AGENT: Record<string, string> = { claude: 'Claude support not verified yet', gemini: 'Gemini CLI: MCP registration not verified', agy: 'agy: MCP registration is verified for the default agy profile only' };
+/** V1C-J-R (record L r2.1 Q-L2, J-Q Q-P1): the verified fact only; Xaibo never writes agy's permission rules. */
+const MCP_NOTE: Record<string, string> = { agy: "agy's own permission check also applies: headless runs deny Xaibo tools unless you allow them in agy" };
 export function mcpRows(d: IntegrationDetail, requests: readonly McpControlEntry[] = []): TelemetryRow[] {
   const v = d.mcp;
   if (!v || d.row.key.profileId === null) return [];
@@ -174,14 +176,15 @@ export function mcpRows(d: IntegrationDetail, requests: readonly McpControlEntry
     // security review T09c 3: a pending request first (one being confirmed answers busy); otherwise list (arrival) order
     const next = open.find((r) => r.state === 'pending') ?? open[0];
     if (next) return [row('Interrupt requested', `${open.length} ${open.length === 1 ? 'request' : 'requests'} waiting for review`, { kind: 'review', label: 'Review interrupt request', existing: false, target: 'mcp', req: next.req }, `Reads: ${scope} · Until revoked`, g.revision, true)];
-    return [row(g.control ? 'On · Interrupts on' : 'On', 'Read selected history.', edit, `Reads: ${scope} · Until revoked`, g.revision, true)];
+    const note = MCP_NOTE[d.row.key.agent];
+    return [row(g.control ? 'On · Interrupts on' : 'On', 'Read selected history.', edit, `Reads: ${scope} · Until revoked${note ? ` · ${note}` : ''}`, g.revision, true)];
   }
   if (o === 'unverified') return [row('Unavailable', 'Not verified for this version')];
   if (o === 'conflict') return [row('Needs attention', 'A Xaibo MCP entry without its record')];
   if (o === 'layout') return [row('Needs attention', 'Cannot safely edit this configuration')];
   if (o !== 'absent') return [row('Needs attention', "Couldn't read configuration")];
   if (!v.estimates) return [row('Needs attention', 'Token overhead unavailable — tool definitions unavailable')];
-  return [row('Off', 'Read selected history.', { kind: 'preview', label: 'Preview Xaibo MCP', existing: false, target: 'mcp' })];
+  return [row('Off', 'Read selected history.', { kind: 'preview', label: 'Preview Xaibo MCP', existing: false, target: 'mcp' }, MCP_NOTE[d.row.key.agent] ?? '')];
 }
 
 /** XAIBO-PROD-739 (V1B-T06c2; design §6.16.4; T06c2 design review 6): a Codex profile's notify row in Optional sources. With an entry:
