@@ -249,7 +249,8 @@ into raw right after its start.
 
 Rows (enums only): version, sole, install, b0, b1 (a valid stream, zero tool calls, exactly one model request with its first-request usage),
 comparable (same pinned version; b0 without a model argument, b1 = b0's argv plus exactly the model b0 reported; b0 and b1 report the
-same model), inclusion (claude: env set, b1's init lists the four tools, no tool-search tool), b2 (four completed calls, one per tool,
+same model; the same context apart from the registration: Codex the rollout's developer/user messages before the prompt and its
+world_state, Claude the init event without ids, tools, MCP servers and xaibo-mcp's own entries, a proxy for its invisible system prompt), inclusion (claude: env set, b1's init lists the four tools, no tool-search tool), b2 (four completed calls, one per tool,
 correlated by call id; sessions exactly the granted refs, session on a granted ref, search refs within the grant, no ungranted ref in any
 answer; nothing else called), b2-launched and b2-lsof (supplementary: the registrations the agent launched and a non-loopback socket on
 them), removal, guard, restore, credential-changed, pass (version, sole, install, b2, removal, guard).
@@ -258,7 +259,7 @@ them), removal, guard, restore, credential-changed, pass (version, sole, install
 the first assistant event's `message.usage` (input + cache creation + cache read; one request = one distinct `message.id`); Codex the
 rollout's single `token_count` with `info.last_token_usage` inside the sole turn, `input_tokens` only (it already includes cached input;
 `exec --json` `turn.completed` is a raw cross-check); agy `unavailable: no-verified-usage-source` (its stream carries usage fields whose
-per-request meaning is not verified). b0 or b1 invalid -> `pair-invalid`, model or argv drift -> `not-comparable`, Claude inclusion not
+per-request meaning is not verified). b0 or b1 invalid -> `pair-invalid`, model or argv drift or a missing context -> `not-comparable`, context drift -> `context-drift`, Claude inclusion not
 verified -> `deferred-or-inclusion-unverified`. **Q-N1:** the evidence `evidence/v1c-mcp-q-t11-<agent>.json` is a closed allowlist whose
 only number is `m10.delta` (a test walks it); U0/U1, their components, the cross-check and the model names stay in
 `raw/t11/jq/discover/<agent>/t11-m10-private.json`. Attribution limits: a single pair; prompt drift between starts, server instructions and

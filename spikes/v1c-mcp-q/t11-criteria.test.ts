@@ -24,7 +24,10 @@ function argvOf(a: TAgent, label: 'b0' | 'b1' | 'b2', model: string | null = M):
   return [...head, '/usr/bin/env', NO_TOOL_SEARCH, '/c', '-p', p, '--output-format', 'stream-json', '--verbose', ...m, ...(label === 'b2' ? ['--allowedTools', CLAUDE_ALLOW] : [])];
 }
 // ---- claude
-const cInit = (tools: string[], model: string | null = M) => ({ type: 'system', subtype: 'init', tools, ...(model ? { model } : {}) });
+/** Claude's init: a registered start also names the plugin's server and the plugin (2.1.340's shape for xaibo-mcp@xaibo-mcp). */
+const XSRV = { name: 'plugin:xaibo-mcp:xaibo', status: 'connected' }, XPLUG = { name: 'xaibo-mcp', path: '/d' };
+const cInit = (tools: string[], model: string | null = M) => { const reg = tools.some((t) => t.includes('xaibo'));
+  return { type: 'system', subtype: 'init', tools, mcp_servers: reg ? [XSRV] : [], plugins: reg ? [XPLUG] : [], ...(model ? { model } : {}) }; };
 const XT = READ_TOOLS.map((t) => toolName('claude', t));
 const asst = (id: string, content: unknown[], usage: unknown = { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 100 }) => ({ type: 'assistant', message: { id, usage, content } });
 const cQuiet = (tools: string[], usage?: unknown) => lines(cInit(['Read', ...tools]), asst('m1', [{ type: 'text', text: 'OK' }], usage), { type: 'result', subtype: 'success' });
@@ -38,7 +41,12 @@ const xB2 = () => lines(...READ_TOOLS.map((t, i) => xItem('i' + i, t, ANS[t]!)),
 const ev = (type: string, p: Record<string, unknown>) => ({ type: 'event_msg', payload: { type, ...p } });
 const tokens = (input: unknown, extra: Record<string, unknown> = {}) => ev('token_count', { info: { last_token_usage: { input_tokens: input, cached_input_tokens: 40, output_tokens: 2 } }, ...extra });
 const roll = (...xs: unknown[]) => ({ text: lines(...xs), truncated: false, files: 1 });
-const rGood = (n: number, model = M) => roll({ type: 'session_meta', payload: {} }, { type: 'turn_context', payload: { turn_id: 't1', model } }, ev('task_started', { turn_id: 't1' }),
+/** The context the turn starts from (fix-check context drift): developer/user messages before the turn's own prompt, and world_state. */
+const dev = (text: string) => ({ type: 'response_item', payload: { type: 'message', role: 'developer', content: [{ type: 'input_text', text }] } });
+const ask = { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: B0_PROMPT }] } };
+const world = (skills: string[]) => ({ type: 'world_state', payload: { state: { host_skills: skills } } });
+const CTX = [dev('Skills: s1, s2'), world(['s1', 's2']), ask];
+const rGood = (n: number, model = M, ctx: unknown[] = CTX) => roll({ type: 'session_meta', payload: {} }, { type: 'turn_context', payload: { turn_id: 't1', model } }, ev('task_started', { turn_id: 't1' }), ...ctx,
   ev('token_count', { info: null }), tokens(n), ev('task_complete', { turn_id: 't1' }));
 // ---- agy
 const st = (i: number, state: string, tool: string, info: Record<string, unknown> = {}, args: unknown = ARGS[tool] ?? {}) => ({ event: 'step_update', step_update: { conversation_id: 'c1', step_index: i, state, step_type: 'tool',
@@ -63,7 +71,7 @@ const m10 = (c: T11Captures) => { const m = run(c).m10; return m.status + ':' + 
 test('claude: every row verified, inclusion eager, M10 = U1 - U0 of the first request (input + cache creation + cache read)', () => {
   const out = run(cap('claude'));
   assert.deepEqual(out.rows.map((r) => r.criterion + '=' + r.result + ':' + r.reason), ['version=verified:pinned', 'sole=verified:sole', 'install=verified:route-installed',
-    'b0=verified:one-request-no-tools', 'b1=verified:one-request-no-tools', 'comparable=verified:same-version-model-argv', 'inclusion=verified:eager-listed',
+    'b0=verified:one-request-no-tools', 'b1=verified:one-request-no-tools', 'comparable=verified:same-version-model-argv-context', 'inclusion=verified:eager-listed',
     'b2=verified:four-calls-grant-exact', 'b2-launched=verified:launched-own', 'b2-lsof=verified:loopback-only', 'removal=verified:route-removed', 'guard=verified:match',
     'credential-changed=verified:no', 'pass=verified:all']);
   assert.deepEqual(out.m10, { status: 'measured', reason: 'single-pair-delta', delta: 1010 - 115 });
@@ -97,7 +105,7 @@ test('claude inclusion [N4]: env not set, a tool-search tool advertised, the fou
   for (const [o, want] of cases) {
     const x = cap('claude', o);
     assert.equal(row(x, 'inclusion'), want);
-    assert.equal(m10(x), want === 'unverified:no-init' ? 'unavailable:not-comparable' : 'unavailable:deferred-or-inclusion-unverified', want); // no init = no model reported
+    assert.equal(m10(x), 'unavailable:deferred-or-inclusion-unverified', want); // inclusion is judged before comparability
   }
 });
 
@@ -131,6 +139,43 @@ test('comparability [N3]: b0 and b1 report different or no models, argv drift, a
     [cap('claude', { version: '2.1.341' }), 'version']];
   for (const [y, want] of cases) { assert.equal(row(y, 'comparable'), 'invalid:' + want); assert.equal(m10(y), 'unavailable:not-comparable', want); }
 });
+
+test('context drift: codex pre-prompt developer/user messages and world_state, claude init without the registration\'s own entries', () => {
+  const x = cap('codex'), y = (b1ctx: unknown[]) => cap('codex', { b1: { ...x.b1!, rollout: rGood(1800, M, b1ctx) } });
+  const drift = (c: T11Captures, want: string, m: string) => { assert.equal(row(c, 'comparable'), want); assert.equal(m10(c), m); };
+  drift(y([dev('Skills: s1, s2, plugin-a, plugin-b'), world(['s1', 's2']), ask]), 'invalid:context-drift', 'unavailable:context-drift'); // the live case
+  drift(y([dev('Skills: s1, s2'), world(['s1']), ask]), 'invalid:context-drift', 'unavailable:context-drift');
+  drift(y([world(['s1', 's2']), dev('Skills: s1, s2'), ask, dev('later'), world(['s1', 's2'])]), 'invalid:context-drift', 'unavailable:context-drift'); // another world_state
+  drift(y([dev('Skills: s1, s2'), ask]), 'invalid:no-context', 'unavailable:not-comparable'); // no world_state: fails closed
+  drift(y([dev('Skills: s1, s2'), world(['s1', 's2'])]), 'invalid:no-context', 'unavailable:not-comparable'); // no prompt message
+  drift(y([world(['s1', 's2']), ask]), 'invalid:no-context', 'unavailable:not-comparable'); // no message list
+  // review 2: the exact prompt-message shape, exactly once; review 3: roles are part of the fingerprint
+  const larger = { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: B0_PROMPT }, { type: 'input_text', text: 'more' }] } };
+  drift(y([dev('Skills: s1, s2'), world(['s1', 's2']), larger]), 'invalid:no-context', 'unavailable:not-comparable'); // prompt text inside a larger message
+  drift(y([dev('Skills: s1, s2'), larger, world(['s1', 's2']), ask]), 'invalid:context-drift', 'unavailable:context-drift'); // ... is an ordinary message
+  drift(y([dev('Skills: s1, s2'), world(['s1', 's2']), ask, ask]), 'invalid:no-context', 'unavailable:not-comparable'); // an ambiguous boundary
+  const asUser = { type: 'response_item', payload: { ...dev('Skills: s1, s2').payload, role: 'user' } };
+  drift(y([asUser, world(['s1', 's2']), ask]), 'invalid:context-drift', 'unavailable:context-drift'); // same content, other role
+  drift(y([dev('Skills: s1, s2'), world(['s1', 's2']), ask, dev('after the prompt')]), 'verified:same-version-model-argv-context', 'measured:single-pair-delta');
+  const c = cap('claude'), q = (init: Record<string, unknown>, tools: string[]) => lines({ ...cInit(['Read', ...tools]), ...init }, asst('m1', [{ type: 'text', text: 'OK' }]));
+  const base = { cwd: '/p', permissionMode: 'default', skills: ['a'], slash_commands: ['x'], plugins: [], agents: ['g'] };
+  const reg = (i: Record<string, unknown>) => ({ ...i, mcp_servers: [...((i.mcp_servers as unknown[]) ?? []), XSRV], plugins: [...((i.plugins as unknown[]) ?? []), XPLUG] });
+  const pair = (i0: Record<string, unknown>, i1: Record<string, unknown>, add = true) => cap('claude', { b0: { ...c.b0!, stream: q(i0, []) }, b1: { ...c.b1!, stream: q(add ? reg(i1) : i1, XT) } });
+  drift(pair({ ...base, mcp_servers: [], session_id: 'a', uuid: 'u1' }, { ...base, mcp_servers: [], session_id: 'b', uuid: 'u2', slash_commands: ['x', 'xaibo-mcp:anything'] }),
+    'verified:same-version-model-argv-context', 'measured:single-pair-delta'); // only Xaibo's exact entries differ
+  // review 1: only Xaibo's exact entries are removed; b1 must carry exactly them
+  drift(pair({ ...base, mcp_servers: [] }, { ...base, mcp_servers: [{ name: 'other', status: 'connected' }] }), 'invalid:context-drift', 'unavailable:context-drift'); // another server
+  const noRead = lines({ ...cInit(XT), ...reg(base) }, asst('m1', [{ type: 'text', text: 'OK' }]));
+  drift(cap('claude', { b0: { ...c.b0!, stream: q(base, []) }, b1: { ...c.b1!, stream: noRead } }), 'invalid:context-drift', 'unavailable:context-drift'); // a built-in tool gone
+  drift(pair(base, { ...base, mcp_servers: [XSRV] }, false), 'invalid:context-drift', 'unavailable:context-drift'); // b1 without the plugin entry
+  drift(pair(base, { ...base, mcp_servers: [], plugins: [XPLUG] }, false), 'invalid:context-drift', 'unavailable:context-drift'); // b1 without the server entry
+  drift(pair({ ...base, mcp_servers: [XSRV] }, base), 'invalid:context-drift', 'unavailable:context-drift'); // b0 already had the server
+  drift(pair(base, { ...base, skills: ['a', 'b'] }), 'invalid:context-drift', 'unavailable:context-drift');
+  drift(pair(base, { ...base, plugins: [{ name: 'other', path: '/o' }] }), 'invalid:context-drift', 'unavailable:context-drift');
+  drift(pair(base, { ...base, permissionMode: 'acceptEdits' }), 'invalid:context-drift', 'unavailable:context-drift');
+  // fix-check: the xaibo-mcp: prefix only exempts skills, slash_commands and agents; plugins only by the exact name
+  drift(pair({ ...base, mcp_servers: [] }, { ...base, mcp_servers: [{ name: 'xaibo-mcp:other', status: 'connected' }] }), 'invalid:context-drift', 'unavailable:context-drift');
+  drift(pair({ ...base, plugins: [] }, { ...base, plugins: [{ name: 'xaibo-mcp@other', path: '/o' }] }), 'invalid:context-drift', 'unavailable:context-drift');});
 
 test('codex M10 source: the rollout sole turn, one usage-bearing token_count, input_tokens only (cached never added); turn.completed raw only', () => {
   const out = run(cap('codex'));

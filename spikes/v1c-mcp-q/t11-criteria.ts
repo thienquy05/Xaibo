@@ -4,6 +4,8 @@
 // exact allowance, every answer grant-exact. Model (owner decision): b0 runs on the agent's default model; the model the agent reports in
 // b0 is passed explicitly to b1 and b2; b0 and b1 must report the same model. Rows carry enums only; the model name stays raw. Q-N1 [N6]:
 // the only number published (evidenceOf) is m10.delta; U0/U1, their components and the cross-check stay in the raw dir (raw).
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { NOTICE } from '../../src/mcp/envelope.ts';
 import { CODEX_VERSION, events, exact, refsOf, type Result } from './criteria.ts';
 import { PINNED, agyTyped } from './discover-criteria.ts';
@@ -44,7 +46,7 @@ export interface T11Captures {
   guards: Record<string, 'MATCH' | 'DIFF' | null>; recovered: boolean; emergency: boolean; credentialChanged: boolean;
 }
 export interface TRow { agent: TAgent; criterion: string; result: Result; reason: string }
-export type M10Reason = 'single-pair-delta' | 'not-run' | 'recovered' | 'no-verified-usage-source' | 'pair-invalid' | 'not-comparable' | 'deferred-or-inclusion-unverified';
+export type M10Reason = 'single-pair-delta' | 'not-run' | 'recovered' | 'no-verified-usage-source' | 'pair-invalid' | 'not-comparable' | 'context-drift' | 'deferred-or-inclusion-unverified';
 export interface M10 { status: 'measured' | 'unavailable'; reason: M10Reason; delta?: number }
 interface Usage { total: number; parts: Record<string, number>; check?: number | null }
 /** Private detail for the raw dir only (never published). */
@@ -231,7 +233,52 @@ function quiet(a: TAgent, label: Label, p: TPrompt | null): { result: Result; re
   if (!r.usage) return R('invalid', r.reason);
   return R('verified', 'one-request-no-tools', { ...r.usage, check: s.usage?.total ?? null }, r.model);
 }
-/** [N3]: same pinned version; b0 without a model argument, b1 = b0's argv plus exactly the reported model; b0 and b1 report one model. */
+const fp = (x: unknown) => createHash('sha256').update(JSON.stringify(x) ?? 'undefined').digest('hex');
+const XAIBO_PLUGINS = ['xaibo-mcp', 'xaibo-mcp@xaibo-mcp'], XAIBO_OWN = /^xaibo-mcp:/, OWN_KEYS = ['skills', 'slash_commands', 'agents'], XAIBO_SERVER = 'plugin:xaibo-mcp:xaibo';
+interface XaiboEntries { tools: string[]; server: number; plugin: number; own: number }
+const NONE: XaiboEntries = { tools: [], server: 0, plugin: 0, own: 0 };
+/** The context a start was assembled from, for the comparability check [N3] (fix-check after the live Codex run). Codex: fingerprints of
+ *  {role, content} of every response_item message with role developer or user before the turn's own prompt message (role user, exactly one
+ *  input_text block holding the prompt, exactly once in the rollout), then of every world_state's state, in order (MCP tool definitions are
+ *  not in these items, so any difference is drift). Claude: the system init event without session_id and uuid and without exactly Xaibo's
+ *  entries (the four tools, the plugin's xaibo server, the xaibo-mcp plugin, its xaibo-mcp:-prefixed skills, commands or agents), which
+ *  are returned apart (xaibo) for the b0-none / b1-exact check; a PROXY: Claude's system prompt itself is not visible in the stream.
+ *  null (fails closed): no or an ambiguous prompt message, no message list, no world_state, or not exactly one init. */
+export function contextOf(a: TAgent, p: TPrompt | null): { ctx: unknown; xaibo: XaiboEntries } | null {
+  if (!p || a === 'agy') return null;
+  if (a === 'claude') {
+    const ev = events(p.stream, p.truncated), inits = 'reason' in ev ? [] : ev.list.filter((e) => e.type === 'system' && e.subtype === 'init');
+    if (inits.length !== 1) return null;
+    const { session_id: _s, uuid: _u, ...rest } = inits[0]!, x = { tools: [] as string[], server: 0, plugin: 0, own: 0 }, tools = READ_TOOLS.map((t) => toolName('claude', t));
+    const ours = (k: string, v: unknown): boolean => {
+      if (k === 'tools') { if (typeof v === 'string' && tools.includes(v)) { x.tools.push(v); return true; } return false; }
+      const name = typeof v === 'string' ? v : obj(v) && typeof v.name === 'string' ? v.name : null;
+      if (name === null) return false;
+      if (k === 'mcp_servers' && name === XAIBO_SERVER) { x.server++; return true; }
+      if (k === 'plugins' && XAIBO_PLUGINS.includes(name)) { x.plugin++; return true; }
+      if (OWN_KEYS.includes(k) && XAIBO_OWN.test(name)) { x.own++; return true; } // fix-check: never another array's entry
+      return false;
+    };
+    const ctx = Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, Array.isArray(v) ? v.filter((y) => !ours(k, y)) : v]));
+    x.tools.sort();
+    return { ctx, xaibo: x };
+  }
+  const ev = p.rollout ? events(p.rollout.text, p.rollout.truncated) : { reason: 'no-rollout' };
+  if ('reason' in ev) return null;
+  const msgs: string[] = [], states: string[] = [];
+  let prompts = 0;
+  for (const e of ev.list) {
+    const x = obj(e.payload) ? e.payload : {};
+    if (e.type === 'world_state') { if (!obj(x.state)) return null; states.push(fp(x.state)); }
+    if (e.type !== 'response_item' || x.type !== 'message' || (x.role !== 'developer' && x.role !== 'user')) continue;
+    const c = Array.isArray(x.content) ? x.content : [];
+    if (x.role === 'user' && c.length === 1 && obj(c[0]) && c[0].type === 'input_text' && c[0].text === B0_PROMPT) prompts++;
+    else if (prompts === 0) msgs.push(fp({ role: x.role, content: x.content }));
+  }
+  return prompts === 1 && msgs.length && states.length ? { ctx: [...msgs.map((h) => 'message:' + h), ...states.map((h) => 'world_state:' + h)], xaibo: NONE } : null;
+}
+/** [N3]: same pinned version; b0 without a model argument, b1 = b0's argv plus exactly the reported model; b0 and b1 report one model;
+ *  the same context (contextOf) apart from the registration. */
 function comparable(a: TAgent, c: T11Captures, m0: string | null, m1: string | null): string | null {
   if (c.version !== T11_PINNED[a]) return 'version';
   if (!m0 || !m1) return 'model-missing';
@@ -240,7 +287,13 @@ function comparable(a: TAgent, c: T11Captures, m0: string | null, m1: string | n
   if (!x || !y || x.includes(f)) return 'argv-differs';
   const i = y.indexOf(f);
   if (i < 0 || y[i + 1] !== m0 || y.indexOf(f, i + 1) >= 0) return 'argv-differs';
-  return JSON.stringify([...y.slice(0, i), ...y.slice(i + 2)]) === JSON.stringify(x) ? null : 'argv-differs';
+  if (JSON.stringify([...y.slice(0, i), ...y.slice(i + 2)]) !== JSON.stringify(x)) return 'argv-differs';
+  const k0 = contextOf(a, c.b0), k1 = contextOf(a, c.b1);
+  if (k0 === null || k1 === null) return 'no-context';
+  // claude: b0 carries none of Xaibo's entries, b1 exactly the four tools, the server and the plugin (its own prefixed entries allowed)
+  const exactAdd = a !== 'claude' || (isDeepStrictEqual(k0.xaibo, NONE) && isDeepStrictEqual({ ...k1.xaibo, own: 0 },
+    { tools: READ_TOOLS.map((t) => toolName('claude', t)).sort(), server: 1, plugin: 1, own: 0 }));
+  return exactAdd && isDeepStrictEqual(k0.ctx, k1.ctx) ? null : 'context-drift';
 }
 function b2Row(a: TAgent, c: T11Captures): [Result, string] {
   const p = c.b2;
@@ -288,7 +341,7 @@ export function evaluateT11(c: T11Captures): { rows: TRow[]; m10: M10; raw: T11R
   const q0 = quiet(a, 'b0', c.b0), q1 = quiet(a, 'b1', c.b1);
   rows.push(R('b0', q0.result, q0.reason), R('b1', q1.result, q1.reason));
   const cmp = c.b0 && c.b1 ? comparable(a, c, q0.model ?? reportedModel(a, c.b0), q1.model ?? reportedModel(a, c.b1)) : 'no-prompt';
-  rows.push(cmp === null ? R('comparable', 'verified', 'same-version-model-argv') : R('comparable', cmp === 'no-prompt' ? 'not-run' : 'invalid', cmp));
+  rows.push(cmp === null ? R('comparable', 'verified', 'same-version-model-argv-context') : R('comparable', cmp === 'no-prompt' ? 'not-run' : 'invalid', cmp));
   let inclusion: boolean | null = null;
   if (a === 'claude') {
     const s = c.b1 && parseClaude(c.b1.stream, c.b1.truncated);
@@ -313,8 +366,9 @@ export function evaluateT11(c: T11Captures): { rows: TRow[]; m10: M10; raw: T11R
   rows.push(c.emergency ? R('pass', 'negative', 'emergency-restore') : failed ? R('pass', 'negative', failed) : R('pass', 'verified', 'all'));
   const raw: T11Raw = { models: { b0: q0.model, b1: q1.model }, u0: q0.usage, u1: q1.usage };
   const m10: M10 = a === 'agy' ? { status: 'unavailable', reason: 'no-verified-usage-source' } : !c.b0 || !c.b1 ? { status: 'unavailable', reason: 'not-run' }
-    : q0.result !== 'verified' || q1.result !== 'verified' ? { status: 'unavailable', reason: 'pair-invalid' } : cmp !== null ? { status: 'unavailable', reason: 'not-comparable' }
-    : a === 'claude' && !inclusion ? { status: 'unavailable', reason: 'deferred-or-inclusion-unverified' }
+    : q0.result !== 'verified' || q1.result !== 'verified' ? { status: 'unavailable', reason: 'pair-invalid' }
+    : a === 'claude' && !inclusion ? { status: 'unavailable', reason: 'deferred-or-inclusion-unverified' } // the more specific reason first
+    : cmp !== null ? { status: 'unavailable', reason: cmp === 'context-drift' ? 'context-drift' : 'not-comparable' }
     : { status: 'measured', reason: 'single-pair-delta', delta: q1.usage!.total - q0.usage!.total };
   return { rows, m10, raw };
 }

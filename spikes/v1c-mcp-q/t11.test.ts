@@ -68,11 +68,14 @@ const ans = (w: W): Record<string, string> => { const g = rec(w).granted; return
 // per agent canned streams
 const ev = (type: string, p: Record<string, unknown>) => ({ type: 'event_msg', payload: { type, ...p } });
 const rollout = (n: number) => lines({ type: 'turn_context', payload: { turn_id: 't1', model: M } }, ev('task_started', { turn_id: 't1' }),
+  { type: 'response_item', payload: { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'instructions' }] } }, { type: 'world_state', payload: { state: { host_skills: [] } } },
+  { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Reply with the single word OK.' }] } },
   ev('token_count', { info: { last_token_usage: { input_tokens: n, cached_input_tokens: 9 } } }), ev('task_complete', { turn_id: 't1' }));
 function quiet(w: W, registered: boolean): string {
   if (w.a === 'codex') return lines({ type: 'item.completed', item: { id: 'i0', type: 'agent_message', text: 'OK' } });
   if (w.a === 'agy') return lines({ event: 'init', conversation_id: 'c1' }, { event: 'result', result: { conversation_id: 'c1' } });
-  return lines({ type: 'system', subtype: 'init', model: M, tools: ['Read', ...(registered ? READ_TOOLS.map((t) => toolName('claude', t)) : [])] },
+  return lines({ type: 'system', subtype: 'init', model: M, tools: ['Read', ...(registered ? READ_TOOLS.map((t) => toolName('claude', t)) : [])],
+    mcp_servers: registered ? [{ name: 'plugin:xaibo-mcp:xaibo', status: 'connected' }] : [], plugins: registered ? [{ name: 'xaibo-mcp', path: '/d' }] : [] },
     { type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'OK' }], usage: { input_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: registered ? 900 : 100 } } });
 }
 function four(w: W): string {
