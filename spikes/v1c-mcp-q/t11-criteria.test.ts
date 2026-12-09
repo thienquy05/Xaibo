@@ -161,7 +161,7 @@ test('context drift: codex pre-prompt developer/user messages and world_state, c
   const base = { cwd: '/p', permissionMode: 'default', skills: ['a'], slash_commands: ['x'], plugins: [], agents: ['g'] };
   const reg = (i: Record<string, unknown>) => ({ ...i, mcp_servers: [...((i.mcp_servers as unknown[]) ?? []), XSRV], plugins: [...((i.plugins as unknown[]) ?? []), XPLUG] });
   const pair = (i0: Record<string, unknown>, i1: Record<string, unknown>, add = true) => cap('claude', { b0: { ...c.b0!, stream: q(i0, []) }, b1: { ...c.b1!, stream: q(add ? reg(i1) : i1, XT) } });
-  drift(pair({ ...base, mcp_servers: [], session_id: 'a', uuid: 'u1' }, { ...base, mcp_servers: [], session_id: 'b', uuid: 'u2', slash_commands: ['x', 'xaibo-mcp:anything'] }),
+  drift(pair({ ...base, mcp_servers: [], session_id: 'a', uuid: 'u1', messaging_socket_path: '/tmp/s/1.sock', written_at: 't1' }, { ...base, mcp_servers: [], session_id: 'b', uuid: 'u2', messaging_socket_path: '/tmp/s/2.sock', written_at: 't2', slash_commands: ['x', 'xaibo-mcp:anything'] }),
     'verified:same-version-model-argv-context', 'measured:single-pair-delta'); // only Xaibo's exact entries differ
   // review 1: only Xaibo's exact entries are removed; b1 must carry exactly them
   drift(pair({ ...base, mcp_servers: [] }, { ...base, mcp_servers: [{ name: 'other', status: 'connected' }] }), 'invalid:context-drift', 'unavailable:context-drift'); // another server

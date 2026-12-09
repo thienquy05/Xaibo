@@ -249,7 +249,8 @@ export function contextOf(a: TAgent, p: TPrompt | null): { ctx: unknown; xaibo: 
   if (a === 'claude') {
     const ev = events(p.stream, p.truncated), inits = 'reason' in ev ? [] : ev.list.filter((e) => e.type === 'system' && e.subtype === 'init');
     if (inits.length !== 1) return null;
-    const { session_id: _s, uuid: _u, ...rest } = inits[0]!, x = { tools: [] as string[], server: 0, plugin: 0, own: 0 }, tools = READ_TOOLS.map((t) => toolName('claude', t));
+    // per-start values are dropped (session_id, uuid; messaging_socket_path and written_at seen in the live claude 2.1.341 init)
+    const { session_id: _s, uuid: _u, messaging_socket_path: _m, written_at: _w, ...rest } = inits[0]!, x = { tools: [] as string[], server: 0, plugin: 0, own: 0 }, tools = READ_TOOLS.map((t) => toolName('claude', t));
     const ours = (k: string, v: unknown): boolean => {
       if (k === 'tools') { if (typeof v === 'string' && tools.includes(v)) { x.tools.push(v); return true; } return false; }
       const name = typeof v === 'string' ? v : obj(v) && typeof v.name === 'string' ? v.name : null;
