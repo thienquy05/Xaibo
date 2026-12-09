@@ -42,7 +42,7 @@ export const DCRED = /credential|creds|oauth|auth\.json|token|keychain|\.key$/i;
 const MARKER = '.xaibo-v1cq-discover'; // in <agent>-b: created by in-profile after this part's init, so fresh
 const BIG = { entries: 200_000, bytes: 2 * 1024 ** 3 }; // signed-in homes: complete inventory, larger budget (as codex-a, owner 2026-12-09)
 const SMALL = 1 << 20;
-const PROFILE = (a: DAgent) => 'v1cq-' + a;
+export const PROFILE = (a: DAgent) => 'v1cq-' + a;
 const IN_PROFILE = join(REPO, 'spikes', 'shared', 'in-profile.sh');
 export const CAP_BYTES = 8 << 20; // per capture file (ulimit -f), as the block parts
 const REQ_CAP = 16 << 20; // a required configuration source over this cannot be read completely: the step is refused
@@ -54,7 +54,7 @@ type Scope = 'A' | 'B';
 const PKEY = 'v1cd-codex', FIX = '/tmp/xaibo-fixture/v1cd-';
 const REPOS = { A: FIX + 'a/.git', B: FIX + 'b/.git', C: FIX + 'c/.git' } as const;
 const SCOPE: Record<DAgent, Record<string, Scope>> = { gemini: { 'dot-gemini': 'A', 'cli-root': 'B' }, agy: { agy: 'A' }, claude: { 'mcp-json': 'A', 'plugin-json': 'B' } };
-const scopeOf = (k: Scope): McpAccess => ({ sessions: { profiles: [{ agent: 'codex', profile: PKEY }], projects: [{ kind: 'repo', key: REPOS[k] }] }, usage: [], control: false });
+export const scopeOf = (k: Scope): McpAccess => ({ sessions: { profiles: [{ agent: 'codex', profile: PKEY }], projects: [{ kind: 'repo', key: REPOS[k] }] }, usage: [], control: false });
 async function seedD(data: string): Promise<Record<keyof typeof REPOS, string[]>> {
   const { db } = await openStore({ file: join(data, 'xaibo.db'), backupDir: join(data, 'backups') });
   db.prepare("INSERT INTO profiles (id, agent, root, origin) VALUES (?, 'codex', '/tmp/xaibo-fixture/v1cd-profile', 'default')").run(PKEY);
@@ -64,7 +64,7 @@ async function seedD(data: string): Promise<Record<keyof typeof REPOS, string[]>
   db.close();
   return out;
 }
-const expectedOf = (c: Ctx, a: DAgent) => rj<Record<string, string[]>>(c, a, 'expected.json') ?? die('missing expected answers', 4);
+export const expectedOf = (c: Ctx, a: DAgent) => rj<Record<string, string[]>>(c, a, 'expected.json') ?? die('missing expected answers', 4);
 type Slot = 'a' | 'b';
 type Snap = Partial<Record<DTree, Inv>>;
 interface Spec { root: string; base: string; descend: (rel: string) => boolean; cap?: { entries: number; bytes: number } }
@@ -73,8 +73,8 @@ const obj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' 
 const parse = (b: Buffer): unknown => { try { return JSON.parse(b.toString('utf8')); } catch { return undefined; } };
 
 // ---- paths, profiles, journal ---------------------------------------------------------------------------------------------
-const dp = (c: Ctx, ...parts: string[]) => noLinks(c.rawBase, join(c.raw, 'discover', ...parts));
-const dataOf = (c: Ctx, a: DAgent) => dp(c, a, 'data');
+export const dp = (c: Ctx, ...parts: string[]) => noLinks(c.rawBase, join(c.raw, 'discover', ...parts));
+export const dataOf = (c: Ctx, a: DAgent) => dp(c, a, 'data');
 const cliHome = (c: Ctx) => join(dataOf(c, 'claude'), 'integrations', 'cli-home');
 const marketDir = (c: Ctx) => join(dataOf(c, 'claude'), 'integrations', 'claude-market');
 export function profile(c: Ctx, a: DAgent, slot: Slot) {
@@ -90,7 +90,7 @@ export interface DJournal {
 const jf = (c: Ctx, a: DAgent) => dp(c, a, 'journal.json');
 export const djournal = (c: Ctx, a: DAgent): DJournal => readJson<DJournal>(jf(c, a)) ?? die('no journal for this agent', 4);
 const save = (c: Ctx, j: DJournal) => put(jf(c, j.agent), JSON.stringify(j));
-const step = (c: Ctx, j: DJournal, s: string) => { j.steps.push(s); save(c, j); };
+export const step = (c: Ctx, j: DJournal, s: string) => { j.steps.push(s); save(c, j); };
 export const dactive = (c: Ctx): DAgent | null => {
   const f = dp(c, 'active'), s = existsSync(f) ? readFileSync(f, 'utf8').trim() : '';
   return (AGENTS_D as readonly string[]).includes(s) ? s as DAgent : null;
@@ -177,7 +177,7 @@ export function containedLink(root: string, rel: string, target: string): boolea
   }
   return true;
 }
-const loadSnap = (c: Ctx, a: DAgent, name: string): Snap => rj<Snap>(c, a, 'inv-' + name + '.json') ?? die('missing snapshot ' + name, 4);
+export const loadSnap = (c: Ctx, a: DAgent, name: string): Snap => rj<Snap>(c, a, 'inv-' + name + '.json') ?? die('missing snapshot ' + name, 4);
 /** The JSON bytes of an entry in a named snapshot: null when absent there, undefined when present but not copied (too big). */
 function bytesOf(c: Ctx, a: DAgent, name: string, snap: Snap, tree: DTree, rel: string): Buffer | null | undefined {
   if (!snap[tree]?.[rel]) return null;
@@ -445,7 +445,7 @@ export function lPrompt(c: Ctx, a: DAgent, trial: string, label: 'p1' | 'p2', ex
   lsave(c, a, r);
   step(c, j, 'l-prompt-' + label + '-' + trial);
 }
-const promptOf = (c: Ctx, a: DAgent, trial: string, label: 'p1' | 'p2', exit: number | undefined): Prompt | null => {
+export const promptOf = (c: Ctx, a: DAgent, trial: string, label: 'p1' | 'p2', exit: number | undefined): Prompt | null => {
   const f = dp(c, a, trial + '-' + label + '.out');
   if (!existsSync(f)) return null;
   const w = rj<{ samples: number; ids: string[] }>(c, a, trial + '-' + label + '-launched.json');

@@ -313,6 +313,8 @@ export function qArgv(c: Ctx): string[] {
 }
 /** Review #3: start A's helpers run in their own process group; pid + start time go to raw/codex/a-pids.json before any exchange. */
 let ownedFile: string | null = null;
+/** J-Q (jq.ts): the file the next exchanges record their helper processes in (endOwned ends them). */
+export const ownTo = (f: string) => { ownedFile = f; };
 const lstartOf = (pid: number) => (spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '').trim();
 // ps lstart, e.g. 'Tue Dec  9 02:25:47 2026': whole field, real names and ranges (as s8 waitsup r6-1)
 export const LSTART = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( [1-9]|[12]\d|3[01]) ([01]\d|2[0-3]):[0-5]\d:[0-5]\d \d{4}$/;
@@ -323,8 +325,9 @@ function owned(pid: number | undefined) {
   put(ownedFile, JSON.stringify([...cur, { pid, lstart }]));
 }
 /** Ends start A's recorded process groups that still run (same pid AND start time), fail closed when one cannot be identified or ended. */
-export async function endA(c: Ctx) {
-  const f = rawp(c, 'codex', 'a-pids.json');
+export async function endA(c: Ctx) { await endOwned(rawp(c, 'codex', 'a-pids.json')); }
+/** endA for any recorded pid file (J-Q: raw/jq/.../a-pids.json). */
+export async function endOwned(f: string) {
   for (const { pid, lstart } of existsSync(f) ? readJson<{ pid: number; lstart: string }[]>(f) ?? die('a-pids unreadable', 5) : []) {
     if (!Number.isInteger(pid) || pid <= 1 || typeof lstart !== 'string' || !LSTART.test(lstart)) die('a start A record is damaged: stop', 5);
     /** Review #3 r2, fail closed: our group exists while the leader is ours (same start time) or, once the leader is gone, while any
@@ -350,8 +353,11 @@ export async function endA(c: Ctx) {
     if (alive()) die('a start A helper is still running: stop', 1);
   }
 }
-interface Exchange { frames: unknown[]; code: number | null; signal: string | null }
-function exchange(sb: string, shim: string, id: string, cwd: string, home: string, input: string, closeAfter: number | null): Promise<Exchange> {
+/** tail (J-Q fix-check): stdout bytes after the last newline, never parsed into a frame; part Q ignores it, jq judges it. */
+export interface Exchange { frames: unknown[]; code: number | null; signal: string | null; tail: string }
+/** mid (J-Q offline revoke): when the frame with id `after` arrives, run() and then write `input` (the client stays initialized). */
+export function exchange(sb: string, shim: string, id: string, cwd: string, home: string, input: string, closeAfter: number | null,
+  mid?: { after: number; run: () => void; input: string }): Promise<Exchange> {
   return new Promise((resolve) => {
     const child = spawn('/usr/bin/sandbox-exec', ['-f', sb, shim, '--registration', id], { cwd, env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: join(home, '..', 'tmp') }, stdio: ['pipe', 'pipe', 'ignore'], detached: true });
     owned(child.pid);
@@ -364,19 +370,20 @@ function exchange(sb: string, shim: string, id: string, cwd: string, home: strin
         let f: unknown = null;
         try { f = JSON.parse(buf.slice(0, i)); } catch { /* recorded as null */ }
         frames.push(f);
+        if (mid && (f as { id?: unknown } | null)?.id === mid.after) { mid.run(); child.stdin!.write(mid.input); }
         if (closeAfter !== null && (f as { id?: unknown } | null)?.id === closeAfter) child.stdin!.end();
       }
     });
     child.stdin!.on('error', () => { /* the helper may close first */ });
-    child.on('close', (code, signal) => { clearTimeout(timer); resolve({ frames, code, signal }); });
+    child.on('close', (code, signal) => { clearTimeout(timer); resolve({ frames, code, signal, tail: buf }); });
     child.stdin!.write(input);
     if (closeAfter === null) child.stdin!.end();
   });
 }
-const UP = [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'v1cq', version: '1' } } },
+export const UP = [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'v1cq', version: '1' } } },
   { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' },
   { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'sessions', arguments: {} } }].map((m) => JSON.stringify(m)).join('\n') + '\n';
-const controls = (sb: string): Control => {
+export const controls = (sb: string): Control => {
   const k = (kind: string) => spawnSync('/usr/bin/sandbox-exec', ['-f', sb, process.execPath, CONTROL, kind], { stdio: 'ignore', timeout: 20_000 }).signal === 'SIGKILL';
   return { tcp: k('tcp'), dns: k('dns') };
 };

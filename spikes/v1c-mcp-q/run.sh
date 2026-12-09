@@ -6,6 +6,8 @@
 #   bash spikes/v1c-mcp-q/run.sh discover gemini|agy|claude   record K r2.1 J-D discovery: step R reference writes on a fresh <agent>-b
 #                                          profile (audited, no credentials, no model call), then step L load proof on the signed-in <agent>-a
 #                                          (Gemini 3-4 prompts, agy 1, Claude 2-4; --audit-net only for offline registration and list calls)
+#   bash spikes/v1c-mcp-q/run.sh jq agy    J-Q production qualification of the agy-mcp route on agy-a (record J section 2, record L r2.1
+#                                          section 4): production install/removal, 2 prompts, offline lists, audited direct-client start
 #   bash spikes/v1c-mcp-q/run.sh recover   after a run that was killed or stopped before its own cleanup finished
 # The EXIT trap is set before anything changes: it stops owned processes, waits for them fail-closed, then block.ts finish measures the
 # production removal if it was not measured, restores anything still differing (emergency: no pass), compares every journaled guard
@@ -15,10 +17,11 @@ umask 077
 part="${1:-}"
 agent="${2:-}"
 only="${3:-}" # discover: one trial of the agent only (D-C-11: claude mcp-json)
-case "$part" in codex|claude|recover) ;; discover) case "$agent" in gemini|agy|claude) ;; *) echo "usage: run.sh discover gemini|agy|claude" >&2; exit 2 ;; esac ;; *) echo "usage: run.sh codex|claude|recover|discover <agent>" >&2; exit 2 ;; esac
+case "$part" in codex|claude|recover) ;; jq) [ "$agent" = agy ] || { echo "usage: run.sh jq agy" >&2; exit 2; } ;; discover) case "$agent" in gemini|agy|claude) ;; *) echo "usage: run.sh discover gemini|agy|claude" >&2; exit 2 ;; esac ;; *) echo "usage: run.sh codex|claude|recover|discover <agent>|jq agy" >&2; exit 2 ;; esac
 repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
 b() { node "$repo/spikes/v1c-mcp-q/block.ts" "$@"; }
 d() { node "$repo/spikes/v1c-mcp-q/discover.ts" "$@"; }
+j() { node "$repo/spikes/v1c-mcp-q/jq.ts" "$@"; }
 ip=("$repo/spikes/shared/in-profile.sh" --spike v1c-mcp-q)
 raw="$repo/.cache/spike-results/v1c-mcp-q/raw"
 proj="$repo/.cache/spike-projects/v1c-mcp-q"
@@ -43,6 +46,11 @@ judge() { # the exit code of one in-profile call
 }
 
 if [ "$part" = recover ]; then
+  if [ -n "$(j active)" ]; then
+    dwait agy a || stop "an owned agy process is still running; let it exit, then run recover again."
+    if j recover; then echo "RECOVERED: every changed file matched its recorded original again; this run gives no rows."; else stop "recover did not finish; do not delete the raw dir."; fi
+    exit 0
+  fi
   dactive="$(d active)"
   if [ -n "$dactive" ]; then
     { dwait "$dactive" a && dwait "$dactive" b; } || stop "an owned $dactive process is still running; let it exit, then run recover again."
@@ -62,7 +70,10 @@ finish() {
   set +e
   if [ -n "$spid" ]; then kill "$spid" 2> /dev/null; wait "$spid" 2> /dev/null; fi
   if [ "$started" = 1 ]; then
-    if [ "$part" = discover ]; then
+    if [ "$part" = jq ]; then
+      if dwait agy a; then j finish || { echo "FINISH: a guard did not MATCH, a restore failed or a credential file changed: tell Claude, do not send rows" >&2; rc=1; }
+      else echo "STOP: an owned agent process is still running, so nothing was restored. When it has exited run: bash spikes/v1c-mcp-q/run.sh recover" >&2; rc=1; fi
+    elif [ "$part" = discover ]; then
       if dwait "$agent" a && dwait "$agent" b; then d finish || { echo "FINISH: a guard did not MATCH, a restore failed or a credential file changed: tell Claude, do not send rows" >&2; rc=1; }
       else echo "STOP: an owned agent process is still running, so nothing was restored. When it has exited run: bash spikes/v1c-mcp-q/run.sh recover" >&2; rc=1; fi
     elif wait_owned "$part"; then b finish || { echo "FINISH: a guard did not MATCH or a restore failed: tell Claude, do not send rows" >&2; rc=1; }
@@ -71,16 +82,78 @@ finish() {
   fi
   if [ "$rc" = 0 ] && [ "$finished" = 1 ]; then
     echo "== reduce (numberless rows; raw captures stay in .cache/spike-results/v1c-mcp-q/raw)"
-    if [ "$part" = discover ]; then d reduce || rc=1; else b reduce || rc=1; fi
+    if [ "$part" = jq ]; then j reduce || rc=1; elif [ "$part" = discover ]; then d reduce || rc=1; else b reduce || rc=1; fi
     [ "$rc" = 0 ] && echo "DONE: send Claude the MATCH lines and the rows above."
   fi
   exit "$rc"
 }
 trap finish EXIT
 trap 'exit 130' INT TERM
-[ -z "$(b active)$(d active)" ] || { echo "an earlier run did not finish: run  bash spikes/v1c-mcp-q/run.sh recover  first" >&2; exit 4; }
+[ -z "$(b active)$(d active)$(j active)" ] || { echo "an earlier run did not finish: run  bash spikes/v1c-mcp-q/run.sh recover  first" >&2; exit 4; }
 node "$repo/spikes/shared/in-profile.ts" block-start v1c-mcp-q > /dev/null
 started=1
+if [ "$part" = jq ]; then
+  x=0
+  jcall() { # <audit 0|1> <capture>: one in-profile agy-a call of the argv in $argv, in the project. The collector opens the captures itself
+    # (confined, O_CREAT|O_EXCL|O_NOFOLLOW); deadline 120 s, 8 MiB cap (153), cwd checked (98/99); a collector failure exits 3.
+    set +e
+    j call "$1" "$2" -- "${argv[@]}"; x=$?
+    set -e
+    dwait agy a || stop "an owned agent process outlived cleanup."
+    judge "$x"
+  }
+  jprompt() { # <p1|p2> <prompt|prompt-allow>: one model prompt in plain in-profile (never --audit-net), launched registrations sampled
+    nularr j argv "$2"
+    node "$repo/spikes/v1c-mcp-q/jq.ts" watch "$1" 150 & # node itself, not j(): kill must reach the sampler
+    spid=$!
+    jcall 0 "agy-$1"
+    kill "$spid" 2> /dev/null || true; wait "$spid" 2> /dev/null || true; spid=""
+    j prompt "$1" "$x"
+  }
+  jcase() { # remove-other|foreign|changed: exit 6 = the case could not start from the pre-install state (row not-run); restore puts everything back
+    local q
+    set +e; j "$1"; q=$?; set -e
+    case "$q" in 0) ;; 6) echo "== $1: case not run" ;; *) stop "the $1 case failed (code $q)." ;; esac
+  }
+  j init
+  "${ip[@]}" agy a -- agy --version > /dev/null
+  j version pre
+  j snap-guard jq-agy
+  echo "== record agy-a (complete inventory, backups of every non-credential file)"
+  j snap
+  echo "== Q-I install through the production agy-mcp route (the spike's explicit verified list, never MCP_VERIFIED)"
+  j install
+  echo "== Q-L agy mcp list (offline, audited)"
+  nularr j argv list; jcall 1 agy-list; j list "$x"
+  echo "== Q-P1 first prompt, no allowance (the native confirmation is recorded; deadline 120 s, no typing)"
+  jprompt p1 prompt
+  set +e; j blocked; bl=$?; set -e
+  case "$bl" in
+    0) echo "== Q-P2 the disposable permissions.allow rule (restored afterwards), one prompt"
+       j allow
+       jprompt p2 prompt-allow ;;
+    1) echo "== Q-P2 not run: the first stream shows no blocked call" ;;
+    *) stop "the first stream could not be judged." ;;
+  esac
+  echo "== Q-R production removal (revoke first), then agy mcp list (offline, audited)"
+  j remove
+  nularr j argv list; jcall 1 agy-list2; j unlisted "$x"
+  echo "== Q-R pair: 0 bytes and {} (each the original was not), production install and removal, no prompt"
+  jcase remove-other
+  echo "== Q-F foreign entry refused; Q-X changed entry kept as a conflict"
+  jcase foreign
+  jcase changed
+  echo "== restore agy-a, the project and the data dir to the recorded state"
+  j restore
+  echo "== Q-A audited direct-client start (the deployed helper, no agent, no prompt)"
+  j audit
+  "${ip[@]}" agy a -- agy --version > /dev/null
+  j version post
+  j guard-compare jq-agy || stop "guard did not MATCH after J-Q."
+  j done
+  finished=1
+  exit 0
+fi
 if [ "$part" = discover ]; then
   bin=""
   if [ "$agent" = claude ]; then

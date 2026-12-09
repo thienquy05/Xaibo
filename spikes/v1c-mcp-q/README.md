@@ -84,6 +84,45 @@ confirmation blocked the call (Gemini at most once, Claude once per declaration 
 6. After Claude's review, delete `.cache/spike-results/v1c-mcp-q/raw/discover`. The run itself never deletes a credential-named file
    (also not in its data dir; it says so when it kept one): check those first, then delete the folder yourself.
 
+## J-Q agy part (record J section 2, record L r2.1 section 4)
+
+The production qualification of Xaibo's `agy-mcp` route (src/service/integrations/mcp.ts, transaction.ts revert, setup-plans.ts
+`agyMcpOffer` with the spike's own list `['1.5.6']`, never `MCP_VERIFIED`) on the signed-in `agy-a`. A pass is the evidence for
+`MCP_VERIFIED.agy = ['1.5.6']` (its own harness run); this part changes no product code.
+
+| File | Role |
+|---|---|
+| `jq-criteria.test.ts` | Every row branch, pass/fail combinations, invalid/truncated streams, Q-P1 outside the pass, numberless rows |
+| `jq-criteria.ts` | Pure `evaluateJQ`: version, Q-I, Q-L, Q-P1 (native confirmation state, required valid), Q-P2, Q-Ls, Q-R0 plus Q-R-zero-byte / Q-R-empty-object (both pre-states), Q-F, Q-X, Q-A-list/-call/-empty/-ungranted/-revoke/-controls/-egress, Q-K, guard, credential-changed, pass; `judgeExchange` (the whole direct-client exchange) |
+| `jq.ts` | Collector: discover.ts's journal, snapshots, backups, restore and finish (agent `agy`, rebased under `raw/jq`), the production install/removal, foreign and changed cases, block.ts's audited direct client (H1) |
+| `jq.test.ts` | Temp profiles only: 0-byte and `{}` pre-states, one file written, byte-identical removal, foreign refused, changed kept, recover after a kill, credential files untouched, links and overrides refused |
+| `jq.unsandboxed-test.ts` | Q-A end to end with the packaged helper under one combined profile (`npm run spike:test:unsandboxed`) |
+| `evidence/v1c-mcp-q-jq-agy.json` | Written by reduce: numberless rows only |
+
+Sequence: S0 of agy-a (complete inventory, every non-credential file backed up; the seeded session ids are run-specific, so the granted
+refs exist in no other store) -> Q-I discover's sole-source scan (no other xaibo entry, plugin or marketplace anywhere agy reads), install (offer absent; exactly
+`.gemini/config/mcp_config.json` changes: the exact entry, every other key kept) -> Q-L `agy mcp list` (offline, audited) -> Q-P1 one
+prompt without allowance (the native confirmation state is recorded) -> Q-P2 the disposable `permissions.allow` rule `mcp(xaibo/sessions)`
+(discover's l-allow, restored later) and one prompt: a completed call with exactly the granted refs, the launched registration ours ->
+Q-R0 production removal (bytes identical to the pre-install bytes, grant and record gone; `agy mcp list` no longer shows it) -> the Q-R
+pair: each of 0 bytes and `{}` the original was not (both when it was neither), spike-set, production install and removal, byte-identical -> Q-F a
+spike-written foreign entry: offer conflict, `mcpPlan` refuses (`existing`), nothing written -> Q-X install again, the spike changes the
+args, removal reports a conflict, keeps the value and revokes -> restore -> Q-A the deployed helper driven directly under agy-a's deny
+profile + audit.sb (controls before/after, quiet baseline; scoped grant lists and answers exactly; an empty grant, an ungranted registration
+and a client revoked offline after initialize are denied; each exchange judged whole: one result per request, nothing extra, no unconsumed stdout
+bytes, a denial with no seeded ref token in any decoded string, key or nested JSON string) -> version post, guard. Q-K is judged around every production operation (install, both removals, both conflict
+cases) from snapshots taken before any spike restoration: nothing in agy-a's home or the project may change except `/mcpServers/xaibo`
+(credential-named entries excepted); the project also over the whole run. Restoration is cleanup only. Two prompts in total. agy's own calls under `--audit-net` are the two lists; Q-A carries the zero-attempt evidence (H1).
+
+### Owner runbook (J-Q agy)
+
+1. `npm run dist:mac` if the packaged app is older than the last src/ change (Claude says when).
+2. **agy-a signed in?** (`bash spikes/shared/signin.sh agy`, ending with MATCH). Every agy session closed.
+3. `bash spikes/v1c-mcp-q/run.sh jq agy` (2 prompts, no typing).
+4. If it stops or is killed: `bash spikes/v1c-mcp-q/run.sh recover` and tell Claude.
+5. **Send Claude** the MATCH lines and the rows printed after "reduce" only.
+6. After Claude's review, delete `.cache/spike-results/v1c-mcp-q/raw/jq` (check for kept credential-named files first, as for discover).
+
 ## Privacy
 
 Raw (`.cache/spike-results/v1c-mcp-q/raw`, 0700/0600) holds the event streams, inventories (hashes), journal and backups of the
