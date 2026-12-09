@@ -5,7 +5,7 @@ Binding: plan "V1C SG block record H" (D-C-06; r5 delta D-C-07), record G Q1 (D-
 
 Questions. (Q) Does pinned Codex 0.160.0 load the exact T09a `codex-mcp` block, launch the packaged `xaibo-mcp`, and get the exact granted
 answer to one `sessions` call, with the production removal restoring config bytes and zero egress attempts from the helper? (C1) What
-does `claude mcp add|remove --scope user` (2.1.337) write under the production CLI environment, does it keep every other byte, refuse a
+does `claude mcp add|remove --scope user` (2.1.340, D-C-08) write under the production CLI environment, does it keep every other byte, refuse a
 foreign entry and a changed entry, with zero egress attempts? A C1 pass is **CLI primitive qualification only** (T09d still needs its
 own FR-32 transaction, the `.claude.json` bounds-exception review and crash reconciliation).
 

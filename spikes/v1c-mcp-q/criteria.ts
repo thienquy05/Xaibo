@@ -23,7 +23,7 @@ export interface C1Captures {
   guards: Guards; recovered: boolean; emergency: boolean;
 }
 
-export const CODEX_VERSION = '0.160.0', CLAUDE_VERSION = '2.1.337';
+export const CODEX_VERSION = '0.160.0', CLAUDE_VERSION = '2.1.340'; // owner 2026-12-09 (D-C-08): the installed Claude, pin moved from 2.1.337
 const VOCAB = new Set(['mcpServers', 'xaibo', 'command', 'args', 'type', 'env', 'projects']);
 /** A key path in the closed vocabulary: every other segment (paths, emails, ids, indices, foreign names) becomes <dyn>. */
 export const shape = (p: string) => p.split('/').map((s, i) => (i === 0 || VOCAB.has(s) ? s : '<dyn>')).join('/');

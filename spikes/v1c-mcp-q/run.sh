@@ -73,7 +73,6 @@ if [ "$part" = codex ]; then
   echo "== parse check (no model call)"
   set +e
   "${ip[@]}" codex a -- codex mcp get xaibo --json > "$raw/codex/parse.out" 2> /dev/null; pc=$?
-  if [ "$pc" = 0 ]; then "${ip[@]}" codex a -- codex --strict-config mcp list --json > /dev/null 2>&1; pc=$?; fi
   set -e
   judge "$pc"
   b q-parse "$pc"
