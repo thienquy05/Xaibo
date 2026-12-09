@@ -189,7 +189,8 @@ export const MCP_VERIFIED: Readonly<Record<'codex' | 'agy' | 'claude', readonly 
  *  (the plugin verbs run /usr/bin/security, contact securityd and read the profile's .credentials.json). */
 export const MCP_PLUGIN_REAL = false;
 /** connected: Xaibo's entry is recorded; conflict: an mcp_servers.xaibo without it (never overwritten); layout: a file the block cannot
- *  be appended to safely; unknown: unreadable; pending-qualification: Claude until C1 (T09d); not-verified: Gemini CLI and agy. */
+ *  be appended to safely; unknown: unreadable; pending-qualification: a real Claude profile while MCP_PLUGIN_REAL is false (V1C-J-R Claude);
+ *  not-verified: Gemini CLI, an agy manual origin, an unqualified Claude executable. */
 export type McpOffer = { state: 'unverified' | 'connected' | 'conflict' | 'layout' | 'unknown' | 'absent' | 'pending-qualification' | 'not-verified' };
 /** R5: an otel or notify block added to this file when it had no final newline (two EOLs before it) cannot have its separator removed
  *  while a later block follows, so the MCP block is refused there. */

@@ -45,9 +45,13 @@ test('row states (design §6.17.1): Off/Preview, On only with a verified registr
   assert.deepEqual([one(view({ offer: { state: 'layout' } })).coverage, one(view({ offer: { state: 'layout' } })).action], ['Cannot safely edit this configuration', null]);
   const u = one(view({ offer: { state: 'unverified' } }));
   assert.deepEqual([u.state, u.coverage, u.action], ['Unavailable', 'Not verified for this version', null]);
+  // V1C-J-R Claude (XAIBO-PROD-775; Q-M3, design §6.17 "Claude registration unavailable — [reason]"): a real Claude profile while MCP_PLUGIN_REAL is false
   const c = one(view({ offer: { state: 'pending-qualification' } }), 'claude');
-  assert.deepEqual([c.state, c.coverage, c.details, c.action], ['Unavailable', 'Not verified: Claude, Gemini CLI', 'Claude support not verified yet', null]);
-  assert.match(one(view({ offer: { state: 'not-verified' } }), 'gemini').details, /Gemini CLI: MCP registration not verified/);
+  assert.deepEqual([c.state, c.coverage, c.details, c.action], ['Unavailable', 'Not verified for real profiles', "Claude registration unavailable — Claude's plugin commands read this profile's sign-in credentials", null]);
+  const cn = one(view({ offer: { state: 'not-verified' } }), 'claude');
+  assert.deepEqual([cn.state, cn.coverage, cn.details, cn.action], ['Unavailable', 'Not verified for this Claude', 'Claude: MCP registration is not verified for this Claude installation', null]); // review L1: never "verified" on an unqualified one
+  const gn = one(view({ offer: { state: 'not-verified' } }), 'gemini');
+  assert.deepEqual([gn.coverage, gn.details], ['Not verified: Gemini CLI', 'Gemini CLI: MCP registration not verified']);
   assert.match(one(view({ offer: { state: 'not-verified' } }), 'agy').details, /^agy: MCP registration is verified for the default agy profile only$/); // V1C-J-R: a manual origin
   assert.ok(!JSON.stringify(mcpRows(detail(view({ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: ON })))).includes(E), 'no entry id in the row');
 });
@@ -60,6 +64,32 @@ test('V1C-J-R (XAIBO-PROD-770): agy rows state that agy\'s own permission check 
   assert.deepEqual([on.state, on.details], ['On', `Reads: 2 projects · Until revoked · ${NOTE}`]);
   assert.equal(one(view()).details, '', 'codex Off row unchanged');
   assert.equal(one(view({ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: ON })).details, 'Reads: 2 projects · Until revoked', 'codex On row unchanged');
+});
+
+test('V1C-J-R Claude (XAIBO-PROD-775; D-C-12): Claude rows state Claude\'s own permission check and the removal residue; codex and agy rows unchanged', () => {
+  const NOTE = "Claude's own permission check also applies: headless runs deny Xaibo tools unless you allow them in Claude · Removal uses Claude's plugin commands, which may leave empty plugin entries, the plugin cache and backups";
+  const off = one(view(), 'claude');
+  assert.deepEqual([off.state, off.action?.kind, off.details], ['Off', 'preview', NOTE]);
+  const on = one(view({ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: ON }), 'claude');
+  assert.deepEqual([on.state, on.details], ['On', `Reads: 2 projects · Until revoked · ${NOTE}`]);
+  assert.ok(!one(view(), 'agy').details.includes('Claude'), 'agy note unchanged');
+  assert.equal(one(view()).details, '', 'codex Off row unchanged');
+  // Codex review 1 (D-C-12 condition 2): every recorded-entry state of a Claude row keeps the removal residue disclosure
+  const RESIDUE = "Removal uses Claude's plugin commands, which may leave empty plugin entries, the plugin cache and backups";
+  const recorded: Partial<McpView>[] = [
+    { offer: { state: 'connected' }, entry: { id: E, state: 'pending' }, grant: 'missing' }, { offer: { state: 'connected' }, entry: { id: E, state: 'drift' }, grant: ON },
+    { offer: { state: 'connected' }, entry: { id: E, state: 'unknown' }, grant: ON }, { offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: 'missing' },
+    { offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: 'unknown' },
+    { offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: { revision: 1, sessions: null, usage: 0, control: false } }];
+  for (const v of recorded) {
+    const r = one(view(v), 'claude');
+    assert.equal(r.state, 'Needs attention', JSON.stringify(v));
+    assert.equal(r.details, RESIDUE, JSON.stringify(v));
+    assert.equal(one(view(v)).details, '', 'codex: ' + JSON.stringify(v));
+  }
+  const asking = mcpRows(detail(view({ offer: { state: 'connected' }, entry: { id: E, state: 'configured' }, grant: ON }), 'claude'),
+    [{ req: 'r1', state: 'pending', from: { agent: 'claude', profile: P } } as unknown as McpControlEntry])[0]!;
+  assert.deepEqual([asking.state, asking.details], ['Interrupt requested', `Reads: 2 projects · Until revoked · ${RESIDUE}`]);
 });
 
 test('opt-in sheet copy (design §6.17.2): Can/Cant follow the selection; overhead leads with the selected total; Allow needs a valid scope', () => {

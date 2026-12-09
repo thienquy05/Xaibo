@@ -149,12 +149,16 @@ export function telemetryRows(d: IntegrationDetail): TelemetryRow[] {
 
 /** V1C-T09b (XAIBO-PROD-763; design §6.17.1, plan V1C-T09 record G section 3): the Xaibo MCP row, one per profile row with a view. On only
  *  with a verified registration and a non-empty valid grant; every other recorded state is Needs attention with one reason and Preview
- *  removal; Claude, Gemini CLI and agy are unavailable with their reason in Details. No id or path reaches the row. */
+ *  removal; an unverified agent or profile class is unavailable with its reason in Details. No id or path reaches the row. */
 const MCP_ATTENTION: Record<string, string> = { pending: 'Setup interrupted', drift: 'Configuration changed — review', unknown: "Couldn't read configuration" };
-const MCP_UNAVAILABLE = 'Not verified: Claude, Gemini CLI'; // V1C-J-R: agy 1.5.6 is verified (XAIBO-PROD-769)
-const MCP_AGENT: Record<string, string> = { claude: 'Claude support not verified yet', gemini: 'Gemini CLI: MCP registration not verified', agy: 'agy: MCP registration is verified for the default agy profile only' };
-/** V1C-J-R (record L r2.1 Q-L2, J-Q Q-P1): the verified fact only; Xaibo never writes agy's permission rules. */
-const MCP_NOTE: Record<string, string> = { agy: "agy's own permission check also applies: headless runs deny Xaibo tools unless you allow them in agy" };
+const MCP_UNAVAILABLE = 'Not verified: Gemini CLI'; // V1C-J-R: agy 1.5.6 (XAIBO-PROD-769) and Claude 2.1.340 on disposable profiles (XAIBO-PROD-774) are verified
+const MCP_COVER: Record<string, string> = { claude: 'Not verified for this Claude', agy: 'Not verified for this profile' };
+const MCP_AGENT: Record<string, string> = { claude: 'Claude: MCP registration is not verified for this Claude installation', gemini: 'Gemini CLI: MCP registration not verified', agy: 'agy: MCP registration is verified for the default agy profile only' };
+/** V1C-J-R (record L r2.1 Q-L2, J-Q Q-P1): the verified fact only; Xaibo never writes agy's or Claude's permission rules. Claude (XAIBO-PROD-775,
+ *  D-C-12 condition 2): removal runs Claude's own plugin commands, which leave residue Xaibo does not delete. */
+const MCP_RESIDUE: Record<string, string> = { claude: "Removal uses Claude's plugin commands, which may leave empty plugin entries, the plugin cache and backups" };
+const MCP_NOTE: Record<string, string> = { agy: "agy's own permission check also applies: headless runs deny Xaibo tools unless you allow them in agy",
+  claude: `Claude's own permission check also applies: headless runs deny Xaibo tools unless you allow them in Claude · ${MCP_RESIDUE['claude']}` };
 export function mcpRows(d: IntegrationDetail, requests: readonly McpControlEntry[] = []): TelemetryRow[] {
   const v = d.mcp;
   if (!v || d.row.key.profileId === null) return [];
@@ -163,20 +167,23 @@ export function mcpRows(d: IntegrationDetail, requests: readonly McpControlEntry
   const edit = { kind: 'edit' as const, label: 'Edit Xaibo MCP access', existing: false, target: 'mcp' as const };
   const removal = { kind: 'removal' as const, label: 'Preview removal of Xaibo MCP', existing: false, target: 'mcp' as const };
   const o = v.offer.state;
-  if (o === 'pending-qualification' || o === 'not-verified') return [row('Unavailable', MCP_UNAVAILABLE, null, MCP_AGENT[d.row.key.agent] ?? 'MCP registration not verified for this agent')];
+  // V1C-J-R Claude (XAIBO-PROD-775; Q-M3, design §6.17): a real Claude profile while MCP_PLUGIN_REAL is false (P6-T12 item 2 (a) negative)
+  if (o === 'pending-qualification') return [row('Unavailable', 'Not verified for real profiles', null, "Claude registration unavailable — Claude's plugin commands read this profile's sign-in credentials")];
+  if (o === 'not-verified') return [row('Unavailable', MCP_COVER[d.row.key.agent] ?? MCP_UNAVAILABLE, null, MCP_AGENT[d.row.key.agent] ?? 'MCP registration not verified for this agent')];
   if (v.entry) {
     const e = v.entry, g = v.grant;
     const live = g !== null && typeof g === 'object' ? g.revision : undefined; // code review T09b 1: a readable grant stays revocable in every state
-    if (e.state !== 'configured') return [row('Needs attention', MCP_ATTENTION[e.state]!, removal, '', live)];
-    if (g === 'missing') return [row('Needs attention', 'Access removed; configuration needs review', removal)];
-    if (g === 'unknown' || g === null) return [row('Needs attention', "Couldn't read grants", removal)];
-    if (!g.sessions && g.usage === 0) return [row('Needs attention', 'Access not set', edit, '', g.revision, true)];
+    const residue = MCP_RESIDUE[d.row.key.agent] ?? ''; // V1C-J-R Claude Codex review 1 (D-C-12 condition 2): every recorded-entry state
+    if (e.state !== 'configured') return [row('Needs attention', MCP_ATTENTION[e.state]!, removal, residue, live)];
+    if (g === 'missing') return [row('Needs attention', 'Access removed; configuration needs review', removal, residue)];
+    if (g === 'unknown' || g === null) return [row('Needs attention', "Couldn't read grants", removal, residue)];
+    if (!g.sessions && g.usage === 0) return [row('Needs attention', 'Access not set', edit, residue, g.revision, true)];
     const scope = [g.sessions ? `${g.sessions.projects} ${g.sessions.projects === 1 ? 'project' : 'projects'}` : null, g.usage ? `${g.usage} usage ${g.usage === 1 ? 'scope' : 'scopes'}` : null].filter(Boolean).join(' · ');
     // V1C-T09c (D-C-05 Q4): open interrupt requests from this registration (the requester's row); Review opens the oldest, request id only
     const open = requests.filter((r) => (r.state === 'pending' || r.state === 'confirming') && r.from.agent === d.row.key.agent && r.from.profile === d.row.key.profileId);
     // security review T09c 3: a pending request first (one being confirmed answers busy); otherwise list (arrival) order
     const next = open.find((r) => r.state === 'pending') ?? open[0];
-    if (next) return [row('Interrupt requested', `${open.length} ${open.length === 1 ? 'request' : 'requests'} waiting for review`, { kind: 'review', label: 'Review interrupt request', existing: false, target: 'mcp', req: next.req }, `Reads: ${scope} · Until revoked`, g.revision, true)];
+    if (next) return [row('Interrupt requested', `${open.length} ${open.length === 1 ? 'request' : 'requests'} waiting for review`, { kind: 'review', label: 'Review interrupt request', existing: false, target: 'mcp', req: next.req }, `Reads: ${scope} · Until revoked${residue ? ` · ${residue}` : ''}`, g.revision, true)];
     const note = MCP_NOTE[d.row.key.agent];
     return [row(g.control ? 'On · Interrupts on' : 'On', 'Read selected history.', edit, `Reads: ${scope} · Until revoked${note ? ` · ${note}` : ''}`, g.revision, true)];
   }

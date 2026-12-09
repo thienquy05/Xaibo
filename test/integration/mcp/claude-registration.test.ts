@@ -145,7 +145,7 @@ test('offer: the shipped list offers exactly 2.1.340 on a disposable profile (ne
   const w0 = await world({ verified: null }); // the shipped MCP_VERIFIED.claude
   assert.deepEqual(offerOf(w0), { state: 'absent' });
   const wr = await world({ verified: null, real: true }); // MCP_PLUGIN_REAL false: a real profile is never offered
-  assert.deepEqual(offerOf(wr), { state: 'not-verified' });
+  assert.deepEqual(offerOf(wr), { state: 'pending-qualification' }); // V1C-J-R Claude (XAIBO-PROD-775): the row's real-profile reason
   assert.equal((wr.c.previewMcp(wr.p, SCOPE, {}) as R).status, 'refused');
   for (const v of ['2.1.3400', '2.1.341']) assert.deepEqual(offerOf(await world({ version: v, verified: null })), { state: 'unverified' }, v);
   const we = await world({ verified: [] });
@@ -165,10 +165,10 @@ test('offer: the shipped list offers exactly 2.1.340 on a disposable profile (ne
   assert.deepEqual(w.calls(), [], 'a view or a preview never runs the CLI');
 });
 
-test('M5/S3: while MCP_PLUGIN_REAL is false a real profile is not-verified at view and refused at preview; a profile that turned real after its preview is refused at apply before any grant or CLI step', { timeout: 60_000 }, async () => {
+test('M5/S3: while MCP_PLUGIN_REAL is false a real profile is pending-qualification at view and refused at preview; a profile that turned real after its preview is refused at apply before any grant or CLI step', { timeout: 60_000 }, async () => {
   const w = await world({ real: true });
   const before = readFileSync(w.settings);
-  assert.deepEqual(offerOf(w), { state: 'not-verified' });
+  assert.deepEqual(offerOf(w), { state: 'pending-qualification' });
   assert.equal((w.c.previewMcp(w.p, SCOPE, {}) as R).status, 'refused');
   const on = await world({ real: true, pluginReal: true }); // the test-only override: the same real profile is offered
   assert.deepEqual(offerOf(on), { state: 'absent' });

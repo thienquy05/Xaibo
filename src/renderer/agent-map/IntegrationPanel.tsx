@@ -237,7 +237,7 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
                               if (x.kind === 'preview') { if (mcpApi && !refreshing) { trigger.current = e.currentTarget; setNote(null); setEdit(null); setSheet((n) => (n ?? 0) + 1); } }
                               else if (x.kind === 'edit') void openEditor(e.currentTarget);
                               else if (x.kind === 'review' && x.req) void review(x.req);
-                              else act({ kind: 'mcp', profileId: pid, enabled: false }, e.currentTarget);
+                              else act({ kind: 'mcp', profileId: pid, enabled: false, agent: d.row.key.agent }, e.currentTarget);
                             }
                             else if (pid && x.target === 'notify') act({ kind: 'notify', profileId: pid, enabled: x.kind === 'preview', original: x.kind === 'preview' ? x.existing : d.notify?.entry?.original === true }, e.currentTarget);
                             else if (pid && (d.row.key.agent === 'claude' || d.row.key.agent === 'codex')) act({ kind: 'telemetry', profileId: pid, agent: d.row.key.agent, enabled: x.kind === 'preview', existing: x.existing }, e.currentTarget);
@@ -251,7 +251,7 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
                       {mcpRow.revoke !== undefined && mcpApi && lastKnown === null ? <button type="button" className="x-btn x-btn-danger" aria-disabled={refreshing || undefined}
                         onClick={(e) => void revoke(mcpRow.revoke!, e.currentTarget)}>Revoke</button> : null}
                       {mcpRow.removal && pid && lastKnown === null ? <button type="button" className="x-btn x-btn-secondary" aria-disabled={refreshing || undefined}
-                        onClick={(e) => act({ kind: 'mcp', profileId: pid, enabled: false }, e.currentTarget)}>Preview removal</button> : null}</details>
+                        onClick={(e) => act({ kind: 'mcp', profileId: pid, enabled: false, agent: d.row.key.agent }, e.currentTarget)}>Preview removal</button> : null}</details>
                   ) : null}                </div>
               ) : null}
               {uuid(pid) ? <SignInFieldset profileId={pid} api={signIn} live={lastKnown === null} />

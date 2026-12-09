@@ -1155,7 +1155,8 @@ export function createConnect(ctx: ConnectContext) {
     if (!t || (!claude && !t.config)) return refused(p.agent === 'agy' ? 'not-verified' : 'unverified'); // V1C-J-C2: an agy manual origin has no proven file
     // V1C-J-E2 [M5] (security review S3): Claude's file is its settings.json; a profile that is not disposable (real, or neither: fail
     // closed) is refused while MCP_PLUGIN_REAL is false, before any read; recomputed by every view, preview and apply
-    if (claude && ((!permitted(t) && !pluginReal) || path.join(t.dir, 'settings.json') !== t.file)) return refused('not-verified');
+    if (claude && path.join(t.dir, 'settings.json') !== t.file) return refused('not-verified');
+    if (claude && !permitted(t) && !pluginReal) return refused('pending-qualification'); // V1C-J-R Claude (XAIBO-PROD-775): the row's real-profile reason
     const bounds = boundsFor(p, t);
     if (!bounds) return refusal(); // before any read
     const file = claude ? t.file : t.config!;
@@ -1218,7 +1219,7 @@ export function createConnect(ctx: ConnectContext) {
     if (!isMcpAgent(p.agent)) return { offer: { state: 'not-verified' }, entry: null, grant: null, estimates };
     let b: McpBase | Refused;
     try { b = mcpBase(p); } catch { b = refused('failed'); }
-    if ('code' in b) return { offer: { state: b.code === 'unverified' || b.code === 'not-verified' ? b.code : 'unknown' }, entry: null, grant: null, estimates };
+    if ('code' in b) return { offer: { state: b.code === 'unverified' || b.code === 'not-verified' || b.code === 'pending-qualification' ? b.code : 'unknown' }, entry: null, grant: null, estimates };
     const e = b.entry;
     if (!e) return { offer: b.offer, entry: null, grant: null, estimates };
     const reg = e.state === 'pending' ? null : registered(e, ctx.dataDir), state = reg === null ? 'pending' : reg === 'yes' ? 'configured' : reg;

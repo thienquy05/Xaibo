@@ -19,7 +19,7 @@ export type DialogAction = { kind: 'connect'; profileId: string } | { kind: 'dis
    *  the preview decides), else the removal of its notify entry. */
   | { kind: 'notify'; profileId: string; enabled: boolean; original: boolean }
   /** V1C-T09b: the Xaibo MCP row's Preview removal (the opt-in is its own sheet, McpOptIn.tsx). */
-  | { kind: 'mcp'; profileId: string; enabled: false };
+  | { kind: 'mcp'; profileId: string; enabled: false; agent: string }; // review L2: required, so no caller silently gets another agent's text
 export type ActionKind = DialogAction['kind'];
 /** The panel's buttons (the tee is its own toggle; telemetry has its rows). */
 export type PanelAction = Exclude<ActionKind, 'tee' | 'telemetry' | 'notify' | 'mcp'>;
@@ -253,7 +253,9 @@ export function previewItems(s: DialogState, d: IntegrationDetail): Item[] {
     } else if (o) out.push({ id: 'retention', title: `Transcript retention: not offered (${OFFER[o.reason] ?? o.reason})`, check: null, lines: [] });
     return out;
   }
-  if ('profileId' in p) return p.items.map((i) => ({ id: i.entry, title: `${ROUTE[i.route]} · ${profileText(d, i.profileId)}`, check: null, lines: [{ kind: i.state === 'connected' ? 'remove' : 'note', text: OUTCOME[i.state] + (i.reason ? ` (${i.reason})` : '') }] }));
+  // V1C-J-R Claude (XAIBO-PROD-775; D-C-12 condition 1): Xaibo never restores a Claude file on the MCP plugin route
+  const outcome = (i: RemovalItem) => (i.route === 'claude-mcp-plugin' && i.state === 'connected' ? "Xaibo's plugin is removed through Claude's plugin commands; Claude's files are not restored" : OUTCOME[i.state]);
+  if ('profileId' in p) return p.items.map((i) => ({ id: i.entry, title: `${ROUTE[i.route]} · ${profileText(d, i.profileId)}`, check: null, lines: [{ kind: i.state === 'connected' ? 'remove' : 'note', text: outcome(i) + (i.reason ? ` (${i.reason})` : '') }] }));
   const pid = s.action.kind === 'cleanup' ? s.action.profileId : null;
   return p.items.map((i) => {
     const e = d.entries.find((x) => x.entry === i.entry);
@@ -277,7 +279,9 @@ export function effectTexts(s: DialogState): string[] {
     case 'disconnect': return ['Session history is kept.'];
     case 'cleanup': return ["Only Xaibo's own leftovers are removed."];
     // V1C-T09b (design §6.17.3): revoke first, then only still-owned unchanged entries; history stays
-    case 'mcp': return ['Access is revoked first; new calls are denied.', 'Removes only the unchanged Xaibo MCP block; changes you made are kept.', 'Existing history remains available. Already returned content cannot be recalled.'];
+    // V1C-J-R Claude (XAIBO-PROD-775; D-C-12 condition 2): Claude's removal runs its own plugin commands, which leave residue
+    case 'mcp': return ['Access is revoked first; new calls are denied.', s.action.agent === 'claude' ? "Removes Xaibo's MCP plugin through Claude's own plugin commands; they may leave empty plugin entries, the plugin cache and backups."
+      : 'Removes only the unchanged Xaibo MCP block; changes you made are kept.', 'Existing history remains available. Already returned content cannot be recalled.'];
     case 'telemetry': { // XAIBO-PROD-732 (design §6.16.4, D-B-08, D-B-10; review r1 #5): fixed disclosures
       const a = s.action;
       if (!a.enabled) return ['Existing history remains available.', 'Puts the configuration back as it was; values you changed since are kept.'];
