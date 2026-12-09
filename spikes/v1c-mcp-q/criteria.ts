@@ -40,12 +40,12 @@ export function refsOf(text: string | null): string[] | null {
   const refs = d.items.map((i) => (obj(i) && typeof i.ref === 'string' ? i.ref : null));
   return refs.every((r) => r !== null) ? refs as string[] : null;
 }
-const exact = (refs: string[] | null, expected: string[]) =>
+export const exact = (refs: string[] | null, expected: string[]) =>
   !!refs && expected.length > 0 && refs.length === expected.length && new Set(refs).size === refs.length && expected.every((e) => refs.includes(e));
 
 export interface Call { ok: boolean; text: string | null }
 export interface Parsed { valid: boolean; reason: string; call: Call | null; listed: boolean; approval: boolean }
-function events(text: string | null, truncated: boolean): { list: Record<string, unknown>[] } | { reason: string } {
+export function events(text: string | null, truncated: boolean): { list: Record<string, unknown>[] } | { reason: string } {
   if (text === null) return { reason: 'no-stream' };
   if (truncated) return { reason: 'truncated' };
   const list: Record<string, unknown>[] = [];

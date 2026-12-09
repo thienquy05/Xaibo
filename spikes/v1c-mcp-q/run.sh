@@ -3,6 +3,9 @@
 # disposable profile signed in (Phase 0 profiles, ~/.xaibo-spike-profiles) and every session of that agent closed.
 #   bash spikes/v1c-mcp-q/run.sh codex     Part Q: Codex MCP check (1 prompt, zero-token CLI reads, audited direct-client start A)
 #   bash spikes/v1c-mcp-q/run.sh claude    Part C1: Claude CLI primitive qualification (0 prompts; 1 optional, asked y/N)
+#   bash spikes/v1c-mcp-q/run.sh discover gemini|agy|claude   record K r2.1 J-D discovery: step R reference writes on a fresh <agent>-b
+#                                          profile (audited, no credentials, no model call), then step L load proof on the signed-in <agent>-a
+#                                          (Gemini 3-4 prompts, agy 1, Claude 2-4; --audit-net only for offline registration and list calls)
 #   bash spikes/v1c-mcp-q/run.sh recover   after a run that was killed or stopped before its own cleanup finished
 # The EXIT trap is set before anything changes: it stops owned processes, waits for them fail-closed, then block.ts finish measures the
 # production removal if it was not measured, restores anything still differing (emergency: no pass), compares every journaled guard
@@ -10,9 +13,11 @@
 set -euo pipefail
 umask 077
 part="${1:-}"
-case "$part" in codex|claude|recover) ;; *) echo "usage: run.sh codex|claude|recover" >&2; exit 2 ;; esac
+agent="${2:-}"
+case "$part" in codex|claude|recover) ;; discover) case "$agent" in gemini|agy|claude) ;; *) echo "usage: run.sh discover gemini|agy|claude" >&2; exit 2 ;; esac ;; *) echo "usage: run.sh codex|claude|recover|discover <agent>" >&2; exit 2 ;; esac
 repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
 b() { node "$repo/spikes/v1c-mcp-q/block.ts" "$@"; }
+d() { node "$repo/spikes/v1c-mcp-q/discover.ts" "$@"; }
 ip=("$repo/spikes/shared/in-profile.sh" --spike v1c-mcp-q)
 raw="$repo/.cache/spike-results/v1c-mcp-q/raw"
 proj="$repo/.cache/spike-projects/v1c-mcp-q"
@@ -21,11 +26,15 @@ wait_owned() { # in-profile cleanup, then a fail-closed wait on the recorded sup
   node "$repo/spikes/shared/in-profile.ts" cleanup "$1" a > /dev/null 2>&1 || true
   node "$repo/spikes/s8-otlp/collect.ts" waitsup "$1" a
 }
+dwait() { # discover: in-profile cleanup, then the same fail-closed supervisor wait for any agent and slot
+  node "$repo/spikes/shared/in-profile.ts" cleanup "$1" "$2" > /dev/null 2>&1 || true
+  d waitsup "$1" "$2"
+}
 nularr() { argv=(); local x_; while IFS= read -r -d '' x_; do argv+=("$x_"); done < <("$@"); } # bash 3.2: no mapfile -d
 stop() { echo "STOP: $1 Tell Claude." >&2; exit 1; }
 judge() { # the exit code of one in-profile call
   case "$1" in
-    99) stop "the start did not run in its expected folder (cwd check)." ;;
+    98|99) stop "the start did not run in its expected folder (cwd check)." ;;
     142) stop "a call passed its deadline (login screen, prompt or hang?)." ;;
     3|124|125|126|127) stop "the profile runner refused or could not run a call (code $1)." ;;
     153) stop "a file a call wrote reached the 8 MiB cap." ;;
@@ -33,6 +42,12 @@ judge() { # the exit code of one in-profile call
 }
 
 if [ "$part" = recover ]; then
+  dactive="$(d active)"
+  if [ -n "$dactive" ]; then
+    { dwait "$dactive" a && dwait "$dactive" b; } || stop "an owned $dactive process is still running; let it exit, then run recover again."
+    if d recover; then echo "RECOVERED: every changed file matched its recorded original again; this run gives no rows."; else stop "recover did not finish; do not delete the raw dir."; fi
+    exit 0
+  fi
   active="$(b active)"
   [ -n "$active" ] || { echo "nothing to recover"; exit 0; }
   wait_owned "$active" || stop "an owned $active process is still running; let it exit, then run recover again."
@@ -46,22 +61,146 @@ finish() {
   set +e
   if [ -n "$spid" ]; then kill "$spid" 2> /dev/null; wait "$spid" 2> /dev/null; fi
   if [ "$started" = 1 ]; then
-    if wait_owned "$part"; then b finish || { echo "FINISH: a guard did not MATCH or a restore failed: tell Claude, do not send rows" >&2; rc=1; }
+    if [ "$part" = discover ]; then
+      if dwait "$agent" a && dwait "$agent" b; then d finish || { echo "FINISH: a guard did not MATCH, a restore failed or a credential file changed: tell Claude, do not send rows" >&2; rc=1; }
+      else echo "STOP: an owned agent process is still running, so nothing was restored. When it has exited run: bash spikes/v1c-mcp-q/run.sh recover" >&2; rc=1; fi
+    elif wait_owned "$part"; then b finish || { echo "FINISH: a guard did not MATCH or a restore failed: tell Claude, do not send rows" >&2; rc=1; }
     else echo "STOP: an owned agent process is still running, so nothing was restored. When it has exited run: bash spikes/v1c-mcp-q/run.sh recover" >&2; rc=1; fi
     node "$repo/spikes/shared/in-profile.ts" block-end v1c-mcp-q > /dev/null 2>&1 || { echo "block-end found a leftover process: tell Claude" >&2; rc=1; }
   fi
   if [ "$rc" = 0 ] && [ "$finished" = 1 ]; then
     echo "== reduce (numberless rows; raw captures stay in .cache/spike-results/v1c-mcp-q/raw)"
-    b reduce || rc=1
+    if [ "$part" = discover ]; then d reduce || rc=1; else b reduce || rc=1; fi
     [ "$rc" = 0 ] && echo "DONE: send Claude the MATCH lines and the rows above."
   fi
   exit "$rc"
 }
 trap finish EXIT
 trap 'exit 130' INT TERM
-[ -z "$(b active)" ] || { echo "an earlier run did not finish: run  bash spikes/v1c-mcp-q/run.sh recover  first" >&2; exit 4; }
+[ -z "$(b active)$(d active)" ] || { echo "an earlier run did not finish: run  bash spikes/v1c-mcp-q/run.sh recover  first" >&2; exit 4; }
 node "$repo/spikes/shared/in-profile.ts" block-start v1c-mcp-q > /dev/null
 started=1
+if [ "$part" = discover ]; then
+  bin=""
+  if [ "$agent" = claude ]; then
+    bin="$(command -v claude)" || { echo "claude is not on PATH" >&2; exit 2; }
+    bin="$(node -e 'console.log(require("node:fs").realpathSync(process.argv[1]))' "$bin")"
+  fi
+  node_bin="$(command -v node)"
+  lay=() # Gemini step R: --gemini-layout unset|custom
+  x=0
+  dcall() { # <slot> <audit 0|1> <proj|cli> <capture>: one in-profile call of the argv in $argv. The collector spawns it with stdout/stderr on
+    # descriptors it opened itself (confined path, O_CREAT|O_EXCL|O_NOFOLLOW; review #1): no shell redirection ever writes under raw.
+    # Deadline 120 s, 8 MiB cap (153), cwd checked (98/99); a collector failure exits 3.
+    set +e
+    d call "$agent" "$1" "$2" "$3" "$4" ${lay[@]+"${lay[@]}"} -- "${argv[@]}"; x=$?
+    set -e
+    dwait "$agent" "$1" || stop "an owned agent process outlived cleanup."
+    judge "$x"
+  }
+  dop() { # <trial> <kind> <slot> <capture>: an offline registration, list or removal call, audited (--audit-net)
+    local where=proj
+    [ "$agent" = claude ] && where=cli
+    nularr d argv "$agent" "$2" "$1" "$bin"
+    dcall "$3" 1 "$where" "$4"
+  }
+  dprompt() { # <trial> <p1|p2> <prompt|prompt-allow>: one model prompt in plain in-profile (network available, never --audit-net)
+    nularr d argv "$agent" "$3" "$1" "$bin"
+    node "$repo/spikes/v1c-mcp-q/discover.ts" watch "$agent" "$1" "$2" 150 & # node itself, not d(): kill must reach the sampler
+    spid=$!
+    dcall a 0 proj "$1-$2"
+    kill "$spid" 2> /dev/null || true; wait "$spid" 2> /dev/null || true; spid=""
+    d l-prompt "$agent" "$1" "$2" "$x"
+  }
+  dcontrols() { # <r|l> <slot> <before|after>: TCP and DNS positive controls (and before: the quiet baseline) under the same combined profile
+    local k q
+    for k in tcp dns; do
+      set +e; "${ip[@]}" --audit-net "$agent" "$2" -- "$node_bin" "$repo/spikes/s10/control.ts" "$k" > /dev/null 2>&1; q=$?; set -e
+      d control "$agent" "$1" "$3" "$k" "$q"
+    done
+    if [ "$3" = before ]; then set +e; "${ip[@]}" --audit-net "$agent" "$2" -- "$agent" --version > /dev/null 2>&1; q=$?; set -e; d control "$agent" "$1" before quiet "$q"; fi
+  }
+  case "$agent" in gemini) layouts="default unset custom"; trials="dot-gemini cli-root" ;; agy) layouts="default"; trials="agy" ;; claude) layouts="mcp-json plugin-json"; trials="mcp-json plugin-json" ;; esac
+  d init "$agent"
+
+  echo "== step R: reference writes on a fresh $agent-b profile (no credentials, no model call, audited)"
+  "${ip[@]}" "$agent" b -- "$agent" --version > /dev/null
+  d version "$agent" b pre
+  dcontrols r b before
+  for layout in $layouts; do
+    lay=()
+    if [ "$agent" = gemini ] && [ "$layout" != default ]; then lay=(--gemini-layout "$layout"); fi
+    d r-snap "$agent" "$layout"
+    if [ "$agent" = claude ]; then
+      d market "r-$layout"
+      dop "r-$layout" market-add b "r-$layout-madd"; d r-exit "$agent" "$layout" "$x"
+      dop "r-$layout" install b "r-$layout-add"; d r-op "$agent" "$layout" add "$x"
+      dop "r-$layout" uninstall b "r-$layout-uninstall"; d r-exit "$agent" "$layout" "$x"
+      dop "r-$layout" market-remove b "r-$layout-remove"; d r-op "$agent" "$layout" remove "$x"
+    else
+      dop "r-$layout" add b "r-$layout-add"; d r-op "$agent" "$layout" add "$x"
+      dop "r-$layout" remove b "r-$layout-remove"; d r-op "$agent" "$layout" remove "$x"
+    fi
+    d r-restore "$agent" "$layout"
+  done
+  lay=()
+  dcontrols r b after
+  "${ip[@]}" "$agent" b -- "$agent" --version > /dev/null
+  d version "$agent" b post
+
+  echo "== step L: load proof on the signed-in $agent-a profile"
+  "${ip[@]}" "$agent" a -- "$agent" --version > /dev/null
+  d version "$agent" a pre
+  d snap-guard "d-$agent"
+  d l-snap "$agent"
+  dcontrols l a before
+  for trial in $trials; do
+    echo "== $trial: sole source, registration, list"
+    d l-sole "$agent" "$trial" || stop "a competing xaibo registration exists in $agent-a: the step is refused."
+    d l-grant "$agent" "$trial"
+    if [ "$agent" = claude ]; then
+      d market "$trial"
+      dop "$trial" market-add a "$trial-madd"; d l-op "$agent" "$trial" madd "$x"
+      dop "$trial" install a "$trial-add"; d l-op "$agent" "$trial" add "$x"
+      dop "$trial" plist a "$trial-plist"; d l-op "$agent" "$trial" plist "$x"
+    elif [ "$agent" = agy ] || [ "$(d l-plan "$trial")" = agent ]; then
+      dop "$trial" add a "$trial-add"; d l-op "$agent" "$trial" add "$x"
+    else
+      d l-place "$trial"
+    fi
+    d l-check "$agent" "$trial"
+    dop "$trial" list a "$trial-list"; d l-op "$agent" "$trial" list "$x"
+    echo "== $trial: first prompt, no approval or allow flag (deadline 120 s, no typing)"
+    dprompt "$trial" p1 prompt
+    set +e; d l-blocked "$agent" "$trial"; bl=$?; set -e
+    case "$bl" in
+      0) echo "== $trial: the native confirmation blocked the call: one exact-tool allowance prompt (supplementary)"; dprompt "$trial" p2 prompt-allow ;;
+      1) ;;
+      *) stop "the first stream could not be judged." ;;
+    esac
+    echo "== $trial: the agent's removal (information only), restore"
+    if [ "$agent" = claude ]; then
+      dop "$trial" uninstall a "$trial-uninstall"; d l-op "$agent" "$trial" uninstall "$x"
+      dop "$trial" market-remove a "$trial-remove"; d l-op "$agent" "$trial" remove "$x"
+    else
+      dop "$trial" remove a "$trial-remove"; d l-op "$agent" "$trial" remove "$x"
+    fi
+    d l-end "$agent" "$trial"
+  done
+  if [ "$agent" = gemini ]; then
+    echo "== precedence probe: every candidate at once, conflicting registrations (one prompt; exempt from the sole-source rule)"
+    d l-probe
+    dprompt probe p1 prompt
+    d l-end gemini probe
+  fi
+  dcontrols l a after
+  "${ip[@]}" "$agent" a -- "$agent" --version > /dev/null
+  d version "$agent" a post
+  d guard-compare "d-$agent" || stop "guard did not MATCH after discovery."
+  d done "$agent"
+  finished=1
+  exit 0
+fi
 b init "$part"
 
 if [ "$part" = codex ]; then

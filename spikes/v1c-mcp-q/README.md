@@ -48,6 +48,42 @@ Run from the repo root in your own terminal, with every Claude Code / Codex sess
    Do not paste terminal output from the starts.
 7. After Claude's review, delete `.cache/spike-results/v1c-mcp-q/raw`.
 
+## Discover part (record K r2.1, J-D discovery; D-C-10)
+
+Facts only: where Gemini CLI 0.46.0, agy 1.5.6 and Claude 2.1.340 (C2 plugin `xaibo-mcp@xaibo`) write and load a user-scope MCP server.
+No product code, no enablement.
+
+| File | Role |
+|---|---|
+| `discover-criteria.test.ts` | S-tests first: every row branch, Gemini/agy candidate stream shapes (UNVERIFIED: unknown = invalid), vocabulary |
+| `discover-criteria.ts` | Pure `evaluateDiscover`: D-W, D-K, D-T, D-B, D-U (step R); D-S, D-C, D-N, D-L, D-L2 (step L); D-H (Gemini probe); D-E, D-P, guard; Claude D-RF |
+| `discover.ts` | Collector: journal, step R snapshots/diffs/restore on a fresh `<agent>-b`, step L checked roots, sole-source scan, Gemini placement and precedence probe, Claude plugin dir, argv, launched-registration sampler, finish/recover, reduce |
+| `discover.test.ts` | Temp profiles only: round trips, restore, credential-file stop, sole-source refusal, probe setup, plugin dir shapes, argv, confinement |
+| `evidence/v1c-mcp-q-discover.json` | Written by reduce: numberless rows only |
+
+Method: step R runs the agent's own registration command (Gemini in three layouts) on a fresh `<agent>-b` profile under the combined
+audit profile and diffs a complete inventory; step L proves the load on the signed-in `<agent>-a` with exactly one registration (any other
+xaibo entry, plugin or marketplace, or a configuration source that cannot be read and parsed completely, refuses the step), a fresh normal
+start and one prompt. Each registration gets its own synthetic grant scope (project A: two sessions; B: one; C never granted), so the exact
+answer names the registration (D-L, and the Gemini probe winner D-H); the launched registration sampled from `ps` is supplementary only
+(D-Ls, D-Hs). D-E stays unverified at best: parent exits cannot show that no descendant was killed. Credential-named files are never
+backed up, restored, overwritten or deleted (nor their directories); a change is the row `credential-changed` yes/no. Captures are opened
+by the collector (O_CREAT|O_EXCL|O_NOFOLLOW), never by a shell redirection. A second prompt with the narrowest exact-tool allowance runs only when the first stream shows the native
+confirmation blocked the call (Gemini at most once, Claude once per declaration trial, agy never); it is D-L2, separate from D-C.
+
+### Owner runbook (discover)
+
+1. `npm run dist:mac` if the packaged app is older than the last src/ change (Claude says when).
+2. **Profiles signed in?** `gemini-a`, `agy-a`, `claude-a` (`bash spikes/shared/signin.sh gemini` / `agy` / `claude`, ending with MATCH). Do
+   not create `<agent>-b`: the run creates it fresh (an existing one it did not create stops the run).
+3. Run one agent at a time, every session of that agent closed: `bash spikes/v1c-mcp-q/run.sh discover gemini` (3-4 prompts),
+   `... discover agy` (1 prompt), `... discover claude` (2-4 prompts). No typing.
+4. If a run stops or is killed: `bash spikes/v1c-mcp-q/run.sh recover` and tell Claude. A message about a changed credential file means
+   the run left it untouched on purpose: tell Claude before anything else.
+5. **Send Claude** the MATCH lines and the rows printed after "reduce" only.
+6. After Claude's review, delete `.cache/spike-results/v1c-mcp-q/raw/discover`. The run itself never deletes a credential-named file
+   (also not in its data dir; it says so when it kept one): check those first, then delete the folder yourself.
+
 ## Privacy
 
 Raw (`.cache/spike-results/v1c-mcp-q/raw`, 0700/0600) holds the event streams, inventories (hashes), journal and backups of the

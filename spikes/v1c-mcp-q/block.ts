@@ -40,11 +40,12 @@ export type Part = 'codex' | 'claude';
 type Tree = Change['tree'];
 
 export class BlockError extends Error { readonly code: number; constructor(msg: string, code = 2) { super(msg); this.code = code; } }
-function die(msg: string, code = 2): never { throw new BlockError(msg, code); }
+export function die(msg: string, code = 2): never { throw new BlockError(msg, code); }
 const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
-const mk = (d: string) => mkdirSync(d, { recursive: true, mode: 0o700 });
-const put = (f: string, data: string | Buffer) => { mk(dirname(f)); writeFileSync(f + '.tmp', data, { mode: 0o600 }); renameSync(f + '.tmp', f); };
-const readJson = <T>(f: string): T | null => { try { return JSON.parse(readFileSync(f, 'utf8')) as T; } catch { return null; } };
+export const mk = (d: string) => mkdirSync(d, { recursive: true, mode: 0o700 });
+// review (discover #1): the temp name is created O_EXCL (a link planted there is removed, never followed); rename replaces, never follows
+export const put = (f: string, data: string | Buffer) => { mk(dirname(f)); rmSync(f + '.tmp', { force: true }); writeFileSync(f + '.tmp', data, { mode: 0o600, flag: 'wx' }); renameSync(f + '.tmp', f); };
+export const readJson = <T>(f: string): T | null => { try { return JSON.parse(readFileSync(f, 'utf8')) as T; } catch { return null; } };
 
 export interface Ctx { raw: string; rawBase: string; profiles: string; profilesBase: string; project: string; projectBase: string; resources: string }
 export function ctx(env: NodeJS.ProcessEnv = process.env): Ctx { // overrides: tests only
@@ -121,8 +122,8 @@ export function inventory(root: string, descend: (rel: string) => boolean = () =
   walk('');
   return out;
 }
-export function diffInv(tree: Tree, a: Inv, b: Inv): Change[] {
-  const out: Change[] = [];
+export function diffInv<T extends string = Tree>(tree: T, a: Inv, b: Inv): { tree: T; rel: string; kind: Change['kind'] }[] {
+  const out: { tree: T; rel: string; kind: Change['kind'] }[] = [];
   for (const rel of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort()) {
     const x = a[rel], y = b[rel];
     if (!x) out.push({ tree, rel, kind: 'added' }); else if (!y) out.push({ tree, rel, kind: 'deleted' }); else if (!isDeepStrictEqual(x, y)) out.push({ tree, rel, kind: 'modified' });
@@ -198,7 +199,7 @@ async function seed(dataDir: string): Promise<string[]> {
   db.close();
   return refs;
 }
-function deploy(c: Ctx, dataDir: string) {
+export function deploy(c: Ctx, dataDir: string) {
   const bin = join(dataDir, 'integrations', 'bin');
   mk(bin);
   for (const n of ['xaibo-mcp', 'xaibo-mcp-server']) {
@@ -254,7 +255,7 @@ export function version(c: Ctx, part: Part, label: string): string {
   put(rawp(c, part, 'version-' + label + '.json'), JSON.stringify({ version: before }));
   return before;
 }
-const guardRun = (cmd: 'snapshot' | 'compare', label: string) => spawnSync(process.execPath, [GUARD, cmd, label], { stdio: ['ignore', 'inherit', 'inherit'] }).status === 0;
+export const guardRun = (cmd: 'snapshot' | 'compare', label: string) => spawnSync(process.execPath, [GUARD, cmd, label], { stdio: ['ignore', 'inherit', 'inherit'] }).status === 0;
 export function snapGuard(c: Ctx, label: string) {
   const part = activePart(c) ?? die('no active run', 4), j = journal(c, part);
   j.guards.push(label);
@@ -314,7 +315,7 @@ export function qArgv(c: Ctx): string[] {
 let ownedFile: string | null = null;
 const lstartOf = (pid: number) => (spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '').trim();
 // ps lstart, e.g. 'Tue Dec  9 02:25:47 2026': whole field, real names and ranges (as s8 waitsup r6-1)
-const LSTART = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( [1-9]|[12]\d|3[01]) ([01]\d|2[0-3]):[0-5]\d:[0-5]\d \d{4}$/;
+export const LSTART = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( [1-9]|[12]\d|3[01]) ([01]\d|2[0-3]):[0-5]\d:[0-5]\d \d{4}$/;
 function owned(pid: number | undefined) {
   if (!pid || !ownedFile) die('start A could not record its helper process', 5);
   const cur = readJson<{ pid: number; lstart: string }[]>(ownedFile) ?? [], lstart = lstartOf(pid);
@@ -423,7 +424,7 @@ export async function lsof(c: Ctx, seconds: number) {
 }
 
 // ---- Part C1 --------------------------------------------------------------------------------------------------------------
-const absPath = (PATH: string) => PATH.split(':').filter((x) => isAbsolute(x)).join(':');
+export const absPath = (PATH: string) => PATH.split(':').filter((x) => isAbsolute(x)).join(':');
 /** The production CLI contract of the plugin route (adapters/claude/setup.ts cli()): env -i, HOME = TMPDIR parent = cwd = cli-home. */
 export function c1Argv(c: Ctx, kind: 'add' | 'remove' | 'prompt', claude: string, PATH: string): string[] {
   const j = journal(c, 'claude'), p = profileOf(c, 'claude'), cli = realpathSync.native(join(dataOf(c, 'claude'), 'integrations', 'cli-home'));
