@@ -30,10 +30,13 @@ export interface WriteApi extends LockClearApi {
   notifyPreview(profileId: string): Promise<ConnectReply>;
   notifyApply(previewId: string): Promise<ConnectReply>;
   notifyRemovalPreview(profileId: string): Promise<RemovalReply>;
+  /** V1C-T09b: the Xaibo MCP removal preview (revoke first, then still-owned entries); applied by removalApply. */
+  mcpRemovalPreview(profileId: string): Promise<RemovalReply>;
 }
 function request(api: WriteApi, a: DialogAction, send: Send): Promise<ConnectReply | RemovalReply | CleanupReply> {
   if (a.kind === 'telemetry') return send.kind === 'apply' ? (a.enabled ? api.telemetryApply(send.previewId) : api.removalApply(send.previewId)) : a.enabled ? api.telemetryPreview(a.profileId, send.replace === true) : api.telemetryRemovalPreview(a.profileId);
   if (a.kind === 'notify') return send.kind === 'apply' ? (a.enabled ? api.notifyApply(send.previewId) : api.removalApply(send.previewId)) : a.enabled ? api.notifyPreview(a.profileId) : api.notifyRemovalPreview(a.profileId);
+  if (a.kind === 'mcp') return send.kind === 'apply' ? api.removalApply(send.previewId) : api.mcpRemovalPreview(a.profileId); // V1C-T09b: removal only
   if (a.kind === 'tee') return send.kind === 'apply' ? (a.enabled ? api.connectApply(send.previewId) : api.removalApply(send.previewId)) : a.enabled ? api.teePreview(a.profileId) : api.teeRemovalPreview(a.profileId);
   if (send.kind === 'apply') return a.kind === 'connect' ? api.connectApply(send.previewId) : a.kind === 'cleanup' ? api.cleanupApply(send.previewId) : api.removalApply(send.previewId);
   return a.kind === 'connect' ? api.connectPreview(a.profileId, send.retention) : a.kind === 'cleanup' ? api.cleanupPreview(a.profileId) : api.removalPreview(a.kind === 'uninstall' ? null : a.profileId);

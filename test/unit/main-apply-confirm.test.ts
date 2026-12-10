@@ -155,3 +155,13 @@ test('lock-clear: its own question, button and closing sentence; the ask and the
   assert.deepEqual(parseServiceEvent({ v: 1, type: 'apply', id: 1, result: { status: 'done', kind: 'lock-clear', reply: { status: 'refused', code: 'lock-changed' } } }), { v: 1, type: 'apply', id: 1, result: { status: 'done', kind: 'lock-clear', reply: { status: 'refused', code: 'lock-changed' } } });
   assert.equal(parseServiceEvent({ v: 1, type: 'apply', id: 1, result: { status: 'done', kind: 'lock-clear', reply: { status: 'applied' } } }), null);
 });
+
+test('R-c-2: a grant edit (mcp-grant) changes no agent configuration file: neither its message nor its closing line claims one; the opt-in (mcp) still does', () => {
+  const EDITS = "Xaibo will change this agent's own configuration files.";
+  const g = applyDialog({ ...OFFER, kind: 'mcp-grant', items: [['agent', 'codex'], ['profile', PID], ['grant', 'After — Control: Off']] })!;
+  const last = g.detail.split('\n').at(-1)!;
+  assert.ok(last.length > 0 && !/configuration file/i.test(last), last);
+  assert.ok(!g.message.includes(EDITS), g.message);
+  const m = applyDialog({ ...OFFER, kind: 'mcp', items: [['agent', 'codex'], ['file', FILE], ['grant', 'After — Control: Off']] })!;
+  assert.equal(m.detail.split('\n').at(-1), EDITS, 'the opt-in edits the configuration');
+});

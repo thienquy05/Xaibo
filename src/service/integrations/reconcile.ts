@@ -10,7 +10,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isProfileKey } from '../../shared/hook-protocol.ts';
 import { isObj } from '../../shared/ipc.ts';
-import { pluginEvidence } from '../adapters/claude/setup.ts';
+import { mcpPluginEvidence, pluginEvidence } from '../adapters/claude/setup.ts';
 import type { Profile } from '../catalog/detect.ts';
 import { lockState } from '../config/lock.ts';
 import { parse as parseToml } from 'smol-toml';
@@ -25,10 +25,10 @@ export interface Reconciled {
 }
 export type ReconcileReport = { status: 'ready'; entries: Reconciled[] } | { status: 'blocked'; code: 'busy' | 'stale-lock' | 'lock-unknown' | 'bounds-unavailable' | 'manifest' };
 /** XAIBO-PROD-731 (V1B-T04b, review r1 #7): \`config\`: Codex config.toml (route codex-otel), in the same folder as \`file\`, so the same bounds. */
-export interface Target { dir: string; file: string; routes: Route[]; config?: string }
+export interface Target { dir: string; file: string; routes: Route[]; config?: string; /** V1C-J-C2: the routes `config` may hold (by agent) */ configRoutes?: Route[] }
 /** Whether a recorded entry belongs to this target (its file and route, or Codex's config.toml and codex-otel). */
 export const owns = (t: Target, e: ManifestEntry): boolean => (e.target === t.file && t.routes.includes(e.route))
-  || (!!t.config && path.dirname(t.config) === path.dirname(t.file) && e.target === t.config && (e.route === 'codex-otel' || e.route === 'codex-notify')); // review 7: same folder; XAIBO-PROD-736
+  || (!!t.config && path.dirname(t.config) === path.dirname(t.file) && e.target === t.config && !!t.configRoutes?.includes(e.route)); // review 7: same folder; XAIBO-PROD-736; V1C-T09a; V1C-J-C2: by agent
 
 /** Any Xaibo hook shim for `agent`, whatever its quoting (moved from connect.ts). */
 export const XAIBO_SHIM = (agent: string) => new RegExp(`xaibo-hook['"]?\\s+hook\\s+${agent}(\\s|$)`);
@@ -46,6 +46,9 @@ const AGENT: Record<Route, string> = {
   'report-setup': 'report', // XAIBO-PROD-589: set ops only, so no hook-array matching (no shim is named 'report')
   'claude-otel': 'claude', 'codex-otel': 'codex', // XAIBO-PROD-730: set values only
   'codex-notify': 'codex', // XAIBO-PROD-736: the root notify argv, a set value
+  'codex-mcp': 'codex', // V1C-T09a: the [mcp_servers.xaibo] table, a set value
+  'agy-mcp': 'agy', // V1C-J-C1: /mcpServers/xaibo in .gemini/config/mcp_config.json, a set value
+  'claude-mcp-plugin': 'claude', // V1C-J-E1; V1C-J-E2: read through mcpPluginEvidence, never values()
 };
 const exists = (p: string) => { try { lstatSync(p); return true; } catch { return false; } };
 const at = (doc: unknown, segs: string[]): unknown => segs.reduce<unknown>((v, k) => (Array.isArray(v) || isObj(v) ? (v as Record<string, unknown>)[k] : undefined), doc);
@@ -58,7 +61,7 @@ function values(e: ManifestEntry): ReconcileState {
   if (!cur) return 'disconnected-externally';
   let doc: unknown;
   // XAIBO-PROD-730: codex-otel's owned values are read from the parsed config.toml (cloned: smol-toml returns null-prototype objects)
-  if (e.route === 'codex-otel' || e.route === 'codex-notify') { try { doc = structuredClone(parseToml(cur.bytes.toString('utf8'))); } catch { throw new ConfigError('invalid-toml'); } }
+  if (e.route === 'codex-otel' || e.route === 'codex-notify' || e.route === 'codex-mcp') { try { doc = structuredClone(parseToml(cur.bytes.toString('utf8'))); } catch { throw new ConfigError('invalid-toml'); } }
   else { try { doc = JSON.parse(cur.bytes.toString('utf8')); } catch { throw new ConfigError('invalid-json'); } }
   const shim = XAIBO_SHIM(AGENT[e.route]);
   const seen = e.owned.map((o) => {
@@ -99,16 +102,19 @@ export function reconcile(o: {
     const hit = targets.find(([, t]) => !!t && owns(t, e));
     const r: Reconciled = { entry: e.id, route: e.route, profileId: hit?.[0].id ?? null, state: 'unreadable', cleanup: [], manual: [] };
     if (!hit?.[1]) return { ...r, reason: 'profile-unavailable' };
-    if (e.state === 'pending') return { ...r, state: 'pending-recovery' };
+    // V1C-J-E2: a claude-mcp-plugin entry in its durable cleanup phase is a removal that has not finished
+    if (e.state === 'pending' || (e.route === 'claude-mcp-plugin' && e.phase === 'cleanup')) return { ...r, state: 'pending-recovery' };
     if (!o.permitted(hit[1], hit[0])) return { ...r, reason: 'refused' }; // a root outside the write policy is never read
     if (e.partial) return { ...r, state: 'drifted' };
     // code review (run 197) 2: a legacy plugin entry names no plugin folder to compare (as removePlugin, never inferred)
-    if (e.route === 'claude-plugin' && !(e.profileKey && isProfileKey(e.profileKey))) return { ...r, reason: 'legacy' };
+    if ((e.route === 'claude-plugin' || e.route === 'claude-mcp-plugin') && !(e.profileKey && isProfileKey(e.profileKey))) return { ...r, reason: 'legacy' };
     try { // manifest-named paths only from validated names (a profile key, a backup UUID name)
       const copy = e.profileKey && isProfileKey(e.profileKey) ? path.join(o.dataDir, 'integrations', 'claude-plugin', e.profileKey) : null;
-      const { state, manual } = e.route === 'claude-plugin' ? plugin(hit[1], copy) : { state: values(e), manual: [] };
+      // V1C-J-E2 (scope section 4): the MCP plugin's evidence; never cleanup items (forgetting its record is the removal's no-CLI path)
+      const mcp = e.route === 'claude-mcp-plugin';
+      const { state, manual } = e.route === 'claude-plugin' ? plugin(hit[1], copy) : mcp ? { state: mcpPluginEvidence(hit[1].dir, o.dataDir, e.profileKey!), manual: [] } : { state: values(e), manual: [] };
       const backup = e.backup && BACKUP_NAME.test(e.backup) && exists(path.join(o.dataDir, 'integrations', 'backups', e.backup)) ? ['backup' as const] : [];
-      return { ...r, state, cleanup: state === 'disconnected-externally' ? ['manifest-entry', ...backup] : [], manual };
+      return { ...r, state, cleanup: state === 'disconnected-externally' && !mcp ? ['manifest-entry', ...backup] : [], manual };
     } catch (err) { return { ...r, reason: err instanceof ConfigError ? err.code : 'unreadable' }; }
   }) };
 }

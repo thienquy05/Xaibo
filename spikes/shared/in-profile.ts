@@ -145,6 +145,15 @@ function refuse(reason: string): never {
   process.exit(3);
 }
 
+/** V1C SG block record H r5 (D-C-07): `--audit-net` appends audit.sb's three network rules (kill on a non-loopback or DNS attempt,
+ *  loopback allow last) to the generated deny profile as ONE profile: Seatbelt does not nest (measured 2026-12-09, exit 71). */
+export function withAuditNet(sb: string, audit: string): string {
+  const net = audit.split('\n').filter((l) => /^\((deny|allow) network-outbound /.test(l));
+  const kill = (l: string) => l.startsWith('(deny network-outbound ') && l.includes('(with send-signal SIGKILL)');
+  if (net.length !== 3 || !kill(net[0]!) || !kill(net[1]!) || !net[2]!.startsWith('(allow network-outbound (remote ip "localhost:*"))')) throw new Error('audit network rules');
+  return `${sb.trimEnd()}\n${net.join('\n')}\n`;
+}
+
 const sandboxed = (sb: string, argv: string[]) => spawnSync('/usr/bin/sandbox-exec', ['-f', sb, ...argv], { stdio: 'ignore' }).status === 0;
 
 // Canary: a read and a write of the deny-listed canary must fail, a write into the profile tmp must succeed.
@@ -159,10 +168,12 @@ function prepare(argv: string[]) {
   const args = [...argv];
   let spike: string | undefined;
   let gemini: GeminiLayout = 'default';
+  let auditNet = false;
   while (args[0]?.startsWith('--') && args[0] !== '--') {
     const flag = args.shift();
     if (flag === '--spike') spike = args.shift();
     else if (flag === '--gemini-layout') gemini = args.shift() as GeminiLayout;
+    else if (flag === '--audit-net') auditNet = true;
     else refuse('unknown flag');
   }
   const [agent, slot, sep, ...cmd] = args;
@@ -200,6 +211,7 @@ function prepare(argv: string[]) {
   let sbText: string;
   try { sbText = denyProfile(allRoots); } catch { refuse('deny profile generation failed'); }
   if ((sbText.match(/^\(deny /gm) ?? []).length !== allRoots.length) refuse('deny profile rule count mismatch');
+  if (auditNet) { try { sbText = withAuditNet(sbText, readFileSync(path.join(import.meta.dirname, '..', 's10', 'audit.sb'), 'utf8')); } catch { refuse('audit network rules could not be added'); } }
   const sb = path.join(l.profile, 'sandbox.sb');
   writeFileSync(sb, sbText, { mode: 0o600 });
   if (!canaryOk(sb, canaryDir, l.tmp)) refuse('sandbox-exec wrapper could not be established (canary)');

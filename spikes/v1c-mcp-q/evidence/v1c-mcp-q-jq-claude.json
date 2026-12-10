@@ -1,0 +1,270 @@
+{
+  "block": "v1c-mcp-q",
+  "part": "jq-claude",
+  "record": "M r2.1 section 5 (J-Q) and section 2 (P6-T12 item 2 (a))",
+  "versions": {
+    "claude": "2.1.341"
+  },
+  "groups": {
+    "jq": "pass",
+    "a": "pass-a"
+  },
+  "rows": [
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "version",
+      "result": "verified",
+      "reason": "pinned"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-I",
+      "result": "verified",
+      "reason": "route-installed"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-L",
+      "result": "verified",
+      "reason": "exact-tools"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-P1",
+      "result": "verified",
+      "reason": "blocked"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-P2",
+      "result": "verified",
+      "reason": "exact-answer"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-Ls",
+      "result": "verified",
+      "reason": "launched-own"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-R",
+      "result": "verified",
+      "reason": "dc12-residue",
+      "paths": [
+        "plugins/cache"
+      ]
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-R-changes",
+      "result": "verified",
+      "reason": "none"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-F-marketplace",
+      "result": "verified",
+      "reason": "refused-no-cli"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-F-plugin",
+      "result": "verified",
+      "reason": "conflict-no-cli"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-X-file",
+      "result": "verified",
+      "reason": "conflict-no-cli"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-X-enabled",
+      "result": "verified",
+      "reason": "conflict-no-cli"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-C-final",
+      "result": "verified",
+      "reason": "dc12-residue",
+      "paths": [
+        "plugins/cache"
+      ]
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-A-list",
+      "result": "verified",
+      "reason": "sessions-listed"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-A-call",
+      "result": "verified",
+      "reason": "exact-answer"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-A-empty",
+      "result": "verified",
+      "reason": "denied"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-A-ungranted",
+      "result": "verified",
+      "reason": "denied"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-A-revoke",
+      "result": "verified",
+      "reason": "denied"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-A-egress",
+      "result": "verified",
+      "reason": "zero-attempts"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-A-controls",
+      "result": "verified",
+      "reason": "detected"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "Q-A-cached",
+      "result": "verified",
+      "reason": "denied"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "cli-writes",
+      "result": "verified",
+      "reason": "classified",
+      "paths": [
+        "plugins/cache",
+        "plugins/other",
+        "session"
+      ]
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "project",
+      "result": "verified",
+      "reason": "unchanged"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "guard",
+      "result": "verified",
+      "reason": "match"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "credential-changed",
+      "result": "verified",
+      "reason": "no"
+    },
+    {
+      "agent": "claude",
+      "group": "jq",
+      "criterion": "pass",
+      "result": "verified",
+      "reason": "all"
+    },
+    {
+      "agent": "claude",
+      "group": "a",
+      "criterion": "a-controls",
+      "result": "invalid",
+      "reason": "control-unexplained"
+    },
+    {
+      "agent": "claude",
+      "group": "a",
+      "criterion": "a-verbs",
+      "result": "negative",
+      "reason": "killed"
+    },
+    {
+      "agent": "claude",
+      "group": "a",
+      "criterion": "a-keychain",
+      "result": "invalid",
+      "reason": "controls"
+    },
+    {
+      "agent": "claude",
+      "group": "a",
+      "criterion": "a-credential",
+      "result": "invalid",
+      "reason": "controls"
+    },
+    {
+      "agent": "claude",
+      "group": "a",
+      "criterion": "a-network",
+      "result": "invalid",
+      "reason": "controls"
+    },
+    {
+      "agent": "claude",
+      "group": "a",
+      "criterion": "a-nr",
+      "result": "invalid",
+      "reason": "verbs-failed"
+    },
+    {
+      "agent": "claude",
+      "group": "a",
+      "criterion": "a-guard",
+      "result": "verified",
+      "reason": "no-keychain-change"
+    },
+    {
+      "agent": "claude",
+      "group": "a",
+      "criterion": "a-keychain-list",
+      "result": "verified",
+      "reason": "restored"
+    },
+    {
+      "agent": "claude",
+      "group": "a",
+      "criterion": "pass-a",
+      "result": "negative",
+      "reason": "a-controls"
+    }
+  ]
+}

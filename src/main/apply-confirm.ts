@@ -10,6 +10,7 @@ import { q, type GrantDialog } from './grants.ts';
 
 const EDITS = "Xaibo will change this agent's own configuration files.";
 const CLEANUP = "Xaibo removes only its own records and backups; the agent's files are not changed.";
+const GRANT_ONLY = "Only Xaibo's own access record changes; the agent's files are not changed."; // R-c-2: a grant edit writes no agent file
 const LOCK = 'This affects all integrations in this Xaibo data folder. Xaibo will check for unfinished changes afterward. Agent configuration, records and backups are kept.'; // XAIBO-PROD-613
 const OFFER_MS = 10_000;
 const CONFIRM_MS = 60_000; // under the operation lock; the settings routes run no CLI
@@ -18,7 +19,7 @@ const CLICK_MS = 750; // as grants: a click this soon after the dialog opened co
 const LABEL: Record<ApplyLabel, string> = {
   agent: 'Agent', profile: 'Profile ID', folder: 'Profile folder', scope: 'Scope', file: 'File', change: 'Change', value: 'Sets', retention: 'Retention',
   tee: 'Statusline tee', helper: 'Hook command', entries: 'Entries', 'real-entries': 'Entries on real profiles', records: 'Records removed',
-  backups: 'Backups removed', manual: 'Left for you to remove',
+  backups: 'Backups removed', manual: 'Left for you to remove', grant: 'Access', // V1C-T09a
 };
 const TEXT: Record<ApplyKind, { title: string; question: string; button: string }> = {
   connect: { title: 'Connect a real profile', question: 'Apply these configuration changes to a real agent profile?', button: 'Apply' },
@@ -29,11 +30,14 @@ const TEXT: Record<ApplyKind, { title: string; question: string; button: string 
   telemetry: { title: 'Send telemetry to Xaibo', question: 'Apply this telemetry configuration to a real agent profile?', button: 'Apply' },
   // XAIBO-PROD-739 (V1B-T06c2): the Codex notify wrapper on a real profile; the offer never lists the original notifier's arguments
   notify: { title: 'Set up Codex notify', question: 'Apply this notify configuration to a real Codex profile?', button: 'Apply' },
+  // V1C-T09a (design §6.17.2-3): every MCP opt-in and every widening grant edit, whatever the profile class; never a credential
+  mcp: { title: 'Allow Xaibo MCP access', question: 'Let this agent read Xaibo history with this access?', button: 'Allow access' },
+  'mcp-grant': { title: 'Change Xaibo MCP access', question: "Widen this agent's access to Xaibo history?", button: 'Save grants' },
 };
 
 /** The native confirmation for an offer; null when its escaped detail is over the budget (refused, never cut). */
 export function applyDialog(o: ApplyOffer): GrantDialog | null {
-  const t = TEXT[o.kind], last = o.kind === 'cleanup' ? CLEANUP : o.kind === 'lock-clear' ? LOCK : EDITS;
+  const t = TEXT[o.kind], last = o.kind === 'cleanup' ? CLEANUP : o.kind === 'lock-clear' ? LOCK : o.kind === 'mcp-grant' ? GRANT_ONLY : EDITS;
   const detail = [...o.items.map(([l, v]) => `${LABEL[l]}: ${q(v)}`), '', last].join('\n');
   if (detail.length > DETAIL_MAX) return null;
   return { type: 'warning', title: t.title, message: `${t.question}\n\n${last}`, detail, buttons: ['Cancel', t.button], defaultId: 0, cancelId: 0, noLink: true };

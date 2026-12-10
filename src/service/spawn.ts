@@ -1,12 +1,22 @@
-// The one sanctioned child_process module (lint rule, P1-T01). Fixed argv, never a shell, stdin closed, bounded time
+// The one sanctioned child_process module (lint rule, P1-T01). Fixed argv, never a shell (except the one constant liveness wrapper below,
+// which takes nothing from callers but positional arguments), stdin closed, bounded time
 // and output. The child gets its own process group, so a timeout or overflow kills its descendants too (a login
 // shell's children would otherwise hold the pipe open). Callers get a result, never a throw. A child killed by a signal
 // we did not send (e.g. the audit profile killing a network attempt, EC-60/M6) is logged as `child_killed`.
 import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import path from 'node:path';
 import type { Logger } from '../shared/log.ts';
 
-export interface RunOptions { timeoutMs: number; maxBytes: number; env?: NodeJS.ProcessEnv; log?: Logger; /** P6-T03 2b: a private dir for the plugin CLI */ cwd?: string }
+export interface RunOptions { timeoutMs: number; maxBytes: number; env?: NodeJS.ProcessEnv; log?: Logger; /** P6-T03 2b: a private dir for the plugin CLI */ cwd?: string;
+  /** V1C-J-E0 (record M section 2; P6-T12 item 2 b): the child's whole process group is killed when this process dies or the call
+   *  settles (descendants left behind at completion are stopped too). Requires an absolute file and an explicit env. */
+  liveness?: true }
+
+/** V1C-J-E0: a watcher in the child's own group waits on fd 3 (its other end is held only by this process; nothing is ever written) and
+ *  kills that group by id at EOF; the program runs with fd 3 closed. Constant: the file and its args are positional parameters only.
+ *  ponytail: a descendant that leaves the group (setsid) escapes, as it does the timeout kill. */
+const LIVENESS = '(read _ <&3; kill -s KILL -- -$$) </dev/null >/dev/null 2>&1 & exec /usr/bin/env -u PWD -u SHLVL -u OLDPWD -u _ "$@" 3<&-'; // the shell's own variables never reach the program
 export interface RunResult { code: number | null; signal: NodeJS.Signals | null; stdout: Buffer; timedOut: boolean; overflow: boolean; error: boolean }
 
 export const succeeded = (r: RunResult) => r.code === 0 && !r.timedOut && !r.overflow && !r.error;
@@ -92,8 +102,10 @@ export function run(file: string, args: readonly string[], o: RunOptions): Promi
     let overflow = false;
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
-    let child: ChildProcess;
+    let child: ChildProcess | undefined;
+    const release = () => { const p = child?.stdio[3]; if (p && !p.destroyed) p.destroy(); }; // V1C-J-E0: EOF for the watcher
     const finish = (code: number | null, error = false, signal: NodeJS.Signals | null = null) => {
+      release();
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -102,13 +114,20 @@ export function run(file: string, args: readonly string[], o: RunOptions): Promi
       resolve(r);
     };
     const killGroup = () => {
-      try { process.kill(-child.pid!, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
-      child.stdout?.destroy();
+      try { process.kill(-child!.pid!, 'SIGKILL'); } catch { child!.kill('SIGKILL'); }
+      child!.stdout?.destroy();
       finish(null); // do not wait for 'close': a descendant that left the group could hold the pipe
     };
+    // security review J-E0 1: no PATH lookup, no inherited env; R-b1-2: env would read a file containing '=' as an assignment
+    if (o.liveness && (!path.isAbsolute(file) || file.includes('=') || !o.env)) return finish(null, true);
     try {
-      child = spawn(file, args, { shell: false, detached: true, stdio: ['ignore', 'pipe', 'ignore'], env: o.env ?? process.env, ...(o.cwd ? { cwd: o.cwd } : {}) });
+      child = o.liveness
+        ? spawn('/bin/sh', ['-c', LIVENESS, 'sh', file, ...args], { shell: false, detached: true, stdio: ['ignore', 'pipe', 'ignore', 'pipe'], env: o.env, ...(o.cwd ? { cwd: o.cwd } : {}) })
+        : spawn(file, args, { shell: false, detached: true, stdio: ['ignore', 'pipe', 'ignore'], env: o.env ?? process.env, ...(o.cwd ? { cwd: o.cwd } : {}) });
     } catch { return finish(null, true); }
+    child.stdio[3]?.on('error', () => { /* the watcher's end went away with its group */ });
+    // the watcher holds the child end of fd 3 open, so 'close' would wait for it: release at exit (the watcher then stops leftovers)
+    if (o.liveness) child.on('exit', release);
     timer = setTimeout(() => { timedOut = true; killGroup(); }, o.timeoutMs);
     child.stdout!.on('data', (d: Buffer) => {
       size += d.length;

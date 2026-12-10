@@ -2,14 +2,14 @@
 // Close hides the window and collection continues; Quit stops the service, then exits. The service is supervised
 // (P1-T06): restarted with backoff, a fresh port brokered to the renderer after every start and every page load.
 import { app, BrowserWindow, dialog, ipcMain, Menu, MessageChannelMain, Notification, powerMonitor, shell, utilityProcess } from 'electron';
-import type { MessageBoxOptions, MessagePortMain, Tray } from 'electron';
+import type { MessageBoxOptions, MessagePortMain, OpenDialogOptions, SaveDialogOptions, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { release, tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { installCrashPolicy } from '../shared/crash.ts';
-import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseLaunchAsk, parseMissionAsk, parsePaintStats, parseWorktreeAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type ServiceCommand, type StartupReply, type MetricsReply } from '../shared/ipc.ts';
+import { AGENT_ID, IPC_VERSION, parseApplyAsk, parseGrantAsk, parseMcpControlAsk, parseLaunchAsk, parseMissionAsk, parsePaintStats, parseWorktreeAsk, type MissionAsk, type MissionReply, type ApplyOutcome, type GrantOutcome, type LaunchAgentInfo, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchReply, type ResumeOptionsReply, type ResumeTarget, type VsCodeReply, type RevealResult, type ServiceMetrics, type ServiceCommand, type StartupReply, type MetricsReply } from '../shared/ipc.ts';
 import { launchFlow, type NativeThread } from './launch/flow.ts';
 import { worktreeFlow } from './launch/worktree.ts';
 import { launchEmbedded } from './launch/embed.ts';
@@ -36,6 +36,7 @@ import { createTermBinder, createTermStatus } from './pty/osc7501.ts';
 import { composeQuit, createQuitFlow, failedDetail } from './pty/quit.ts';
 import { acpAgent, acpProfile, acpStored, bundledAcp, createAcpRegistry, NO_LOAD } from './acp.ts';
 import { createOwnedControl, homeOf } from './appserver/control.ts';
+import { createMcpControl, type McpControl } from './mcp-control.ts';
 import { createPtyBridge, ptyStubRow } from './pty/bridge.ts';
 import { ptyEnv } from './pty/env.ts';
 import { createMissionRuntime } from './missions/runtime.ts';
@@ -85,6 +86,12 @@ function start(dataDir: string) {
   let serviceMetrics: ServiceMetrics | null = null;
 
   const show = () => showWindow(win);
+  // V1C-T08b (security review M1): native sheets open on our window, so an MCP interrupt dialog never queues behind another one
+  let modals = 0;
+  const box = async (w: BrowserWindow, o: MessageBoxOptions) => { modals++; try { return await dialog.showMessageBox(w, o); } finally { modals--; } };
+  // R-c-4: the window's file sheets count too
+  const openSheet = async (w: BrowserWindow, o: OpenDialogOptions) => { modals++; try { return await dialog.showOpenDialog(w, o); } finally { modals--; } };
+  const saveSheet = async (w: BrowserWindow, o: SaveDialogOptions) => { modals++; try { return await dialog.showSaveDialog(w, o); } finally { modals--; } };
   let pageReady = false; // a port sent to a loading page is lost; did-finish-load sends one
   const sendPort = () => {
     if (!win || !pageReady) return;
@@ -96,11 +103,11 @@ function start(dataDir: string) {
   const grants = grantFlow({
     pickExecutable: async () => {
       if (!win || win.isDestroyed()) return null;
-      const r = await dialog.showOpenDialog(win, { title: 'Choose the agent executable to grant', properties: ['openFile'] });
+      const r = await openSheet(win, { title: 'Choose the agent executable to grant', properties: ['openFile'] });
       return r.canceled ? null : r.filePaths[0] ?? null;
     },
     realpath: (p) => realpathSync.native(p),
-    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
     send: (c) => supervisor.send(c),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),
@@ -109,7 +116,7 @@ function start(dataDir: string) {
   // XAIBO-PROD-600 (P6-T12 slice 2; D-P6-21): main owns the confirmation of a real-profile apply (apply-confirm.ts); the message
   // box is a sheet on our window and refused while it does not exist; only the apply button sends the binding.
   const applies = applyFlow({
-    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
     send: (c) => supervisor.send(c),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),
@@ -144,7 +151,7 @@ function start(dataDir: string) {
   // XAIBO-PROD-718 #13: a Cancel-default sheet on our window (options exactly as given); no window is answered as Cancel
   const sheet = async (o: MessageBoxOptions, showFirst = true) => {
     if (showFirst) show();
-    return win && !win.isDestroyed() ? (await dialog.showMessageBox(win, o)).response === 1 : false;
+    return win && !win.isDestroyed() ? (await box(win, o)).response === 1 : false;
   };
   // XAIBO-PROD-707 (D-A-15 C-M2, C-M3): one EC-20 lock for the embedded terminal, ACP, app-server channels (also by thread id) and
   // the launch flow's reservation (an embedded resume between its last check and its registration); the flow, ACP and app-server
@@ -155,7 +162,7 @@ function start(dataDir: string) {
     dataDir: dataDir!,
     info: launchInfo,
     uuid: randomUUID, now: Date.now, mono: () => performance.now(),
-    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
     spawner: launchStub ? { open: async (file) => { appendQuiet(launchStub, `${JSON.stringify({ script: readFileSync(file, 'utf8') })}\n`); unlinkSync(file); return true; } } : terminalSpawner,
     register: (row) => new Promise((resolve) => {
       const timer = setTimeout(() => { ackWaits.delete(row.key); resolve(false); }, 5_000);
@@ -205,7 +212,7 @@ function start(dataDir: string) {
     confirm: (d) => sheet(d, false),
     pickFolder: async () => {
       if (!win || win.isDestroyed()) return null;
-      const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+      const r = await openSheet(win, { properties: ['openDirectory', 'createDirectory'] });
       return r.canceled ? null : r.filePaths[0] ?? null;
     },
     // ponytail: protocol channels block removal only while main runs (live cwds, no durable reservation for protocol launches);
@@ -339,7 +346,7 @@ function start(dataDir: string) {
     },
     runtime: missions,
     send: (admission) => supervisor.send({ v: IPC_VERSION, type: 'missionAdmission', admission }),
-    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
     now: () => performance.now(),
     readContract: (id) => readContract(CONFIG_PATH, id),
     managed: () => managedState(),
@@ -348,8 +355,9 @@ function start(dataDir: string) {
       (p) => secureChain(p, (x) => { try { return lstatSync(x); } catch { return null; } }, MISSION_ROOT, hasAllowAcl)),
   });
   const missionApprovals = createApprovalFlow({ port: remoteMissions.port, facts: () => provision.facts(),
-    confirm: async (d) => (win && !win.isDestroyed() ? (await dialog.showMessageBox(win, d)).response === 1 : false),
+    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
     now: () => performance.now(), uuid: randomUUID, runtime: missions });
+  let mcpCtl: McpControl | null = null; // V1C-T08b: created with the channel registries below
   const supervisor = new Supervisor<MessagePortMain>({
     fork: () => utilityProcess.fork(path.join(here, '..', 'service', 'index.js'), [], {
       serviceName: 'xaibo-service', env: serviceEnv(trusted, { dataDir, packaged: app.isPackaged, resourcesPath: process.resourcesPath }),
@@ -364,9 +372,10 @@ function start(dataDir: string) {
       if (h.state === 'running') void owned.service(true); // V1A-T05 threat 13: control binds again for threads still loaded
     },
     onMission: (m) => remoteMissions.receive(m),
-    onExit: () => { void missions.serviceExit(); bridge.lost(); acp.serviceLost(); void owned.service(false); }, // review H1 (T11): a service exit stops every lease before any respawn; T07 review M1: terminal control is lost (input off); XAIBO-PROD-701 review M3: Agent protocol control is stale
+    onExit: () => { void missions.serviceExit(); bridge.lost(); acp.serviceLost(); void owned.service(false); mcpCtl?.serviceExit(); }, // review H1 (T11): a service exit stops every lease before any respawn; T07 review M1: terminal control is lost (input off); XAIBO-PROD-701 review M3: Agent protocol control is stale
     onSpawn: () => { remoteMissions.reset('restart'); serviceMetrics = null; grants.reset(); applies.reset(); for (const w of [...infoWaits.values()]) w(null); for (const w of [...targetWaits.values()]) w(null); for (const w of [...worktreeWaits.values()]) w(null); for (const w of [...ackWaits.values()]) w(false); for (const w of [...ownedAcks.values()]) w(false); sendPort(); }, // a new service process: no stale metrics (review L1), grant or apply flow
     onGrant: (g) => grants.receive(g),
+    onMcpControl: (e) => mcpCtl?.receive(e), // V1C-T08b
     onApply: (a) => applies.receive(a),
     onLaunchInfo: (l) => infoWaits.get(l.id)?.(l.agents),
     onWorktree: (w) => worktreeWaits.get(w.id)?.(w.result),
@@ -430,7 +439,7 @@ function start(dataDir: string) {
     log: (event, fields) => log.log(event, fields),
     ps: psSnapshot, kill, sleep,
     uuid: randomUUID,
-    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('acp', list); }, // XAIBO-PROD-710 (review M4)
+    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('acp', list); mcpCtl?.changed(); }, // XAIBO-PROD-710 (review M4); V1C-T08b
   });
   // XAIBO V1A-T05 (design .handoff/v1a-t05-design.md): Codex app-server channels main owns (appserver/control.ts): real hold, ps and
   // teardown; Deny and End are sheets on our window; the service acknowledges each control generation (its acpAck reply).
@@ -450,7 +459,7 @@ function start(dataDir: string) {
         supervisor.send(c);
       });
     },
-    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('owned', list); },
+    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('owned', list); mcpCtl?.changed(); }, // V1C-T08b: bindings re-checked on every change
     log: (event, fields) => log.log(event, fields),
     // XAIBO-PROD-709 (T05b review L3): the sheet names its destination and closes with Quit's signal (as ACP's End)
     confirm: (kind, detail, signal) => {
@@ -459,9 +468,20 @@ function start(dataDir: string) {
       return sheet({ type: 'warning', ...o, defaultId: 0, cancelId: 0, signal });
     },
   });
+  // V1C-T08b (plan V1C-T08 record F r4 section 4): MCP interrupt requests the service admitted; Review reaches it from the renderer (T08c).
+  mcpCtl = createMcpControl({
+    channels: { 'app-server': owned.mcp, acp: acp.mcp },
+    send: (c) => supervisor.send(c),
+    confirm: (d, signal) => sheet({ ...d, signal }),
+    push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('mcpControl', list); },
+    busy: () => modals > 0,
+    now: () => performance.now(),
+    log: (event) => log.log(event),
+  });
   const quitFlow = createQuitFlow({
     ...composeQuit([{ pending: () => ptys.pending(), admission: (open) => { ptys.admission(open); if (!open) bridge.abort(); else bridge.reopen(); }, endAll: async () => { const r = await ptys.endAll(); return { failed: r.failed, unresolved: r.left.map((h) => bridge.title(h) ?? 'Terminal') }; } }, acp,
-      { pending: () => owned.quitCount(), admission: (open) => owned.admission(open), endAll: () => owned.endAll() }]), // V1A-T05 review L8 // T03b review L11: End sheets close while Quit runs; XAIBO-PROD-701: one warning, PTYs and channels
+      { pending: () => owned.quitCount(), admission: (open) => owned.admission(open), endAll: () => owned.endAll() },
+      { pending: () => 0, admission: (open) => mcpCtl?.admission(open), endAll: async () => ({ failed: false }) }]), // V1C-T08b: Quit expires pending MCP requests // V1A-T05 review L8 // T03b review L11: End sheets close while Quit runs; XAIBO-PROD-701: one warning, PTYs and channels
     ask: async (n, signal) => {
       const o = { type: 'warning' as const, message: 'Quit with live terminals?', detail: `Quitting ends ${n} terminal${n === 1 ? '' : 's'} and their child processes. Unsaved work may be lost.`, buttons: ['Cancel', 'Quit Xaibo'], defaultId: 0, cancelId: 0 };
       // code review M-h, fix re-review H-1: always a sheet on the shown window (an app-modal box blocks main on macOS and cannot be
@@ -471,7 +491,7 @@ function start(dataDir: string) {
     // GA-1 a3 (§6.15.6): a teardown failure is visible before the shutdown: a fixed reason and the unresolved names (a sheet, as ask)
     failed: async (names, signal) => {
       show();
-      if (win && !win.isDestroyed()) await dialog.showMessageBox(win, { type: 'warning', message: 'Some terminals could not be ended', detail: failedDetail(names), buttons: ['Quit Xaibo'], defaultId: 0, signal });
+      if (win && !win.isDestroyed()) await box(win, { type: 'warning', message: 'Some terminals could not be ended', detail: failedDetail(names), buttons: ['Quit Xaibo'], defaultId: 0, signal });
     },
     // V1M-T15b review H2: the mission stops always finish (bounded by the supervisor budget) before the service is stopped
     shutdown: async () => { quitting = true; await owned.endAll().catch(() => null); await missions.quit().catch(() => null); await supervisor.stop(); }, // V1A-T05: idle channels too
@@ -502,7 +522,7 @@ function start(dataDir: string) {
     saving = true;
     try {
       const opts = { title: 'Save diagnostics', defaultPath: 'xaibo-diagnostics.json' };
-      const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+      const r = win ? await saveSheet(win, opts) : await dialog.showSaveDialog(opts);
       if (r.canceled || !r.filePath) return 'canceled';
       writeBundle(r.filePath, buildBundle({
         app: { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
@@ -547,7 +567,7 @@ function start(dataDir: string) {
   // JSON file and the service reads and validates it (bounded). Importing grants nothing.
   ipcMain.on('import-catalog', (e) => {
     if (!win || !fromOurWindow(e, win)) return; // import review L2: our window's main frame only
-    void dialog.showOpenDialog(win, { title: 'Choose an agent catalog entry', properties: ['openFile'], filters: [{ name: 'Agent catalog entry', extensions: ['json'] }] }).then((r) => {
+    void openSheet(win, { title: 'Choose an agent catalog entry', properties: ['openFile'], filters: [{ name: 'Agent catalog entry', extensions: ['json'] }] }).then((r) => {
       const file = r.filePaths[0];
       if (!r.canceled && file) supervisor.send({ v: IPC_VERSION, type: 'importCatalog', path: file });
     });
@@ -606,7 +626,7 @@ function start(dataDir: string) {
     switch (ask.op) {
       case 'intakeOpen': {
         if (!win || win.isDestroyed()) return { status: 'refused', code: 'unavailable' };
-        const r = await dialog.showOpenDialog(win, { title: 'Choose the repository for this mission', properties: ['openDirectory'] });
+        const r = await openSheet(win, { title: 'Choose the repository for this mission', properties: ['openDirectory'] });
         const pick = r.filePaths[0];
         if (r.canceled || !pick) return { status: 'cancelled' };
         let worktree: string;
@@ -661,7 +681,7 @@ function start(dataDir: string) {
         evidenceBusy = true;
         try {
           // T15i security review M1: the run removes any old record first, so only a native owner confirmation starts it
-          const yes = win && !win.isDestroyed() ? (await dialog.showMessageBox(win, { type: 'question', buttons: ['Cancel', 'Run check'], defaultId: 0, cancelId: 0,
+          const yes = win && !win.isDestroyed() ? (await box(win, { type: 'question', buttons: ['Cancel', 'Run check'], defaultId: 0, cancelId: 0,
             message: 'Run the mission containment check?', detail: 'Xaibo runs each sandbox control on this Mac and records the result. Mission checks stay off until it passes.' })).response === 1 : false;
           if (!yes) { out = { status: 'cancelled' }; break; }
           const r = await runEvidence({ dataDir: dataDir!, profilePath: CHECK_PROFILE, sandboxExec: SANDBOX_EXEC, probe: path.join(process.resourcesPath, 'bin', 'mission-probe'),
@@ -699,7 +719,7 @@ function start(dataDir: string) {
   });
   ipcMain.on('set-agent-path', (e, agent: unknown) => {
     if (!win || e.sender !== win.webContents || typeof agent !== 'string' || !AGENT_ID.test(agent)) return;
-    void dialog.showOpenDialog(win, { title: 'Choose the agent executable', properties: ['openFile'] }).then((r) => {
+    void openSheet(win, { title: 'Choose the agent executable', properties: ['openFile'] }).then((r) => {
       const file = r.filePaths[0];
       if (!r.canceled && file) supervisor.send({ v: IPC_VERSION, type: 'setPath', agent, path: file });
     });
@@ -720,6 +740,14 @@ function start(dataDir: string) {
   const loginItems: LoginItems = trusted.XAIBO_LOGIN_ITEM_STUB === '1' ? stubLoginItems(path.join(app.getPath('logs'), 'login-item-stub.json'))
     : { get: () => app.getLoginItemSettings().openAtLogin, set: (on) => app.setLoginItemSettings({ openAtLogin: on }) };
   ipcMain.handle('pty', (e, request: unknown) => (win && fromOurWindow(e, win) ? bridge.handle(request) : { ok: false, code: 'invalid' })); // XAIBO-PROD-689
+  // V1C-T08c (record F r4 section 5): MCP interrupt requests from our window only; the page sends a request id, main runs the T08b flow
+  ipcMain.handle('mcp-control', async (e, request: unknown) => {
+    const a = win && fromOurWindow(e, win) ? parseMcpControlAsk(request) : null;
+    if (!a || !mcpCtl) return { status: 'refused' };
+    if (a.op === 'list') return { status: 'list', entries: mcpCtl.list() };
+    if (a.op === 'dismiss') return { status: mcpCtl.dismiss(a.req) ? 'dismissed' : 'refused' };
+    return { status: await mcpCtl.review(a.req) };
+  });
   ipcMain.handle('owned', (e, request: unknown) => (win && fromOurWindow(e, win) ? owned.fromRenderer(e.sender.id, request) : { status: 'refused', reason: 'invalid' })); // V1A-T05: our window only; XAIBO-PROD-709 (review L5, code review L4): never 'start' from the renderer
   ipcMain.handle('acp', (e, request: unknown) => (win && fromOurWindow(e, win) ? acp.handle(request, e.sender.id) : { ok: false, code: 'invalid' })); // XAIBO-PROD-701: current window only
   ipcMain.handle('startup', (e, request: unknown): StartupReply => (fromOurWindow(e, win) ? answerStartup(request, loginItems) : { status: 'failed', code: 'invalid', enabled: null }));

@@ -1,0 +1,8 @@
+{
+  "main": "out/mcp/xaibo-mcp.mjs",
+  "mainFormat": "module",
+  "output": ".cache/sea/xaibo-mcp-server",
+  "useCodeCache": false,
+  "disableExperimentalSEAWarning": true,
+  "execArgvExtension": "none"
+}

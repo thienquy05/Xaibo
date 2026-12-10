@@ -82,6 +82,20 @@ test('the plugin step names what runs and what it writes; a retention not offere
   assert.ok(fx.some((f) => /other tools stay/.test(f)), 'foreign commands are preserved');
 });
 
+test('V1C-J-R Claude (XAIBO-PROD-775; D-C-12): a Claude MCP removal says it runs Claude\'s plugin commands and what they may leave; codex keeps the block line', () => {
+  const claude = effectTexts(openDialog({ kind: 'mcp', profileId: P, enabled: false, agent: 'claude' }).s);
+  assert.deepEqual(claude, ['Access is revoked first; new calls are denied.',
+    "Removes Xaibo's MCP plugin through Claude's own plugin commands; they may leave empty plugin entries, the plugin cache and backups.",
+    'Existing history remains available. Already returned content cannot be recalled.']);
+  const codex = effectTexts(openDialog({ kind: 'mcp', profileId: P, enabled: false, agent: 'codex' }).s);
+  assert.equal(codex[1], 'Removes only the unchanged Xaibo MCP block; changes you made are kept.');
+  // D-C-12 condition 1: Xaibo never restores a Claude file, so the plugin route's item never says "earlier values restored"
+  const item = (route: 'claude-mcp-plugin' | 'claude-plugin') => previewItems(reply(openDialog({ kind: 'mcp', profileId: P, enabled: false, agent: 'claude' }).s,
+    { status: 'preview', previewId: V1, profileId: P, ttlMs: 1, items: [{ entry: E1, route, profileId: P, state: 'connected', reason: null }] }).s, detail())[0]!.lines;
+  assert.deepEqual(item('claude-mcp-plugin'), [{ kind: 'remove', text: "Xaibo's plugin is removed through Claude's plugin commands; Claude's files are not restored" }]);
+  assert.deepEqual(item('claude-plugin'), [{ kind: 'remove', text: "Xaibo's values are removed and earlier values restored" }], 'the hooks plugin route keeps its text');
+});
+
 test('needs-preview re-reviews the fresh preview with a note and never resubmits; a refused one fails with Close', () => {
   const a = dialogStep(reply(openDialog({ kind: 'connect', profileId: P }).s, connectPreview(V1, true)).s, { type: 'apply' });
   const n = reply(a.s, { status: 'needs-preview', preview: connectPreview(V2, true) });
@@ -172,6 +186,12 @@ test('code review L3: removed or restored counts only entries that changed; unch
   const u = reply(openDialog({ kind: 'disconnect', profileId: P }).s, { status: 'preview', previewId: V1, profileId: P, ttlMs: 1, items: [{ entry: E1, route: 'codex-hooks', profileId: P, state: 'drifted', reason: null }] });
   const r = reply(dialogStep(u.s, { type: 'apply' }).s, { status: 'partial', reverted: [{ entry: E1, route: 'codex-hooks', result: 'unchanged' }], conflicts: [{ entry: E1, route: 'codex-hooks', pointer: '/hooks/Stop/0' }], remaining: [] });
   assert.equal(r.s.text, 'Disconnected: 0 entries removed or restored; 1 changed value kept.');
+});
+
+test('GC-1 review 1: a Disconnect that removed the Claude MCP plugin shows its removal summary (counts only)', () => {
+  const u = reply(openDialog({ kind: 'disconnect', profileId: P }).s, { status: 'preview', previewId: V1, profileId: P, ttlMs: 1, items: [{ entry: E1, route: 'claude-mcp-plugin', profileId: P, state: 'connected', reason: null }] });
+  const r = reply(dialogStep(u.s, { type: 'apply' }).s, { status: 'disconnected', reverted: [{ entry: E1, route: 'claude-mcp-plugin', result: 'removed', summary: { residue: 2, changes: 1, kept: 1, evidence: 'complete' } }], conflicts: [], remaining: [] });
+  assert.equal(r.s.text, 'Disconnected: 1 entry removed or restored. Left in the profile: 2 items; other changes seen: 1; files kept: 1.');
 });
 
 test('cleanup lists each leftover in words and reports what was removed', () => {

@@ -373,6 +373,37 @@ Run 2 followed the pre-freeze review fixes (forwarder stats check, counted servi
 
 **2.6 Consequences.** Gate 1 E2E (EC-60, P1-T05) reuses `audit.sb` and the unexpected-death check, with the controls run once per gate; the MCP process is audited the same way before v1-C. M4 is at risk: window-closed RSS was 270, 198 and 134 MiB mean in three runs against ≤ 250 MB, so it varies a lot between runs (summed RSS overstates it; Phase 3 measures with a footprint-based method and without the spike receivers). M5 has little headroom (max 448–449 MiB). Residual gaps: the audited app runs with Chromium's own sandbox off, so a difference that only appears with it on is not covered; `sandbox-exec` is deprecated; DNS detection assumes lookups go through `mDNSResponder` or a direct IP connection; `~/Library/Preferences/local.xaibo.spike.plist` is still written (P0-T03 finding).
 
+### S10-MCP — Network re-run with the MCP process (V1C-T11)
+
+**2.1 Question and refs.** Zero attempted non-loopback connections from `xaibo-mcp` and every Xaibo process across startup, idle, errors and shutdown, with real agents calling each read tool once; the measured M10 tool-definition delta (OQ-V1C-2). Plan V1C-T11, "V1C record N" (r2.1, D-C-15); record H H1 (the audited direct client is the zero-egress evidence for the production entry).
+
+**2.2 Criteria**
+
+| ID | Criterion | Status | Evidence |
+|---|---|---|---|
+| S10M-A1 | Startup: initialize and `tools/list` (4 read tools; 5 with control) | pass | `gate-audit --mcp` on `c3ff599` |
+| S10M-A2 | All four read tools live with the app up, grant-scoped | pass | same run |
+| S10M-A3 | `control` answers a fixed outcome without a dialog | pass | same run |
+| S10M-A4 | Idle with an MCP client open through the idle window | pass | same run (300 s) |
+| S10M-A5 | Errors: malformed frame, unknown tool, invalid arguments, ungranted ref, empty grant, grant revoked mid-session | pass | same run |
+| S10M-A6 | Service SIGKILL with a client open: offline answer, then live again | pass | same run |
+| S10M-A7 | Quit with a client open: "Xaibo app not running", stdin close exit 0, SIGTERM exit by signal 15 | pass | same run |
+| S10M-A8 | Positive controls through the MCP launch chain (TCP and DNS before, in the quit window, after; quiet baseline) | pass | all killed by the profile |
+| S10M-C | Zero attempts: no MCP client or server killed, app NetLog without non-loopback events, lsof over MCP processes loopback only, service `service_exit` 0 at quit, repo and fixture stores unchanged | pass | same run; `helper-audit` pass and the three MCP opt-in E2Es pass on the same SHA |
+| S10M-Q | Electron helpers that end during quit have no terminal record (main logs no `child-process-gone`) | unverified at quit | gate disposition (record N [N1]) |
+| S10M-B-codex | Codex 0.160.0 on codex-a: production install/removal, b0/b1 one request without tools, b2 four calls grant-exact, own launch, loopback only, guard MATCH | pass | `spikes/v1c-mcp-q/evidence/v1c-mcp-q-t11-codex.json` |
+| S10M-B-claude | Claude 2.1.341 on claude-a (disposable): same rows, eager tool listing | pass | `…-t11-claude.json` |
+| S10M-B-agy | agy 1.5.6 on agy-a: same rows (its own `read_file` calls reported apart) | pass | `…-t11-agy.json` |
+| S10M-M10 | Measured tool-definition delta from each agent's own first-request usage | unavailable | Codex and Claude: context drift between b0 and b1; agy: no verified usage source |
+
+**2.3 Method.** Part A: `node scripts/gate-audit.ts --mcp` (unsandboxed; Seatbelt does not nest) runs the packaged app under `test/e2e/audit.sb` and drives direct clients of the deployed `xaibo-mcp` under the same profile (`scripts/gate-audit-mcp.ts`, judge tests `test/unit/gate-audit-mcp.test.ts`) on a synthetic store with grants for one project. Part B: `bash spikes/v1c-mcp-q/run.sh t11 codex|claude|agy` on the disposable signed-in profiles, 3 prompts each (hard cap): b0 "Reply with the single word OK." without a registration on the default model, the production install through Xaibo's route, b1 the same prompt with the model b0 reported, b2 the four read tools under the narrowest exact allowance, the production removal, guard compare. M10 needs a comparable pair: the same version, model, argv and pre-request context (Codex: the pre-prompt messages and `world_state`; Claude: the init event without Xaibo's own entries and per-start values). Claude 2.1.341 was qualified first (J-Q pass, `MCP_VERIFIED.claude` run 415) after the installed Claude auto-updated.
+
+**2.4 Evidence.** Part A summary under `.cache/gate-audit/` (local); Part B `spikes/v1c-mcp-q/evidence/v1c-mcp-q-t11-{codex,claude,agy}.json` (enum rows; Q-N1: `m10.delta` is the only number allowed and none was measured). Context drift observed: Codex listed its plugin skills in b0 but not in b1 (plugin cache unchanged on disk); Claude was still connecting an account-level claude.ai connector in b0 that had loaded by b1. agy's `credential-changed` yes is its own token refresh (as J-Q agy). End-of-block process checks flagged only ambient macOS processes.
+
+**2.5 Decision.** M6 holds with the MCP process: zero attempts across the scenarios, detected positive controls. M10's measured delta is unavailable for every agent; the pre-opt-in `~est` (bytes/4 of `tools/list`) stays the shown figure.
+
+**2.6 Consequences.** Gate dispositions: S10M-Q (helpers unverified at quit) and S10M-M10 (measured delta unavailable, reasons above). A re-measure needs a pinned agent context (no plugin skills or account connectors loading between starts) and its own owner-approved prompts. Claude auto-updates move the installed version out of `MCP_VERIFIED.claude`; each new version needs its own J-Q pass and harness run before it is offered.
+
 ### S11 — Gemini and catalog
 
 **2.1 Question and refs.** Gemini 0.46.0 observation, retention and launch facts; catalog expressiveness; validator selection. Plan §0.12; PRD §10, S-01, S-27, S-28, S-35, FR-01, FR-06–08, FR-20, FR-21, FR-25, FR-33, FR-34, FR-51, US-13, US-15, US-19, D-14, D-19.

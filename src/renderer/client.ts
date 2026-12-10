@@ -4,6 +4,7 @@
 // and a new client; replies owed on the old one never arrive.
 import { type CatalogImportResult, type CompareFilter, type ProvisionalRow, accept, IPC_VERSION, isObj, parsePortMessage } from '../shared/ipc.ts';
 import type { SignInCommand } from './usage/sign-in-view.ts';
+import type { McpAccessWire, McpCandidatesReply, McpGrantPageReply, McpProposeReply, McpRevokeReply } from '../shared/ipc.ts';
 import type { CleanupReply, ConnectReply, LockClearPreviewReply, IntegrationDetailResult, IntegrationKey, IntegrationPageResult, PriceOp, RemovalReply, RetentionSetting, RevokeResult, RevokeTarget, SearchKey, SuppressedCursor } from '../shared/ipc.ts';
 import type { AgentStatus, Banner, CostDetail, Cursor, FileItem, HistoryCursor, HistoryFilter, HistoryKey, HistoryRow, LedgerFilter, MapGroup, MapNode, MCursor, ModelMarker, Named, OverlayOp, OverlayResult, Page, PortMessage, PortRequest, SessionDetail, SessionRow, SubagentItem, TCursor, ToolItem, TranscriptAt, TranscriptItem, UsageRecord } from '../shared/ipc.ts';
 
@@ -205,6 +206,14 @@ export function createClient(port: PortLike, push: Pushes) {
     async notifyPreview(profileId: string): Promise<ConnectReply> { return (await ask({ type: 'notifyPreview', profileId }, 'notifyPreview')).result; },
     async notifyApply(previewId: string): Promise<ConnectReply> { return (await ask({ type: 'notifyApply', previewId }, 'notifyApply')).result; },
     async notifyRemovalPreview(profileId: string): Promise<RemovalReply> { return (await ask({ type: 'notifyRemovalPreview', profileId }, 'notifyRemovalPreview')).result; },
+    /** V1C-T09b: Xaibo MCP: the opt-in preview (profile id + proposal), Revoke at the revision read, its removal preview, candidate pages. */
+    async mcpPreview(profileId: string, access: McpAccessWire): Promise<ConnectReply> { return (await ask({ type: 'mcpPreview', profileId, access }, 'mcpPreview')).result; },
+    async mcpRevoke(profileId: string, revision: number): Promise<McpRevokeReply> { return (await ask({ type: 'mcpRevoke', profileId, revision }, 'mcpRevoke')).result; },
+    async mcpRemovalPreview(profileId: string): Promise<RemovalReply> { return (await ask({ type: 'mcpRemovalPreview', profileId }, 'mcpRemovalPreview')).result; },
+    /** V1C-T09c: the saved grant pages and a proposed edit at the revision read. */
+    async mcpGrant(profileId: string, cursor: string | null): Promise<McpGrantPageReply> { return (await ask({ type: 'mcpGrant', profileId, cursor }, 'mcpGrant')).result; },
+    async mcpPropose(profileId: string, revision: number, access: McpAccessWire): Promise<McpProposeReply> { return (await ask({ type: 'mcpPropose', profileId, revision, access }, 'mcpPropose')).result; },
+    async mcpCandidates(list: 'profiles' | 'projects' | 'usage', cursor: string | null, filter: string | null): Promise<McpCandidatesReply> { return (await ask({ type: 'mcpCandidates', list, cursor, filter }, 'mcpCandidates')).result; },
     async overlay(op: OverlayOp): Promise<OverlayResult> { return (await ask({ type: 'overlay', op }, 'overlay')).result; },
     /** P4-T07a: the session's cost breakdown; null for an unknown session. */
     async cost(session: number): Promise<CostDetail | null> { return (await ask({ type: 'cost', session }, 'cost')).cost; },

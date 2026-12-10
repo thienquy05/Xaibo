@@ -3,12 +3,13 @@
 // claude-retention route (plan() guards it: only that value, never over a higher or unreadable one); managed policy wins
 // and is shown; one retention entry per settings.json. Disconnect is the engine's revert (the prior value back or the key
 // removed only while Xaibo's value is unchanged, else a conflict). Gemini: no offer until S11 runtime-verifies retention.
-import { readdirSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { readFile, RETENTION_DAYS, type ManifestEntry, type Op } from '../config/transaction.ts';
 import { codexOtelLayout } from '../config/toml-otel.ts';
 import { codexNotifyLayout, isWrapperArgv } from '../config/toml-notify.ts';
+import { codexMcpLayout } from '../config/toml-mcp.ts';
 import { claudeCleanup } from '../history/native-availability.ts';
 import { real } from '../config/bounds.ts';
 import { isObj } from '../../shared/ipc.ts';
@@ -171,6 +172,73 @@ export function codexNotifyOffer(codexHome: string, version: string | null, entr
   if (layout === 'absent') return { state: 'absent' };
   if (isWrapperArgv(notify)) return { state: 'conflict' };
   return { state: 'existing', layout };
+}
+
+// --- Xaibo MCP registration (V1C-T09a, XAIBO-PROD-762; plan V1C-T09 record G r4) --------------------------------------------------
+
+/** Q1 (D-C-05): a Codex version is offered only after the owner's disposable-profile Codex check qualifies it. 0.160.0 passed the SG block
+ *  on 2026-12-09 (V1C-T09e, D-C-09; spikes/v1c-mcp-q/evidence/v1c-mcp-q.json, part q, pass by H2). An unlisted version is never verified. */
+/** V1C-J-C2 (record L r2.1): agy is offered only for a version its own production qualification (J-Q) lists. 1.5.6 passed on 2026-12-09
+ *  (XAIBO-PROD-769; spikes/v1c-mcp-q/evidence/v1c-mcp-q-jq-agy.json, pass). An unlisted version is never verified. */
+/** V1C-J-Q Claude (record M r2.1 section 5; XAIBO-PROD-774): 2.1.340 passed J-Q on the disposable claude-a on 2026-12-09
+ *  (spikes/v1c-mcp-q/evidence/v1c-mcp-q-jq-claude.json, pass). Disposable profiles only (Q-M3): P6-T12 item 2 (a) was negative, so
+ *  MCP_PLUGIN_REAL stays false and real profiles are refused before this list is read. An unlisted version is never verified.
+ *  2.1.341 passed J-Q on claude-a on 2026-12-09 (XAIBO-PROD-776; evidence cd153e4, same file, pass); (a) negative again. */
+export const MCP_VERIFIED: Readonly<Record<'codex' | 'agy' | 'claude', readonly string[]>> = { codex: ['0.160.0'], agy: ['1.5.6'], claude: ['2.1.340', '2.1.341'] };
+/** V1C-J-E2 (record M r2.1 section 2, [M5]): the MCP plugin route stays refused on real profiles until P6-T12 item 2 (a) passes; flipping it
+ *  is its own owner-approved run. Independent of the hooks plugin's D-P6-21 A state. 2026-12-09 (evidence 9953d17; 2.1.341: cd153e4): (a) negative for 2.1.340 and 2.1.341
+ *  (the plugin verbs run /usr/bin/security, contact securityd and read the profile's .credentials.json). */
+export const MCP_PLUGIN_REAL = false;
+/** connected: Xaibo's entry is recorded; conflict: an mcp_servers.xaibo without it (never overwritten); layout: a file the block cannot
+ *  be appended to safely; unknown: unreadable; pending-qualification: a real Claude profile while MCP_PLUGIN_REAL is false (V1C-J-R Claude);
+ *  not-verified: Gemini CLI, an agy manual origin, an unqualified Claude executable. */
+export type McpOffer = { state: 'unverified' | 'connected' | 'conflict' | 'layout' | 'unknown' | 'absent' | 'pending-qualification' | 'not-verified' };
+/** R5: an otel or notify block added to this file when it had no final newline (two EOLs before it) cannot have its separator removed
+ *  while a later block follows, so the MCP block is refused there. */
+export const twoEolBlock = (entries: ManifestEntry[], file: string | null) =>
+  entries.some((e) => e.target === file && (e.route === 'codex-otel' || e.route === 'codex-notify') && (e.text?.prefix === '\n\n' || e.text?.prefix === '\r\n\r\n'));
+export function codexMcpOffer(codexHome: string, version: string | null, entries: ManifestEntry[], verified: readonly string[] = MCP_VERIFIED.codex): McpOffer {
+  // code review S4: a recorded registration stays connected whatever the version, so Revoke and Preview removal stay reachable
+  const file = realFile(codexHome, 'config.toml');
+  if (entries.some((e) => e.route === 'codex-mcp' && e.target === file)) return { state: 'connected' };
+  if (!version || !verified.includes(version)) return { state: 'unverified' };
+  let layout: ReturnType<typeof codexMcpLayout>;
+  try {
+    const cur = file ? readFile(file) : null;
+    if (!cur) return { state: 'absent' };
+    layout = codexMcpLayout(cur.bytes.toString('utf8'));
+  } catch { return { state: 'unknown' }; }
+  if (layout === 'conflict') return { state: 'conflict' };
+  return { state: layout === 'unsupported' || twoEolBlock(entries, file) ? 'layout' : 'absent' };
+}
+
+/** V1C-J-C2 (record L r2.1; security review 2): agy's offer for its one file <home>/.gemini/config/mcp_config.json. A recorded entry stays
+ *  connected whatever the version (Revoke and removal reachable); an exact listed version only; never absent while unverified; a missing
+ *  config folder, a non-object document or mcpServers is layout; an existing xaibo server is conflict; 0 bytes (agy's own empty file) is absent. */
+export function agyMcpOffer(file: string, version: string | null, entries: ManifestEntry[], verified: readonly string[] = MCP_VERIFIED.agy): McpOffer {
+  if (entries.some((e) => e.route === 'agy-mcp' && e.target === file)) return { state: 'connected' };
+  if (!version || !verified.includes(version)) return { state: 'unverified' };
+  let text: string | null;
+  try {
+    if (!lstatSync(path.dirname(file)).isDirectory()) return { state: 'layout' };
+    const cur = readFile(file);
+    text = cur ? cur.bytes.toString('utf8') : null;
+  } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { state: 'layout' } : { state: 'unknown' }; }
+  if (text === null || text === '') return { state: 'absent' };
+  let doc: unknown;
+  try { doc = JSON.parse(text); } catch { return { state: 'layout' }; }
+  const servers = isObj(doc) ? doc['mcpServers'] : null;
+  if (!isObj(doc) || (servers !== undefined && !isObj(servers))) return { state: 'layout' };
+  return isObj(servers) && Object.hasOwn(servers, 'xaibo') ? { state: 'conflict' } : { state: 'absent' };
+}
+
+/** V1C-J-E2 (scope section 2): Claude's offer for the profile's settings.json. A recorded claude-mcp-plugin entry stays connected whatever the
+ *  version (Revoke and removal reachable); a real profile while MCP_PLUGIN_REAL is false is refused before this (connect.ts mcpBase); a manual, out-of-range or
+ *  undetected executable is not-verified; an unlisted version unverified. Foreign or leftover traces refuse at preview (previewMcpPlugin). */
+export function claudeMcpOffer(file: string, catalog: Catalog | null, d: Detection | undefined, entries: ManifestEntry[], verified: readonly string[] = MCP_VERIFIED.claude): McpOffer {
+  if (entries.some((e) => e.route === 'claude-mcp-plugin' && e.target === file)) return { state: 'connected' };
+  if (!catalog || claudeConnectRoute(catalog, d, true) !== 'claude-plugin') return { state: 'not-verified' };
+  return d?.state === 'detected' && d.version && verified.includes(d.version) ? { state: 'absent' } : { state: 'unverified' };
 }
 
 /** The S8 Claude env keys (user settings.json, D-B-08): logs and metrics over OTLP/HTTP JSON to the loopback receiver; no traces

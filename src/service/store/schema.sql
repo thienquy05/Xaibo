@@ -712,7 +712,20 @@ CREATE TABLE projects (
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL UNIQUE CHECK (length(name) BETWEEN 1 AND 200),
   created_at INTEGER NOT NULL
-);
+, uid TEXT CHECK (uid IS NULL OR (length(uid) = 32 AND uid NOT GLOB '*[^0-9a-f]*')));
+CREATE UNIQUE INDEX projects_uid ON projects (uid);
+CREATE TRIGGER projects_uid_fill AFTER INSERT ON projects WHEN NEW.uid IS NULL
+BEGIN
+  UPDATE projects SET uid = lower(hex(randomblob(16))) WHERE id = NEW.id;
+END;
+CREATE TRIGGER projects_uid_new BEFORE INSERT ON projects WHEN NEW.uid IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'project uid is generated');
+END;
+CREATE TRIGGER projects_uid_once BEFORE UPDATE OF uid ON projects WHEN OLD.uid IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'project uid is immutable');
+END;
 CREATE TABLE quarantine (
   id INTEGER PRIMARY KEY,
   file_id INTEGER NOT NULL REFERENCES source_files(id),

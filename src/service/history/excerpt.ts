@@ -16,9 +16,9 @@ const PROMPT_SCAN = 8;
 // index has no subagent column) shows no excerpt; persist a "searched up to" marker if such sessions turn up.
 const WINDOW = 64;
 const EXCERPT_RECORD_MAX = 128 * 1024;
-/** A session's visible main-transcript records (parameter: session id). */
-export const VISIBLE = `e.session_id = ? AND e.source IN ('transcript', 'rollout') AND e.subagent_native_id IS NULL AND e.revision_status = 'current' AND e.injected = 0
-  AND e.kind NOT IN ('content-chunk', 'raw-chunk')`;
+/** A session's visible main-transcript records (parameter: session id); defined in the import-free leaf visible.ts (V1C-T05a). */
+import { VISIBLE } from './visible.ts';
+export { VISIBLE };
 
 /** At most `max` code points, the last an ellipsis when cut. */
 export const cutPoints = (s: string, max: number) => { const cp = [...s]; return cp.length <= max ? s : `${cp.slice(0, max - 1).join('')}…`; };

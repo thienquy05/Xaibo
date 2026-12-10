@@ -17,10 +17,12 @@ export type DialogAction = { kind: 'connect'; profileId: string } | { kind: 'dis
   | { kind: 'tee'; profileId: string; enabled: boolean } | { kind: 'telemetry'; profileId: string; agent: 'claude' | 'codex'; enabled: boolean; existing: boolean }
   /** XAIBO-PROD-739 (V1B-T06c2): the Codex notify row: enabled = the setup preview (original: the row's word on an existing notifier, until
    *  the preview decides), else the removal of its notify entry. */
-  | { kind: 'notify'; profileId: string; enabled: boolean; original: boolean };
+  | { kind: 'notify'; profileId: string; enabled: boolean; original: boolean }
+  /** V1C-T09b: the Xaibo MCP row's Preview removal (the opt-in is its own sheet, McpOptIn.tsx). */
+  | { kind: 'mcp'; profileId: string; enabled: false; agent: string }; // review L2: required, so no caller silently gets another agent's text
 export type ActionKind = DialogAction['kind'];
 /** The panel's buttons (the tee is its own toggle; telemetry has its rows). */
-export type PanelAction = Exclude<ActionKind, 'tee' | 'telemetry' | 'notify'>;
+export type PanelAction = Exclude<ActionKind, 'tee' | 'telemetry' | 'notify' | 'mcp'>;
 type CleanupPreview = Extract<CleanupReply, { status: 'preview' }>;
 export type Preview = ConnectPreview | RemovalPreview | CleanupPreview;
 export type Reply = ConnectReply | RemovalReply | CleanupReply;
@@ -98,24 +100,31 @@ export function dialogStep(s: DialogState, e: DialogEvent): { s: DialogState; se
         if (p && p.status === 'preview') return { s: { ...s, phase: 'review', preview: p, expired: false, text: CHANGED } };
         return { s: { ...s, phase: 'failed', text: p ? refusalFor(s.action.kind, p.code) : 'The configuration changed since the preview. Close and open it again.' } };
       }
-      const ok = outcomeText(s.action.kind, r, (s.action.kind !== 'telemetry' && s.action.kind !== 'notify') || s.action.enabled);
+      const ok = outcomeText(s.action.kind, r, (s.action.kind !== 'telemetry' && s.action.kind !== 'notify' && s.action.kind !== 'mcp') || s.action.enabled);
       return { s: { ...s, phase: ok.done ? 'success' : 'failed', text: ok.text } };
     }
   }
 }
 
 const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
-const removed = (kind: ActionKind, o: ConnectOutcome) => (kind === 'tee' ? { done: true, text: `Status-line tee off${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.` } : { done: true, text: `${kind === 'uninstall' ? 'Uninstalled from all profiles' : 'Disconnected'}: ${n(o.reverted.filter((x) => x.result !== 'unchanged').length, 'entry', 'entries')} removed or restored${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.` });
+/** b12: one short line from a removal summary (counts and the evidence status, never labels); empty without one. */
+function summaryLine(o: ConnectOutcome): string {
+  const s = o.reverted.find((x) => x.summary)?.summary;
+  if (!s) return '';
+  const more = s.evidence === 'missing' ? ' (no pre-install record to compare)' : s.evidence === 'truncated' ? ` (${s.omitted ?? 0} more not counted)` : '';
+  return ` Left in the profile: ${n(s.residue, 'item')}; other changes seen: ${s.changes}; files kept: ${s.kept}${more}.`;
+}
+const removed = (kind: ActionKind, o: ConnectOutcome) => (kind === 'tee' ? { done: true, text: `Status-line tee off${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.` } : { done: true, text: `${kind === 'uninstall' ? 'Uninstalled from all profiles' : 'Disconnected'}: ${n(o.reverted.filter((x) => x.result !== 'unchanged').length, 'entry', 'entries')} removed or restored${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.${summaryLine(o)}` }); // GC-1 review 1: Disconnect/Uninstall show the b12 summary too
 function outcomeText(kind: ActionKind, r: Reply, enabled = true): { done: boolean; text: string } {
   // XAIBO-PROD-732 (review r1 #6), XAIBO-PROD-739 (design §6.16.4; T06c2 design review 4): a conflict keeps the modal; history
   // always stays. XAIBO-PROD-750 (V1B-CL #12): one block, the noun differs; telemetry also says its access was removed.
-  if (kind === 'notify' || kind === 'telemetry') {
-    const noun = kind === 'notify' ? 'Codex notify' : 'Telemetry';
+  if (kind === 'notify' || kind === 'telemetry' || kind === 'mcp') {
+    const noun = kind === 'notify' ? 'Codex notify' : kind === 'mcp' ? 'Xaibo MCP' : 'Telemetry';
     if (r.status === 'applied') return { done: true, text: 'Configured · waiting for first data.' };
     if (enabled && r.status === 'partial') return { done: false, text: `${noun} may be partly configured. Check the panel before trying again.` }; // diff review NIT-3
     if ((r.status === 'disconnected' || r.status === 'partial') && 'remaining' in r) {
-      if (r.conflicts.length) return { done: false, text: `Configuration conflict — your changes were kept (${n(r.conflicts.length, 'changed value')}). ${kind === 'telemetry' ? 'Access was removed; the' : 'The'} configuration needs review.` };
-      if (r.status === 'disconnected' || (!r.remaining.length && r.code === undefined)) return { done: true, text: `${noun} removed. Existing history remains available.` };
+      if (r.conflicts.length) return { done: false, text: `Configuration conflict — your changes were kept (${n(r.conflicts.length, 'changed value')}). ${kind === 'telemetry' ? 'Access was removed; the' : kind === 'mcp' ? 'Access was revoked; the' : 'The'} configuration needs review.` };
+      if (r.status === 'disconnected' || (!r.remaining.length && r.code === undefined)) return { done: true, text: `${noun} removed. Existing history remains available.${summaryLine(r)}` };
     }
     // diff review 1: after an apply, unknown means the result is unknown (it may have been applied): the shared words, never "Nothing was changed"
     if (kind === 'notify' && r.status === 'refused') return { done: false, text: r.code === 'unknown' ? refusalText(r.code) : refusalFor('notify', r.code) };
@@ -207,8 +216,8 @@ const NOTIFY_REFUSALS: Record<string, string> = {
 const refusalFor = (kind: ActionKind, code: string) => (kind === 'notify' ? NOTIFY_REFUSALS[code] : undefined) ?? refusalText(code);
 
 export const actionTitle = (a: DialogAction, agent: string) =>
-  a.kind === 'notify' ? (a.enabled ? 'Codex notify' : 'Remove Codex notify') : a.kind === 'telemetry' ? `${a.enabled ? 'Telemetry' : 'Remove telemetry'}: ${agent}` : a.kind === 'tee' ? `Turn ${a.enabled ? 'on' : 'off'} the status-line tee: ${agent}` : a.kind === 'uninstall' ? 'Full Uninstall: all profiles' : `${a.kind === 'connect' ? 'Connect' : a.kind === 'disconnect' ? 'Disconnect' : 'Clean up'} ${agent}`;
-export const applyLabel = (a: DialogAction) => (a.kind === 'notify' ? (a.enabled ? 'Apply selected changes' : 'Remove Codex notify') : a.kind === 'telemetry' ? (a.enabled ? 'Apply selected changes' : 'Remove telemetry') : a.kind === 'tee' ? `Turn ${a.enabled ? 'on' : 'off'} tee` : { connect: 'Apply selected changes', disconnect: 'Disconnect', uninstall: 'Uninstall from all profiles', cleanup: 'Clean up' }[a.kind]);
+  a.kind === 'mcp' ? 'Remove Xaibo MCP' : a.kind === 'notify' ? (a.enabled ? 'Codex notify' : 'Remove Codex notify') : a.kind === 'telemetry' ? `${a.enabled ? 'Telemetry' : 'Remove telemetry'}: ${agent}` : a.kind === 'tee' ? `Turn ${a.enabled ? 'on' : 'off'} the status-line tee: ${agent}` : a.kind === 'uninstall' ? 'Full Uninstall: all profiles' : `${a.kind === 'connect' ? 'Connect' : a.kind === 'disconnect' ? 'Disconnect' : 'Clean up'} ${agent}`;
+export const applyLabel = (a: DialogAction) => (a.kind === 'mcp' ? 'Remove Xaibo MCP' : a.kind === 'notify' ? (a.enabled ? 'Apply selected changes' : 'Remove Codex notify') : a.kind === 'telemetry' ? (a.enabled ? 'Apply selected changes' : 'Remove telemetry') : a.kind === 'tee' ? `Turn ${a.enabled ? 'on' : 'off'} tee` : { connect: 'Apply selected changes', disconnect: 'Disconnect', uninstall: 'Uninstall from all profiles', cleanup: 'Clean up' }[a.kind]);
 
 export interface Line { kind: 'add' | 'remove' | 'note'; text: string }
 /** check: required (one selected group), on/off (deselectable), null (not selectable). */
@@ -251,7 +260,9 @@ export function previewItems(s: DialogState, d: IntegrationDetail): Item[] {
     } else if (o) out.push({ id: 'retention', title: `Transcript retention: not offered (${OFFER[o.reason] ?? o.reason})`, check: null, lines: [] });
     return out;
   }
-  if ('profileId' in p) return p.items.map((i) => ({ id: i.entry, title: `${ROUTE[i.route]} · ${profileText(d, i.profileId)}`, check: null, lines: [{ kind: i.state === 'connected' ? 'remove' : 'note', text: OUTCOME[i.state] + (i.reason ? ` (${i.reason})` : '') }] }));
+  // V1C-J-R Claude (XAIBO-PROD-775; D-C-12 condition 1): Xaibo never restores a Claude file on the MCP plugin route
+  const outcome = (i: RemovalItem) => (i.route === 'claude-mcp-plugin' && i.state === 'connected' ? "Xaibo's plugin is removed through Claude's plugin commands; Claude's files are not restored" : OUTCOME[i.state]);
+  if ('profileId' in p) return p.items.map((i) => ({ id: i.entry, title: `${ROUTE[i.route]} · ${profileText(d, i.profileId)}`, check: null, lines: [{ kind: i.state === 'connected' ? 'remove' : 'note', text: outcome(i) + (i.reason ? ` (${i.reason})` : '') }] }));
   const pid = s.action.kind === 'cleanup' ? s.action.profileId : null;
   return p.items.map((i) => {
     const e = d.entries.find((x) => x.entry === i.entry);
@@ -274,6 +285,10 @@ export function effectTexts(s: DialogState): string[] {
     case 'uninstall': return ['Removes every Xaibo integration listed, in every profile. Session history is kept, and Xaibo stays installed.'];
     case 'disconnect': return ['Session history is kept.'];
     case 'cleanup': return ["Only Xaibo's own leftovers are removed."];
+    // V1C-T09b (design §6.17.3): revoke first, then only still-owned unchanged entries; history stays
+    // V1C-J-R Claude (XAIBO-PROD-775; D-C-12 condition 2): Claude's removal runs its own plugin commands, which leave residue
+    case 'mcp': return ['Access is revoked first; new calls are denied.', s.action.agent === 'claude' ? "Removes Xaibo's MCP plugin through Claude's own plugin commands; they may leave empty plugin entries, the plugin cache and backups."
+      : 'Removes only the unchanged Xaibo MCP block; changes you made are kept.', 'Existing history remains available. Already returned content cannot be recalled.'];
     case 'telemetry': { // XAIBO-PROD-732 (design §6.16.4, D-B-08, D-B-10; review r1 #5): fixed disclosures
       const a = s.action;
       if (!a.enabled) return ['Existing history remains available.', 'Puts the configuration back as it was; values you changed since are kept.'];

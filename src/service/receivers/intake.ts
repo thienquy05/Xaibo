@@ -198,6 +198,8 @@ export interface HooksOptions extends IntakeOptions {
   replayIntervalMs?: number;
   /** PROD-549: least time between pass starts when replayNow brings one forward (default REPLAY_NOW_MIN_MS). */
   replayNowMinMs?: number;
+  /** V1C-T06 (record D r3 section 2): MCP live reads on the same socket (boot supplies the verifier and the answer). */
+  mcp?: SocketOptions['mcp'];
 }
 /** socket: the listening server, null while none listens (a failed listen is retried). */
 export interface Hooks { intake: Intake; readonly socket: SocketServer | null; replay: Promise<ReplayResult>; close(): Promise<void>;
@@ -303,7 +305,7 @@ export async function startHooks(o: HooksOptions): Promise<Hooks> {
   const replayNow = () => { if (stopped) return; if (running) { again = true; return; } soon(); };
   const listen = async (): Promise<boolean> => {
     try {
-      const s = await startSocketServer({ dataDir: o.dataDir, onEnvelope: (e) => intake.deliver(e, true), ...(o.log ? { log: o.log } : {}), reports });
+      const s = await startSocketServer({ dataDir: o.dataDir, onEnvelope: (e) => intake.deliver(e, true), ...(o.log ? { log: o.log } : {}), reports, ...(o.mcp ? { mcp: o.mcp } : {}) });
       if (stopped) { await s.close(); return false; } // closed while it was starting
       socket = s;
       if (down) { down = false; o.log?.log('hook_socket_listening'); }

@@ -313,6 +313,8 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
   }
 
   // review M2: a closed channel's requests stay listed with their outcome (disconnected)
+  /** V1C-T08b: a channel MCP control may act on: running, controlled by this Xaibo, its client open. */
+  const mcpLive = (c: Channel) => c.running && c.authority === 'controlled' && !c.client.closed();
   function view(c: Channel): AcpView {
     return { handle: c.handle, title: c.title, session: c.session, agent: c.agent, profile: c.profile, profileLabel: c.profileLabel, nativeId: c.nativeId, authority: c.authority,
       active: c.client.active(), permission: c.permission, pending: c.client.pending(), coverage: [...c.client.coverage(), ...(c.gap ? [GAP] : [])] };
@@ -412,6 +414,31 @@ export function createAcpRegistry(d: AcpRegistryDeps) {
       }
     },
     refresh,
+    /** V1C-T08b (record F r4 section 4): the MCP control adapter. Turns are the in-flight session/prompt rpc ids (client-local) as
+     *  strings; interrupt compares and writes in one synchronous step; evidence comes only from the channel's own client. */
+    mcp: {
+      target(gen: string, k: { agent: string; profile: string; sessionId: string }): { handle: string; turn: string | null } | null {
+        const c = [...channels.values()].find((x) => x.gen === gen);
+        if (!c || !mcpLive(c) || c.agent !== k.agent || c.profile !== k.profile || c.nativeId !== k.sessionId) return null;
+        const t = c.client.turn();
+        return { handle: c.handle, turn: t === null ? null : String(t) };
+      },
+      controlled: (h: string, gen: string): boolean => { const c = channels.get(h); return !!c && c.gen === gen && mcpLive(c); },
+      evidence(h: string, turn: string): 'current' | 'stopped' | 'ended' | 'lost' {
+        const c = channels.get(h);
+        if (!c || !c.running) return 'ended'; // the process exit was observed (a closed client alone proves nothing: code review 2)
+        if (String(c.client.turn()) === turn) return mcpLive(c) ? 'current' : 'lost';
+        const s = c.client.settled();
+        if (s && String(s.id) === turn) return s.stop === 'cancelled' ? 'stopped' : s.stop === 'closed' ? 'lost' : 'ended'; // closed: settled by the close, not the agent
+        return s && s.id > Number(turn) ? 'ended' : 'lost'; // a later prompt settled: prompts run one at a time
+      },
+      interrupt(h: string, gen: string, turn: string): 'written' | 'changed' | 'refused' | 'uncertain' {
+        const c = channels.get(h);
+        if (!c || c.gen !== gen || !mcpLive(c) || String(c.client.turn()) !== turn) return 'changed';
+        const answered = c.client.pending().length > 0; // interrupt() answers pending requests cancelled before session/cancel (EC-88 order)
+        return c.client.interrupt() ? 'written' : answered ? 'uncertain' : 'refused'; // code review 3: answers may have gone out
+      },
+    },
     /** Live channels, reservations, exited channels with processes left and failed teardowns (Quit covers all of them). */
     pending: () => reserved + [...channels.values()].filter(busyProcs).length,
     /** GA-3 d1: the cwds of channels whose processes may live (a worktree in use) */

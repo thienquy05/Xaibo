@@ -699,7 +699,7 @@ No new MVP navigation entries for these later capabilities. Linked deltas supply
 | Skills/MCP inspector S-17 | DD6 §6.16.3: independent configured, loaded/connected and called/activated facets with source/scope/time, never an evidence ladder. |
 | Embedded terminal S-20 / app-server S-22 / ACP S-30 | Proposed DD4 §6.15: attached terminal, owned protocol requests, authority/disconnect and Quit. External remains default; ACP requires verified per-operation capabilities. Awaiting owner approval. |
 | Worktrees S-39 / terminal status S-40 | Proposed DD4 §6.15.5/§6.15.7: write/copy/removal previews and inferred facet. Engine evidence does not qualify interactive copy or OSC reporting. Awaiting owner approval. |
-| MCP grant UI S-21 | Reuse scope fieldset and confirmation; disclosure that agent/provider may receive results and masking is best effort; no grant layout now. |
+| MCP grant UI S-21 | Proposed DD7 §6.17: per-profile MCP opt-in, disclosure/overhead, scoped grants, revoke and exact interrupt confirmation; awaiting review and owner approval. |
 | Usage broker S-41 | Off by default, per-profile/provider disclosure names host, credential source, data, interval and global off action. CRED applies; key entry one-shot broker channel and displayed only as a 4-character suffix; no key input layout now. |
 | Local diagnostics S-44 | DD6 §6.16.5: Settings diagnostics, V1B-T12 retention/size, unavailable future rows and existing owner-started masked bundle. |
 | Telemetry S-19 / Codex notify S-18 | DD6 §6.16.4: independent default-off profile opt-ins, exporter preservation, diff/port consent and reversible removal. |
@@ -1088,6 +1088,163 @@ All inherit §6.13, §5.4 focus restoration, one batched polite announcer and in
 
 **Owner open points (resolved: approved by the owner 2026-12-04, D-B-03).** Approve or revise the local Compare placement, profile inspector disclosure and Settings diagnostics placement as one design delta after Claude's diff-only review. No setup-record exception is requested; source qualification, implementation and acceptance checks remain outstanding. S8 producer/version/auth/content/IDE qualification, fuller S13 category evidence and T12 instrumentation remain prerequisites, never design promises. Gemini remains deferred; broker/guard rows remain unavailable. Approval does not waive any unrun or negative evidence.
 
+### 6.17 Xaibo MCP server (v1-C; design delta 7)
+
+**Status: Approved by the owner 2026-12-08 (D-C-02).** Revision 3: owner-directed simplification using 21st reference structures (structure only). Codex design for V1C-T02; Claude review (13 diff + 4 visual findings, all applied); browser-checked mock.
+Binding scope: plan v1-C, Phase setup record V1C-T01 (owner-approved 2026-12-08), decisions A–I; S-21, FR-40..43, P1, §11 and M10.
+This delta changes presentation only. The setup record overrides older task text: Claude/Codex registration only; interrupt only; no resume or standing control permission.
+References (structure only, 21st.dev): settings [Server Settings Toggle](https://21st.dev/@cnippet-dev/components/v-toggle-14), [Field with Switch Toggle](https://21st.dev/@cnippet-dev/components/v-field-18); access [Permission Grant](https://21st.dev/@syeddhasnainn/components/permission-grant); consent [OAuth Consent Card](https://21st.dev/@supabase/components/oauth-consent-react); picker [Checkbox](https://21st.dev/@originui/components/checkbox).
+Take row/card/table/checklist structure only: Xaibo §2 fonts, colors, spacing and flat surfaces remain; no source component installation, shadows or dependencies.
+
+#### 6.17.1 Placement and row states
+
+Agent Map → Agents → selected agent/profile → integration panel → **Optional sources**, following §6.16.4.
+Add **Xaibo MCP** after existing optional rows; no new area, navigation tab, inspector facet or Connect default.
+Each registration belongs to one requesting agent+profile. The grant's readable agents/profiles/projects are separate destination scopes.
+Base Connect, hooks, telemetry and notify never enable MCP; MCP removal never removes those integrations.
+The panel header retains agent/profile. Each settings row has name + state, one short description and one trailing action; no extra hint lines or stacked buttons. Details carries registration, route, scope, qualification/version evidence and last verified time; credentials never appear.
+
+| State | Compact row / action |
+|---|---|
+| Off | `[agent] · [profile] · Off` / `Read selected history.` → **Preview**. |
+| Preview | `Preview` / `No changes applied.` The open sheet owns consent; Cancel leaves Off. |
+| On | `On`, with short `Interrupts on` suffix only when enabled → **Edit**. On means verified registration plus a valid grant, not a tool receipt. Revoke and Preview removal move to editor Details. |
+| Needs attention / pending request | `Needs attention` or `Interrupt requested`, one specific short reason → **Review**; never silently reapply or auto-open confirmation. |
+| Unavailable / Claude route pending | One muted line `Not verified: Claude, Gemini CLI, agy`; Details gives each agent’s specific reason, including `Claude support not verified yet`. No enable action until the route qualifies. |
+
+Claude C1 is offered only after disposable-profile qualification proves the complete transactional route; no direct `.claude.json` edit.
+If C1 cannot qualify, use qualified C2 (separate `xaibo-mcp@xaibo` plugin), otherwise `Claude registration unavailable — [reason]`.
+The pending state does not start qualification or ask for sign-in. Record the qualified route in the preview, never silently switch routes after consent.
+Codex uses the owned `[mcp_servers.xaibo]` block in profile `config.toml`; Claude's hooks plugin remains separate.
+Registration scope is local/user only, with its exact target shown. `Local` never authorizes a repository file write: no `.mcp.json` or other repo file changes.
+
+#### 6.17.2 Opt-in sheet, disclosure and overhead
+
+**Preview** opens a Permission Grant structure: small §4 history icon, question **Let [agent] read Xaibo history?**, sentence `Choose what [agent] can read.`, tinted **Can** / **Can't** box, compact project checklist, **Allow interrupts** switch Off, overhead line, collapsed **Details**, then **Cancel** / **Allow access**.
+Visible scope line names readable agents/profiles and duration: `[agent] / [profile] · Until revoked`. Changing those selections and opting into separate usage-history scopes are available in Details; no default All. Turning usage history On reveals explicit scope choices before consent; no scope is preselected. The project list is always visible.
+The complete P1 disclosure is dense but visible before Allow access, including re-enable; it is split across the capability box and caution, never hidden in Details:
+
+| Block | Literal content / selection-aware behavior |
+|---|---|
+| Can (read-only) | `In the projects you pick:` then `Read session titles, project names and paths`; `Read short excerpts (up to 500 characters) of prompts, responses, thinking and tool input/output`; `Read usage and cost, agent/profile names, models, times and live status`. |
+| Can't (read-only) | `Change anything`; `See projects you did not pick`; `Interrupt unless you allow it`. |
+| Caution | `Results go to the agent's model provider. Masking is best effort; agents may act on text in results.` Masking is not a guarantee of confidential-content removal; retain that exact clarification in Details. |
+
+The box follows the current selection: no session scope means no session-read Can items; with interrupts On add `Request an interrupt after your confirmation`, replace `Change anything` with `Change configuration or grants`, and replace the interrupt restriction with `Interrupt without your confirmation or resume a session`. Usage history adds `Read selected account usage history across projects`; never imply that account history is project-filtered.
+Details retains same-uid disclosure `Registration grants do not isolate other programs running as your OS user.` and `Xaibo itself makes no model calls or non-loopback connections.` These are technical limits; provider movement, data categories, masking and injection risk remain visible above consent.
+
+Details summary: `4 read tools: sessions, session, search, usage.` Control adds one tool only when enabled; it permits interrupt requests only.
+Results are marked as data; agents may still follow text in them. Excerpts are pageable, not a bound on cumulative disclosure. Responses remain sanitized and bounded: 20 items/page by default, item text ≤500 characters, snippets ≤200 characters, serialized responses ≤8 KiB including metadata/errors, with truncation and progressing pagination.
+
+| Overhead field | Exact display / evidence |
+|---|---|
+| Overhead line | `~[N] tokens ~est per request (~[M] with interrupts)`, N from four-tool `tools/list`, M from all five definitions; each is a full total. The mock computes ~859 and ~1003 from synthetic fixtures. |
+| Method (design/Details only) | UTF-8 bytes ÷ 4, rounded up to a whole token; compute each variant independently from the serialized definitions to be registered. Actual prompt overhead varies by agent. |
+| Definition availability | Both estimates are computed locally from built-in definitions before Preview; no live call needed. Integrity/computation failure → `Token overhead unavailable — tool definitions unavailable`, Needs attention, Apply disabled. |
+| Measured prompt-token delta | `Measured prompt-token delta: [N] tokens` only from the qualified per-agent T11 source, with enabled/disabled conditions, cache treatment and attribution limits. Otherwise `Measured prompt-token delta unavailable — not qualified`. |
+
+The definition estimate and measured prompt delta are distinct. Never label the estimate measured, project dollars from it, or call a model/API to fill the UI.
+M10 live measurement is an owner-started T11 activity: Claude `message.usage`, Codex `token_count`; unavailable sources require an explicit gate disposition.
+The overhead line appears in sheet/editor; with interrupts selected, lead with the five-tool total and put the read-only total in parentheses. “Per request” means a model request including these definitions, not measured tokens per tool call; caching/deferred loading may change actual overhead (Details). Show a required route reload note only when applicable. Missing live measurement never blocks Allow access/Save; the selected definition estimate must exist.
+
+Collapsed native **Details** in the opt-in sheet holds **Configuration preview**: all affected files outside repositories, route/argv (credential-free), registration scope, owned additions/removals, grant scope before/after and Control Off/On before/after. Keep the visible Can/Can’t and project checklist complete without opening it; errors/conflicts appear outside Details and block consent.
+Show a wrapped unified diff plus text summary using existing preview components. Private credential values/paths exposing credentials are omitted; label `Credential: stored privately; not displayed`.
+A foreign entry with the same name refuses Apply. Changed executable/config/grant evidence invalidates the preview and requires a fresh Preview; no overwrite or automatic fallback.
+**Allow access** invokes the existing Apply transaction: FR-32 pending intent/private backup/postcondition/restart reconciliation and main-owned native confirmation for real-profile configuration changes (`apply-confirm.ts`), Cancel / Allow access and 750 ms click guard. Its service-owned offer items explicitly list all grant scopes before/after and Control Off/On, in addition to the configuration changes.
+No authorized orphan may remain after partial apply: access stays denied until registration and grant reconcile. While applying, prevent duplicate actions; unknown result → `Outcome unavailable — review current state`, no blind Retry.
+After verified apply, show `Xaibo MCP enabled`; **Revoke** covers undoing access. No Keep/Undo step. Safe configuration restoration remains the separate Preview removal transaction; `Access removed; configuration needs review` distinguishes revoke from unresolved cleanup.
+An agent restart/reload note appears only when required by that qualified route: `Reload the agent to use the updated tools.` No active test prompt.
+
+#### 6.17.3 Grant editor
+
+Use the same permission-card structure with question **Change [agent] access?**, sentence `Choose what [agent] can read.`, selection-aware Can/Can’t box, explicit scope/duration line, then **Cancel** / **Save grants**. These MCP data grants remain separate from root/probe/setup-write and launch grants.
+Project checkbox rows follow Origin UI’s label/check structure with Xaibo native checkboxes. Usage history and interrupts use settings rows with one labeled switch each; no repeated hints. Requesting registration and readable agent/profile remain identifiable in the scope line; editable identities and technical facts sit in Details. Fields:
+
+| Field | Selection and helper copy |
+|---|---|
+| Agents | Explicit allowed destination agents; no default All. `Only selected agents are readable.` |
+| Profiles | Explicit profiles belonging to those agents. Changing agent clears incompatible selections with `[n] selections removed` announced; no silent clearing or cross-profile expansion. |
+| Projects | Explicit effective project identities, with human labels and **Why grouped** detail; `Project moves change access on the next call.` |
+| Usage history | **Usage history** switch Off initially; description `Selected account scopes, across projects.` On reveals explicit **Usage scopes** choices with agent/profile binding and scope label/time evidence. No selected scope means no grant; missing/ambiguous scopes are unavailable, never All. |
+| Control | **Allow interrupts** switch Off on a new grant; editing reflects saved state. Description `Ask before each interrupt.` No resume; Save never confirms an outstanding request. |
+
+Scope lists stay bounded/paged with `[n] selected` (§5.2); show a project filter only when more than 8 projects are available. Filtering/paging retains selections and never selects unseen items. `New projects are not included.` sits in Details, with grouping/move facts; clearing incompatible selections still announces `[n] selections removed`.
+Readable projects follow the persisted effective grouping: manual project override first, else repository identity, else exact cwd. Do not rediscover repositories during a call.
+Why grouped exposes the grouping source and exact identity locally; duplicate display labels remain distinguishable. Manual moves override repository membership, including authorization.
+A valid session grant needs an agent, profile and project; otherwise no session access. A usage-only grant is valid with an explicit unambiguous usage scope and no session scope; it grants no session reads or interrupt. Disable Apply/Save only when neither scope is valid: `Select session access or a usage scope.`
+No profiles/projects → `No profiles available` / `No projects available`; explain the unavailable source with no automatic broad grant.
+A separate usage-scope grant authorizes account-level history; it does not expand session/project access. Session/project grants alone never expose account history or its counts.
+Session usage aggregates use retained, visible, grant-filtered session rows, never the monthly ledger's purged contributions. Trash, purging and uncleared suppressions stay excluded from every result/count/aggregate.
+`Filters can only narrow this grant.` Server-side validation intersects requested filters with current grants on every call, before querying; saved scope is not a client-side filter.
+Control enablement does not widen data scope. Interrupt also needs current session visibility and live ownership; PTY-only, external and detached sessions are unavailable for this action.
+**Save grants** first validates a service-owned proposal and rechecks the registration. Any added agent/profile/project/usage scope or enabling interrupt (including mixed widen/narrow edits) requires main-owned confirmation; renderer sends registration/proposal ids only.
+The editor does not duplicate the before/after scope summary. Main shows it in the native confirmation on widening Save: fetch the bound offer from the service and follow `grants.ts` grantFlow: native warning, Cancel default, 750 ms click guard, complete scope before/after and Control Off/On. Recheck current grant/proposal binding immediately before commit; missing/oversize/stale offer refuses the save.
+Pure narrowing and Revoke go directly to the service, with current-revision validation. Retain edits on failure; conflicting/stale grant → `Grant changed — review current scope`, fresh evidence before another save.
+Saving any grant change expires pending confirmations; do not silently carry consent across revisions.
+**Revoke**, in editor Details alongside **Preview removal**, immediately denies new calls and pending control, then reports `Access revoked`. Already returned content cannot be recalled from the agent/provider.
+Revoke does not require config deletion or an additional confirmation. **Preview removal** separately previews safe removal; revoke first, then delete only still-owned unchanged entries; conflicts preserve edits.
+Re-enable requires a new explicit preview and grant; no undo silently restores revoked access. Existing local Xaibo history remains available.
+
+#### 6.17.4 Interrupt confirmation and expiry
+
+Incoming control requests never focus the dialog automatically. Each request has an `Interrupt requested` entry in Dashboard attention queue (A2) and the requesting registration’s agent/profile integration panel row (D-C-05; destination facts stay in Review), with **Review**; announce kind/destination once, without untrusted content.
+Review passes only the pending-request id to main; main fetches the authoritative offer. One native dialog at a time; other entries stay queued, and a busy flow retains its entry for explicit Review, never automatic opening. There is no time limit; identity/grant changes still expire requests.
+Client `notifications/cancelled` for the pending tool call expires that request; requester disconnect does likewise. Hidden/minimized windows retain entries without focus theft or automatic modal opening. No OS notification unless §6.10 eligibility/copy rules apply.
+Review opens one main-owned native warning, reusing `grants.ts`/`apply-confirm.ts` safe quoting, bounded complete details, Cancel default and protected explicit click; over-budget/missing identity refuses consent rather than truncating.
+The native dialog (compact OAuth Consent Card structure in the specimen) is titled **Interrupt this turn?** with three key/value rows; no duplicated question or separate transport/action row:
+
+| Row | Complete consent facts |
+|---|---|
+| Session | Full safely escaped title + exact session identity, destination agent/profile and `Controlled here`. No transport name; never print ACP in UI. Current channel/generation stays verified internally. |
+| Turn | Exact authoritative current turn/request identity; optional minimal identifying excerpt. Missing identity refuses consent; never truncate consent facts to fit. |
+| Requested by | Requesting registration label + exact registration identity + requesting agent/profile, fetched from the authoritative offer. |
+
+Consequence: `Only this turn stops.` Buttons **Cancel**, **Interrupt**; Cancel focused/default, Enter from details never confirms. This one-shot consent grants no future requests or standing permission.
+
+No editing or substituting the action/target in this dialog. Interrupt approves only this one request, once; no always-allow choice.
+Internally bind registration id, grant revision, exact session identity, control generation, action, and targeted turn/request identity. The control schema is version 1, action interrupt only; reject other versions/actions.
+Immediately before execution main resolves the authoritative channel and rechecks authorization, visibility, control enabled, current ownership/generation and exact turn. Renderer/MCP-supplied IDs alone never establish authority.
+Turn/grant/authority change → main aborts/closes the native dialog via its AbortSignal (`confirmGrant`/`confirmEnd` pattern) and sends nothing; native buttons cannot be changed while open. The panel/attention entry shows `Request expired — nothing interrupted`. Main’s final binding recheck refuses a late Interrupt click; a fresh request needs fresh Review, never interrupts a replacement turn.
+Requester disconnect or service restart also expires/cancels the request; late/replayed confirmation is rejected and cannot apply to a newer request. No response or Cancel means no action.
+Dispatch → `Requested`, aligned with §6.15.2; acceptance alone never proves `Turn stopped`. Retain Requested until eligible acknowledgement/outcome evidence, with failure explicit. Lost execution reply → `Interrupt outcome unavailable`; reconcile before any new action, never retry automatically.
+
+#### 6.17.5 Offline, states and accessibility
+
+App quit/service unavailable: reads return timestamped history with `as_of`; `Live state unavailable — Xaibo is not running`. Never display cached live state as current.
+Control returns `App not running — nothing interrupted`; do not launch Xaibo or queue execution automatically. A running service permits live reads under a valid read grant with control Off.
+The MCP process is a stdio reader, opens SQLite read-only, validates the private grant on every call even while Xaibo is quit, and never writes the database.
+Revocation already persisted remains effective offline. UI grant changes require the service; show `Grant changes unavailable — service not running` until it returns.
+Store-version mismatch → `Xaibo version mismatch`; no query or guessed compatibility. Unknown/malformed/missing grants fail closed, including counts and usage history.
+
+| §6.13 state | Applied MCP contract |
+|---|---|
+| Empty | No session matches → `No sessions in this grant`; narrowing filters may offer Reset filters, never expand the grant. Scope lists use the empty copy in §6.17.3. |
+| Loading | `Loading MCP state` / `Loading grants` / `Applying changes`; retain previous labeled state and drafts. No On state before verification. |
+| Error | `Couldn't load MCP state` / `Couldn't load grants` + **Retry**; after failure `Still couldn't load [thing] · HH:MM`. Transaction/unknown-outcome errors require reconciliation and fresh preview, not resubmission. |
+| Stale | `Last verified [time]`; disable writes/control without fresh service evidence. Historical `as_of` is a snapshot, never a live claim. |
+| Unavailable | Always a visible specific reason: route not qualified, service down, grant invalid, scope ambiguous, version mismatch or missing definition estimate. Never blank/0/false Off. |
+| Estimate | Definition overhead uses `~[N] tokens · ~est`; monetary read results preserve `~$`, basis, data completeness, as_of and price revision/date. Unknown amounts remain unavailable/null. |
+
+Native fieldsets/legends name Agents, Profiles, Projects and Usage scopes; checkboxes have unique labels. Usage history / Allow interrupts use a labeled native checkbox with `role="switch"` (checked state), Space toggles, Tab follows DOM order; descriptions/errors use `aria-describedby`, `aria-invalid` only after validation.
+Panel rows are a semantic list with visible state and one description/action; unavailable reasons are readable in native `<details>` / `<summary>Details</summary>`. Disclosure supports Enter/Space without a custom role, and closing preserves focus on its summary. No status word is a button. Universal dismiss is **×** (accessible **Close [surface]**, §4 x icon); domain choices keep their literal words.
+Sheet/editor use the shared named modal dialog, inert background and scrollable body with persistent title/footer (§5/§8); only one modal active. On narrow/200% text, stack fields and wrap the diff; no clipped consent.
+Initial focus follows §5.1: first project checkbox in sheet/editor (or the first available scope field); native confirmation Cancel. Associate the visible capability box and caution with the sheet. Details is collapsed initially; its hidden controls are not tab stops until expanded. Tab order follows visible DOM order; Shift+Tab reverses, Space checks, Enter activates focused button only.
+Escape/× cancel before mutation; active transaction dismissal follows §5.1. Return to exact Preview/Edit grants/Review trigger; if removed/disabled, nearest enabled row action then selected profile heading (§5.4).
+Background arrival never steals focus. Expiry keeps readable facts and outcome; after response focus returns to outcome/Review entry, never a newly arrived request.
+The single app-wide `role="status"` remains the health band. MCP outcomes use one `aria-live="polite"` region per active surface: panel when no modal is open, dialog-local inside sheet/editor (§5.1); native confirmation uses OS announcements. No per-row regions, inert/background speech or duplicate outcome announcement on close.
+Batch background state changes; announce action outcome once; no live token counters, excerpts or diff text. Associate inline errors locally, focus the first invalid field on submission without duplicate speech.
+Use §2 tokens and §8 checked pairs unchanged, no shadows/new fonts; one filled primary per active surface, neutral disabled text with visible reason, ≥32 px targets and unclipped focus rings.
+
+#### 6.17.6 Review specimen and approval boundary
+
+`.handoff/v1c-t02-mock.html` contains independent static panel/opt-in/grant/confirmation specimens on light/dark boards at 1280 px wide using §2 literals. Boards grow vertically; no clipped specimens or inner scroll for owner review.
+Synthetic profiles/projects/titles only; no network resources or scripts, no real registration/config/grant/control operation. Multiple specimens do not represent simultaneously active modals.
+The specimen displays locally computed estimates from explicit synthetic four-/five-tool definition fixtures embedded as inert comments, not claimed production measurements. Only the T11 measured delta remains unavailable; no measured-delta gate. Technical specimen notes stay in captions/design prose, outside UI copy; switch state/capability copy represents each initial static specimen, not live grant changes.
+Implementation reaches Optional sources/preview, MCP-specific grant fieldsets, main confirmation flow and MCP authorization/transactions; no code change is authorized by this document.
+Acceptance: T04/T05 grant/cap/cost tests; T06 offline/revocation/version checks; T08 binding/expiry/replay and exact-dialog E2E; T09 registration/no-repo-write/restore and opt-in E2E; T11 agent measurements and zero-network audit.
+Implemented-app keyboard, native confirmation, screen-reader, 320 px/200% reflow and light/dark baselines remain required. Static rendering cannot qualify a route, grant enforcement or interruption.
+C1 qualification, T11 and unavailable M10 gate dispositions remain owner steps.
+
 ## 7. Formats and fixed labels
 
 ### 7.1 Formatting contract (D1, D3)
@@ -1223,6 +1380,25 @@ DD6 fixed labels (v1-B; approved by the owner 2026-12-04). Visible words are als
 | Loading composition…; Loading comparison; Loading evidence; Loading metrics | Affected context/Compare/inspector/diagnostics region only; same accessible status, batched polite announcement. |
 | No observations in this range; No matching groups; No eligible inventory observations | Distinct Compare empty states and inspector empty state; same accessible text with source-gap reasons. |
 | Hook to screen; File to screen | Diagnostics metric rows; identical accessible metric names, M1/M2 and stage definitions in Details. |
+
+DD7 fixed copy (proposed; §6.17): literal sentences, error reasons, state names and field labels are specified at their flow location; the following action/format inventory completes §7.2. Substitutions follow the existing escaping and formatting rules.
+
+| ID | Literal label / pattern | Placement / accessible text |
+|---|---|---|
+| DD7-C1 | Xaibo MCP; Off; Preview; On; Interrupts on; Needs attention; Not verified: Claude, Gemini CLI, agy | Panel names/states; individual qualification reasons in Details. |
+| DD7-C2 | Preview; Edit; Review; Revoke; Preview removal | One trailing row action; accessible `Preview [agent] MCP`, `Edit [agent] MCP grants`, `Review [agent] MCP`; Revoke/removal in editor Details. |
+| DD7-C3 | Let [agent] read Xaibo history?; Change [agent] access?; Choose what [agent] can read. | Card title + one sentence, followed by selected capabilities. |
+| DD7-C4 | Can; Can't; In the projects you pick:; Projects; [n] selected; Filter projects; Usage history; Usage scopes; Allow interrupts; Until revoked | Capability box, scope line and native controls; field identities/grouping/removed-selection copy remains specified in §6.17.3. |
+| DD7-C5 | ~[N] tokens ~est per request (~[M] with interrupts) | Four-/five-tool definition totals; accessible full estimated token values; when On lead with `~[M] tokens ~est per request (~[N] read-only)`. |
+| DD7-C6 | Measured prompt-token delta: [N] tokens | Details only; qualified measurement/method/limits or unavailable sentence in §6.17.2. |
+| DD7-C7 | Selected account scopes, across projects.; Ask before each interrupt. | One short description beside each switch; capability box carries no-resume/per-call limits. |
+| DD7-C8 | Cancel; Allow access; Save grants; Interrupt | Two visible card buttons; native widening Save remains Cancel / Save grants; no preselected consent. |
+| DD7-C9 | Interrupt requested; Interrupt this turn?; Only this turn stops. | Attention/panel entry, native title and one consequence line. |
+| DD7-C10 | Session; Turn; Requested by; Controlled here | Three native consent rows; complete destination/turn/requester facts per §6.17.4. |
+| DD7-C11 | Request expired — nothing interrupted; Requested; Interrupt outcome unavailable | Distinct outcomes announced once; no success from an unknown reply. |
+| DD7-C12 | Xaibo MCP enabled; Access revoked; Access removed; configuration needs review | Apply/revoke/cleanup outcomes; history/disclosure rules unchanged. |
+| DD7-C13 | ×; Details | Named dismiss icon; native details summary for technical facts, config preview and editor revoke/removal. |
+| DD7-C14 | Results go to the agent's model provider. Masking is best effort; agents may act on text in results. | Visible caution; full Can/Can’t categories and conditional behavior in §6.17.2 are also fixed copy. |
 
 ## 8. Accessibility and pair inventory
 
@@ -1511,6 +1687,18 @@ DD6 traceability (**approved by the owner 2026-12-04**):
 | DD6-06 S-44, FR-59, US-28, EC-118 | §6.16.5; units/intervals/source/gaps, unavailable broker/guard, 30 days/16 MiB, owner-started existing masked export; T12 persistence/allowlist/canaries/export and view E2E. |
 | DD6-07 US-18, PRD §5.12, D-13 | §6.16.1, §6.3.2; own priced coverage, immutable revision/source, no overlapping cost/prorating/category-derived billing. |
 | DD6-08 DD5, FR-50, accessibility, B1–B6 | §6.12/6.16.6/7.2/8; five scenes × two 960×640 themes, shared icons/native controls/hand-written SVG, no dependency or new navigation; implemented-app reflow/focus/screen-reader checks outstanding. |
+
+DD7 traceability (**Proposed, not approved**):
+
+| ID / binding scope | Design / required acceptance evidence |
+|---|---|
+| DD7-01 S-21, FR-43, EC-37 | §6.17.1–.3: per-profile qualified routes, separate hooks, config/scope confirmation, no repo writes; T09 registration/restore/recursive-checksum and opt-in E2E. |
+| DD7-02 FR-40, FR-41, EC-34 | §6.17.2/.3/.5: four reads, size/pagination caps, scoped usage and cost metadata; T05 cap/cursor/metadata tests. |
+| DD7-03 P1, EC-36 | §6.17.2: full provider disclosure, short pageable excerpts, marked data/injection risk; T07 injection and default-off control, T10 egress canaries; T09 disclosure E2E. |
+| DD7-04 FR-43, EC-75 | §6.17.3/.5: widening native confirmation, effective projects, usage-only/separate scopes, narrowing/revoke, counts and aggregates; T04 grants/visibility/moves/offline revocation tests, T09 grant-editor E2E. |
+| DD7-05 FR-40, FR-42 | §6.17.4: interrupt only, authoritative exact request, queue/cancel/AbortSignal/late reply/binding; T08 unit and native-dialog E2E; T04 revision tests, T07 absent-by-default schema. |
+| DD7-06 FR-42, EC-65 | §6.17.5: read-only DB, timestamped offline reads, live unavailable, no offline control; T06 offline/revocation/version checks. |
+| DD7-07 M10 | §6.17.2/.3/.6: independent 4/5-tool estimates before enable/control change, measured delta separate; T05 caps, T09 overhead/reload E2E, T11 per-agent measurement and audit. |
 
 ## 10. Originality and open points
 

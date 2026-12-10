@@ -10,38 +10,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { hasTable, pageSize } from '../api.ts';
 import { needsOverlay, scopeWhere } from '../history/overlay.ts';
 import { notPurging } from '../history/suppression.ts';
-import { QUERY_MAX, QUERY_MAX_TERMS, SNIPPET_MAX, type HistoryFilter, type SearchKey } from '../../shared/ipc.ts';
-
-// Review M1: snippet() re-tokenizes a hit's whole stored content (an event up to the 8 MiB parse cap: ~450 ms when a term
-// repeats through it), so the snippet is cut from this many leading characters instead.
-const SNIPPET_SCAN = 16_384, SNIPPET_LEAD = 60;
+import { type HistoryFilter, type SearchKey } from '../../shared/ipc.ts';
+// V1C-T05b: the FTS helpers live in the import-light leaf fts.ts (shared with xaibo-mcp); re-exported by name
+import { ftsQuery, SNIPPET_SCAN, snippetOf, termsOf } from './fts.ts';
+export { ftsQuery, snippetOf };
 
 export interface SearchHit { session: number; event: number; snippet: string; rank: number }
-
-/** The FTS5 query for user text: each whitespace-separated term as a quoted string (inner quotes doubled), at most
- *  QUERY_MAX_TERMS terms from the first QUERY_MAX characters; control characters separate terms. null = nothing to find. */
-export function ftsQuery(input: string): string | null {
-  const terms = termsOf(input);
-  return terms.length ? terms.map((t) => `"${t.replaceAll('"', '""')}"`).join(' ') : null;
-}
-
-function termsOf(input: string): string[] {
-  // review L3: bound the input before any whole-string work (2x keeps every code point of the first QUERY_MAX)
-  const text = [...input.slice(0, 2 * QUERY_MAX).replace(/\p{Cc}/gu, ' ')].slice(0, QUERY_MAX).join('');
-  return text.split(/\s+/u).filter(Boolean).slice(0, QUERY_MAX_TERMS);
-}
-
-/** A plain-text window of at most SNIPPET_MAX characters around the first literal (case-insensitive) occurrence of a
- *  term in `text`, whitespace collapsed; the start of the text when none is found (a folded or later match). */
-export function snippetOf(text: string, terms: string[]): string {
-  const t = text.replace(/\s+/gu, ' ').trim();
-  const re = terms.length ? new RegExp(terms.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'iu') : null;
-  let from = Math.max(0, (re?.exec(t)?.index ?? 0) - SNIPPET_LEAD);
-  if (/[\uDC00-\uDFFF]/.test(t[from] ?? '')) from++; // never start inside a surrogate pair
-  const lead = from > 0 ? '…' : '';
-  const rest = [...t.slice(from)], room = SNIPPET_MAX - lead.length;
-  return lead + (rest.length <= room ? rest.join('') : `${rest.slice(0, room - 1).join('')}…`);
-}
 
 // Gate 5 round 2 B (owner decision 2026-11-20; M13 at TP: common-term pages took seconds grouping every match): matches
 // are read best rank first (FTS5 consumes ORDER BY rank: no sort, no grouping), injected and non-current events left out

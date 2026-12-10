@@ -52,7 +52,11 @@ export type ServiceCommand = { v: 1; type: 'quit' | 'wake' | 'port' | 'reloadPri
   /** XAIBO-PROD-702 (V1A-T09): one interactive worktree ask from main's worktree flow (parent channel only); ask.id is main's command id. */
   | { v: 1; type: 'worktree'; id: number; ask: { id: string; op: string } & Record<string, unknown> }
   /** V1B-T12a (XAIBO-PROD-720, review r1 #1): the renderer's paint-stage summary of one 5 s window, checked and forwarded by main. */
-  | { v: 1; type: 'paintStats'; n: number; sumMs: number; maxMs: number };
+  | { v: 1; type: 'paintStats'; n: number; sumMs: number; maxMs: number }
+  /** V1C-T08a (record F r4 sections 3-4): main's MCP control calls (parent channel only; offer/confirm correlated by id). */
+  | { v: 1; type: 'mcpControlOffer'; id: number; req: string }
+  | { v: 1; type: 'mcpControlConfirm'; id: number; req: string; gen: string; target: string }
+  | { v: 1; type: 'mcpControlDone'; req: string; outcome: McpControlResult };
 /** service -> main; notify (P3-T11, EC-59) carries only the agent display name, the approved project label (null until
  *  one exists, FR-10) and the wait state. */
 export type NotifyState = 'waiting-for-permission' | 'needs-input';
@@ -82,7 +86,79 @@ export type ServiceEvent =
   /** XAIBO-PROD-647: the reply to one mission call (never sent to a renderer port). */
   | { v: 1; type: 'mission'; id: number; ok: true; value: unknown } | { v: 1; type: 'mission'; id: number; ok: false; code: string }
   /** XAIBO-PROD-702: the reply to one worktree ask (never sent to a renderer port). */
-  | { v: 1; type: 'worktree'; id: number; result: unknown };
+  | { v: 1; type: 'worktree'; id: number; result: unknown }
+  /** V1C-T08a (record F r4 section 3): an admitted MCP interrupt request (ids only), its service-side expiry, and the reply to main's
+   *  offer or confirm (never sent to a renderer port). */
+  | { v: 1; type: 'mcpControl'; req: string; agent: string; profile: string; session: string; gen: string; channel: McpControlChannel; /** V1C-T08c: the requesting registration's client and the stored session title (recorded text; null: none) */ from: { agent: string; profile: string }; title: string | null }
+  | { v: 1; type: 'mcpControlGone'; req: string }
+  | { v: 1; type: 'mcpControlReply'; id: number; result: { status: 'offer'; offer: McpControlOffer } | { status: 'go' } | { status: 'refused' } };
+
+/** V1C-T08a (record F r4 section 3): main's results for a request, one union: before the commit not-controlled | no-turn | expired |
+ *  cancelled | busy; after it requested | expired | failed | unavailable (V1C-T08b: some frames went out, the interrupt did not). The store ignores a result its state does not accept. */
+export const MCP_CONTROL_RESULTS = ['not-controlled', 'no-turn', 'expired', 'cancelled', 'busy', 'requested', 'failed', 'unavailable'] as const;
+export type McpControlResult = (typeof MCP_CONTROL_RESULTS)[number];
+export type McpControlChannel = 'app-server' | 'acp';
+/** The authoritative facts main shows in the confirmation (title: the stored title, recorded text). */
+export interface McpControlOffer {
+  req: string; title: string | null; agent: string; profile: string; session: string; gen: string; channel: McpControlChannel;
+  registration: { id: string; agent: string; profile: string; label: string };
+}
+export const MCP_TITLE_MAX = 8192;
+function parseMcpControlOffer(o: unknown): McpControlOffer | null {
+  if (!exactKeys(o, ['req', 'title', 'agent', 'profile', 'session', 'gen', 'channel', 'registration'])) return null;
+  const r = o.registration;
+  const ok = uuid(o.req) && (o.title === null || text(o.title, MCP_TITLE_MAX)) && boundedId(o.agent) && boundedId(o.profile) && boundedId(o.session) && boundedId(o.gen)
+    && oneOf(['app-server', 'acp'] as const, o.channel) && exactKeys(r, ['id', 'agent', 'profile', 'label']) && uuid(r.id) && boundedId(r.agent) && boundedId(r.profile) && boundedId(r.label);
+  if (!ok) return null;
+  const g = r as { id: string; agent: string; profile: string; label: string };
+  return { req: o.req as string, title: o.title as string | null, agent: o.agent as string, profile: o.profile as string, session: o.session as string, gen: o.gen as string,
+    channel: o.channel as McpControlChannel, registration: { id: g.id, agent: g.agent, profile: g.profile, label: g.label } };
+}
+const pairOf = (x: unknown): { agent: string; profile: string } | null =>
+  (exactKeys(x, ['agent', 'profile']) && boundedId(x.agent) && boundedId(x.profile) ? { agent: x.agent, profile: x.profile } : null);
+/** V1C-T08c (record F r4 section 5): main's MCP interrupt entries for the renderer (ids and state only) and the renderer's asks. */
+export const MCP_CONTROL_STATES = ['pending', 'confirming', 'requested', 'unavailable', 'stopped', 'ended', 'cancelled', 'expired', 'failed'] as const;
+export type McpControlState = (typeof MCP_CONTROL_STATES)[number];
+export interface McpControlEntry { req: string; agent: string; profile: string; session: string; channel: McpControlChannel; state: McpControlState; from: { agent: string; profile: string }; title: string | null }
+export type McpControlAsk = { op: 'list' } | { op: 'review' | 'dismiss'; req: string };
+const MCP_ENTRIES_MAX = 128; // main keeps at most 32 pending + 8 settled + one unresolved per controlled session (bounded by the live channel caps)
+export function parseMcpControlEntries(x: unknown): McpControlEntry[] | null {
+  if (!Array.isArray(x) || x.length > MCP_ENTRIES_MAX) return null;
+  const out: McpControlEntry[] = [];
+  for (const e of x) {
+    const from = isObj(e) ? pairOf(e.from) : null;
+    if (!exactKeys(e, ['req', 'agent', 'profile', 'session', 'channel', 'state', 'from', 'title']) || !uuid(e.req) || !boundedId(e.agent) || !boundedId(e.profile) || !boundedId(e.session)
+      || !oneOf(['app-server', 'acp'] as const, e.channel) || !oneOf(MCP_CONTROL_STATES, e.state) || !from || !(e.title === null || text(e.title, MCP_TITLE_MAX))) return null;
+    out.push({ req: e.req, agent: e.agent, profile: e.profile, session: e.session, channel: e.channel, state: e.state, from, title: e.title as string | null });
+  }
+  return out;
+}
+export function parseMcpControlAsk(x: unknown): McpControlAsk | null {
+  if (exactKeys(x, ['op']) && x.op === 'list') return { op: 'list' };
+  return exactKeys(x, ['op', 'req']) && (x.op === 'review' || x.op === 'dismiss') && uuid(x.req) ? { op: x.op, req: x.req } : null;
+}
+function parseMcpControlCommand(m: Msg): ServiceCommand | null {
+  if (m.type === 'mcpControlOffer') return exactKeys(m, ['v', 'type', 'id', 'req']) && count(m.id) && uuid(m.req) ? { v: 1, type: 'mcpControlOffer', id: m.id, req: m.req } : null;
+  if (m.type === 'mcpControlConfirm') {
+    return exactKeys(m, ['v', 'type', 'id', 'req', 'gen', 'target']) && count(m.id) && uuid(m.req) && boundedId(m.gen) && boundedId(m.target)
+      ? { v: 1, type: 'mcpControlConfirm', id: m.id, req: m.req, gen: m.gen, target: m.target } : null;
+  }
+  return exactKeys(m, ['v', 'type', 'req', 'outcome']) && uuid(m.req) && oneOf(MCP_CONTROL_RESULTS, m.outcome) ? { v: 1, type: 'mcpControlDone', req: m.req, outcome: m.outcome } : null;
+}
+function parseMcpControlEvent(m: Msg): ServiceEvent | null {
+  if (m.type === 'mcpControl') {
+    const from = pairOf(m.from);
+    return exactKeys(m, ['v', 'type', 'req', 'agent', 'profile', 'session', 'gen', 'channel', 'from', 'title']) && uuid(m.req) && boundedId(m.agent) && boundedId(m.profile) && boundedId(m.session)
+      && boundedId(m.gen) && oneOf(['app-server', 'acp'] as const, m.channel) && from && (m.title === null || text(m.title, MCP_TITLE_MAX))
+      ? { v: 1, type: 'mcpControl', req: m.req, agent: m.agent, profile: m.profile, session: m.session, gen: m.gen, channel: m.channel, from, title: m.title as string | null } : null;
+  }
+  if (m.type === 'mcpControlGone') return exactKeys(m, ['v', 'type', 'req']) && uuid(m.req) ? { v: 1, type: 'mcpControlGone', req: m.req } : null;
+  if (!exactKeys(m, ['v', 'type', 'id', 'result']) || !count(m.id) || !isObj(m.result)) return null;
+  const r = m.result;
+  if (r.status === 'go' || r.status === 'refused') return exactKeys(r, ['status']) ? { v: 1, type: 'mcpControlReply', id: m.id, result: { status: r.status } } : null;
+  const offer = r.status === 'offer' && exactKeys(r, ['status', 'offer']) ? parseMcpControlOffer(r.offer) : null;
+  return offer ? { v: 1, type: 'mcpControlReply', id: m.id, result: { status: 'offer', offer } } : null;
+}
 
 /** XAIBO-PROD-647 (V1M-T15b; design v2 B, review L9): exactly the mission port operations main may call. The parent channel is the
  *  authentication: only main holds process.parentPort, and no renderer request type exists for these. */
@@ -460,6 +536,7 @@ export function parseServiceCommand(x: unknown): ServiceCommand | null {
   const m = envelope(x);
   if (!m) return null;
   if (oneOf(['quit', 'wake', 'port', 'reloadPrices'] as const, m.type)) return { v: 1, type: m.type };
+  if (oneOf(['mcpControlOffer', 'mcpControlConfirm', 'mcpControlDone'] as const, m.type)) return parseMcpControlCommand(m); // V1C-T08a
   if (m.type === 'suspend') return Number.isFinite(m.at) && (m.at as number) > 0 ? { v: 1, type: 'suspend', at: m.at as number } : null;
   if (m.type === 'paintStats') { // V1B-T12a: exact keys, numbers only
     const { v: _v, type: _t, ...rest } = m;
@@ -535,6 +612,7 @@ export function parseServiceCommand(x: unknown): ServiceCommand | null {
 
 export function parseServiceEvent(x: unknown): ServiceEvent | null {
   const m = envelope(x);
+  if (m && oneOf(['mcpControl', 'mcpControlGone', 'mcpControlReply'] as const, m.type)) return parseMcpControlEvent(m); // V1C-T08a
   if (m?.type === 'notify') {
     if (!text(m.agent, 64) || !m.agent || !(m.label === null || text(m.label, 128))) return null;
     return oneOf(['waiting-for-permission', 'needs-input'] as const, m.state) ? { v: 1, type: 'notify', agent: m.agent, label: m.label, state: m.state } : null;
@@ -619,7 +697,7 @@ export const REASONS = ['Finishing…', 'Background work', 'Probably waiting'] a
 export const OUTCOMES = ['interrupted', 'denied', 'declined', 'cancelled'] as const;
 export const RULES = ['R1', 'R2', 'R3', 'R4', 'R5'] as const;
 const CONFIDENCES = ['confirmed', 'inferred', 'heuristic'] as const;
-const HEALTHS = ['connected', 'stale', 'detached'] as const;
+export const HEALTHS = ['connected', 'stale', 'detached'] as const;
 const COSTS = ['full', 'partial', 'uncertain', 'unavailable'] as const;
 export type CostCoverage = typeof COSTS[number];
 export interface LiveStatus {
@@ -888,9 +966,9 @@ export type ClearUsageResult = (typeof CLEAR_USAGE_RESULTS)[number];
  *  (diff lines carry Xaibo's values and a replaced value's type + 12-hex hash only). An over-bound reply is refused by the
  *  service (too-large), never truncated. */
 // XAIBO-PROD-580: a tee-on preview is a Connect preview; XAIBO-PROD-732 (V1B-T04c): telemetry previews and applies answer the Connect shapes
-const CONNECT_TYPES = ['connectPreview', 'connectApply', 'teePreview', 'telemetryPreview', 'telemetryApply', 'notifyPreview', 'notifyApply'] as const; // XAIBO-PROD-739: notify too
+const CONNECT_TYPES = ['connectPreview', 'connectApply', 'teePreview', 'telemetryPreview', 'telemetryApply', 'notifyPreview', 'notifyApply', 'mcpPreview'] as const; // XAIBO-PROD-739: notify too; V1C-T09b: mcpPreview
 // XAIBO-PROD-730 (V1B-T04a): the otel routes appear in reconcile, removal and Uninstall items (the UI rows are T04c)
-export const CONNECT_ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'codex-hooks', 'agy-hooks', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify'] as const; // XAIBO-PROD-736
+export const CONNECT_ROUTES = ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'codex-hooks', 'agy-hooks', 'report-setup', 'claude-otel', 'codex-otel', 'codex-notify', 'codex-mcp', 'agy-mcp', 'claude-mcp-plugin'] as const; // XAIBO-PROD-736; V1C-T09a; V1C-J-C1; V1C-J-E1
 export type ConnectRoute = (typeof CONNECT_ROUTES)[number];
 export const CONNECT_LIMITS = { steps: 3, diff: 64, value: 16_384, text: 8_192, trust: 8, entries: 8, list: 256 } as const;
 export interface ConnectSelections { retention: boolean; tee: boolean }
@@ -901,9 +979,14 @@ export type ConnectOffer = { offered: true; from: number; to: number; layer: 'us
   | { offered: false; reason: 'policy' | 'enough' | 'unknown' | 'connected' | 'unverified'; days: number | null };
 export type ConnectPreview = { status: 'preview'; previewId: string; profileId: string; ttlMs: number; steps: ConnectStep[]; retention: ConnectOffer | null; trustSteps: string[] };
 export type ConnectRefused = { status: 'refused'; code: string };
+/** b12: the Claude MCP plugin removal's engine evidence as numbers and a status only (never a label): residue, changes of unknown cause and
+ *  kept files counted, whether the pre-install snapshot backed them, and how many labels the engine cut. */
+export interface RemovalSummary { residue: number; changes: number; kept: number; evidence: 'complete' | 'missing' | 'truncated'; omitted?: number }
+const removalSummary = (s: unknown): boolean => exactKeys(s, isObj(s) && s.omitted !== undefined ? ['residue', 'changes', 'kept', 'evidence', 'omitted'] : ['residue', 'changes', 'kept', 'evidence'])
+  && count(s.residue) && count(s.changes) && count(s.kept) && oneOf(['complete', 'missing', 'truncated'] as const, s.evidence) && (s.omitted === undefined || count(s.omitted));
 export interface ConnectOutcome {
   status: 'disconnected' | 'partial';
-  reverted: { entry: string; route: ConnectRoute; result: 'restored' | 'removed' | 'structural' | 'unchanged' }[];
+  reverted: { entry: string; route: ConnectRoute; result: 'restored' | 'removed' | 'structural' | 'unchanged'; summary?: RemovalSummary }[];
   conflicts: { entry: string; route: ConnectRoute; pointer: string }[];
   remaining: { entry: string; route: ConnectRoute; reason: string }[];
   code?: string;
@@ -996,13 +1079,27 @@ export type PortRequest = { v: 1; type: 'listSessions'; id: number; cursor: Curs
   | { v: 1; type: 'notifyPreview'; id: number; profileId: string }
   | { v: 1; type: 'notifyApply'; id: number; previewId: string }
   | { v: 1; type: 'notifyRemovalPreview'; id: number; profileId: string }
+  /** V1C-T09b (record G): Xaibo MCP by profile id: an opt-in preview with the proposed access (applied only through main, kind mcp), Revoke
+   *  at the revision read, the removal preview of the profile's codex-mcp entry, and grant candidate pages. */
+  | { v: 1; type: 'mcpPreview'; id: number; profileId: string; access: McpAccessWire }
+  | { v: 1; type: 'mcpRevoke'; id: number; profileId: string; revision: number }
+  | { v: 1; type: 'mcpRemovalPreview'; id: number; profileId: string }
+  | { v: 1; type: 'mcpCandidates'; id: number; list: 'profiles' | 'projects' | 'usage'; cursor: string | null; filter: string | null }
+  /** V1C-T09c: the saved grant in pages (one revision) and a proposed change at the revision read (narrowing saves; widening answers a
+   *  proposal id that only main's confirmation commits, kind mcp-grant). */
+  | { v: 1; type: 'mcpGrant'; id: number; profileId: string; cursor: string | null }
+  | { v: 1; type: 'mcpPropose'; id: number; profileId: string; revision: number; access: McpAccessWire }
   /** XAIBO-PROD-613: a preview of clearing the stale operation lock (nothing else is sent; main alone confirms kind lock-clear). */
   | { v: 1; type: 'lockClearPreview'; id: number }
   /** XAIBO-PROD-622: Remove provisional row (no reply: the provisional push follows). */
   | { v: 1; type: 'removeProvisional'; key: string };
 export type PortMessage =
   | { v: 1; type: (typeof CONNECT_TYPES)[number]; id: number; result: ConnectReply }
-  | { v: 1; type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview' | 'notifyRemovalPreview'; id: number; result: RemovalReply }
+  | { v: 1; type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview' | 'notifyRemovalPreview' | 'mcpRemovalPreview'; id: number; result: RemovalReply }
+  | { v: 1; type: 'mcpRevoke'; id: number; result: McpRevokeReply }
+  | { v: 1; type: 'mcpCandidates'; id: number; result: McpCandidatesReply }
+  | { v: 1; type: 'mcpGrant'; id: number; result: McpGrantPageReply }
+  | { v: 1; type: 'mcpPropose'; id: number; result: McpProposeReply }
   | { v: 1; type: 'cleanupPreview' | 'cleanupApply'; id: number; result: CleanupReply }
   | { v: 1; type: 'lockClearPreview'; id: number; result: LockClearPreviewReply }
   // P5-T17a: failed = the store could not answer (the renderer offers Retry), never an empty ledger
@@ -1531,7 +1628,7 @@ export function parseConnectReply(x: unknown): ConnectReply | null {
   if (!exactKeys(x, x.code === undefined ? ['status', 'reverted', 'conflicts', 'remaining'] : ['status', 'reverted', 'conflicts', 'remaining', 'code'])) return null;
   if (x.code !== undefined && !connectCode(x.code)) return null;
   const L = CONNECT_LIMITS.list;
-  const ok = bounded(x.reverted, L) && x.reverted.every((r) => exactKeys(r, ['entry', 'route', 'result']) && uuid(r.entry) && route(r.route) && oneOf(['restored', 'removed', 'structural', 'unchanged'] as const, r.result))
+  const ok = bounded(x.reverted, L) && x.reverted.every((r) => (exactKeys(r, ['entry', 'route', 'result']) || (exactKeys(r, ['entry', 'route', 'result', 'summary']) && removalSummary(r.summary))) && uuid(r.entry) && route(r.route) && oneOf(['restored', 'removed', 'structural', 'unchanged'] as const, r.result))
     && bounded(x.conflicts, L) && x.conflicts.every((c) => exactKeys(c, ['entry', 'route', 'pointer']) && uuid(c.entry) && route(c.route) && longText(c.pointer))
     && bounded(x.remaining, L) && x.remaining.every((r) => exactKeys(r, ['entry', 'route', 'reason']) && uuid(r.entry) && route(r.route) && connectCode(r.reason));
   return ok ? x as unknown as ConnectOutcome : null;
@@ -1543,10 +1640,10 @@ function removalPreview(x: unknown): RemovalPreview | null {
     && (i.profileId === null || uuid(i.profileId)) && oneOf(RECONCILE_STATES, i.state) && (i.reason === null || connectCode(i.reason))) ? x as unknown as RemovalPreview : null;
 }
 /** XAIBO-PROD-576: a preview request answers a preview or a refusal; an apply answers an outcome, a fresh preview or a refusal. */
-export function parseRemovalReply(type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview' | 'notifyRemovalPreview', x: unknown): RemovalReply | null {
+export function parseRemovalReply(type: 'removalPreview' | 'removalApply' | 'teeRemovalPreview' | 'telemetryRemovalPreview' | 'notifyRemovalPreview' | 'mcpRemovalPreview', x: unknown): RemovalReply | null {
   if (refusal(x)) return x as ConnectRefused;
   if (type === 'removalPreview') return removalPreview(x);
-  if (type === 'teeRemovalPreview' || type === 'telemetryRemovalPreview' || type === 'notifyRemovalPreview') { const p = removalPreview(x); return p && p.profileId !== null ? p : null; } // always one profile
+  if (type === 'teeRemovalPreview' || type === 'telemetryRemovalPreview' || type === 'notifyRemovalPreview' || type === 'mcpRemovalPreview') { const p = removalPreview(x); return p && p.profileId !== null ? p : null; } // always one profile
   if (isObj(x) && x.status === 'needs-preview') {
     return exactKeys(x, ['status', 'preview']) && (refusal(x.preview) || removalPreview(x.preview)) ? x as unknown as RemovalReply : null;
   }
@@ -1580,7 +1677,16 @@ export function parsePortRequest(x: unknown): PortRequest | null {
   if (m?.type === 'connectApply' || m?.type === 'telemetryApply' || m?.type === 'notifyApply' || m?.type === 'removalApply' || m?.type === 'cleanupApply') {
     return exactKeys(m, ['v', 'type', 'id', 'previewId']) && count(m.id) && uuid(m.previewId) ? { v: 1, type: m.type, id: m.id, previewId: m.previewId } : null;
   }
-  if (m?.type === 'cleanupPreview' || m?.type === 'teePreview' || m?.type === 'teeRemovalPreview' || m?.type === 'telemetryRemovalPreview' || m?.type === 'notifyPreview' || m?.type === 'notifyRemovalPreview') {
+  // V1C-T09b: Xaibo MCP requests, exact keys; the access is the grant record's shape, re-validated by the service
+  if (m?.type === 'mcpPreview') { const access = parseMcpAccess(m.access); return exactKeys(m, ['v', 'type', 'id', 'profileId', 'access']) && count(m.id) && uuid(m.profileId) && access ? { v: 1, type: 'mcpPreview', id: m.id, profileId: m.profileId, access } : null; }
+  if (m?.type === 'mcpGrant') return exactKeys(m, ['v', 'type', 'id', 'profileId', 'cursor']) && count(m.id) && uuid(m.profileId) && (m.cursor === null || text(m.cursor, MCP_CURSOR)) ? { v: 1, type: 'mcpGrant', id: m.id, profileId: m.profileId, cursor: m.cursor as string | null } : null;
+  if (m?.type === 'mcpPropose') { const access = parseMcpAccess(m.access); return exactKeys(m, ['v', 'type', 'id', 'profileId', 'revision', 'access']) && count(m.id) && uuid(m.profileId) && count(m.revision) && m.revision >= 1 && access ? { v: 1, type: 'mcpPropose', id: m.id, profileId: m.profileId, revision: m.revision, access } : null; }
+  if (m?.type === 'mcpRevoke') return exactKeys(m, ['v', 'type', 'id', 'profileId', 'revision']) && count(m.id) && uuid(m.profileId) && count(m.revision) && m.revision >= 1 ? { v: 1, type: 'mcpRevoke', id: m.id, profileId: m.profileId, revision: m.revision } : null;
+  if (m?.type === 'mcpCandidates') {
+    return exactKeys(m, ['v', 'type', 'id', 'list', 'cursor', 'filter']) && count(m.id) && oneOf(['profiles', 'projects', 'usage'] as const, m.list) && (m.cursor === null || text(m.cursor, MCP_CURSOR))
+      && (m.filter === null || text(m.filter, MCP_FILTER)) ? { v: 1, type: 'mcpCandidates', id: m.id, list: m.list, cursor: m.cursor as string | null, filter: m.filter as string | null } : null;
+  }
+  if (m?.type === 'cleanupPreview' || m?.type === 'teePreview' || m?.type === 'teeRemovalPreview' || m?.type === 'telemetryRemovalPreview' || m?.type === 'notifyPreview' || m?.type === 'notifyRemovalPreview' || m?.type === 'mcpRemovalPreview') {
     return exactKeys(m, ['v', 'type', 'id', 'profileId']) && count(m.id) && uuid(m.profileId) ? { v: 1, type: m.type, id: m.id, profileId: m.profileId } : null;
   }
   if (m?.type === 'lockClearPreview') return exactKeys(m, ['v', 'type', 'id']) && count(m.id) ? { v: 1, type: 'lockClearPreview', id: m.id } : null;
@@ -1694,7 +1800,15 @@ export function parsePortMessage(x: unknown): PortMessage | null {
     if (m.type !== 'connectApply' && m.type !== 'telemetryApply' && m.type !== 'notifyApply' && result && result.status !== 'preview' && result.status !== 'refused') return null;
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: m.type, id: m.id, result } : null;
   }
-  if (m.type === 'removalPreview' || m.type === 'removalApply' || m.type === 'teeRemovalPreview' || m.type === 'telemetryRemovalPreview' || m.type === 'notifyRemovalPreview') {
+  if (m.type === 'mcpGrant' || m.type === 'mcpPropose') { // V1C-T09c
+    const result = m.type === 'mcpGrant' ? parseMcpGrantPage(m.result) : parseMcpProposeReply(m.result);
+    return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: m.type, id: m.id, result } as PortMessage : null;
+  }
+  if (m.type === 'mcpRevoke' || m.type === 'mcpCandidates') { // V1C-T09b
+    const result = m.type === 'mcpRevoke' ? (refusal(m.result) ? m.result as ConnectRefused : exactKeys(m.result, ['status']) && m.result.status === 'revoked' ? { status: 'revoked' as const } : null) : parseMcpCandidatesReply(m.result);
+    return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: m.type, id: m.id, result } as PortMessage : null;
+  }
+  if (m.type === 'removalPreview' || m.type === 'removalApply' || m.type === 'teeRemovalPreview' || m.type === 'telemetryRemovalPreview' || m.type === 'notifyRemovalPreview' || m.type === 'mcpRemovalPreview') {
     const result = parseRemovalReply(m.type, m.result);
     return exactKeys(m, ['v', 'type', 'id', 'result']) && count(m.id) && result ? { v: 1, type: m.type, id: m.id, result } : null;
   }
@@ -2107,6 +2221,8 @@ export interface IntegrationDetail {
   telemetry?: TelemetryView | null;
   /** XAIBO-PROD-739 (V1B-T06c2): a Codex profile's notify wrapper (null otherwise). Optional for older fixtures; the service always sends it. */
   notify?: NotifyView | null;
+  /** V1C-T09b: the Xaibo MCP row's view (Connect.mcpView) on a profile row; optional for older fixtures. */
+  mcp?: McpView | null;
 }
 const TELEMETRY_OFFERS = ['unverified', 'connected', 'policy', 'unknown', 'absent'] as const;
 const TELEMETRY_ENTRY_STATES = ['configured', 'port-changed', 'access-removed', 'unknown'] as const;
@@ -2122,6 +2238,91 @@ export interface TelemetryView {
 /** XAIBO-PROD-738 (V1B-T06c1): a Codex profile's notify wrapper view (Connect.notifyView): the offer, the applied entry (original: an
  *  existing notifier is kept) and the newest notify receipt after it. Enums, an id, a boolean and a time; never argv or notification text.
  *  Parsed by parseNotify (XAIBO-PROD-739). */
+/** V1C-T09b (XAIBO-PROD-763; plan V1C-T09 record G sections 5, 6): what the opt-in sheet proposes (the grant record's access, exact keys);
+ *  the service validates it again with the grant reader's own rules and the current candidates. */
+export type McpProjectWire = { kind: 'project'; uid: string } | { kind: 'repo'; key: string } | { kind: 'cwd'; path: string };
+export interface McpAccessWire { sessions: { profiles: { agent: string; profile: string }[]; projects: McpProjectWire[] } | null; usage: string[]; control: boolean }
+export type McpCandidate =
+  | { kind: 'profile'; agent: string; profile: string; label: string }
+  | { kind: 'project'; uid: string; label: string; why: string } | { kind: 'repo'; key: string; label: string; why: string } | { kind: 'cwd'; path: string; label: string; why: string }
+  | { kind: 'usage'; key: string; agent: string; profile: string; label: string; at: number | null };
+export type McpCandidatesReply = { status: 'page'; items: McpCandidate[]; next: string | null } | ConnectRefused;
+export type McpRevokeReply = { status: 'revoked' } | ConnectRefused;
+export type McpSaved = (McpCandidate | { kind: 'usage'; key: string; label: string }) & { available: boolean };
+export type McpGrantPageReply = { status: 'page'; revision: number; control: boolean; items: McpSaved[]; next: string | null } | ConnectRefused;
+export type McpProposeReply = { status: 'saved'; revision: number } | { status: 'confirm'; proposalId: string } | ConnectRefused;
+export const MCP_ID = 1024;
+const MCP_LABEL = 2048, MCP_CURSOR = 2048, MCP_FILTER = 128;
+const mcpId = (x: unknown): x is string => typeof x === 'string' && x.length >= 1 && x.length <= MCP_ID;
+const mcpPair = (x: unknown): x is { agent: string; profile: string } => exactKeys(x, ['agent', 'profile']) && typeof x.agent === 'string' && AGENT_ID.test(x.agent) && typeof x.profile === 'string' && isProfileKey(x.profile);
+const mcpProject = (x: unknown): x is McpProjectWire => (exactKeys(x, ['kind', 'uid']) && x.kind === 'project' && typeof x.uid === 'string' && /^[0-9a-f]{32}$/.test(x.uid))
+  || (exactKeys(x, ['kind', 'key']) && x.kind === 'repo' && mcpId(x.key)) || (exactKeys(x, ['kind', 'path']) && x.kind === 'cwd' && mcpId(x.path));
+export function parseMcpAccess(x: unknown): McpAccessWire | null {
+  if (!exactKeys(x, ['sessions', 'usage', 'control']) || typeof x.control !== 'boolean' || !bounded(x.usage, 64) || !x.usage.every(mcpId)) return null;
+  const s = x.sessions;
+  if (s !== null && !(exactKeys(s, ['profiles', 'projects']) && bounded(s.profiles, 64) && s.profiles.length >= 1 && s.profiles.every(mcpPair)
+    && bounded(s.projects, 256) && s.projects.length >= 1 && s.projects.every(mcpProject))) return null;
+  const ok = s as { profiles: { agent: string; profile: string }[]; projects: McpProjectWire[] } | null;
+  return { sessions: ok === null ? null : { profiles: ok.profiles.map((p) => ({ agent: p.agent, profile: p.profile })), projects: ok.projects.map((p) => ({ ...p })) }, usage: [...x.usage as string[]], control: x.control };
+}
+function parseMcpCandidate(x: unknown): McpCandidate | null {
+  const label = (o: Record<string, unknown>) => text(o['label'], MCP_LABEL);
+  if (exactKeys(x, ['kind', 'agent', 'profile', 'label']) && x.kind === 'profile' && mcpPair({ agent: x.agent, profile: x.profile }) && label(x)) return { kind: 'profile', agent: x.agent as string, profile: x.profile as string, label: x.label as string };
+  if (exactKeys(x, ['kind', 'key', 'agent', 'profile', 'label', 'at']) && x.kind === 'usage' && mcpId(x.key) && typeof x.agent === 'string' && AGENT_ID.test(x.agent) && text(x.profile, 256) && label(x) && (x.at === null || count(x.at)))
+    return { kind: 'usage', key: x.key, agent: x.agent, profile: x.profile as string, label: x.label as string, at: x.at as number | null };
+  if (!isObj(x) || !text(x['why'], MCP_LABEL) || !label(x)) return null;
+  const { why, label: l, ...id } = x as Record<string, unknown>;
+  return mcpProject(id) ? { ...id, label: l as string, why: why as string } as McpCandidate : null;
+}
+/** V1C-T09c: a saved-grant page; each item a candidate shape (a saved usage key may lack its agent) plus availability. */
+export function parseMcpGrantPage(r: unknown): McpGrantPageReply | null {
+  if (refusal(r)) return r as ConnectRefused;
+  if (!exactKeys(r, ['status', 'revision', 'control', 'items', 'next']) || r.status !== 'page' || !count(r.revision) || r.revision < 1 || typeof r.control !== 'boolean'
+    || !bounded(r.items, 50) || !(r.next === null || text(r.next, MCP_CURSOR))) return null;
+  const items: McpSaved[] = [];
+  for (const x of r.items) {
+    if (!isObj(x) || typeof x['available'] !== 'boolean') return null;
+    const { available, ...rest } = x as Record<string, unknown>;
+    const c = exactKeys(rest, ['kind', 'key', 'label']) && rest.kind === 'usage' && mcpId(rest.key) && text(rest.label, MCP_LABEL) ? { kind: 'usage' as const, key: rest.key, label: rest.label as string } : parseMcpCandidate(rest);
+    if (!c) return null;
+    items.push({ ...c, available: available as boolean });
+  }
+  return { status: 'page', revision: r.revision, control: r.control, items, next: r.next as string | null };
+}
+export function parseMcpProposeReply(r: unknown): McpProposeReply | null {
+  if (refusal(r)) return r as ConnectRefused;
+  if (exactKeys(r, ['status', 'revision']) && r.status === 'saved' && count(r.revision) && r.revision >= 1) return { status: 'saved', revision: r.revision };
+  return exactKeys(r, ['status', 'proposalId']) && r.status === 'confirm' && uuid(r.proposalId) ? { status: 'confirm', proposalId: r.proposalId } : null;
+}
+export function parseMcpCandidatesReply(r: unknown): McpCandidatesReply | null {
+  if (refusal(r)) return r as ConnectRefused;
+  if (!exactKeys(r, ['status', 'items', 'next']) || r.status !== 'page' || !bounded(r.items, 50) || !(r.next === null || text(r.next, MCP_CURSOR))) return null;
+  const items = r.items.map(parseMcpCandidate);
+  return items.every((i): i is McpCandidate => i !== null) ? { status: 'page', items, next: r.next as string | null } : null;
+}
+const MCP_OFFERS = ['unverified', 'connected', 'conflict', 'layout', 'unknown', 'absent', 'pending-qualification', 'not-verified'] as const;
+/** V1C-T09b: the detail's Xaibo MCP view (enums, an entry id, counts, the M10 estimates); undefined when malformed. */
+export function parseMcpView(v: unknown): McpView | undefined {
+  if (!exactKeys(v, ['offer', 'entry', 'grant', 'estimates'])) return undefined;
+  const o = v.offer, e = v.entry, g = v.grant, est = v.estimates;
+  const offer = exactKeys(o, ['state']) && oneOf(MCP_OFFERS, o.state) ? { state: o.state } : undefined;
+  const entry = e === null ? null : exactKeys(e, ['id', 'state']) && uuid(e.id) && oneOf(['pending', 'configured', 'drift', 'unknown'] as const, e.state) ? { id: e.id, state: e.state } : undefined;
+  const grant = g === null || g === 'missing' || g === 'unknown' ? g : exactKeys(g, ['revision', 'sessions', 'usage', 'control']) && count(g.revision) && g.revision >= 1 && count(g.usage)
+    && typeof g.control === 'boolean' && (g.sessions === null || (exactKeys(g.sessions, ['profiles', 'projects']) && count(g.sessions.profiles) && count(g.sessions.projects)))
+    ? { revision: g.revision, sessions: g.sessions === null ? null : { profiles: (g.sessions as { profiles: number }).profiles, projects: (g.sessions as { projects: number }).projects }, usage: g.usage, control: g.control } : undefined;
+  const estimates = est === null ? null : exactKeys(est, ['read', 'control']) && count(est.read) && count(est.control) ? { read: est.read, control: est.control } : undefined;
+  return offer && entry !== undefined && grant !== undefined && estimates !== undefined ? { offer, entry, grant, estimates } : undefined;
+}
+
+/** V1C-T09a (XAIBO-PROD-762; plan V1C-T09 record G r4 section 3): the Xaibo MCP row's view for one profile. Enums, an entry id, counts and
+ *  the M10 estimates; never a credential, a registration id or a path. */
+export interface McpView {
+  offer: { state: 'unverified' | 'connected' | 'conflict' | 'layout' | 'unknown' | 'absent' | 'pending-qualification' | 'not-verified' };
+  entry: { id: string; state: 'pending' | 'configured' | 'drift' | 'unknown' } | null;
+  grant: { revision: number; sessions: { profiles: number; projects: number } | null; usage: number; control: boolean } | 'missing' | 'unknown' | null;
+  estimates: { read: number; control: number } | null;
+}
+
 export interface NotifyView {
   offer: { state: 'unverified' | 'connected' | 'conflict' | 'unknown' | 'absent' } | { state: 'existing'; layout: 'supported' | 'unsupported' };
   entry: { id: string; state: 'configured'; original: boolean } | null;
@@ -2166,14 +2367,15 @@ function parseIntegrationDetail(x: unknown): IntegrationDetailResult | undefined
   const v = x.value;
   const KEYS = ['row', 'profiles', 'entries', 'trustSteps', 'boundary', 'compatibility', 'grants'];
   // XAIBO-PROD-739 (design review 5): telemetry and notify each optional (older fixtures)
-  if (!isObj(v) || !exactKeys(v, [...KEYS, ...(['telemetry', 'notify'] as const).filter((k) => k in v)])) return undefined;
+  if (!isObj(v) || !exactKeys(v, [...KEYS, ...(['telemetry', 'notify', 'mcp'] as const).filter((k) => k in v)])) return undefined;
   const row = parseIntegrationRow(v.row), grants = parseGrants(v.grants), telemetry = 'telemetry' in v ? parseTelemetry(v.telemetry) : null;
   const notify = 'notify' in v ? parseNotify(v.notify) : null;
+  const mcp = 'mcp' in v ? (v.mcp === null ? null : parseMcpView(v.mcp)) : null; // V1C-T09b
   const ok = row && bounded(v.profiles, REMOVAL_LIMIT) && v.profiles.every((p) => exactKeys(p, ['id', 'label']) && uuid(p.id) && text(p.label, 512))
     && bounded(v.entries, REMOVAL_LIMIT) && v.entries.every((e) => exactKeys(e, ['entry', 'route', 'state', 'reason']) && uuid(e.entry) && route(e.route)
       && oneOf(RECONCILE_STATES, e.state) && (e.reason === null || connectCode(e.reason)))
     && bounded(v.trustSteps, CONNECT_LIMITS.trust) && v.trustSteps.every(longText) && (v.boundary === null || count(v.boundary))
-    && bounded(v.compatibility, 16) && v.compatibility.every((l) => text(l, 256)) && grants !== undefined && telemetry !== undefined && notify !== undefined;
+    && bounded(v.compatibility, 16) && v.compatibility.every((l) => text(l, 256)) && grants !== undefined && telemetry !== undefined && notify !== undefined && mcp !== undefined;
   if (!ok) return undefined;
   // code review L3: the fields agree: trust steps only while awaiting trust; a profile-less row has no entries or boundary; the
   // row's own profile is listed
@@ -2181,9 +2383,10 @@ function parseIntegrationDetail(x: unknown): IntegrationDetailResult | undefined
   // XAIBO-PROD-732 (diff review NIT-1): a telemetry view only on a profile row; XAIBO-PROD-735: generic profiles too, never agy or Gemini
   if (telemetry && (pid === null || row.key.agent === 'agy' || row.key.agent === 'gemini')) return undefined;
   if (notify && (pid === null || row.key.agent !== 'codex')) return undefined; // XAIBO-PROD-739: a Codex profile row only
+  if (mcp && pid === null) return undefined; // V1C-T09b: a profile row only
   if ((d.trustSteps.length && row.state !== 'awaiting-trust') || (pid === null && (d.entries.length || d.boundary !== null))
     || (pid !== null && !d.profiles.some((p) => p.id === pid))) return undefined;
-  return { status: 'ready', observedAt: x.observedAt, value: { row, profiles: d.profiles.map((p) => ({ ...p })), entries: d.entries.map((e) => ({ ...e })), trustSteps: [...d.trustSteps], boundary: d.boundary, compatibility: [...d.compatibility], grants, telemetry: telemetry ?? null, notify: notify ?? null } };
+  return { status: 'ready', observedAt: x.observedAt, value: { row, profiles: d.profiles.map((p) => ({ ...p })), entries: d.entries.map((e) => ({ ...e })), trustSteps: [...d.trustSteps], boundary: d.boundary, compatibility: [...d.compatibility], grants, telemetry: telemetry ?? null, notify: notify ?? null, mcp: mcp ?? null } };
 }
 function parseIntegrationPage(x: unknown): IntegrationPageResult | undefined {
   if (exactKeys(x, ['status', 'code']) && x.status === 'refused') return oneOf(INTEGRATION_REFUSALS, x.code) ? { status: 'refused', code: x.code } : undefined;
@@ -2262,17 +2465,21 @@ function parseGrantResult(r: unknown): GrantOfferResult | GrantConfirmResult | n
 // of a real-class apply. The renderer asks main with a kind and a preview id only (ApplyAsk, invoke 'confirm-apply'); main alone
 // sends applyOffer/applyConfirm (the renderer port has neither); the offer's items are labelled from a closed set and carry
 // values main quotes; a confirmed apply answers with the request's own reply shape, through its own bound check.
-const APPLY_KINDS = ['connect', 'removal', 'cleanup', 'lock-clear', 'telemetry', 'notify'] as const; // XAIBO-PROD-613: lock-clear; XAIBO-PROD-732: telemetry; XAIBO-PROD-739: notify
+const APPLY_KINDS = ['connect', 'removal', 'cleanup', 'lock-clear', 'telemetry', 'notify', 'mcp', 'mcp-grant'] as const; // V1C-T09a: mcp, mcp-grant // XAIBO-PROD-613: lock-clear; XAIBO-PROD-732: telemetry; XAIBO-PROD-739: notify
 export type ApplyKind = (typeof APPLY_KINDS)[number];
 export interface ApplyAsk { kind: ApplyKind; previewId: string }
-const APPLY_LABELS = ['agent', 'profile', 'folder', 'scope', 'file', 'change', 'value', 'retention', 'tee', 'helper', 'entries', 'real-entries', 'records', 'backups', 'manual'] as const;
+const APPLY_LABELS = ['agent', 'profile', 'folder', 'scope', 'file', 'change', 'value', 'retention', 'tee', 'helper', 'entries', 'real-entries', 'records', 'backups', 'manual', 'grant'] as const; // V1C-T09a: grant
 export type ApplyLabel = (typeof APPLY_LABELS)[number];
 export const APPLY_ITEMS = 64;
 export interface ApplyOffer { kind: ApplyKind; previewId: string; items: [ApplyLabel, string][]; binding: string }
 /** unknown: the confirm was sent but no reply came (the apply may have run: reread, never retry). */
 const APPLY_REFUSALS = ['not-real', 'preview-invalid', 'preview-expired', 'stale', 'oversize', 'bounds-unavailable', 'unavailable', 'starting', 'read-only', 'busy', 'stale-lock', 'lock-unknown', 'lock-changed', 'lock-free', 'lock-manual', 'failed', 'unknown', 'invalid'] as const;
 export type ApplyRefusal = { status: 'refused'; code: (typeof APPLY_REFUSALS)[number] };
-export type ApplyReply = ConnectReply | RemovalReply | CleanupReply | LockClearReply;
+/** V1C-T09a: an MCP grant save confirmed by main: the new revision, or a refusal (the editor keeps its edits). */
+export type McpGrantReply = { status: 'saved'; revision: number } | ConnectRefused;
+export const parseMcpGrantReply = (r: unknown): McpGrantReply | null =>
+  (refusal(r) ? r as ConnectRefused : exactKeys(r, ['status', 'revision']) && r.status === 'saved' && count(r.revision) && r.revision >= 1 ? { status: 'saved', revision: r.revision } : null);
+export type ApplyReply = ConnectReply | RemovalReply | CleanupReply | LockClearReply | McpGrantReply;
 export type ApplyOfferResult = { status: 'offer'; offer: ApplyOffer } | ApplyRefusal;
 export type ApplyConfirmResult = { status: 'done'; kind: ApplyKind; reply: ApplyReply } | ApplyRefusal;
 export type ApplyOutcome = { status: 'cancelled' } | ApplyConfirmResult;
@@ -2282,7 +2489,7 @@ export function parseApplyAsk(x: unknown): ApplyAsk | null {
   return exactKeys(x, ['kind', 'previewId']) && oneOf(APPLY_KINDS, x.kind) && uuid(x.previewId) ? { kind: x.kind, previewId: x.previewId } : null;
 }
 const applyReply = (kind: ApplyKind, r: unknown): ApplyReply | null =>
-  (kind === 'connect' || kind === 'telemetry' || kind === 'notify' ? parseConnectReply(r) : kind === 'removal' ? parseRemovalReply('removalApply', r) : kind === 'cleanup' ? parseCleanupReply('cleanupApply', r)
+  (kind === 'connect' || kind === 'telemetry' || kind === 'notify' || kind === 'mcp' ? parseConnectReply(r) : kind === 'mcp-grant' ? parseMcpGrantReply(r) : kind === 'removal' ? parseRemovalReply('removalApply', r) : kind === 'cleanup' ? parseCleanupReply('cleanupApply', r)
     : refusal(r) ? r as ConnectRefused : exactKeys(r, ['status']) && r.status === 'cleared' ? { status: 'cleared' } : null);
 function parseApplyResult(x: unknown): ApplyOfferResult | ApplyConfirmResult | null {
   if (exactKeys(x, ['status', 'code']) && x.status === 'refused') return oneOf(APPLY_REFUSALS, x.code) ? { status: 'refused', code: x.code } : null;

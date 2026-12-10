@@ -1,0 +1,18 @@
+#!/bin/sh
+# xaibo-mcp shim (XAIBO-PROD-751, V1C-T03; plan v1-C setup record B; security review 2026-12-08 #2). Registered by V1C-T09 as the
+# MCP server command an agent spawns, at <appdata>/integrations/bin/xaibo-mcp. It runs only a sibling xaibo-mcp-server that is a regular
+# file of our own nobody else can modify, from an absolute $0, with the data dir, integrations dir and bin owned by this user and not
+# group- or world-writable (the xaibo-notify checks, extended to the dirs the data path comes from). XAIBO_DATA_DIR comes from this
+# file's physical location, never from the agent's environment; NODE_OPTIONS and NODE_PATH are removed (the SEA also ignores them:
+# execArgvExtension none). Unlike the hook and notify shims a failed check is visible: one fixed line on stderr, nothing on stdout,
+# exit 1, so the agent reports a failed MCP server instead of a silent one. The check-to-exec gap is a same-user race, as for notify.
+fail() { echo 'xaibo-mcp: helper check failed' >&2; exit 1; }
+case $0 in /*) ;; *) fail ;; esac
+dir=$(cd -P -- "$(/usr/bin/dirname -- "$0")" 2>/dev/null && pwd -P) || fail
+srv=$dir/xaibo-mcp-server
+int=$(/usr/bin/dirname -- "$dir") || fail
+data=$(/usr/bin/dirname -- "$int") || fail
+[ -f "$srv" ] && [ ! -L "$srv" ] && [ -x "$srv" ] && [ -O "$srv" ] && [ -O "$dir" ] && [ -O "$int" ] && [ -O "$data" ] || fail
+writable=$(/usr/bin/find "$srv" "$dir" "$int" "$data" -prune \( -perm -0020 -o -perm -0002 \) -print 2>/dev/null) || fail
+[ -z "$writable" ] || fail
+exec /usr/bin/env -u NODE_OPTIONS -u NODE_PATH XAIBO_DATA_DIR="$data" "$srv" "$@"

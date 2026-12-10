@@ -1,0 +1,90 @@
+{
+  "block": "v1c-mcp-q",
+  "part": "t11",
+  "record": "N r2.1 Part B (D-C-15)",
+  "agent": "claude",
+  "versions": {
+    "claude": "2.1.341"
+  },
+  "rows": [
+    {
+      "criterion": "version",
+      "result": "verified",
+      "reason": "pinned"
+    },
+    {
+      "criterion": "sole",
+      "result": "verified",
+      "reason": "sole"
+    },
+    {
+      "criterion": "install",
+      "result": "verified",
+      "reason": "route-installed"
+    },
+    {
+      "criterion": "b0",
+      "result": "verified",
+      "reason": "one-request-no-tools"
+    },
+    {
+      "criterion": "b1",
+      "result": "verified",
+      "reason": "one-request-no-tools"
+    },
+    {
+      "criterion": "comparable",
+      "result": "invalid",
+      "reason": "context-drift"
+    },
+    {
+      "criterion": "inclusion",
+      "result": "verified",
+      "reason": "eager-listed"
+    },
+    {
+      "criterion": "b2",
+      "result": "verified",
+      "reason": "four-calls-grant-exact"
+    },
+    {
+      "criterion": "b2-other-calls",
+      "result": "verified",
+      "reason": "none"
+    },
+    {
+      "criterion": "b2-launched",
+      "result": "verified",
+      "reason": "launched-own"
+    },
+    {
+      "criterion": "b2-lsof",
+      "result": "verified",
+      "reason": "loopback-only"
+    },
+    {
+      "criterion": "removal",
+      "result": "verified",
+      "reason": "route-removed"
+    },
+    {
+      "criterion": "guard",
+      "result": "verified",
+      "reason": "match"
+    },
+    {
+      "criterion": "credential-changed",
+      "result": "verified",
+      "reason": "no"
+    },
+    {
+      "criterion": "pass",
+      "result": "verified",
+      "reason": "all"
+    }
+  ],
+  "m10": {
+    "status": "unavailable",
+    "reason": "context-drift"
+  }
+}

@@ -1,0 +1,451 @@
+{
+  "block": "v1c-mcp-q",
+  "part": "discover",
+  "record": "K r2.1",
+  "versions": {
+    "agy": "1.5.6",
+    "claude": "2.1.340"
+  },
+  "rows": [
+    {
+      "agent": "agy",
+      "trial": "-",
+      "criterion": "version",
+      "result": "verified",
+      "reason": "pinned"
+    },
+    {
+      "agent": "agy",
+      "trial": "r-default",
+      "criterion": "D-W",
+      "result": "verified",
+      "reason": "one-file",
+      "file": "home:.gemini/config/mcp_config.json"
+    },
+    {
+      "agent": "agy",
+      "trial": "r-default",
+      "criterion": "D-K",
+      "result": "negative",
+      "reason": "other-keys-changed",
+      "paths": [
+        "/<dyn>"
+      ]
+    },
+    {
+      "agent": "agy",
+      "trial": "r-default",
+      "criterion": "D-T",
+      "result": "verified",
+      "reason": "no-env-no-trust",
+      "paths": [
+        "<dyn>:boolean",
+        "args:array",
+        "command:string"
+      ]
+    },
+    {
+      "agent": "agy",
+      "trial": "r-default",
+      "criterion": "D-B",
+      "result": "verified",
+      "reason": "none"
+    },
+    {
+      "agent": "agy",
+      "trial": "r-default",
+      "criterion": "D-U",
+      "result": "negative",
+      "reason": "residue",
+      "paths": [
+        "home:.gemini",
+        "home:.gemini/config",
+        "home:.gemini/config/mcp_config.json"
+      ]
+    },
+    {
+      "agent": "agy",
+      "trial": "r",
+      "criterion": "D-E",
+      "result": "unverified",
+      "reason": "no-descendant-accounting"
+    },
+    {
+      "agent": "agy",
+      "trial": "agy",
+      "criterion": "D-S",
+      "result": "verified",
+      "reason": "entry-listed"
+    },
+    {
+      "agent": "agy",
+      "trial": "agy",
+      "criterion": "D-C",
+      "result": "verified",
+      "reason": "required"
+    },
+    {
+      "agent": "agy",
+      "trial": "agy",
+      "criterion": "D-N",
+      "result": "verified",
+      "reason": "names-server",
+      "paths": [
+        "xaibo/sessions"
+      ]
+    },
+    {
+      "agent": "agy",
+      "trial": "agy",
+      "criterion": "D-L",
+      "result": "unverified",
+      "reason": "confirmation-required"
+    },
+    {
+      "agent": "agy",
+      "trial": "agy",
+      "criterion": "D-Ls",
+      "result": "verified",
+      "reason": "launched-own"
+    },
+    {
+      "agent": "agy",
+      "trial": "agy",
+      "criterion": "D-L2",
+      "result": "verified",
+      "reason": "h2"
+    },
+    {
+      "agent": "agy",
+      "trial": "l",
+      "criterion": "D-E",
+      "result": "unverified",
+      "reason": "no-descendant-accounting"
+    },
+    {
+      "agent": "agy",
+      "trial": "-",
+      "criterion": "D-P",
+      "result": "verified",
+      "reason": "unchanged"
+    },
+    {
+      "agent": "agy",
+      "trial": "-",
+      "criterion": "guard",
+      "result": "verified",
+      "reason": "match"
+    },
+    {
+      "agent": "agy",
+      "trial": "-",
+      "criterion": "credential-changed",
+      "result": "verified",
+      "reason": "no"
+    },
+    {
+      "agent": "claude",
+      "trial": "-",
+      "criterion": "version",
+      "result": "verified",
+      "reason": "pinned"
+    },
+    {
+      "agent": "claude",
+      "trial": "r-mcp-json",
+      "criterion": "D-W",
+      "result": "verified",
+      "reason": "recorded",
+      "paths": [
+        "home:.claude/.claude.json",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp/<dyn>/.claude-plugin/plugin.json",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp/<dyn>/.mcp.json",
+        "home:.claude/plugins/installed_plugins.json",
+        "home:.claude/plugins/known_marketplaces.json",
+        "home:.claude/settings.json"
+      ]
+    },
+    {
+      "agent": "claude",
+      "trial": "r-mcp-json",
+      "criterion": "D-RF",
+      "result": "verified",
+      "reason": "recorded",
+      "paths": [
+        ".claude.json",
+        "installed_plugins.json",
+        "known_marketplaces.json",
+        "plugins-cache",
+        "settings.json"
+      ]
+    },
+    {
+      "agent": "claude",
+      "trial": "r-mcp-json",
+      "criterion": "D-K",
+      "result": "verified",
+      "reason": "recorded",
+      "paths": [
+        ".claude.json#/<dyn>",
+        "plugin.json#/name",
+        "plugin.json#/version",
+        "plugin.json#/description",
+        "plugin.json#/<dyn>",
+        ".mcp.json#/mcpServers/xaibo/command",
+        ".mcp.json#/mcpServers/xaibo/args/<dyn>",
+        ".mcp.json#/<dyn>",
+        "installed_plugins.json#/version",
+        "installed_plugins.json#/plugins/xaibo-mcp@xaibo/<dyn>/scope",
+        "installed_plugins.json#/plugins/xaibo-mcp@xaibo/<dyn>/installPath",
+        "installed_plugins.json#/plugins/xaibo-mcp@xaibo/<dyn>/version",
+        "installed_plugins.json#/plugins/xaibo-mcp@xaibo/<dyn>/installedAt",
+        "installed_plugins.json#/plugins/xaibo-mcp@xaibo/<dyn>/lastUpdated",
+        "installed_plugins.json#/plugins/xaibo-mcp@xaibo/<dyn>/<dyn>/<dyn>",
+        "installed_plugins.json#/<dyn>",
+        "known_marketplaces.json#/xaibo/source/source",
+        "known_marketplaces.json#/xaibo/source/path",
+        "known_marketplaces.json#/xaibo/installLocation",
+        "known_marketplaces.json#/xaibo/lastUpdated",
+        "known_marketplaces.json#/<dyn>",
+        "settings.json#/<dyn>/xaibo/source/source",
+        "settings.json#/<dyn>/xaibo/source/path",
+        "settings.json#/enabledPlugins/xaibo-mcp@xaibo",
+        "settings.json#/<dyn>"
+      ]
+    },
+    {
+      "agent": "claude",
+      "trial": "r-mcp-json",
+      "criterion": "D-T",
+      "result": "verified",
+      "reason": "no-env-no-trust",
+      "paths": [
+        "args:array",
+        "command:string"
+      ]
+    },
+    {
+      "agent": "claude",
+      "trial": "r-mcp-json",
+      "criterion": "D-B",
+      "result": "verified",
+      "reason": "backup-created",
+      "paths": [
+        "home:.claude/backups/<dyn>"
+      ]
+    },
+    {
+      "agent": "claude",
+      "trial": "r-mcp-json",
+      "criterion": "D-U",
+      "result": "negative",
+      "reason": "residue",
+      "paths": [
+        "home:.claude",
+        "home:.claude/.claude.json",
+        "home:.claude/backups",
+        "home:.claude/backups/<dyn>",
+        "home:.claude/plugins",
+        "home:.claude/plugins/cache",
+        "home:.claude/plugins/cache/xaibo",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp/<dyn>",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp/<dyn>/.claude-plugin",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp/<dyn>/.claude-plugin/plugin.json",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp/<dyn>/.mcp.json",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp/<dyn>/<dyn>",
+        "home:.claude/plugins/installed_plugins.json",
+        "home:.claude/plugins/known_marketplaces.json",
+        "home:.claude/plugins/marketplaces",
+        "home:.claude/settings.json"
+      ]
+    },
+    {
+      "agent": "claude",
+      "trial": "r-plugin-json",
+      "criterion": "D-W",
+      "result": "verified",
+      "reason": "recorded",
+      "paths": [
+        "home:.claude/.claude.json",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp/<dyn>/.claude-plugin/plugin.json",
+        "home:.claude/plugins/installed_plugins.json",
+        "home:.claude/plugins/known_marketplaces.json",
+        "home:.claude/settings.json"
+      ]
+    },
+    {
+      "agent": "claude",
+      "trial": "r-plugin-json",
+      "criterion": "D-RF",
+      "result": "verified",
+      "reason": "recorded",
+      "paths": [
+        ".claude.json",
+        "installed_plugins.json",
+        "known_marketplaces.json",
+        "plugins-cache",
+        "settings.json"
+      ]
+    },
+    {
+      "agent": "claude",
+      "trial": "r-plugin-json",
+      "criterion": "D-K",
+      "result": "verified",
+      "reason": "recorded",
+      "paths": [
+        ".claude.json#/<dyn>",
+        "plugin.json#/name",
+        "plugin.json#/version",
+        "plugin.json#/description",
+        "plugin.json#/mcpServers/xaibo/command",
+        "plugin.json#/mcpServers/xaibo/args/<dyn>",
+        "plugin.json#/<dyn>",
+        "installed_plugins.json#/version",
+        "installed_plugins.json#/plugins/xaibo-mcp@xaibo/<dyn>/scope",
+        "installed_plugins.json#/plugins/xaibo-mcp@xaibo/<dyn>/installPath",
+        "installed_plugins.json#/plugins/xaibo-mcp@xaibo/<dyn>/version",
+        "installed_plugins.json#/plugins/xaibo-mcp@xaibo/<dyn>/installedAt",
+        "installed_plugins.json#/plugins/xaibo-mcp@xaibo/<dyn>/lastUpdated",
+        "installed_plugins.json#/plugins/xaibo-mcp@xaibo/<dyn>/<dyn>/<dyn>",
+        "installed_plugins.json#/<dyn>",
+        "known_marketplaces.json#/xaibo/source/source",
+        "known_marketplaces.json#/xaibo/source/path",
+        "known_marketplaces.json#/xaibo/installLocation",
+        "known_marketplaces.json#/xaibo/lastUpdated",
+        "known_marketplaces.json#/<dyn>",
+        "settings.json#/<dyn>/xaibo/source/source",
+        "settings.json#/<dyn>/xaibo/source/path",
+        "settings.json#/enabledPlugins/xaibo-mcp@xaibo",
+        "settings.json#/<dyn>"
+      ]
+    },
+    {
+      "agent": "claude",
+      "trial": "r-plugin-json",
+      "criterion": "D-T",
+      "result": "verified",
+      "reason": "no-env-no-trust",
+      "paths": [
+        "args:array",
+        "command:string"
+      ]
+    },
+    {
+      "agent": "claude",
+      "trial": "r-plugin-json",
+      "criterion": "D-B",
+      "result": "verified",
+      "reason": "backup-created",
+      "paths": [
+        "home:.claude/backups/<dyn>"
+      ]
+    },
+    {
+      "agent": "claude",
+      "trial": "r-plugin-json",
+      "criterion": "D-U",
+      "result": "negative",
+      "reason": "residue",
+      "paths": [
+        "home:.claude",
+        "home:.claude/.claude.json",
+        "home:.claude/backups",
+        "home:.claude/backups/<dyn>",
+        "home:.claude/plugins",
+        "home:.claude/plugins/cache",
+        "home:.claude/plugins/cache/xaibo",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp/<dyn>",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp/<dyn>/.claude-plugin",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp/<dyn>/.claude-plugin/plugin.json",
+        "home:.claude/plugins/cache/xaibo/xaibo-mcp/<dyn>/<dyn>",
+        "home:.claude/plugins/installed_plugins.json",
+        "home:.claude/plugins/known_marketplaces.json",
+        "home:.claude/plugins/marketplaces",
+        "home:.claude/settings.json"
+      ]
+    },
+    {
+      "agent": "claude",
+      "trial": "r",
+      "criterion": "D-E",
+      "result": "unverified",
+      "reason": "effect-missing"
+    },
+    {
+      "agent": "claude",
+      "trial": "mcp-json",
+      "criterion": "D-S",
+      "result": "negative",
+      "reason": "egress-attempt"
+    },
+    {
+      "agent": "claude",
+      "trial": "mcp-json",
+      "criterion": "D-C",
+      "result": "verified",
+      "reason": "required"
+    },
+    {
+      "agent": "claude",
+      "trial": "mcp-json",
+      "criterion": "D-N",
+      "result": "verified",
+      "reason": "names-server",
+      "paths": [
+        "mcp__plugin_xaibo-mcp_xaibo__sessions"
+      ]
+    },
+    {
+      "agent": "claude",
+      "trial": "mcp-json",
+      "criterion": "D-L",
+      "result": "unverified",
+      "reason": "confirmation-required"
+    },
+    {
+      "agent": "claude",
+      "trial": "mcp-json",
+      "criterion": "D-Ls",
+      "result": "verified",
+      "reason": "launched-own"
+    },
+    {
+      "agent": "claude",
+      "trial": "mcp-json",
+      "criterion": "D-L2",
+      "result": "verified",
+      "reason": "exact-answer"
+    },
+    {
+      "agent": "claude",
+      "trial": "l",
+      "criterion": "D-E",
+      "result": "negative",
+      "reason": "egress-attempt"
+    },
+    {
+      "agent": "claude",
+      "trial": "-",
+      "criterion": "D-P",
+      "result": "verified",
+      "reason": "unchanged"
+    },
+    {
+      "agent": "claude",
+      "trial": "-",
+      "criterion": "guard",
+      "result": "verified",
+      "reason": "match"
+    },
+    {
+      "agent": "claude",
+      "trial": "-",
+      "criterion": "credential-changed",
+      "result": "verified",
+      "reason": "no"
+    }
+  ]
+}

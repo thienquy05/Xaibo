@@ -4,6 +4,7 @@ import { StrictMode, useCallback, useEffect, useLayoutEffect, useMemo, useReduce
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { type CatalogImportResult, parseHealth, parseMetricsReply, parseStartupReply, type MetricsRequest } from '../shared/ipc.ts';
+import type { ConnectReply, McpAccessWire, McpGrantReply } from '../shared/ipc.ts';
 import type { AgentStatus, Banner, GrantAsk, Health, IntegrationKey, LedgerFilter, ProvisionalRow, RevokeTarget, SessionRow, StartupRequest } from '../shared/ipc.ts';
 import { askGrant } from './agent-map/grants-view.ts';
 import { askLockClear, confirmedApply } from './agent-map/integration-dialog.ts';
@@ -40,7 +41,8 @@ import './styles/tokens.css';
 
 declare global { interface Window { xaibo?: { setAgentPath(agent: string): void; importCatalog?(): void; paintAck(delta: number): void; /** V1B-T12a */ paintStats?(stats: { n: number; sumMs: number; maxMs: number }): void; revealPriceOverride?(): Promise<unknown>; startup?(request: StartupRequest): Promise<unknown>; /** XAIBO-PROD-721 */ metrics?(request: MetricsRequest): Promise<unknown>; grant?(request: unknown): Promise<unknown>; confirmApply?(request: unknown): Promise<unknown>; launch?(request: unknown): Promise<unknown>; worktree?(request: unknown): Promise<unknown>; mission?(request: unknown): Promise<unknown>; pty?(request: unknown): Promise<unknown>; onPty?(fn: (m: unknown) => void): () => void;
   /** XAIBO-PROD-709 */ owned?(request: unknown): Promise<unknown>; onOwned?(fn: (m: unknown) => void): () => void;
-  /** XAIBO-PROD-710 */ acp?(request: unknown): Promise<unknown>; onAcp?(fn: (m: unknown) => void): () => void } } }
+  /** XAIBO-PROD-710 */ acp?(request: unknown): Promise<unknown>; onAcp?(fn: (m: unknown) => void): () => void;
+  /** V1C-T08c */ mcpControl?(request: unknown): Promise<unknown>; onMcpControl?(fn: (m: unknown) => void): () => void } } }
 
 // M3 marks (P1-T14): read through the Performance API by test/perf.
 // ponytail: distinct sessions changed within one frame before the batch is dropped for a cursor resync; raise if a
@@ -280,6 +282,16 @@ function App() {
       notifyPreview: (profileId: string) => client.current?.notifyPreview(profileId) ?? gone(),
       notifyApply: (previewId: string) => (client.current ? confirmedApply('notify', previewId, () => client.current!.notifyApply(previewId), window.xaibo?.confirmApply) : Promise.resolve(notSent)),
       notifyRemovalPreview: (profileId: string) => client.current?.notifyRemovalPreview(profileId) ?? gone(),
+      // V1C-T09b: Xaibo MCP; the opt-in applies only through main's native confirmation (kind mcp, ids only), never over the port
+      mcpPreview: (profileId: string, access: McpAccessWire) => client.current?.mcpPreview(profileId, access) ?? gone(),
+      mcpApply: (previewId: string) => confirmedApply('mcp', previewId, () => Promise.resolve({ status: 'refused', code: 'needs-confirmation' } as ConnectReply), window.xaibo?.confirmApply),
+      mcpRevoke: (profileId: string, revision: number) => client.current?.mcpRevoke(profileId, revision) ?? Promise.resolve(notSent),
+      mcpRemovalPreview: (profileId: string) => client.current?.mcpRemovalPreview(profileId) ?? gone(),
+      mcpCandidates: (list: 'profiles' | 'projects' | 'usage', cursor: string | null, filter: string | null) => client.current?.mcpCandidates(list, cursor, filter) ?? gone(),
+      // V1C-T09c: the grant editor; a widening proposal commits only through main's native confirmation (kind mcp-grant, ids only)
+      mcpGrant: (profileId: string, cursor: string | null) => client.current?.mcpGrant(profileId, cursor) ?? gone(),
+      mcpPropose: (profileId: string, revision: number, access: McpAccessWire) => client.current?.mcpPropose(profileId, revision, access) ?? gone(),
+      mcpGrantApply: (proposalId: string) => confirmedApply('mcp-grant', proposalId, () => Promise.resolve({ status: 'refused', code: 'needs-confirmation' } as ConnectReply), window.xaibo?.confirmApply) as unknown as Promise<McpGrantReply>,
       // XAIBO-PROD-585: without a connection a read fails and a write is unavailable (nothing was sent)
       signIn: (profileId: string, c: SignInCommand) => client.current?.signIn(profileId, c) ?? (c.op === 'read' ? gone() : Promise.resolve({ code: 'unavailable' as const, view: null })) };
   }, [browseApi]);

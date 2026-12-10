@@ -166,34 +166,8 @@ test('(3) stop() with a pending settle timer: no onTick afterwards', async () =>
   assert.equal(s.ticks.length, 0);
 });
 
-// Codex review M1 (a measured limit, not a hard bound): a line below the 8 MiB parse cap is parsed and committed as one
-// record, so one huge line still holds the loop for its commit (measured: 1 MiB ~7 ms, 3 MiB ~24 ms, 6 MiB ~43 ms). Lowering
-// the cap would move 1-8 MiB lines to the oversized path, which keeps only small fields (usage and tool rows lost); a
-// writer worker thread is the upgrade if real stores show such lines during live work. A hook arriving during that commit
-// may spool and is replayed. Under the parallel suite the same line held it ~142 ms, so this guard is load-tolerant: it
-// catches an order-of-magnitude regression, not the exact figure. Like the forwarder's timing claims, the bound holds on
-// the reference Mac; a shared CI runner measured 666 ms once, so there it is reported, not asserted.
-test('(1) default options: one 6 MiB record holds the event loop for one bounded commit (< 400 ms even under suite load)', async (t) => {
-  const p = await claudeProfile([]);
-  const dir = join(p.root, 'projects', '-tmp-xaibo-fixture-liveness');
-  mkdirSync(dir, { recursive: true });
-  const f = join(dir, `${SID}.jsonl`);
-  const rec = (n: number, text: string) => `${JSON.stringify({ parentUuid: null, type: 'assistant', uuid: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
-    timestamp: '2026-01-01T00:00:00.000Z', cwd: '/tmp/xaibo-fixture/liveness', sessionId: SID, version: '2.1.319',
-    message: { model: 'claude-opus-5-5', id: `msg_${n}`, type: 'message', role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } } })}\n`;
-  writeFileSync(f, rec(1, 'small') + rec(2, 'w '.repeat(3 * 1024 * 1024)) + rec(3, 'small'));
-  const old = new Date(Date.now() - 3600_000);
-  utimesSync(f, old, old);
-  const lates: number[] = [];
-  let expect = performance.now() + 5;
-  const tick = setInterval(() => { const n = performance.now(); lates.push(n - expect); expect = n + 5; }, 5);
-  const a = new ClaudeAdapter({ db: p.db, writer: p.writer, profileId: 'p1', root: p.root, intervalMs: 60_000 });
-  try { await a.start(); } finally { a.stop(); clearInterval(tick); }
-  assert.equal(count(p.db, 'SELECT count(*) FROM events'), 3);
-  const late = Math.round(Math.max(0, ...lates));
-  t.diagnostic(`a 5 ms timer ran up to ${late} ms late`);
-  if (!process.env['GITHUB_ACTIONS']) assert.ok(late < 400, `a 5 ms timer ran ${late} ms late`);
-});
+// Codex review M1 (one 6 MiB record holds the loop for one bounded commit): a wall-clock bound, measured alone in
+// test/perf/import-hold.ts (npm run perf -- --tier T0 --only import-hold) since 2026-12-08; under the parallel suite it failed on CPU contention.
 
 // review M1: watching a session only moves the settle timer earlier; it never rescans every watched session, so watching
 // n sessions costs O(n), not O(n²) status reads (5,000 sessions: ~1.8 s with a rescan per watch, ~5 ms without).

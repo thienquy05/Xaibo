@@ -32,4 +32,7 @@ contextBridge.exposeInMainWorld('xaibo', {
   // XAIBO-PROD-710 (V1A-T06b): Agent protocol ops on opaque handles and tokens, parsed in main; main's channel list, validated by the page
   acp: (request: unknown) => ipcRenderer.invoke('acp', request) as Promise<unknown>,
   onAcp: (fn: (m: unknown) => void) => { const l = (_e: unknown, m: unknown) => fn(m); ipcRenderer.on('acp', l); return () => { ipcRenderer.removeListener('acp', l); }; },
+  // V1C-T08c: MCP interrupt requests: list, Review and dismiss by request id only (parsed in main); main's list, validated by the page
+  mcpControl: (request: unknown) => ipcRenderer.invoke('mcp-control', request) as Promise<unknown>,
+  onMcpControl: (fn: (m: unknown) => void) => { const l = (_e: unknown, m: unknown) => fn(m); ipcRenderer.on('mcpControl', l); return () => { ipcRenderer.removeListener('mcpControl', l); }; },
 });

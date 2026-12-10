@@ -29,6 +29,8 @@ Verdicts: **allowed** (a vendor text permits it), **prohibited** (a vendor text 
 
 ## 2. Per-vendor findings
 
+Re-checked 2026-12-09 for the v1-C gate (V1C-T12 step 0, P-7): every source below fetched again; dates unchanged from 2026-12-07 (GC-D has comments up to 2026-12-06, no vendor reply); no change to any clause on owner launch, automated driving or credentials.
+
 Re-checked 2026-12-07 for the v1-B gate (V1B-T11 step 0, P-7): every source below fetched again; dates as recorded (O-SA shows "updated 2025-12-01, effective 2026-01-01"; GC-D has comments up to 2026-12-05, no vendor reply); no change to any clause on owner launch, automated driving or credentials.
 
 Re-read 2026-12-03 (v1-A gate step 0, PRD v1.5 P-7): all sources below retrieved; dates as recorded here; no change in any clause on owner launch, automated driving or credentials.

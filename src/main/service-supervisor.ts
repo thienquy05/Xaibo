@@ -48,6 +48,8 @@ export interface SupervisorDeps<P> {
   onMission?(m: Extract<ServiceEvent, { type: 'mission' }>): void;
   /** XAIBO-PROD-647: the service exited while main lives (mission stops before any respawn). */
   onExit?(): void;
+  /** V1C-T08b: a validated MCP control event (an admitted request, its expiry, the reply to an offer or confirm). */
+  onMcpControl?(e: Extract<ServiceEvent, { type: 'mcpControl' | 'mcpControlGone' | 'mcpControlReply' }>): void;
 }
 
 export class Supervisor<P> {
@@ -65,6 +67,7 @@ export class Supervisor<P> {
     else if (m.type === 'acpAck') this.#d.onAcpAck?.(m);
     else if (m.type === 'mission') this.#d.onMission?.(m);
     else if (m.type === 'notify') this.#d.onNotify?.(m);
+    else if (m.type === 'mcpControl' || m.type === 'mcpControlGone' || m.type === 'mcpControlReply') this.#d.onMcpControl?.(m); // V1C-T08b
   });
   #child: Child<P> | null = null;
   #attempt = 0;

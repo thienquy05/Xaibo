@@ -25,6 +25,8 @@ import { StorageMeter } from './storage/meter.ts';
 import { takePerf } from './perf-counters.ts';
 import { createMetricsStore, type Stage } from './metrics/store.ts';
 import { afterDispatch, answerApply, answerIntegrations, connectContext, type Connect } from './integrations-ipc.ts';
+import { parseMcpCandidatesReply, parseMcpGrantPage, type McpCandidatesReply, type McpGrantPageReply } from '../shared/ipc.ts';
+import { grantPage, isCandidate, labelOf, mcpCandidates } from './mcp-scopes.ts';
 import { answerIntegrationDetail, answerIntegrationPage, lastReceipt, pageEvidence } from './integrations/state.ts';
 import { createConnect } from './integrations/connect.ts';
 import { compatibility } from './catalog/capabilities.ts';
@@ -269,6 +271,7 @@ const request = accept(parsePortRequest, (req, port: MessagePortMain) => {
           : answerIntegrationDetail({ db, catalog: s.catalog(), detections: s.detections, profiles: s.profiles(), home: homedir(), now: Date.now(),
             reconcile: () => c.reconcile(s.profiles() ?? []), grantState: (agent) => s.grantState(agent), telemetry: (p) => c.telemetryView(p, (id) => s.otelReceipt(id)), // XAIBO-PROD-743 (GB-3 S1): with pending loss
             notify: (p) => c.notifyView(p, (since) => lastReceipt(db, 'codex', p.id, since, ['notify'])), // XAIBO-PROD-739: the newest notify strictly after the entry
+            mcp: (p) => c.mcpView(p), // V1C-T09b: the Xaibo MCP row
             ...pageEvidence({ db, dataDir }) }, req.key); // XAIBO-PROD-735: first-data receipt
         port.postMessage({ v: IPC_VERSION, type: 'integrationDetail', id: req.id, result } satisfies PortMessage);
         break;
@@ -279,11 +282,30 @@ const request = accept(parsePortRequest, (req, port: MessagePortMain) => {
         if (r.changed) ledger?.invalidate();
         break;
       }
+      case 'mcpGrant': { // V1C-T09c (record G S4): one page of the saved grant at its revision; never the credential or the registration id
+        let result: McpGrantPageReply;
+        try {
+          const c = integrationsFor(s), p = s.profiles()?.find((x) => x.id === req.profileId);
+          const g = c && c !== 'unavailable' && p ? c.mcpGrantOf(p) : { status: 'refused' as const, code: p ? 'unavailable' : 'profile-not-found' };
+          const page = 'status' in g ? null : grantPage(db, { home: homedir(), grant: g, cursor: req.cursor });
+          result = 'status' in g ? g : page ? parseMcpGrantPage({ status: 'page', ...page }) ?? { status: 'refused', code: 'too-large' } : { status: 'refused', code: 'invalid' };
+        } catch { result = { status: 'refused', code: 'failed' }; }
+        port.postMessage({ v: IPC_VERSION, type: 'mcpGrant', id: req.id, result } satisfies PortMessage);
+        break;
+      }
+      case 'mcpCandidates': { // V1C-T09b (record G section 5): one bounded page of grant candidates from this store; failed, never a partial list
+        let result: McpCandidatesReply;
+        try { result = parseMcpCandidatesReply((() => { const r = mcpCandidates(db, { home: homedir(), list: req.list, cursor: req.cursor, ...(req.filter === null ? {} : { filter: req.filter }) }); return r ? { status: 'page', ...r } : { status: 'refused', code: 'invalid' }; })()) ?? { status: 'refused', code: 'too-large' }; }
+        catch { result = { status: 'refused', code: 'failed' }; }
+        port.postMessage({ v: IPC_VERSION, type: 'mcpCandidates', id: req.id, result } satisfies PortMessage);
+        break;
+      }
       // XAIBO-PROD-558 (P6-T03 part 1b): Connect, Disconnect, Uninstall; a preview belongs to this port
       case 'connectPreview': case 'connectApply': case 'removalPreview': case 'removalApply': case 'cleanupPreview': case 'cleanupApply': case 'lockClearPreview': // XAIBO-PROD-576; 613: no bare removal (R1)
       case 'teePreview': case 'teeRemovalPreview': // XAIBO-PROD-580: the separate tee (R6)
       case 'telemetryPreview': case 'telemetryApply': case 'telemetryRemovalPreview': // XAIBO-PROD-732
       case 'notifyPreview': case 'notifyApply': case 'notifyRemovalPreview': // XAIBO-PROD-739
+      case 'mcpPreview': case 'mcpRevoke': case 'mcpRemovalPreview': case 'mcpPropose': // V1C-T09b; V1C-T09c
         // part 2a: awaited (the lock is released before the reply); a closed port drops the reply
         void answerIntegrations({ readOnly: s.store.readOnly, connect: () => integrationsFor(s), profile: (id) => s.profiles()?.find((p) => p.id === id), profiles: () => s.profiles() ?? [] }, req, port)
           .then((m) => { try { port.postMessage(m); } catch { /* the window closed */ } }, () => { // code review L-a: never unanswered
@@ -311,6 +333,8 @@ const integrationsFor = (s: Service): Connect | null | 'unavailable' => {
       detection: (agent) => s.detections.find((d) => d.agent === agent), // the live list: "Set path…" re-detects in place
       setupAccess: (agent) => s.setupAccess(agent), // XAIBO-PROD-589: fresh per call, never cached
       otlp: () => s.otlp(), // XAIBO-PROD-731: a getter: boot creates the receiver after Connect may exist
+      mcpCandidate: (c) => isCandidate(s.store.db, c), // V1C-T09a: every identity an MCP grant adds must be a current candidate
+      mcpLabel: (c) => labelOf(s.store.db, homedir(), c), // V1C-T09a (code review C5): labels beside identities in main's confirmation
     }));
   }
   return integrations ?? (startupDone ? 'unavailable' : null);
@@ -355,6 +379,18 @@ const command = accept(parseServiceCommand, (m, transferred: MessagePortMain[]) 
     const run = m.type === 'grantOffer' ? booted.then((s) => s.grantOffer(m.request)) : booted.then((s) => s.grantConfirm(m.request, m.binding));
     void run.catch((): GrantConfirmResult => ({ status: 'refused', code: 'failed' })).then(reply);
   }
+  // V1C-T08a (record F r4 section 3): main's MCP control offer, confirm and results; parent channel only, never a port; offer and
+  // confirm always get one reply (refused while the store is not running)
+  else if (m.type === 'mcpControlOffer' || m.type === 'mcpControlConfirm') {
+    const c = m;
+    void booted.then((s): Extract<ServiceEvent, { type: 'mcpControlReply' }>['result'] => {
+      const st = s.mcpControl();
+      if (!st) return { status: 'refused' };
+      if (c.type === 'mcpControlOffer') { const offer = st.offer(c.req); return offer ? { status: 'offer', offer } : { status: 'refused' }; }
+      return st.confirm(c.req, c.gen, c.target) ? { status: 'go' } : { status: 'refused' };
+    }).catch(() => ({ status: 'refused' as const })).then((result) => parent.postMessage({ v: IPC_VERSION, type: 'mcpControlReply', id: c.id, result } satisfies ServiceEvent));
+  }
+  else if (m.type === 'mcpControlDone') { const { req, outcome } = m; void booted.then((s) => s.mcpControl()?.done(req, outcome)); }
   // XAIBO-PROD-621 (P7-T04): main's launch flow reads the launch info; the reply goes to main only, never a port, always one
   else if (m.type === 'provisional') { // XAIBO-PROD-622, G7-3: main's row, registered before Terminal opens (acknowledged), or its failed open
     provisional.register(m.row);
@@ -431,6 +467,7 @@ async function main(dataDir: string, log: Logger) {
     onCommit: committed,
     onAgents: (agents) => broadcast({ v: IPC_VERSION, type: 'agents', agents }),
     onNotify: (n) => parent.postMessage({ v: IPC_VERSION, type: 'notify', ...n } satisfies ServiceEvent), // P3-T11
+    onMcpControl: (e) => parent.postMessage(e), // V1C-T08a: ids only, main only (never a port)
     onTick: (keys) => { for (const k of keys) changed(k); }, // P3-T16e: a settle at its deadline, not the next tick
     onPriced: () => { ledger?.invalidate(); if (hub.anyLive()) hub.sessions({ v: IPC_VERSION, type: 'resync' }); }, // XAIBO-PROD-445: one per sliced job
     onRemoved: removed, // XAIBO-PROD-542 G5b2-2: a retention run or manual purge removed sessions, Trash or usage history

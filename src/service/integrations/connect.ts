@@ -18,20 +18,27 @@ import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isProfileKey } from '../../shared/hook-protocol.ts';
-import { APPLY_ITEMS, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type RemovalItem, type NotifyView, type TelemetryView } from '../../shared/ipc.ts';
+import { APPLY_ITEMS, isObj, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type McpView, type RemovalItem, type RemovalSummary, type NotifyView, type TelemetryView } from '../../shared/ipc.ts';
 import { agyHooksFile, checkAgyInstall } from '../adapters/agy/setup.ts';
-import { deployShim, installPlugin, PLUGIN_REF, pluginHooks, previewPlugin, teePlan, uninstallPlugin, type PluginOptions, type PluginPreview } from '../adapters/claude/setup.ts';
+import {
+  deployShim, installMcpPlugin, installPlugin, MCP_PLUGIN_REF, PLUGIN_REF, pluginHooks, previewMcpPlugin, previewPlugin, teePlan, uninstallMcpPlugin, uninstallPlugin, type PluginOptions, type PluginPreview,
+} from '../adapters/claude/setup.ts';
 import { codexHookOps, codexTrustSteps, shimPath } from '../adapters/codex/setup.ts';
 import type { Detection, Profile } from '../catalog/detect.ts';
 import type { Catalog } from '../catalog/validate.ts';
-import { claudeConnectRoute, claudeOtelOffer, claudeRetentionOffer, codexNotifyOffer, codexOtelOffer, reportOps, retentionOps, type NotifyOffer, type OtelOffer, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
+import { agyMcpOffer, claudeConnectRoute, claudeMcpOffer, claudeOtelOffer, MCP_PLUGIN_REAL, claudeRetentionOffer, codexMcpOffer, codexNotifyOffer, codexOtelOffer, reportOps, retentionOps, type McpOffer, type NotifyOffer, type OtelOffer, type RetentionOffer, type SetupAccess } from '../catalog/setup-plans.ts';
 import { genericOtlpAgent, installOtel, otelPlan, type OtelOptions } from './otel.ts';
 import { installNotify, notifyPlan, type NotifyOptions } from './notify.ts';
+import { installMcp, isMcpAgent, MCP_ROUTE, mcpCommand, mcpPlan, registered, type McpAccess, type McpAgent, type McpOptions } from './mcp.ts';
+import { createGrant, dropGrant, GrantError, onGrantWrite, revokeGrant, updateGrant, widens } from '../mcp-grants.ts';
+import { readGrants, validRecord, type Grant, type Project } from '../../mcp/grants.ts';
+import { mcpEstimate } from '../mcp-estimate.ts';
+import type { Check } from '../mcp-scopes.ts';
 import { readRegistrations, removeRegistration } from '../receivers/registrations.ts';
 import { privateDir, real, REAL_PROFILE_ENABLED, writable } from '../config/bounds.ts';
 import { acquireLock, judge, lockState, type Writer } from '../config/lock.ts';
 import {
-  apply, BACKUP_NAME, ConfigError, dropEntry, OTEL_ROUTES, plan, privateDirs, readFile, readManifest, retireNotify, revert, within, type Bounds, type DiffLine, type ManifestEntry, type Op, type Plan, type Route,
+  apply, BACKUP_NAME, ConfigError, dropEntry, MCP_PLUGIN_FILES, MCP_ROUTES, OTEL_ROUTES, plan, privateDirs, readFile, readManifest, retireNotify, revert, within, type Bounds, type DiffLine, type ManifestEntry, type Op, type Plan, type Route,
 } from '../config/transaction.ts';
 import { owns, reconcile as scan, runsShim, XAIBO_SHIM, type Leftover, type ReconcileReport, type Target } from './reconcile.ts';
 
@@ -44,7 +51,7 @@ export interface ConnectContext {
   claudeManagedDir: string;
   /** The bundled helpers deployShim copies (xaibo-report sits beside `hook`). XAIBO-PROD-738: notify, the Codex notify shim (optional so
    *  contexts without notify support stay valid; a notify preview refuses helpers-unavailable without it). */
-  helpers: { hook: string; forwarder: string; statusline: string; notify?: string };
+  helpers: { hook: string; forwarder: string; statusline: string; notify?: string; /** V1C-T09a: the xaibo-mcp shim and its SEA */ mcp?: string; mcpServer?: string };
   /** Part 2b: the bundled catalog (connectRoutes; null when it failed to load: Claude unverified), the live detection per agent
    *  and the login PATH the plugin CLI runs with (null: refused). */
   catalog: Catalog | null;
@@ -65,6 +72,20 @@ export interface ConnectContext {
   /** XAIBO-PROD-731 (V1B-T04b, review r1 #5): the OTLP receiver, read per call (boot creates it after Connect may exist); null or
    *  absent: telemetry is refused receiver-unavailable. */
   otlp?: () => OtlpHandle | null;
+  /** V1C-T09a: whether an identity is a current grant candidate (the service passes mcp-scopes isCandidate over its store); absent: none is. */
+  mcpCandidate?: (c: Check) => boolean;
+  /** V1C-T09a (code review C5): the human label beside an identity in main's confirmation (mcp-scopes labelOf); absent: "unknown". */
+  mcpLabel?: (c: Check) => string | null;
+  /** Test only (Q1): the Codex versions MCP registration is offered for (default MCP_VERIFIED.codex). The service never sets it. */
+  mcpVerified?: readonly string[];
+  /** Test only (V1C-J-C2): the agy versions MCP registration is offered for (default MCP_VERIFIED.agy). Never shared with codex. */
+  mcpVerifiedAgy?: readonly string[];
+  /** Test only (V1C-J-E2): the Claude versions the MCP plugin route is offered for (default MCP_VERIFIED.claude). Never shared. */
+  mcpVerifiedClaude?: readonly string[];
+  /** Test only (V1C-J-E2, security review S3): overrides MCP_PLUGIN_REAL. The service's connectContext() never sets it. */
+  mcpPluginReal?: boolean;
+  /** Test only: injected after the MCP config holds the block, before the scope is written. The service never sets it. */
+  afterMcpApply?: () => void;
 }
 interface OtlpHandle { hold(): Promise<{ port: number; release(): void }>; sync(): Promise<void>; receiver(): { port: number } | null }
 /** teeOnly (XAIBO-PROD-580, R6): the claude-tee step alone (the separate tee); never set from a renderer selection. */
@@ -85,7 +106,7 @@ export type ConnectResult = { status: 'applied'; entries: string[]; trustSteps: 
   | Refused | (Outcome & { status: 'partial'; code: string });
 export interface Outcome {
   status: 'disconnected' | 'partial';
-  reverted: { entry: string; route: Route; result: string }[];
+  reverted: { entry: string; route: Route; result: string; summary?: RemovalSummary }[];
   conflicts: { entry: string; route: Route; pointer: string }[];
   /** reason: refused (outside the writable roots), blocked (a newer entry on that file stopped), plugin (part 2), or an error code */
   remaining: { entry: string; route: Route; reason: string }[];
@@ -103,12 +124,14 @@ export function targetOf(p: Profile): Target | null {
   let root: string;
   try { root = realpathSync.native(p.root); } catch { return null; }
   // XAIBO-PROD-731: claude-otel writes the same settings.json; codex-otel writes config.toml beside hooks.json (same folder, same bounds)
-  if (p.agent === 'claude') return { dir: root, file: path.join(root, 'settings.json'), routes: ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'claude-otel'] };
-  if (p.agent === 'codex') return { dir: root, file: path.join(root, 'hooks.json'), routes: ['codex-hooks'], config: path.join(root, 'config.toml') };
+  // V1C-J-E2: claude-mcp-plugin is recorded on the same settings.json (owns() by file and route)
+  if (p.agent === 'claude') return { dir: root, file: path.join(root, 'settings.json'), routes: ['claude-plugin', 'claude-settings-fallback', 'claude-retention', 'claude-tee', 'claude-otel', 'claude-mcp-plugin'] };
+  if (p.agent === 'codex') return { dir: root, file: path.join(root, 'hooks.json'), routes: ['codex-hooks'], config: path.join(root, 'config.toml'), configRoutes: ['codex-otel', 'codex-notify', 'codex-mcp'] };
   // agy's catalog root is <home>/.gemini/antigravity-cli, its hooks file <home>/.gemini/config/hooks.json (default origin only)
   if (p.agent === 'agy' && p.origin === 'default' && path.basename(root) === 'antigravity-cli' && path.basename(path.dirname(root)) === '.gemini') {
     const home = path.dirname(path.dirname(root));
-    return { dir: home, file: agyHooksFile(home), routes: ['agy-hooks'] };
+    // V1C-J-C2 (record L r2.1 M1): mcp_config.json beside hooks.json is agy's second exact file, for agy-mcp only
+    return { dir: home, file: agyHooksFile(home), routes: ['agy-hooks'], config: path.join(home, '.gemini', 'config', 'mcp_config.json'), configRoutes: ['agy-mcp'] };
   }
   return null; // Gemini (and anything else): not offered until verified (PRD EC-90, D-19, §6)
 }
@@ -141,6 +164,10 @@ const pluginView = (pp: PluginPreview, version: string): StepView => ({
   route: 'claude-plugin', target: pp.target, diff: [{ pointer: `/enabledPlugins/${PLUGIN_REF}`, new: true }],
   cli: { version, argv: [['plugin', 'marketplace', 'add', '<plugin-dir>'], pp.argv[1]!], writes: WRITES },
 });
+/** V1C-J-E2 (Codex review 3): realpath as the engine's bind() takes it; null when unresolvable. */
+const canonical = (f: string) => { try { return realpathSync(f); } catch { return null; } };
+/** V1C-J-E2 (Codex review 2): the Claude MCP plugin conflict pointers Xaibo owns (its plugin files, marketplace, enabled key, the document). */
+const MCP_OWNED_POINTERS: ReadonlySet<string> = new Set([...MCP_PLUGIN_FILES.map((f) => 'file:' + f), 'marketplace:xaibo-mcp', `/enabledPlugins/${MCP_PLUGIN_REF}`, '/']);
 const regularFile = (f: string) => { try { return lstatSync(f).isFile(); } catch { return false; } };
 /** XAIBO-PROD-749 (V1B-CL): the loopback port named in an otel entry's owned values; NaN when none (each caller checks its range). */
 const portOf = (owned: readonly { value: unknown }[]) => Number(/http:\/\/127\.0\.0\.1:(\d+)/.exec(JSON.stringify(owned.map((o) => o.value)))?.[1] ?? NaN);
@@ -158,6 +185,7 @@ export function createConnect(ctx: ConnectContext) {
   // own root private to this user (a link refuses). ponytail: folders above the own root are not checked (the home, or an env
   // root's parents); check them if an env root ever sits in a shared folder.
   const realOn = ctx.realProfiles ?? REAL_PROFILE_ENABLED;
+  const pluginReal = ctx.mcpPluginReal ?? MCP_PLUGIN_REAL; // V1C-J-E2 [M5]: the Claude MCP plugin route on real profiles
   const homes = [os.homedir(), os.userInfo().homedir].map(real);
   function realBounds(p: Profile, t: Target): Bounds | null {
     if (!realOn || !denied || (p.origin !== 'default' && p.origin !== 'env')) return null;
@@ -187,6 +215,7 @@ export function createConnect(ctx: ConnectContext) {
     const dir = path.dirname(e.target);
     if (writable(dir, ctx.allowed, d)) return { root: real(dir), denied: d };
     if (e.route === 'claude-plugin') return null;
+    if (e.route === 'claude-mcp-plugin' && !pluginReal) return null; // V1C-J-E2 [M5]: never on a real root while MCP_PLUGIN_REAL is false
     for (const p of profiles) {
       const t = targetOf(p);
       const b = t && owns(t, e) ? realBounds(p, t) : null;
@@ -334,7 +363,7 @@ export function createConnect(ctx: ConnectContext) {
   /** XAIBO-PROD-612: the lock's writer class: 'external' when the operation may run `claude plugin`, or when that can't be told.
    *  Only from entries fixed before the lock (a removal's preview, rechecked under it); Disconnect and Uninstall read their
    *  manifest only under the lock, so they are always external (review LOW 1). */
-  const writerOf = (entries: () => readonly ManifestEntry[]): Writer => { try { return entries().some((e) => e.route === 'claude-plugin') ? 'external' : 'service'; } catch { return 'external'; } };
+  const writerOf = (entries: () => readonly ManifestEntry[]): Writer => { try { return entries().some((e) => e.route === 'claude-plugin' || e.route === 'claude-mcp-plugin') ? 'external' : 'service'; } catch { return 'external'; } }; // V1C-J-E2 [L5]
   /** Part 2a: under the operation lock, taken before the preview is looked up, so `busy` keeps the preview for a retry. */
   async function applyConnect(previewId: string, owner?: unknown): Promise<ConnectResult> {
     if (!denied) return refused('bounds-unavailable');
@@ -416,11 +445,16 @@ export function createConnect(ctx: ConnectContext) {
       const at = { entry: e.id, route: e.route }, dir = path.dirname(e.target);
       // XAIBO-PROD-741 (GB-1 b1): access is revoked for every selected telemetry entry, even one a refusal or a newer conflict leaves in place
       if (OTEL_ROUTES.has(e.route) && e.registration) { try { removeRegistration(ctx.dataDir, e.registration); } catch { /* revert or the sweep revokes it */ } }
+      // V1C-T09a (record G R1): the same for an MCP entry's grant; revert() then refuses `grant` when that did not persist
+      const revoked = MCP_ROUTES.has(e.route) && !!e.registration && dropGrant(ctx.dataDir, e.registration);
       const stop = (reason: string) => { out.remaining.push({ ...at, reason }); stopped.add(e.target); };
+      // V1C-J-E2 [M6]: a Claude MCP plugin entry whose revocation did not persist runs no CLI step (revert() refuses the others the same way)
+      if (e.route === 'claude-mcp-plugin' && !revoked) { stop('grant'); continue; }
       const b = entryBounds(e, d, profiles);
       if (!b) { stop('refused'); continue; }
       if (stopped.has(e.target)) { out.remaining.push({ ...at, reason: 'blocked' }); continue; }
       if (e.route === 'claude-plugin') { await removePlugin(e, dir, d, out, stop, () => stopped.add(e.target)); continue; }
+      if (e.route === 'claude-mcp-plugin') { await removeMcpPlugin(e, dir, b, out, stop, () => stopped.add(e.target)); continue; }
       try {
         const r = revert(e, { dataDir: ctx.dataDir, bounds: b });
         out.reverted.push({ ...at, result: r.result });
@@ -450,6 +484,28 @@ export function createConnect(ctx: ConnectContext) {
     } catch (err) { stop(err instanceof ConfigError ? err.code : 'failed'); }
   }
 
+  /** V1C-J-E2 [M6] (security review S4, S5): the grant is already revoked; removal through `claude plugin` with the auto-detected Claude
+   *  only (never a renderer-chosen or the recorded executable), bound by the engine only when a CLI step will run, so a prepare or cleanup
+   *  entry, or one with nothing left, needs no Claude. The engine's residue and change labels stay out of the result; b12: the reverted
+   *  item carries their counts and the evidence status only. */
+  async function removeMcpPlugin(e: ManifestEntry, dir: string, b: Bounds, out: Outcome, stop: (reason: string) => void, block: () => void) {
+    const at = { entry: e.id, route: e.route };
+    if (!e.profileKey || !e.phase) return stop('legacy');
+    const det = ctx.detection('claude');
+    const ok = !!ctx.catalog && det?.state === 'detected' && claudeConnectRoute(ctx.catalog, det) === 'claude-plugin';
+    try {
+      const r = await uninstallMcpPlugin({ dataDir: ctx.dataDir, profileKey: e.profileKey, configDir: dir, claude: ok ? det.path : '', bounds: b, path: ctx.cliPath ?? '',
+        ...(ok ? { expect: det.id } : {}) });
+      // V1C-J-E2 (Codex review 2): only Xaibo-owned pointers cross IPC; any other (an extra file's name may hold private text) is 'other'
+      out.conflicts.push(...r.conflicts.map((c) => ({ ...at, pointer: MCP_OWNED_POINTERS.has(c.pointer) ? c.pointer : 'other' })));
+      if (r.result === 'unchanged') return stop(r.residue.length && !r.conflicts.length ? 'residue' : 'conflict');
+      if (readManifest(ctx.dataDir).some((x) => x.id === e.id)) return stop('partial');
+      const summary: RemovalSummary = { residue: r.residue.length, changes: r.changes.length, kept: r.kept.length, evidence: r.evidence ?? 'missing', ...(r.omitted ? { omitted: r.omitted } : {}) };
+      out.reverted.push({ ...at, result: r.result, summary });
+      if (r.conflicts.length) block();
+    } catch (err) { stop(err instanceof ConfigError ? err.code : 'failed'); }
+  }
+
   /** Test and dev only (code review 7): no IPC route reaches it; a renderer-facing caller must go through previewRemoval and
    *  main's confirmation for a real profile (XAIBO-PROD-600). */
   async function disconnect(p: Profile): Promise<Outcome | Refused> {
@@ -471,6 +527,8 @@ export function createConnect(ctx: ConnectContext) {
     for (const [id, l] of lockClears) if (l.owner === owner) lockClears.delete(id); // XAIBO-PROD-613
     for (const [id, t] of telemetry) if (t.owner === owner) telemetry.delete(id); // XAIBO-PROD-731
     for (const [id, n] of notifies) if (n.owner === owner) notifies.delete(id); // XAIBO-PROD-738 (design review 1)
+    for (const [id, m] of mcps) if (m.owner === owner) mcps.delete(id); // V1C-T09a
+    for (const [id, g] of proposals) if (g.owner === owner) proposals.delete(id);
   };
 
   /** XAIBO-PROD-562 (P6-T04 part 1, EC-26): the read-only reconcile over the current profiles; the IPC reads (P6-T10) run their
@@ -525,6 +583,8 @@ export function createConnect(ctx: ConnectContext) {
       cleanups.delete(previewId);
       if (!h || h.owner !== owner) return refused('preview-invalid');
       if (now() > h.expiresAt) return refused('preview-expired');
+      // V1C-J-E2 (scope section 4): never forgets a Claude MCP plugin record; its no-CLI cleanup is the removal path
+      if (h.entries.some((e) => e.route === 'claude-mcp-plugin')) return refused('route');
       const r = current(h.profiles, true); // C1: our own lock
       if (r.status === 'blocked') return refused(r.code);
       let manifest: ManifestEntry[];
@@ -557,6 +617,8 @@ export function createConnect(ctx: ConnectContext) {
         // XAIBO-PROD-741 (GB-1 b2): running Codex sessions that cached the wrapper keep the original notifier (revert's retirement, best effort)
         const e = h.entries.find((x) => x.id === id)!;
         if (e.route === 'codex-notify') { try { retireNotify(ctx.dataDir, e); } catch { /* disclosed */ } }
+        // V1C-T09a (record G R1): an MCP record is forgotten only after its grant's revocation persisted
+        if (MCP_ROUTES.has(e.route) && (!e.registration || !dropGrant(ctx.dataDir, e.registration))) { refresh(); return { status: 'partial', removed, left, code: 'grant' }; }
         try { dropEntry(ctx.dataDir, id); } catch (err) {
           refresh();
           return { status: 'partial', removed, left, code: err instanceof ConfigError ? err.code : 'failed' };
@@ -707,7 +769,7 @@ export function createConnect(ctx: ConnectContext) {
     // ponytail: the lstat-checked path is then unlinked by name; a replacement in that microsecond window needs the stale file
     // removed by hand first (acquire is O_EXCL), so only a concurrent manual removal could race it
     try { unlinkSync(lockPath()); } catch { return refused('lock-changed'); }
-    previews.clear(); removals.clear(); cleanups.clear(); telemetry.clear(); notifies.clear(); // every held integration preview: made under the old lock state
+    previews.clear(); removals.clear(); cleanups.clear(); telemetry.clear(); notifies.clear(); mcps.clear(); proposals.clear(); // every held integration preview: made under the old lock state
     return { status: 'cleared' };
   }
 
@@ -771,6 +833,37 @@ export function createConnect(ctx: ConnectContext) {
       const digest = JSON.stringify({ p, offer: h.offer, route: h.plan.route, target: h.plan.target, owned: h.plan.owned, created: h.plan.created,
         preHash: h.plan.preHash, dev: h.plan.dev, ino: h.plan.ino, mode: h.plan.mode });
       return { items, digest, owner: h.owner, run: () => applyNotify(previewId, h.owner, true) };
+    }
+    if (kind === 'mcp') { // V1C-T09a: the config change and the grant after it, by exact identity; never the credential or the registration id
+      const h = mcps.get(previewId);
+      if (!h) return refused('preview-invalid');
+      if (at > h.expiresAt) return refused('preview-expired');
+      const p = h.profile, pl = h.plan;
+      // V1C-J-E2 (scope section 3): the Claude plugin step: settings.json, what `claude plugin` writes, the enabled value and Xaibo's plugin folder
+      const step: [ApplyLabel, string][] = h.pp ? [['file', h.pp.target],
+        ['change', 'claude-mcp-plugin: claude plugin marketplace add + install (Claude writes its own files: settings.json, .claude.json, plugins/, backups/; removal may leave residue)'],
+        ['value', `/enabledPlugins/${MCP_PLUGIN_REF} = true`], ['folder', h.pp.argv[0]![3]!]]
+        : [['file', pl!.target], ['change', `${pl!.route}: ${pl!.preHash === null ? 'create' : 'modify'}, 1 owned`], ['value', `${pl!.owned[0]?.pointer ?? ''} = ${JSON.stringify(pl!.owned[0]?.value)}`]]; // V1C-J-C2 (code review 1): the route's own pointer
+      const items: [ApplyLabel, string][] = [['agent', p.agent], ['profile', p.id], ['folder', p.root], ...step,
+        ['grant', 'Credential: stored privately; not displayed'], ['grant', 'Before — no access'],
+        ...accessLines(h.access).map((l): [ApplyLabel, string] => ['grant', `After — ${l}`]), ['grant', `After — Control: ${h.access.control ? 'On' : 'Off'}`], ['helper', mcpCommand(ctx.dataDir)]];
+      // V1C-J-E2 (security review S8): Claude's binds the whole plugin preview (executable id, interpreter, settings identity, argv)
+      const digest = JSON.stringify({ p, offer: h.offer, access: h.access, ...(h.pp ? { pp: h.pp }
+        : { route: pl!.route, target: pl!.target, owned: pl!.owned, preHash: pl!.preHash, dev: pl!.dev, ino: pl!.ino, mode: pl!.mode }) });
+      return { items, digest, owner: h.owner, run: () => applyMcp(previewId, h.owner, true) };
+    }
+    if (kind === 'mcp-grant') { // V1C-T09a (record G r4 section 7): what stays, what is added and removed, and Control before and after
+      const h = proposals.get(previewId);
+      if (!h) return refused('preview-invalid');
+      if (at > h.expiresAt) return refused('preview-expired');
+      const p = h.profile, before = accessLines(h.before), after = accessLines(h.next);
+      const items: [ApplyLabel, string][] = [['agent', p.agent], ['profile', p.id], ['folder', p.root],
+        ...after.filter((l) => before.includes(l)).map((l): [ApplyLabel, string] => ['grant', `Keeps — ${l}`]),
+        ...after.filter((l) => !before.includes(l)).map((l): [ApplyLabel, string] => ['grant', `Adds — ${l}`]),
+        ...before.filter((l) => !after.includes(l)).map((l): [ApplyLabel, string] => ['grant', `Removes — ${l}`]),
+        ['grant', `Before — Control: ${h.before.control ? 'On' : 'Off'}`], ['grant', `After — Control: ${h.next.control ? 'On' : 'Off'}`]];
+      const { owner: _o, expiresAt: _x, ...bound } = h;
+      return { items, digest: JSON.stringify(bound), owner: h.owner, run: () => commitGrant(previewId, h.owner) };
     }
     if (kind === 'removal') {
       const r = removals.get(previewId);
@@ -1042,6 +1135,246 @@ export function createConnect(ctx: ConnectContext) {
     return { offer: s.offer, entry: s.entry, data };
   }
 
-  return { previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,
+
+  // V1C-T09a (XAIBO-PROD-762; plan V1C-T09 record G r4 sections 2, 3, 6, 7, 11 X4/X5): Xaibo MCP registration for a Codex profile. Bounds,
+  // then the offer, before any read (as notify). A preview validates the consented access with the reader's own record check, requires
+  // every identity to be a current candidate, and holds the plan (TTL, single use, owner-bound, one per profile, MAX_PREVIEWS). Apply runs
+  // only from main's confirmation (offered('mcp'), every profile class: the grant widens data access), under the service lock: owner,
+  // expiry, the offer and the file as previewed, the MCP helpers deployed, then installMcp's two phases. Grant edits: a narrowing commits
+  // at the expected revision; any widening is held (single use, dropped by any write to that grant) and committed only by main's
+  // confirmation (offered('mcp-grant')), after the registration evidence and the revision are rechecked. Replies carry ids, enums and
+  // counts; never the credential or the registration id.
+  /** plan: codex/agy; pp: Claude's MCP plugin preview (V1C-J-E2), never both. */
+  type McpHeld = { profile: Profile; plan: Plan | null; pp: PluginPreview | null; offer: McpOffer; access: McpAccess; owner: unknown; expiresAt: number };
+  type GrantHeld = { profile: Profile; entry: string; grant: string; revision: number; before: McpAccess; next: McpAccess; owner: unknown; expiresAt: number };
+  const mcps = new Map<string, McpHeld>(), proposals = new Map<string, GrantHeld>();
+  const offGrantWrite = onGrantWrite((id) => { for (const [k, h] of proposals) if (h.grant === id) proposals.delete(k); }); // X4: any write drops held proposals
+  type McpBase = { t: Target; bounds: Bounds; offer: McpOffer; entry: ManifestEntry | undefined; file: string };
+  function mcpBase(p: Profile): McpBase | Refused {
+    if (!denied) return refused('bounds-unavailable');
+    if (!isMcpAgent(p.agent)) return refused('unsupported');
+    const t = targetOf(p), claude = p.agent === 'claude';
+    if (!t || (!claude && !t.config)) return refused(p.agent === 'agy' ? 'not-verified' : 'unverified'); // V1C-J-C2: an agy manual origin has no proven file
+    // V1C-J-E2 [M5] (security review S3): Claude's file is its settings.json; a profile that is not disposable (real, or neither: fail
+    // closed) is refused while MCP_PLUGIN_REAL is false, before any read; recomputed by every view, preview and apply
+    if (claude && path.join(t.dir, 'settings.json') !== t.file) return refused('not-verified');
+    if (claude && !permitted(t) && !pluginReal) return refused('pending-qualification'); // V1C-J-R Claude (XAIBO-PROD-775): the row's real-profile reason
+    const bounds = boundsFor(p, t);
+    if (!bounds) return refusal(); // before any read
+    const file = claude ? t.file : t.config!;
+    let manifest: ManifestEntry[];
+    try { manifest = readManifest(ctx.dataDir); } catch { return refused('manifest'); }
+    if (manifest.some((e) => e.route === 'report-setup' && e.target === file)) return refused('duplicate');
+    const d = ctx.detection(p.agent), version = d?.state === 'detected' ? d.version : null, route = MCP_ROUTE[p.agent];
+    // V1C-J-C2 (security review 1, 3): each agent its own verified list and its own route
+    const offer = p.agent === 'agy' ? agyMcpOffer(file, version, manifest, ctx.mcpVerifiedAgy) : claude ? claudeMcpOffer(file, ctx.catalog, d, manifest, ctx.mcpVerifiedClaude)
+      : codexMcpOffer(t.dir, version, manifest, ctx.mcpVerified);
+    return { t, bounds, offer, entry: manifest.find((e) => e.route === route && e.target === file), file };
+  }
+  const mcpOpts = (p: Profile, b: McpBase): McpOptions => ({ dataDir: ctx.dataDir, profileKey: isProfileKey(p.id) ? p.id : fail('ops'), bounds: b.bounds,
+    ...(p.agent === 'agy' ? { agent: 'agy' as const, dir: path.dirname(b.t.config!) } : { dir: b.t.dir }),
+    ...(ctx.afterRename ? { afterRename: ctx.afterRename } : {}), ...(ctx.afterMcpApply ? { afterApply: ctx.afterMcpApply } : {}) });
+  /** V1C-J-E2 (security review S8): the Claude MCP plugin engine's options from the fresh detection (its executable and identity) and the
+   *  login PATH; null when Claude is not detected or there is no PATH. */
+  const mcpPluginOpts = (p: Profile, b: McpBase): PluginOptions | null => {
+    const d = ctx.detection('claude');
+    return d?.state === 'detected' && ctx.cliPath
+      ? { dataDir: ctx.dataDir, profileKey: isProfileKey(p.id) ? p.id : fail('ops'), configDir: b.t.dir, claude: d.path, bounds: b.bounds, path: ctx.cliPath, expect: d.id } : null;
+  };
+  /** X5: the bundled helpers main gave the service, each a regular file (never a path from IPC); else null. */
+  const mcpHelpers = () => { const { mcp, mcpServer } = ctx.helpers; return mcp && mcpServer && [mcp, mcpServer, ctx.helpers.hook, ctx.helpers.forwarder].every(regularFile) ? { mcp, mcpServer } : null; };
+  const SAMPLE = { id: '00000000-0000-4000-8000-000000000000', client: { agent: 'codex', profile: 'x' }, credential: 'A'.repeat(43), revision: 1, created_at: 0 };
+  /** The access as the grant reader would hold it (exact keys, its bounds), or null. */
+  function accessOf(x: unknown): McpAccess | null {
+    if (!isObj(x) || Object.keys(x).length !== 3 || !('sessions' in x) || !('usage' in x) || !('control' in x)) return null;
+    const a = { sessions: x['sessions'], usage: x['usage'], control: x['control'] } as McpAccess;
+    return validRecord({ ...SAMPLE, ...a }) && (a.sessions !== null || a.usage.length > 0) ? structuredClone(a) : null;
+  }
+  /** S3: every identity in `next` that `keep` does not already hold must be a current candidate. */
+  function candidatesOk(next: McpAccess, keep: McpAccess | null): boolean {
+    const ok = ctx.mcpCandidate ?? (() => false);
+    // code review C4: canonical (kind, identity) keys, never JSON key order
+    const kp = new Set((keep?.sessions?.profiles ?? []).map(pairId)), kj = new Set((keep?.sessions?.projects ?? []).map(projectId));
+    return (next.sessions?.profiles ?? []).every((p) => kp.has(pairId(p)) || ok({ kind: 'profile', agent: p.agent, profile: p.profile }))
+      && (next.sessions?.projects ?? []).every((p) => kj.has(projectId(p)) || ok({ kind: 'project', project: p }))
+      && next.usage.every((k) => (keep?.usage ?? []).includes(k) || ok({ kind: 'usage', key: k }));
+  }
+  const projectText = (p: Project) =>
+    (p.kind === 'project' ? `manual project ${p.uid}` : p.kind === 'repo' ? `repository ${p.key}` : `folder ${p.path}`);
+  /** Complete, distinguishable identities (R4; code reviews C5, S3): each label beside its exact identity (the identity is the binding). */
+  const label = (c: Check) => { try { return ctx.mcpLabel?.(c) ?? 'unknown'; } catch { return 'unknown'; } };
+  const accessLines = (a: McpAccess): string[] => [
+    ...(a.sessions ? [...a.sessions.profiles.map((p) => `profile: ${label({ kind: 'profile', agent: p.agent, profile: p.profile })} (${p.agent} · ${p.profile})`),
+      ...a.sessions.projects.map((p) => `project: ${label({ kind: 'project', project: p })} (${projectText(p)})`)] : ['no session access']),
+    ...a.usage.map((k) => `usage scope: ${label({ kind: 'usage', key: k })} (${k})`)];
+  const pairId = (p: { agent: string; profile: string }) => `${p.agent}\u{0}${p.profile}`;
+  const projectId = (p: Project) => `${p.kind}\u{0}${p.kind === 'project' ? p.uid : p.kind === 'repo' ? p.key : p.path}`;
+  function lockedSync<T>(fn: () => T): T | Refused {
+    let lock;
+    try { lock = acquireLock(ctx.dataDir, 'service'); } catch (e) { return refused(e instanceof ConfigError ? e.code : 'failed'); }
+    try { return fn(); } finally { lock.release(); }
+  }
+
+  /** The row's view: counts and enums only. Codex, agy and Claude (its plugin route; a real Claude profile is pending-qualification while
+   *  MCP_PLUGIN_REAL is false); any other agent is not verified. */
+  function mcpView(p: Profile): McpView {
+    const estimates = mcpEstimate();
+    if (!isMcpAgent(p.agent)) return { offer: { state: 'not-verified' }, entry: null, grant: null, estimates };
+    let b: McpBase | Refused;
+    try { b = mcpBase(p); } catch { b = refused('failed'); }
+    if ('code' in b) return { offer: { state: b.code === 'unverified' || b.code === 'not-verified' || b.code === 'pending-qualification' ? b.code : 'unknown' }, entry: null, grant: null, estimates };
+    const e = b.entry;
+    if (!e) return { offer: b.offer, entry: null, grant: null, estimates };
+    const reg = e.state === 'pending' ? null : registered(e, ctx.dataDir), state = reg === null ? 'pending' : reg === 'yes' ? 'configured' : reg;
+    const regs = readGrants(ctx.dataDir), g = regs?.find((x) => x.id === e.registration);
+    const grant: McpView['grant'] = regs === null ? 'unknown' : !g ? 'missing'
+      : { revision: g.revision, sessions: g.sessions ? { profiles: g.sessions.profiles.length, projects: g.sessions.projects.length } : null, usage: g.usage.length, control: g.control };
+    return { offer: b.offer, entry: { id: e.id, state }, grant, estimates };
+  }
+  /** The port's preview: never with the lock check skipped (code review S6). */
+  const previewMcp = (p: Profile, proposal: unknown, owner?: unknown) => buildMcp(p, proposal, owner, false);
+  function buildMcp(p: Profile, proposal: unknown, owner: unknown, held: boolean) {
+    if (!denied) return refused('bounds-unavailable');
+    if (!held) { const state = lockState(ctx.dataDir); if (state !== 'free') return refused(state); }
+    const b = mcpBase(p);
+    if ('status' in b) return b;
+    if (b.offer.state !== 'absent') return refused(b.offer.state);
+    const access = accessOf(proposal);
+    if (!access || !candidatesOk(access, null)) return refused('scope');
+    const estimates = mcpEstimate();
+    if (!estimates) return refused('estimate-unavailable');
+    if (!mcpHelpers()) return refused('helpers-unavailable');
+    let plan: Plan | null = null, pp: PluginPreview | null = null;
+    try {
+      if (p.agent === 'claude') { // V1C-J-E2: nothing runs, nothing is written (foreign or leftover traces refuse here)
+        const o = mcpPluginOpts(p, b);
+        if (!o) return refused(ctx.cliPath ? 'not-verified' : 'bounds-unavailable');
+        pp = previewMcpPlugin(o);
+      } else plan = mcpPlan(mcpOpts(p, b));
+    } catch (e) { return refused(e instanceof ConfigError ? e.code : 'failed'); }
+    const at = now();
+    for (const [id, h] of mcps) if (h.expiresAt < at) mcps.delete(id);
+    const own = [...mcps].filter(([, h]) => h.profile.id === p.id).map(([id]) => id);
+    if (mcps.size - own.length >= MAX_PREVIEWS) return refused('busy');
+    for (const id of own) mcps.delete(id);
+    const previewId = randomUUID();
+    mcps.set(previewId, { profile: p, plan, pp, offer: b.offer, access, owner, expiresAt: at + TTL_MS });
+    const step: StepView = plan ? { route: plan.route, target: plan.target, diff: plan.diff }
+      : { route: 'claude-mcp-plugin', target: pp!.target, diff: [{ pointer: `/enabledPlugins/${MCP_PLUGIN_REF}`, new: true }] };
+    return { status: 'preview' as const, previewId, profileId: p.id, ttlMs: TTL_MS, step, offer: b.offer, estimates };
+  }
+  /** Only main's confirmation (offered('mcp').run) passes `confirmed`; there is no renderer apply. */
+  async function applyMcp(previewId: string, owner: unknown, confirmed: boolean) {
+    if (!confirmed) return refused('needs-confirmation');
+    if (!denied) return refused('bounds-unavailable');
+    // V1C-J-E2 [L5] (security review S2): the lock class from the held preview, peeked (consumed only under the lock): the Claude plugin
+    // route runs `claude plugin` for the whole transaction (external); codex, agy and an unknown id: service
+    return locked(mcps.get(previewId)?.profile.agent === 'claude' ? 'external' : 'service', async () => {
+      const h = mcps.get(previewId);
+      mcps.delete(previewId); // consumed on first lookup
+      if (!h || h.owner !== owner) return refused('preview-invalid');
+      if (now() > h.expiresAt) return refused('preview-expired');
+      const again = () => ({ status: 'needs-preview' as const, preview: buildMcp(h.profile, h.access, owner, true) });
+      const b = mcpBase(h.profile);
+      if ('status' in b) return b;
+      if (!isDeepStrictEqual(b.offer, h.offer)) return again();
+      // V1C-J-C2 (security review 5, 10): the held plan is still this profile's file and its agent's route
+      // V1C-J-E2: Claude's held preview names this profile's settings.json
+      if (h.profile.agent === 'claude' ? !h.pp || h.pp.target !== b.file : !h.plan || h.plan.target !== b.file || h.plan.route !== MCP_ROUTE[h.profile.agent as McpAgent]) return again();
+      if (!candidatesOk(h.access, null)) return refused('scope');
+      const helpers = mcpHelpers();
+      if (!helpers) return refused('helpers-unavailable');
+      if (h.pp) {
+        // V1C-J-E2 (scope section 3; security review S1, S8): the fresh detection is the previewed executable; an empty claude grant, the
+        // install through the confirmed preview, then the consented scope. Every failure drops the grant; a revocation that did not persist
+        // is refused `grant` (state unknown: Revoke or remove), the entry kept and visible. Replies carry the entry id only (S5).
+        const o = mcpPluginOpts(h.profile, b);
+        // V1C-J-E2 (Codex review 3): the fresh detection's canonical path too (the engine runs the previewed path; a same-identity hardlink is not it)
+        if (!o || canonical(o.claude) !== h.pp.exe.path || !isDeepStrictEqual(o.expect, h.pp.exe.id)) return again();
+        try { deployShim(ctx.dataDir, { hook: ctx.helpers.hook, forwarder: ctx.helpers.forwarder, mcp: helpers.mcp, mcpServer: helpers.mcpServer }); }
+        catch (e) { return refused(e instanceof ConfigError ? e.code : 'helpers-unavailable'); }
+        let id: string, entry: ManifestEntry;
+        try { id = createGrant(ctx.dataDir, { client: { agent: 'claude', profile: o.profileKey } }).id; } catch (err) { return refused(grantCode(err)); }
+        try { entry = await installMcpPlugin(o, h.pp, id); } catch (e) {
+          if (!dropGrant(ctx.dataDir, id)) return refused('grant');
+          return e instanceof ConfigError ? (e.code === 'changed' ? again() : refused(e.code)) : refused('failed');
+        }
+        try { updateGrant(ctx.dataDir, id, 1, h.access); } catch (err) { return dropGrant(ctx.dataDir, id) ? refused(grantCode(err)) : refused('grant'); }
+        return { status: 'applied' as const, entry: entry.id };
+      }
+      const pl = h.plan!;
+      let cur: ReturnType<typeof readFile>;
+      try { cur = readFile(pl.target); } catch { return again(); }
+      if (!isDeepStrictEqual(cur ? { hash: sha256(cur.bytes), dev: cur.dev, ino: cur.ino, mode: cur.mode } : null, pl.preHash === null ? null : { hash: pl.preHash, dev: pl.dev, ino: pl.ino, mode: pl.mode })) return again();
+      try { deployShim(ctx.dataDir, { hook: ctx.helpers.hook, forwarder: ctx.helpers.forwarder, mcp: helpers.mcp, mcpServer: helpers.mcpServer }); }
+      catch (e) { return refused(e instanceof ConfigError ? e.code : 'helpers-unavailable'); }
+      try { return { status: 'applied' as const, entry: installMcp(mcpOpts(h.profile, b), pl, h.access).id }; } catch (e) {
+        if (e instanceof ConfigError) return e.code === 'changed' ? again() : refused(e.code);
+        return refused('failed'); // the engine and installMcp already reverted or kept a pending entry without access
+      }
+    });
+  }
+  /** The applied entry and its current grant for a Codex profile, or a refusal. */
+  function mcpCurrent(p: Profile): { e: ManifestEntry; g: Grant } | Refused {
+    const b = mcpBase(p);
+    if ('status' in b) return b;
+    const e = b.entry;
+    if (!e || e.state !== 'applied' || !e.registration) return refused('not-connected');
+    const regs = readGrants(ctx.dataDir);
+    if (!regs) return refused('grant');
+    const g = regs.find((x) => x.id === e.registration);
+    if (g && (g.client.agent !== p.agent || g.client.profile !== p.id)) return refused('grant'); // V1C-J-C2 (security review 4)
+    return g ? { e, g } : refused('revoked');
+  }
+  /** Code review C1: a GrantError is refused before anything is written; any other throw may follow the rename (the write may have
+   *  committed): unknown, so the caller rereads the grant instead of retrying. */
+  const grantCode = (err: unknown) => (err instanceof GrantError ? err.code : 'unknown');
+  /** Narrowing saves at `expectedRevision`; widening is held for main's confirmation. */
+  function proposeGrant(p: Profile, expectedRevision: number, proposal: unknown, owner?: unknown) {
+    return lockedSync(() => {
+      const c = mcpCurrent(p);
+      if ('status' in c) return c;
+      const next = accessOf(proposal);
+      if (!next) return refused('scope');
+      if (c.g.revision !== expectedRevision) return refused('stale');
+      if (!candidatesOk(next, c.g)) return refused('scope');
+      if (!widens(c.g, next)) {
+        try { return { status: 'saved' as const, revision: updateGrant(ctx.dataDir, c.g.id, expectedRevision, next).revision }; } catch (err) { return refused(grantCode(err)); }
+      }
+      if (registered(c.e, ctx.dataDir) !== 'yes') return refused('changed');
+      const at = now();
+      for (const [id, h] of proposals) if (h.expiresAt < at || h.profile.id === p.id) proposals.delete(id);
+      if (proposals.size >= MAX_PREVIEWS) return refused('busy');
+      const proposalId = randomUUID();
+      proposals.set(proposalId, { profile: p, entry: c.e.id, grant: c.g.id, revision: c.g.revision, before: { sessions: c.g.sessions, usage: c.g.usage, control: c.g.control }, next, owner, expiresAt: at + TTL_MS });
+      return { status: 'confirm' as const, proposalId };
+    });
+  }
+  function commitGrant(proposalId: string, owner: unknown) {
+    return locked('service', () => {
+      const h = proposals.get(proposalId);
+      proposals.delete(proposalId);
+      if (!h || h.owner !== owner) return refused('preview-invalid');
+      if (now() > h.expiresAt) return refused('preview-expired');
+      const c = mcpCurrent(h.profile);
+      if ('status' in c) return c;
+      if (c.e.id !== h.entry || c.g.id !== h.grant || c.g.revision !== h.revision) return refused('stale');
+      if (registered(c.e, ctx.dataDir) !== 'yes') return refused('changed');
+      if (!candidatesOk(h.next, c.g)) return refused('scope');
+      try { return { status: 'saved' as const, revision: updateGrant(ctx.dataDir, h.grant, h.revision, h.next).revision }; } catch (err) { return refused(grantCode(err)); }
+    });
+  }
+  /** Revoke: the record goes at `expectedRevision`; the config entry stays until Preview removal. */
+  function revokeMcp(p: Profile, expectedRevision: number) {
+    return lockedSync(() => {
+      const c = mcpCurrent(p);
+      if ('status' in c) return c;
+      try { revokeGrant(ctx.dataDir, c.g.id, expectedRevision); return { status: 'revoked' as const }; } catch (err) { return refused(grantCode(err)); }
+    });
+  }
+
+  /** V1C-T09c: the profile's current grant for the service's saved-grant pages (index.ts); the record never leaves the service. */
+  const mcpGrantOf = (p: Profile): Grant | Refused => { const c = mcpCurrent(p); return 'status' in c ? c : c.g; };
+  return { mcpView, previewMcp, proposeGrant, revokeMcp, mcpGrantOf, dispose: offGrantWrite, previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,
     telemetryState, telemetryView, previewTelemetry, applyTelemetry, notifyState, notifyView, previewNotify, applyNotify };
 }

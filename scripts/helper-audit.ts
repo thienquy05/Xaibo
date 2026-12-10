@@ -12,11 +12,12 @@
 // Binds a Unix socket and runs sandbox-exec and hdiutil: run outside the command sandbox (owner-approved, as P0-S10-T1).
 //   node scripts/helper-audit.ts   (needs npm run dist:mac; prints aggregates, exits 1 on any attempt or failed case)
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { deployShim } from '../src/service/adapters/claude/setup.ts';
 import { notifyArgv } from '../src/service/integrations/notify.ts';
 import { teeCommand } from '../src/forwarder/statusline-tee.ts';
+import { createGrant, liveAnswer, mcpVerifier, updateGrant } from '../src/service/mcp-grants.ts';
 import { addRegistration, openRegistry } from '../src/service/receivers/registrations.ts';
 import { createReportIntake } from '../src/service/receivers/report.ts';
 import { startSocketServer } from '../src/service/receivers/socket.ts';
@@ -39,13 +40,24 @@ const HOOK = JSON.stringify({ hook_event_name: 'PreToolUse', session_id: SID, cw
 const STATUS = JSON.stringify({ session_id: SID, model: { id: 'synthetic-model', display_name: 'Synthetic' }, cost: { total_cost_usd: 0.1 } });
 const report = () => JSON.stringify({ v: 1, session_id: SID, producer_id: 'audit-producer', producer_seq: 1, event: 'turn.start', source_ts: '2026-01-01T00:00:00.000Z', payload: {} });
 const MALFORMED = 'this is { not json';
+// V1C-T03 (XAIBO-PROD-751): the MCP server's handshake, a list and one tool call that opens the store (V1C-T05a: a sessions page with
+// an items array, which only the read path after the grant and schema checks produces); malformed = one bad line, answered -32700 and closed with exit 1
+const MCP_UP = `${[{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'audit', version: '1' } } },
+  { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+  { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'sessions', arguments: {} } }].map((m) => JSON.stringify(m)).join('\n')}\n`;
+type McpFrame = { id: unknown; error?: { code: number }; result?: { content?: { text: string }[]; isError?: boolean } };
+const mcpItems = (t: unknown): unknown => { try { return (JSON.parse(String(t)) as { items?: unknown }).items; } catch { return undefined; } };
+// V1C-T06: in mcp/up the audit's socket server answers MCP live reads, so the bundled client really connects under the audit
+const mcpLive = (t: unknown): boolean => { try { return (JSON.parse(String(t)) as { live?: { available?: unknown } }).live?.available === true; } catch { return false; } };
+const mcpFrames = (s: string): McpFrame[] => { try { return s.trim().split('\n').map((l) => JSON.parse(l) as McpFrame); } catch { return []; } };
 
-type Helper = 'hook' | 'report' | 'tee' | 'notify';
+type Helper = 'hook' | 'report' | 'tee' | 'notify' | 'mcp';
 type Mode = 'up' | 'down' | 'hung' | 'enospc' | 'cap' | 'malformed' | 'capture-fail';
 const CASES: [Helper, Mode][] = [
   ...(['up', 'down', 'hung', 'enospc', 'cap', 'malformed'] as const).flatMap((m) => [['hook', m], ['report', m]] as [Helper, Mode][]),
   ...(['up', 'down', 'hung', 'capture-fail'] as const).map((m) => ['tee', m] as [Helper, Mode]),
   ...(['up', 'down', 'hung', 'capture-fail'] as const).map((m) => ['notify', m] as [Helper, Mode]),
+  ...(['up', 'malformed'] as const).map((m) => ['mcp', m] as [Helper, Mode]),
 ];
 
 interface Out { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
@@ -80,7 +92,11 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
   try {
     const bin = path.dirname(deployShim(dir, { hook: path.join(RESOURCES, 'xaibo-hook'), forwarder: path.join(RESOURCES, 'xaibo-forwarder'), statusline: path.join(RESOURCES, 'xaibo-statusline'),
       notify: path.join(RESOURCES, 'xaibo-notify') }));
+    if (helper === 'mcp') for (const n of ['xaibo-mcp', 'xaibo-mcp-server']) { copyFileSync(path.join(RESOURCES, n), path.join(bin, n)); chmodSync(path.join(bin, n), 0o755); } // as V1C-T09 will deploy them
     const { registration, token } = addRegistration(dir, { agent: 'claude', profileKey: 'p1' });
+    // V1C-T04: the MCP registration's grant record, so the call reaches the store (synthetic scope)
+    const mcpId = createGrant(dir, { client: { agent: 'claude', profile: 'p1' } }).id;
+    updateGrant(dir, mcpId, 1, { sessions: { profiles: [{ agent: 'claude', profile: 'p1' }], projects: [{ kind: 'repo', key: '/tmp/xaibo-audit/.git' }] }, usage: [], control: false });
     const tokenFile = path.join(dir, 'producer.token');
     writeFileSync(tokenFile, token, { mode: 0o600 });
     writeFileSync(path.join(dir, 'integrations', 'manifest.json'), JSON.stringify({ v: 1, entries: [{ route: 'claude-tee', state: 'applied',
@@ -88,17 +104,18 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
       { route: 'codex-notify', state: 'applied', owned: [{ pointer: '/notify', value: notifyArgv(dir, 'p1'), old: NOTIFY_ORIGINAL }] }] }), { mode: 0o600 });
     if (mode === 'up' || mode === 'malformed' || mode === 'capture-fail') {
       const reports = createReportIntake({ db: h.db, writer: h.writer, dataDir: dir });
-      server = await startSocketServer({ dataDir: dir, onEnvelope: (e) => { envelopes++; return h.intake.deliver(e); }, reports: { registry: openRegistry(dir), intake: reports } });
+      server = await startSocketServer({ dataDir: dir, onEnvelope: (e) => { envelopes++; return h.intake.deliver(e); }, reports: { registry: openRegistry(dir), intake: reports },
+        ...(helper === 'mcp' ? { mcp: { verify: mcpVerifier(dir).verify, live: liveAnswer(h.db, () => null, Date.now) } } : {}) });
     } else undo = await fault(mode as 'down' | 'hung' | 'enospc' | 'cap', dir);
-    const input = mode === 'malformed' || mode === 'capture-fail' ? MALFORMED : helper === 'hook' ? HOOK : helper === 'tee' ? STATUS : report();
+    const input = helper === 'mcp' ? (mode === 'up' ? MCP_UP : `${MALFORMED}\n`) : mode === 'malformed' || mode === 'capture-fail' ? MALFORMED : helper === 'hook' ? HOOK : helper === 'tee' ? STATUS : report();
     const note = mode === 'capture-fail' ? MALFORMED : NOTE; // notify: the notification is the last argument, stdin is unused
-    const args = helper === 'hook' ? ['hook', 'claude', 'p1'] : helper === 'report' ? [registration.id, tokenFile] : helper === 'notify' ? ['p1', note] : [dir, 'p1'];
+    const args = helper === 'hook' ? ['hook', 'claude', 'p1'] : helper === 'report' ? [registration.id, tokenFile] : helper === 'notify' ? ['p1', note] : helper === 'mcp' ? ['--registration', mcpId] : [dir, 'p1'];
     // Commands of this case. Seatbelt: the shim as agents run it; for hooks also the forwarder directly, because the hook
     // shim runs it without exec and exits 0, so a kill of the forwarder would be invisible through the shim (review H1).
     const commands: [string, string[], Record<string, string>][] = layer === 'seatbelt'
-      ? [[path.join(bin, helper === 'hook' ? 'xaibo-hook' : helper === 'report' ? 'xaibo-report' : helper === 'notify' ? 'xaibo-notify' : 'xaibo-statusline'), args, {}],
+      ? [[path.join(bin, helper === 'hook' ? 'xaibo-hook' : helper === 'report' ? 'xaibo-report' : helper === 'notify' ? 'xaibo-notify' : helper === 'mcp' ? 'xaibo-mcp' : 'xaibo-statusline'), args, {}],
         ...(helper === 'hook' ? [[path.join(bin, 'xaibo-forwarder'), args, { XAIBO_DATA_DIR: dir }] as [string, string[], Record<string, string>]] : [])]
-      : [[SEA_NODE, ['--import', RECORDER, path.join(REPO, 'src', 'forwarder', helper === 'tee' ? 'statusline-tee.ts' : 'forwarder.ts'),
+      : [[SEA_NODE, ['--import', RECORDER, helper === 'mcp' ? path.join(REPO, 'src', 'mcp', 'main.ts') : path.join(REPO, 'src', 'forwarder', helper === 'tee' ? 'statusline-tee.ts' : 'forwarder.ts'),
         ...(helper === 'report' ? ['report'] : helper === 'notify' ? ['notify'] : []), ...args], { XAIBO_DATA_DIR: dir, XAIBO_NET_RECORD: record }]];
     const runAll = async () => {
       const outs: Out[] = [];
@@ -140,12 +157,16 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
         cap: spooled === 0 && overflow === n && codeLine('spool'), malformed: codeLine('malformed') },
       tee: { up: envelopes === n, down: true, hung: (undo.connections?.() ?? 0) >= n, 'capture-fail': envelopes === 0 },
       notify: { up: envelopes === n, down: true, hung: (undo.connections?.() ?? 0) >= n, 'capture-fail': envelopes === 0 },
+      mcp: {
+        up: outs.every((o) => { const f = mcpFrames(o.stdout); const t = f[2]?.result?.content?.[0]?.text; return f.map((x) => x.id).join() === '1,2,3' && f[2]?.result?.isError === undefined && Array.isArray(mcpItems(t)) && mcpLive(t); }),
+        malformed: outs.every((o) => { const f = mcpFrames(o.stdout); return f.length === 1 && f[0]!.error?.code === -32700; }),
+      },
     };
     const codeCase = helper === 'report' && (mode === 'enospc' || mode === 'cap' || mode === 'malformed');
     const found = layer === 'channel' ? attempts(record) : [];
     const fails = outs.flatMap((out, i) => [
-      out.signal && `run ${i} killed (${out.signal})`, (codeCase ? out.code !== 2 : out.code !== 0) && `run ${i} exit ${out.code}`,
-      (helper === 'tee' ? out.stdout !== ORIGINAL_OUT : helper === 'notify' ? out.stdout !== `synthetic notify ${note}` : out.stdout !== '') && `run ${i} stdout`, !codeCase && out.stderr !== '' && `run ${i} stderr`,
+      out.signal && `run ${i} killed (${out.signal})`, out.code !== (codeCase ? 2 : helper === 'mcp' && mode === 'malformed' ? 1 : 0) && `run ${i} exit ${out.code}`,
+      (helper === 'mcp' ? false : helper === 'tee' ? out.stdout !== ORIGINAL_OUT : helper === 'notify' ? out.stdout !== `synthetic notify ${note}` : out.stdout !== '') && `run ${i} stdout`, !codeCase && out.stderr !== '' && `run ${i} stderr`,
     ]).concat([!expected[helper][mode] && 'path not proven to run', found.length > 0 && `${found.length} recorded attempts`]).filter(Boolean) as string[];
     return { helper, mode, layer, fails, attempts: outs.filter((o) => o.signal === 'SIGKILL').length + found.length };
   } finally {
@@ -173,7 +194,8 @@ async function controls(logOnly: string, scratch: string) {
   return res;
 }
 
-for (const f of [SEA_NODE, path.join(RESOURCES, 'xaibo-forwarder'), path.join(RESOURCES, 'xaibo-statusline'), path.join(RESOURCES, 'xaibo-notify')]) {
+for (const f of [SEA_NODE, path.join(RESOURCES, 'xaibo-forwarder'), path.join(RESOURCES, 'xaibo-statusline'), path.join(RESOURCES, 'xaibo-notify'),
+  path.join(RESOURCES, 'xaibo-mcp'), path.join(RESOURCES, 'xaibo-mcp-server')]) {
   if (!existsSync(f)) throw new Error(`missing ${path.relative(REPO, f)} (npm run dist:mac; official Node in .cache)`);
 }
 const scratch = path.join(REPO, '.cache', 'helper-audit');

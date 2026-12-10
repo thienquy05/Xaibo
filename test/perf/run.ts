@@ -12,6 +12,7 @@
 //   npm run perf -- --tier T0 --only owned [--runs 20]   (V1A-T08: M11 launch → Owned controls painted, M1 request → card painted; Codex app-server and agy ACP fakes)
 //   npm run perf -- --tier T0 --only wt-copy   (V1A-T10, App. E #29: worktree add and ignored-file copy/clone/link cost on synthetic trees
 //     up to the 2 GiB / 50,000-entry cap; no app, temp dir only)
+//   npm run perf -- --tier T0 --only import-hold   (XAIBO-PROD-321 M1: one 6 MiB record holds the event loop < 400 ms; no app, no corpus)
 //   npm run perf -- --tier T0 --only m16 --runs 200   (P3-T16b: shim added wait and forwarder own time per fault mode)
 //   npm run perf -- --tier T0 --only m4 [--seconds 300] [--seed 1]   (P3-T16b: idle footprint, window closed, on the T1 corpus)
 //   npm run perf -- --tier T0 --only cold --runs 20 [--seed 1]   (P4-T13: M12 cold start, tray -> painted, M13 200 MB session; ec15 corpus)
@@ -44,6 +45,7 @@ import { teeWait } from './tee-wait.ts';
 import { m11Launch } from './m11-launch.ts';
 import { ownedProbe } from './owned.ts';
 import { worktreeCopy } from './worktree-copy.ts';
+import { importHold } from './import-hold.ts';
 
 const { values } = parseArgs({ allowNegative: true, options: {
   tier: { type: 'string', default: 'T1' }, metric: { type: 'string' }, only: { type: 'string' }, case: { type: 'string' }, runs: { type: 'string', default: '20' }, seed: { type: 'string', default: '1' },
@@ -74,6 +76,7 @@ else if (values.tier === 'T0' && values.only === 'tee') result = { tier: 'T0', .
 else if (values.tier === 'T0' && values.only === 'm11-launch') result = { tier: 'T0', ...await m11Launch(Number(values.runs)) }; // XAIBO-PROD-624
 else if (values.tier === 'T0' && values.only === 'owned') result = { tier: 'T0', ...await ownedProbe(Number(values.runs)) }; // V1A-T08
 else if (values.tier === 'T0' && values.only === 'wt-copy') result = { tier: 'T0', ...await worktreeCopy() }; // V1A-T10, App. E #29
+else if (values.tier === 'T0' && values.only === 'import-hold') result = { tier: 'T0', ...await importHold() }; // XAIBO-PROD-321 M1, out of the unit suite 2026-12-08
 else if (values.tier === 'T0' && values.only === 'm16') result = { tier: 'T0', ...await m16Probe(Number(values.runs), { missions: values.missions }) };
 else if (values.tier === 'T0' && values.only === 'cold') result = { seed: Number(values.seed), ...await coldStartProbe(corpus('ec15'), Number(values.runs), { missions: values.missions }) };
 else if (values.tier === 'T0' && values.only === 'm4') result = { tier: 'T0', seed: Number(values.seed), ...await m4Probe(corpus('t1'), Number(values.seconds ?? '300')) };
@@ -81,7 +84,7 @@ else if (values.tier === 'M5') result = { tier: 'M5', seed: Number(values.seed),
 else if (values.tier === 'TP' && values.only === 'quota') result = { seed: Number(values.seed), ...await quotaProbe(corpus('tp')) };
 else if (values.tier === 'TP' && values.only === 'm13') result = { seed: Number(values.seed), ...await m13Probe(corpus('tp'), Number(values.runs)) };
 else if (values.tier === 'TP' || values.tier === 'T2') result = await liveLoad(values.tier, corpus('t1mix'), Number(values.seed), values.seconds ? Number(values.seconds) : undefined, values.usage, values['disk-full'], values.retention, values['image-only'], values.otlp);
-else throw new Error('usage: --tier T1 --metric m3-first-list|m3-full [--runs n] | --tier T0 --only notify|live|tee|m11-launch|owned|wt-copy|m16|m4|cold [--runs n] | --tier TP --only quota|m13 [--runs n] | --tier TP|T2 [--usage | --retention] [--seconds n] | --tier M5 [--pty] [--seconds n] | --case ec15');
+else throw new Error('usage: --tier T1 --metric m3-first-list|m3-full [--runs n] | --tier T0 --only notify|live|tee|m11-launch|owned|wt-copy|import-hold|m16|m4|cold [--runs n] | --tier TP --only quota|m13 [--runs n] | --tier TP|T2 [--usage | --retention] [--seconds n] | --tier M5 [--pty] [--seconds n] | --case ec15');
 
 const out = path.join(REPO, '.cache', 'perf');
 mkdirSync(out, { recursive: true });
