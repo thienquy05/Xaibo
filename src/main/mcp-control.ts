@@ -21,8 +21,8 @@ export interface McpChannels {
 }
 /** What the renderer gets (ids and state only; shared/ipc.ts parses it in the page). */
 export type { McpControlEntry, McpControlState };
-export interface InterruptDialog { type: 'warning'; title: string; message: string; detail: string; buttons: [string, string]; defaultId: 0; cancelId: 0; noLink: true }
-export interface McpControlDeps {
+interface InterruptDialog { type: 'warning'; title: string; message: string; detail: string; buttons: [string, string]; defaultId: 0; cancelId: 0; noLink: true }
+interface McpControlDeps {
   channels: Record<McpControlChannel, McpChannels>;
   send(c: ServiceCommand): void;
   /** The native warning; true only for Interrupt. Aborting the signal closes it. */

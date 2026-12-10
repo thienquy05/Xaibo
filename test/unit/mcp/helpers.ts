@@ -5,7 +5,8 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { readDb } from '../../../src/mcp/db.ts';
 import type { Grant, Scope } from '../../../src/mcp/grants.ts';
-import { mcpTools, type ToolResult } from '../../../src/mcp/tools.ts';
+import { mcpTools } from '../../../src/mcp/tools.ts';
+import type { ToolResult } from '../../../src/mcp/envelope.ts';
 import { openStore } from '../../../src/service/store/db.ts';
 
 export const R1 = '/tmp/xaibo-fixture/r1/.git', R2 = '/tmp/xaibo-fixture/r2/.git';

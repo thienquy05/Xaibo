@@ -11,7 +11,7 @@
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { visibleWhere, type Grant, type Project } from '../mcp/grants.ts';
-import { MCP_ID } from '../shared/ipc.ts';
+import { MCP_ID, type McpCandidateList } from '../shared/ipc.ts';
 import { profileLabel } from './api.ts';
 
 const PAGE = 50, REPLY = 64 * 1024, CURSOR = 2048, FILTER = 128;
@@ -60,7 +60,7 @@ function take<T>(rows: T[], key: (t: T) => string[], more: boolean): { items: T[
 }
 
 /** One page of candidates; null for a malformed cursor or filter. */
-export function mcpCandidates(db: DatabaseSync, q: { home: string; list: 'profiles' | 'projects' | 'usage'; cursor: string | null; filter?: string }): { items: Candidate[]; next: string | null } | null {
+export function mcpCandidates(db: DatabaseSync, q: { home: string; list: McpCandidateList; cursor: string | null; filter?: string }): { items: Candidate[]; next: string | null } | null {
   if (q.filter !== undefined && (typeof q.filter !== 'string' || q.filter.length > FILTER)) return null;
   const f = q.filter?.toLowerCase() ?? '';
   if (q.list === 'projects') {

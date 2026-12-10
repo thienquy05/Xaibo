@@ -10,7 +10,7 @@ import { costRows, selectedRows, selectSessionCost, type CostFilter, type CostRo
 import { clean, type Json } from './envelope.ts';
 
 const CODE = 64, MONEY_MAX = 2048, GAPS = 16, REASONS = 8, REVISIONS = 4, REVISION_IDS = 64;
-export interface MoneyPart {
+interface MoneyPart {
   amount: number | null; coverage: SessionCost['coverage']; opaque: boolean; bases: string[]; requests: number; priced: number;
   gaps: string[]; asOf: number | null; revisions: number[]; reasons: string[];
 }

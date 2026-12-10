@@ -12,8 +12,8 @@ import { isObj } from '../../shared/ipc.ts';
 import type { Owned } from './transaction.ts';
 import { cutBlock, doc, fail, tryParse, type CodexOtelEdit, type Doc } from './toml-otel.ts';
 
-export const MCP_BEGIN = '# >>> xaibo mcp (managed by Xaibo; remove it from Xaibo) >>>';
-export const MCP_END = '# <<< xaibo mcp <<<';
+const MCP_BEGIN = '# >>> xaibo mcp (managed by Xaibo; remove it from Xaibo) >>>';
+const MCP_END = '# <<< xaibo mcp <<<';
 /** Stands for the registration id in every preview and offer; the real id exists from apply on. */
 export const REG_PLACEHOLDER = '<registration id>';
 /** X2: an absolute path of printable ASCII without " # ' [ \\ ] (nothing TOML or a shell reader could reinterpret), <= 1024 bytes. */

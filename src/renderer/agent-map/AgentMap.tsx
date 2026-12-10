@@ -27,7 +27,7 @@ import {
 } from './tree.ts';
 import { AgentsList, type AgentsSnapshot, type PageFetch } from './AgentsList.tsx';
 import { agentItems, agentKey, MODES, type Mode } from './integrations-state.ts';
-import { IntegrationPanel, type DetailFetch } from './IntegrationPanel.tsx';
+import { IntegrationPanel, type DetailFetch, type McpPanelApi } from './IntegrationPanel.tsx';
 import type { InspectorFetch } from './ToolsAndSkills.tsx';
 import { AddAgent } from './AddAgent.tsx';
 import type { GrantApi } from './GrantsFieldset.tsx';
@@ -37,7 +37,7 @@ import { restoreTarget } from './integration-panel.ts';
 import type { IntegrationKey } from '../../shared/ipc.ts';
 
 /** XAIBO-PROD-579: plus the panel's previewed writes (WriteApi). */
-export interface MapApi extends WriteApi, GrantApi {
+export interface MapApi extends WriteApi, GrantApi, McpPanelApi {
   mapGroups(parent: MapGroup | null, cursor: MapGroup | null, limit: number): Promise<{ groups: MapNode[]; next: MapGroup | null }>;
   history(filter: HistoryFilter, cursor: HistoryKey | null, limit: number): Promise<{ rows: HistoryRow[]; next: HistoryKey | null }>;
   historyRow(session: number): Promise<HistoryRow | null>;

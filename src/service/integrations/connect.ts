@@ -1136,7 +1136,7 @@ export function createConnect(ctx: ConnectContext) {
   }
 
 
-  // V1C-T09a (XAIBO-PROD-762; plan V1C-T09 record G r4 sections 2, 3, 6, 7, 11 X4/X5): Xaibo MCP registration for a Codex profile. Bounds,
+  // V1C-T09a (XAIBO-PROD-762; plan V1C-T09 record G r4 sections 2, 3, 6, 7, 11 X4/X5): Xaibo MCP registration for a profile (codex, agy, claude). Bounds,
   // then the offer, before any read (as notify). A preview validates the consented access with the reader's own record check, requires
   // every identity to be a current candidate, and holds the plan (TTL, single use, owner-bound, one per profile, MAX_PREVIEWS). Apply runs
   // only from main's confirmation (offered('mcp'), every profile class: the grant widens data access), under the service lock: owner,
@@ -1148,7 +1148,7 @@ export function createConnect(ctx: ConnectContext) {
   type McpHeld = { profile: Profile; plan: Plan | null; pp: PluginPreview | null; offer: McpOffer; access: McpAccess; owner: unknown; expiresAt: number };
   type GrantHeld = { profile: Profile; entry: string; grant: string; revision: number; before: McpAccess; next: McpAccess; owner: unknown; expiresAt: number };
   const mcps = new Map<string, McpHeld>(), proposals = new Map<string, GrantHeld>();
-  const offGrantWrite = onGrantWrite((id) => { for (const [k, h] of proposals) if (h.grant === id) proposals.delete(k); }); // X4: any write drops held proposals
+  onGrantWrite((id) => { for (const [k, h] of proposals) if (h.grant === id) proposals.delete(k); }); // X4: any write drops held proposals
   type McpBase = { t: Target; bounds: Bounds; offer: McpOffer; entry: ManifestEntry | undefined; file: string };
   function mcpBase(p: Profile): McpBase | Refused {
     if (!denied) return refused('bounds-unavailable');
@@ -1242,7 +1242,6 @@ export function createConnect(ctx: ConnectContext) {
     const access = accessOf(proposal);
     if (!access || !candidatesOk(access, null)) return refused('scope');
     const estimates = mcpEstimate();
-    if (!estimates) return refused('estimate-unavailable');
     if (!mcpHelpers()) return refused('helpers-unavailable');
     let plan: Plan | null = null, pp: PluginPreview | null = null;
     try {
@@ -1314,7 +1313,7 @@ export function createConnect(ctx: ConnectContext) {
       }
     });
   }
-  /** The applied entry and its current grant for a Codex profile, or a refusal. */
+  /** The applied entry and its current grant for a profile, or a refusal. */
   function mcpCurrent(p: Profile): { e: ManifestEntry; g: Grant } | Refused {
     const b = mcpBase(p);
     if ('status' in b) return b;
@@ -1375,6 +1374,6 @@ export function createConnect(ctx: ConnectContext) {
 
   /** V1C-T09c: the profile's current grant for the service's saved-grant pages (index.ts); the record never leaves the service. */
   const mcpGrantOf = (p: Profile): Grant | Refused => { const c = mcpCurrent(p); return 'status' in c ? c : c.g; };
-  return { mcpView, previewMcp, proposeGrant, revokeMcp, mcpGrantOf, dispose: offGrantWrite, previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,
+  return { mcpView, previewMcp, proposeGrant, revokeMcp, mcpGrantOf, previewConnect, applyConnect, disconnect, uninstall, dropOwner, reconcile, reconciled, previewCleanup, applyCleanup, previewRemoval, applyRemoval, applyOffer, applyConfirmed, previewLockClear,
     telemetryState, telemetryView, previewTelemetry, applyTelemetry, notifyState, notifyView, previewNotify, applyNotify };
 }

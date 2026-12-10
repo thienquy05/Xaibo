@@ -55,9 +55,9 @@ export interface SocketOptions {
 }
 /** Sliding one-second windows: failed MCP verifications (all registrations), requests per verified registration. */
 export interface McpLimits { concurrent: number; failuresPerSecond: number; perRegistrationPerSecond: number }
-export const MCP_LIMITS: McpLimits = { concurrent: 4, failuresPerSecond: 50, perRegistrationPerSecond: 20 };
+const MCP_LIMITS: McpLimits = { concurrent: 4, failuresPerSecond: 50, perRegistrationPerSecond: 20 };
 /** The time an MCP connection gets for its op after the hello (the client sends both at once). */
-export const MCP_OP_MS = 500;
+const MCP_OP_MS = 500;
 export interface SocketServer { path: string; tokenFile: string; close(): Promise<void> }
 
 const SUN_PATH_MAX = 103; // macOS sockaddr_un.sun_path is 104 bytes with the NUL; Linux allows 108

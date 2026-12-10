@@ -1,6 +1,6 @@
 // V1C-T03 (XAIBO-PROD-751; plan v1-C setup record B2, D-C-01/D-C-02; security review 2026-12-08 #4/#5): bundles src/mcp/main.ts
 // into one ESM file for the xaibo-mcp SEA with rolldown (exact-pinned devDependency) and refuses any import outside the allowlist
-// (node: built-ins the server needs; T06 adds node:net explicitly). Run by scripts/build-forwarder.sh; writes out/mcp/xaibo-mcp.mjs.
+// (the node: built-ins the server needs, node:net included). Run by scripts/build-forwarder.sh; writes out/mcp/xaibo-mcp.mjs.
 //   node scripts/build-mcp.ts
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';

@@ -1,12 +1,12 @@
-// V1C-T09a (XAIBO-PROD-762; plan V1C-T09 record G r4 sections 1, 2, 11; EC-37): Xaibo MCP registration for one Codex profile over the
-// FR-32 engine (Connect wiring in connect.ts). mcpPlan builds the codex-mcp plan for <CODEX_HOME>/config.toml, refusing a folder inside
+// V1C-T09a (XAIBO-PROD-762; plan V1C-T09 record G r4 sections 1, 2, 11; EC-37): Xaibo MCP registration for one profile over the
+// FR-32 engine (Connect wiring in connect.ts; codex, agy and claude routes). mcpPlan builds the codex-mcp plan for <CODEX_HOME>/config.toml, refusing a folder inside
 // a repository (X6: the realpath and every ancestor, .git file or directory), a second entry, and a file where an otel or notify block
 // sits behind two EOLs (R5). Previews use the registration placeholder. installMcp, under the caller's operation and service locks and
 // only from main's confirmation, installs in two phases so the registered command can never read before consent persists: a grant
 // with nothing readable, then the config (the entry names the grant), then the consented scope. A failure before the config holds the
 // block revokes the grant; one after it reverts the entry (which revokes). registered() is advisory evidence (X3): the authority for
 // data access stays the grant record the MCP reader re-reads on every call. sweepMcp revokes Connect-managed grants (every grant of an
-// agent with a Connect MCP route: Codex) that no codex-mcp entry names.
+// agent with a Connect MCP route: codex, agy, claude) that no codex-mcp entry names.
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';

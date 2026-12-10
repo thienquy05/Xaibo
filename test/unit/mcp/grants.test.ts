@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { GRANTS_FILE, loadGrant, narrow, readGrants, registrationArg, type Grant } from '../../../src/mcp/grants.ts';
-import { mcpTools, type ReadDb } from '../../../src/mcp/tools.ts';
+import { mcpTools } from '../../../src/mcp/tools.ts';
+import type { ReadDb } from '../../../src/mcp/db.ts';
 import { createGrant, GrantError, revokeGrant, updateGrant, verifyMcp } from '../../../src/service/mcp-grants.ts';
 import { addRegistration } from '../../../src/service/receivers/registrations.ts';
 

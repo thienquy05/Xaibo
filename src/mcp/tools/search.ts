@@ -28,10 +28,10 @@ const fold = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, 
 const tokens = (s: string) => ` ${fold(s.replace(/\[REDACTED(?::[\w-]+)?\]/g, ' ')).split(/[^\p{L}\p{N}\p{Co}]+/u).filter(Boolean).join(' ')} `;
 
 /** The batch statement; parameters: the FTS query, the grant (and time) arguments, then the rowid to continue below. */
-export function searchStatement(w: { where: string[] }, after: boolean, limit = EXAMINE_MAX): string {
+export function searchStatement(w: { where: string[] }, after: boolean): string {
   return `SELECT m.rowid AS event, e.session_id AS sid, e.source_ts AS at, ${stored('e.content')} AS text
     FROM event_fts m CROSS JOIN events e ON e.id = m.rowid ${grantJoin('s.id = e.session_id')}
-    WHERE event_fts MATCH ? AND ${VISIBLE_EVENT} AND ${w.where.join(' AND ')}${after ? ' AND m.rowid < ?' : ''} ORDER BY m.rowid DESC LIMIT ${limit}`;
+    WHERE event_fts MATCH ? AND ${VISIBLE_EVENT} AND ${w.where.join(' AND ')}${after ? ' AND m.rowid < ?' : ''} ORDER BY m.rowid DESC LIMIT ${EXAMINE_MAX}`;
 }
 
 type R = { event: number; sid: number; at: unknown; text: unknown };

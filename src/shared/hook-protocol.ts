@@ -26,7 +26,8 @@ export interface LiveOp { v: 1; op: 'live'; sessions: LiveKey[] }
 /** V1C-T08a (record F r4 sections 1-2; D13): the one control op of an MCP connection: version 1, action interrupt, one session. */
 export interface ControlOp { v: 1; op: 'control'; version: 1; action: 'interrupt'; session: LiveKey }
 /** Every frame after an MCP hello, by its raw length; and the most sessions one live op names (a page). */
-export const MAX_MCP_FRAME = 4096, MAX_LIVE = 20;
+export const MAX_MCP_FRAME = 4096;
+const MAX_LIVE = 20;
 
 export class FrameError extends Error {
   readonly code: 'oversize' | 'empty' | 'json';

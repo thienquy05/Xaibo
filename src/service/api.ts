@@ -19,9 +19,9 @@ import { parseEvidence, type Confidence } from './status/engine.ts';
 import type { SessionKind } from './catalog/validate.ts';
 import { sessionKind } from './resume.ts';
 import { LIVE_WINDOW_MS } from './status/feed.ts'; // D-P3-09 feed eligibility
-import { sessionCost } from './usage/cost.ts';
+import { sessionCost } from './usage/session-cost.ts';
 import { notPurging } from './history/suppression.ts';
-import { VISIBLE } from './history/excerpt.ts';
+import { VISIBLE } from './history/visible.ts';
 import { displayName, modelLabel, type ModelEntry, type ModelList } from './usage/models.ts';
 
 export const PAGE_DEFAULT = 50;

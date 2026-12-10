@@ -150,6 +150,15 @@ test('Xaibo MCP: opt-in, no project write, the registered command answers within
   const box = (name: RegExp) => sheet.getByRole('checkbox', { name });
   await expect(box(/mcp-alpha/)).toBeVisible({ timeout: 20_000 });
   await expect(box(/mcp-beta/)).toBeVisible();
+  // R-c-5: Why grouped sits beside the checkbox's label: opening it leaves the checkbox unchanged; the label still toggles it
+  const alphaRow = sheet.locator('div.x-radio', { has: page.getByRole('checkbox', { name: /mcp-alpha/ }) }); // a has-locator is relative to the row
+  await alphaRow.getByText('Why grouped').click();
+  await expect(alphaRow.locator('details.x-mcp-why')).toHaveAttribute('open', '');
+  await expect(box(/mcp-alpha/)).not.toBeChecked();
+  await alphaRow.locator('label').click();
+  await expect(box(/mcp-alpha/)).toBeChecked();
+  await alphaRow.locator('label').click();
+  await expect(box(/mcp-alpha/)).not.toBeChecked();
   await box(/mcp-alpha/).check();
   await expect(sheet).toContainText('1 selected');
   await sheet.getByText('Details', { exact: true }).click();

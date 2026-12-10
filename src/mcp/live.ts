@@ -16,7 +16,6 @@ import type { Grant } from './grants.ts';
 
 export const NOT_RUNNING = 'Xaibo app not running', UNAVAILABLE = 'Live state unavailable', NOT_INCLUDED = 'Live state not included';
 export const BUDGET_MS = 1000;
-export type { LiveKey };
 export interface LiveState { lifecycle: (typeof LIFECYCLES)[number]; health: (typeof HEALTHS)[number] }
 export type LiveAnswer = { available: true; as_of: number; status: Map<number, LiveState> } | { available: false; reason: string };
 /** A read whose page is built once live state is known (the DB read is already over). */
@@ -137,7 +136,7 @@ function controlExchange(sock: string, out: Buffer, budgetMs: number, signal: Ab
 
 const exact = (x: Record<string, unknown>, keys: string[]) => Object.keys(x).length === keys.length && keys.every((k) => Object.hasOwn(x, k));
 /** Exactly {v: 1, status: 'ok', as_of, live: [{id, lifecycle, health}]}, ids among those asked, no duplicates; else null. */
-export function parseLiveReply(x: unknown, asked: ReadonlySet<number>): Extract<LiveAnswer, { available: true }> | null {
+function parseLiveReply(x: unknown, asked: ReadonlySet<number>): Extract<LiveAnswer, { available: true }> | null {
   if (!isObj(x) || !exact(x, ['v', 'status', 'as_of', 'live']) || x.v !== 1 || x.status !== 'ok' || !Number.isSafeInteger(x.as_of) || (x.as_of as number) < 0
     || !Array.isArray(x.live) || x.live.length > asked.size) return null;
   const status = new Map<number, LiveState>();

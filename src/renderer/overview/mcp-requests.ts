@@ -26,8 +26,5 @@ export function mcpAnnouncement(prev: ReadonlyMap<string, McpControlState> | nul
   ];
   return parts.length ? parts.join('. ') : null;
 }
-/** "requester → destination", each as agent / profile label; an unknown profile label is left out (never a raw id: the dialog has the exact identities). */
-export function requestLine(e: McpControlEntry, agent: (id: string) => string, profile: (agent: string, id: string) => string | null): string {
-  const side = (a: string, p: string) => { const l = profile(a, p); return l ? `${agent(a)} / ${l}` : agent(a); };
-  return `${side(e.from.agent, e.from.profile)} → ${side(e.agent, e.profile)}`;
-}
+/** "requester → destination" by agent name (never a raw profile id: the dialog has the exact identities). */
+export const requestLine = (e: McpControlEntry, agent: (id: string) => string): string => `${agent(e.from.agent)} → ${agent(e.agent)}`;

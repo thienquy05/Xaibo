@@ -5,11 +5,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { GRANT_FROM, grantWhere, narrow, type Filter, type Grant, type Scope } from '../grants.ts';
 import { clean, count, cursors, fail, int, OMITTED, only, page, PAGE, stored, TEXT, type Json, type ToolResult } from '../envelope.ts';
-import { liveHead, type Deferred, type LiveKey, type LiveState } from '../live.ts';
-import { liveKey } from '../../shared/hook-protocol.ts';
+import { liveHead, type Deferred, type LiveState } from '../live.ts';
+import { liveKey, type LiveKey } from '../../shared/hook-protocol.ts';
 
 /** Text fields in the order a too-large result gives them up (shape kept: project keeps its kind). */
-const TEXT_FIELDS = ['title', 'native_id', 'cwd', 'model', 'project.label', 'agent', 'profile'];
+export const TEXT_FIELDS = ['title', 'native_id', 'cwd', 'model', 'project.label', 'agent', 'profile'];
 
 /** The columns of one session row (sessions as s, overlays as o). */
 export const ROW_COLS = `s.id, ${stored('s.agent')} AS agent, ${stored('s.profile_id')} AS profile, ${stored('s.native_session_id')} AS native,
@@ -29,7 +29,7 @@ export type Row = Record<string, unknown> & { id: number; last_activity: number 
 /** The live selector of a row (V1C-T06), or null when its identity is too large to have been stored whole. */
 export const keyOf = (r: Row): LiveKey | null => (typeof r.k_native === 'string' && typeof r.k_agent === 'string' && typeof r.k_profile === 'string'
   ? { id: r.id, k: liveKey(r.k_agent, r.k_profile, r.k_native) } : null);
-export type Status = ReadonlyMap<number, LiveState> | null;
+type Status = ReadonlyMap<number, LiveState> | null;
 
 /** The item with each text field produced by `text` (cleaned, or OMITTED for the minimal form, which never sanitizes). */
 function build(r: Row, text: (v: unknown, max?: number) => string | null, st: Status): Json {
@@ -41,10 +41,9 @@ function build(r: Row, text: (v: unknown, max?: number) => string | null, st: St
     lifecycle: st?.get(r.id)?.lifecycle ?? null, health: st?.get(r.id)?.health ?? null,
   };
 }
-export const item = (r: Row, st: Status = null): Json => build(r, clean, st);
+export const item = (r: Row, st: Status): Json => build(r, clean, st);
 /** What still fits when nothing else does: every text field OMITTED, built from the raw row without sanitizing (review #5). */
-export const minimal = (r: Row, st: Status = null): Json => build(r, (v) => (v === null || v === undefined ? null : OMITTED), st);
-export { TEXT_FIELDS };
+const minimal = (r: Row, st: Status): Json => build(r, (v) => (v === null || v === undefined ? null : OMITTED), st);
 
 const FILTER_KEYS = ['agents', 'profiles', 'projects', 'since', 'until', 'cursor'];
 const time = (x: unknown) => x === undefined || (int(x) && x >= 0);

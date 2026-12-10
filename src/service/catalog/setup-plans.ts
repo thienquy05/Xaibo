@@ -176,17 +176,18 @@ export function codexNotifyOffer(codexHome: string, version: string | null, entr
 
 // --- Xaibo MCP registration (V1C-T09a, XAIBO-PROD-762; plan V1C-T09 record G r4) --------------------------------------------------
 
-/** Q1 (D-C-05): a Codex version is offered only after the owner's disposable-profile Codex check qualifies it. 0.160.0 passed the SG block
- *  on 2026-12-09 (V1C-T09e, D-C-09; spikes/v1c-mcp-q/evidence/v1c-mcp-q.json, part q, pass by H2). An unlisted version is never verified. */
-/** V1C-J-C2 (record L r2.1): agy is offered only for a version its own production qualification (J-Q) lists. 1.5.6 passed on 2026-12-09
- *  (XAIBO-PROD-769; spikes/v1c-mcp-q/evidence/v1c-mcp-q-jq-agy.json, pass). An unlisted version is never verified. */
-/** V1C-J-Q Claude (record M r2.1 section 5; XAIBO-PROD-774): 2.1.340 passed J-Q on the disposable claude-a on 2026-12-09
- *  (spikes/v1c-mcp-q/evidence/v1c-mcp-q-jq-claude.json, pass). Disposable profiles only (Q-M3): P6-T12 item 2 (a) was negative, so
- *  MCP_PLUGIN_REAL stays false and real profiles are refused before this list is read. An unlisted version is never verified.
- *  2.1.341 passed J-Q on claude-a on 2026-12-09 (XAIBO-PROD-776; evidence cd153e4, same file, pass); (a) negative again. */
+/** The versions offered per agent; an unlisted version is never verified.
+ *  - codex (Q1, D-C-05): only after the owner's disposable-profile Codex check qualifies it. 0.160.0 passed the SG block on 2026-12-09
+ *    (V1C-T09e, D-C-09; spikes/v1c-mcp-q/evidence/v1c-mcp-q.json, part q, pass by H2).
+ *  - agy (V1C-J-C2, record L r2.1): only a version its own production qualification (J-Q) lists. 1.5.6 passed on 2026-12-09
+ *    (XAIBO-PROD-769; spikes/v1c-mcp-q/evidence/v1c-mcp-q-jq-agy.json, pass).
+ *  - claude (V1C-J-Q Claude, record M r2.1 section 5; XAIBO-PROD-774): 2.1.340 passed J-Q on the disposable claude-a on 2026-12-09
+ *    (spikes/v1c-mcp-q/evidence/v1c-mcp-q-jq-claude.json, pass); 2.1.341 passed J-Q on claude-a on 2026-12-09 (XAIBO-PROD-776; evidence
+ *    086ed4e, same file, pass). Disposable profiles only (Q-M3): P6-T12 item 2 (a) was negative for both, so MCP_PLUGIN_REAL stays false
+ *    and real profiles are refused before this list is read. */
 export const MCP_VERIFIED: Readonly<Record<'codex' | 'agy' | 'claude', readonly string[]>> = { codex: ['0.160.0'], agy: ['1.5.6'], claude: ['2.1.340', '2.1.341'] };
 /** V1C-J-E2 (record M r2.1 section 2, [M5]): the MCP plugin route stays refused on real profiles until P6-T12 item 2 (a) passes; flipping it
- *  is its own owner-approved run. Independent of the hooks plugin's D-P6-21 A state. 2026-12-09 (evidence 9953d17; 2.1.341: cd153e4): (a) negative for 2.1.340 and 2.1.341
+ *  is its own owner-approved run. Independent of the hooks plugin's D-P6-21 A state. 2026-12-09 (evidence 1eacae6; 2.1.341: 086ed4e): (a) negative for 2.1.340 and 2.1.341
  *  (the plugin verbs run /usr/bin/security, contact securityd and read the profile's .credentials.json). */
 export const MCP_PLUGIN_REAL = false;
 /** connected: Xaibo's entry is recorded; conflict: an mcp_servers.xaibo without it (never overwritten); layout: a file the block cannot

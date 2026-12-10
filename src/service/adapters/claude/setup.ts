@@ -801,7 +801,7 @@ const STRUCTURAL: Record<string, string[]> = {
   'plugins/known_marketplaces.json': [],
   'plugins/installed_plugins.json': [seg('version'), seg('plugins')],
 };
-type Evidence = { residue: string[]; changes: string[]; evidence: 'complete' | 'missing' | 'truncated'; omitted?: number };
+type Evidence = NonNullable<ManifestEntry['report']>;
 /** Fix-check 1: a label never exceeds the entry schema's 512 characters: a longer one keeps a prefix and a SHA-256 suffix. */
 const label = (p: string) => (p.length <= 512 ? p : p.slice(0, 480) + '…#' + sha(p).slice(0, 16));
 /** Fix-check 2: at most MAX_REPORT labels per list; what is cut is counted and the report says truncated, never complete. */

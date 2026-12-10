@@ -127,12 +127,12 @@ export const grantJoin = (on: string): string => `CROSS JOIN sessions s ON ${on}
 const UNSUPPRESSED = `NOT EXISTS (SELECT 1 FROM suppressions x WHERE x.agent = s.agent AND x.profile_id = s.profile_id
   AND x.native_session_id = s.native_session_id AND x.cleared_at IS NULL)`;
 
-/** The one session predicate (record B section 3): visible (not in Trash, not being purged, no uncleared suppression), a
- *  granted agent/profile pair, and an effective project in the scope. Each OR is one parenthesized term; every value is bound.
- *  The uid is resolved to a project row inside this same statement, never earlier. */
 /** Visible: not in Trash, not being purged, no uncleared suppression (V1C-T09a: also the service's grant candidate lists). */
 export const visibleWhere = (db: DatabaseSync): string[] => ['o.trashed_at IS NULL', notPurging(db), UNSUPPRESSED];
 
+/** The one session predicate (record B section 3): visible (not in Trash, not being purged, no uncleared suppression), a
+ *  granted agent/profile pair, and an effective project in the scope. Each OR is one parenthesized term; every value is bound.
+ *  The uid is resolved to a project row inside this same statement, never earlier. */
 export function grantWhere(db: DatabaseSync, scope: Scope): { where: string[]; args: string[] } {
   if (scope.profiles.length === 0 || scope.projects.length === 0) throw new Error('empty grant scope');
   const args: string[] = [];

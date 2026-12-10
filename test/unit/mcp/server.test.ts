@@ -6,7 +6,8 @@ import { PassThrough, Writable } from 'node:stream';
 import { describe, test } from 'node:test';
 import { LIMITS, serve, VERSIONS } from '../../../src/mcp/server.ts';
 import type { Grant } from '../../../src/mcp/grants.ts';
-import { mcpTools, type ReadDb } from '../../../src/mcp/tools.ts';
+import { mcpTools } from '../../../src/mcp/tools.ts';
+import type { ReadDb } from '../../../src/mcp/db.ts';
 
 type Frame = { jsonrpc: string; id?: unknown; result?: Record<string, unknown>; error?: { code: number; message: string; data?: unknown } };
 const tick = () => new Promise<void>((r) => setImmediate(r));

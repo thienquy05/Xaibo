@@ -89,13 +89,13 @@ export type ServiceEvent =
   | { v: 1; type: 'worktree'; id: number; result: unknown }
   /** V1C-T08a (record F r4 section 3): an admitted MCP interrupt request (ids only), its service-side expiry, and the reply to main's
    *  offer or confirm (never sent to a renderer port). */
-  | { v: 1; type: 'mcpControl'; req: string; agent: string; profile: string; session: string; gen: string; channel: McpControlChannel; /** V1C-T08c: the requesting registration's client and the stored session title (recorded text; null: none) */ from: { agent: string; profile: string }; title: string | null }
+  | { v: 1; type: 'mcpControl'; req: string; agent: string; profile: string; session: string; gen: string; channel: McpControlChannel; /** V1C-T08c: the requesting registration's client and the stored session title (recorded text; null: none) */ from: AgentPair; title: string | null }
   | { v: 1; type: 'mcpControlGone'; req: string }
   | { v: 1; type: 'mcpControlReply'; id: number; result: { status: 'offer'; offer: McpControlOffer } | { status: 'go' } | { status: 'refused' } };
 
 /** V1C-T08a (record F r4 section 3): main's results for a request, one union: before the commit not-controlled | no-turn | expired |
  *  cancelled | busy; after it requested | expired | failed | unavailable (V1C-T08b: some frames went out, the interrupt did not). The store ignores a result its state does not accept. */
-export const MCP_CONTROL_RESULTS = ['not-controlled', 'no-turn', 'expired', 'cancelled', 'busy', 'requested', 'failed', 'unavailable'] as const;
+const MCP_CONTROL_RESULTS = ['not-controlled', 'no-turn', 'expired', 'cancelled', 'busy', 'requested', 'failed', 'unavailable'] as const;
 export type McpControlResult = (typeof MCP_CONTROL_RESULTS)[number];
 export type McpControlChannel = 'app-server' | 'acp';
 /** The authoritative facts main shows in the confirmation (title: the stored title, recorded text). */
@@ -114,12 +114,14 @@ function parseMcpControlOffer(o: unknown): McpControlOffer | null {
   return { req: o.req as string, title: o.title as string | null, agent: o.agent as string, profile: o.profile as string, session: o.session as string, gen: o.gen as string,
     channel: o.channel as McpControlChannel, registration: { id: g.id, agent: g.agent, profile: g.profile, label: g.label } };
 }
-const pairOf = (x: unknown): { agent: string; profile: string } | null =>
+/** An agent/profile pair (an MCP registration's client, a readable profile). */
+export type AgentPair = { agent: string; profile: string };
+const pairOf = (x: unknown): AgentPair | null =>
   (exactKeys(x, ['agent', 'profile']) && boundedId(x.agent) && boundedId(x.profile) ? { agent: x.agent, profile: x.profile } : null);
 /** V1C-T08c (record F r4 section 5): main's MCP interrupt entries for the renderer (ids and state only) and the renderer's asks. */
 export const MCP_CONTROL_STATES = ['pending', 'confirming', 'requested', 'unavailable', 'stopped', 'ended', 'cancelled', 'expired', 'failed'] as const;
 export type McpControlState = (typeof MCP_CONTROL_STATES)[number];
-export interface McpControlEntry { req: string; agent: string; profile: string; session: string; channel: McpControlChannel; state: McpControlState; from: { agent: string; profile: string }; title: string | null }
+export interface McpControlEntry { req: string; agent: string; profile: string; session: string; channel: McpControlChannel; state: McpControlState; from: AgentPair; title: string | null }
 export type McpControlAsk = { op: 'list' } | { op: 'review' | 'dismiss'; req: string };
 const MCP_ENTRIES_MAX = 128; // main keeps at most 32 pending + 8 settled + one unresolved per controlled session (bounded by the live channel caps)
 export function parseMcpControlEntries(x: unknown): McpControlEntry[] | null {
@@ -1084,7 +1086,7 @@ export type PortRequest = { v: 1; type: 'listSessions'; id: number; cursor: Curs
   | { v: 1; type: 'mcpPreview'; id: number; profileId: string; access: McpAccessWire }
   | { v: 1; type: 'mcpRevoke'; id: number; profileId: string; revision: number }
   | { v: 1; type: 'mcpRemovalPreview'; id: number; profileId: string }
-  | { v: 1; type: 'mcpCandidates'; id: number; list: 'profiles' | 'projects' | 'usage'; cursor: string | null; filter: string | null }
+  | { v: 1; type: 'mcpCandidates'; id: number; list: McpCandidateList; cursor: string | null; filter: string | null }
   /** V1C-T09c: the saved grant in pages (one revision) and a proposed change at the revision read (narrowing saves; widening answers a
    *  proposal id that only main's confirmation commits, kind mcp-grant). */
   | { v: 1; type: 'mcpGrant'; id: number; profileId: string; cursor: string | null }
@@ -2241,7 +2243,9 @@ export interface TelemetryView {
 /** V1C-T09b (XAIBO-PROD-763; plan V1C-T09 record G sections 5, 6): what the opt-in sheet proposes (the grant record's access, exact keys);
  *  the service validates it again with the grant reader's own rules and the current candidates. */
 export type McpProjectWire = { kind: 'project'; uid: string } | { kind: 'repo'; key: string } | { kind: 'cwd'; path: string };
-export interface McpAccessWire { sessions: { profiles: { agent: string; profile: string }[]; projects: McpProjectWire[] } | null; usage: string[]; control: boolean }
+/** V1C-T09b: the grant candidate lists the opt-in sheet pages. */
+export type McpCandidateList = 'profiles' | 'projects' | 'usage';
+export interface McpAccessWire { sessions: { profiles: AgentPair[]; projects: McpProjectWire[] } | null; usage: string[]; control: boolean }
 export type McpCandidate =
   | { kind: 'profile'; agent: string; profile: string; label: string }
   | { kind: 'project'; uid: string; label: string; why: string } | { kind: 'repo'; key: string; label: string; why: string } | { kind: 'cwd'; path: string; label: string; why: string }
@@ -2254,15 +2258,15 @@ export type McpProposeReply = { status: 'saved'; revision: number } | { status: 
 export const MCP_ID = 1024;
 const MCP_LABEL = 2048, MCP_CURSOR = 2048, MCP_FILTER = 128;
 const mcpId = (x: unknown): x is string => typeof x === 'string' && x.length >= 1 && x.length <= MCP_ID;
-const mcpPair = (x: unknown): x is { agent: string; profile: string } => exactKeys(x, ['agent', 'profile']) && typeof x.agent === 'string' && AGENT_ID.test(x.agent) && typeof x.profile === 'string' && isProfileKey(x.profile);
+const mcpPair = (x: unknown): x is AgentPair => exactKeys(x, ['agent', 'profile']) && typeof x.agent === 'string' && AGENT_ID.test(x.agent) && typeof x.profile === 'string' && isProfileKey(x.profile);
 const mcpProject = (x: unknown): x is McpProjectWire => (exactKeys(x, ['kind', 'uid']) && x.kind === 'project' && typeof x.uid === 'string' && /^[0-9a-f]{32}$/.test(x.uid))
   || (exactKeys(x, ['kind', 'key']) && x.kind === 'repo' && mcpId(x.key)) || (exactKeys(x, ['kind', 'path']) && x.kind === 'cwd' && mcpId(x.path));
-export function parseMcpAccess(x: unknown): McpAccessWire | null {
+function parseMcpAccess(x: unknown): McpAccessWire | null {
   if (!exactKeys(x, ['sessions', 'usage', 'control']) || typeof x.control !== 'boolean' || !bounded(x.usage, 64) || !x.usage.every(mcpId)) return null;
   const s = x.sessions;
   if (s !== null && !(exactKeys(s, ['profiles', 'projects']) && bounded(s.profiles, 64) && s.profiles.length >= 1 && s.profiles.every(mcpPair)
     && bounded(s.projects, 256) && s.projects.length >= 1 && s.projects.every(mcpProject))) return null;
-  const ok = s as { profiles: { agent: string; profile: string }[]; projects: McpProjectWire[] } | null;
+  const ok = s as { profiles: AgentPair[]; projects: McpProjectWire[] } | null;
   return { sessions: ok === null ? null : { profiles: ok.profiles.map((p) => ({ agent: p.agent, profile: p.profile })), projects: ok.projects.map((p) => ({ ...p })) }, usage: [...x.usage as string[]], control: x.control };
 }
 function parseMcpCandidate(x: unknown): McpCandidate | null {
@@ -2301,12 +2305,13 @@ export function parseMcpCandidatesReply(r: unknown): McpCandidatesReply | null {
   return items.every((i): i is McpCandidate => i !== null) ? { status: 'page', items, next: r.next as string | null } : null;
 }
 const MCP_OFFERS = ['unverified', 'connected', 'conflict', 'layout', 'unknown', 'absent', 'pending-qualification', 'not-verified'] as const;
+const MCP_ENTRY_STATES = ['pending', 'configured', 'drift', 'unknown'] as const;
 /** V1C-T09b: the detail's Xaibo MCP view (enums, an entry id, counts, the M10 estimates); undefined when malformed. */
 export function parseMcpView(v: unknown): McpView | undefined {
   if (!exactKeys(v, ['offer', 'entry', 'grant', 'estimates'])) return undefined;
   const o = v.offer, e = v.entry, g = v.grant, est = v.estimates;
   const offer = exactKeys(o, ['state']) && oneOf(MCP_OFFERS, o.state) ? { state: o.state } : undefined;
-  const entry = e === null ? null : exactKeys(e, ['id', 'state']) && uuid(e.id) && oneOf(['pending', 'configured', 'drift', 'unknown'] as const, e.state) ? { id: e.id, state: e.state } : undefined;
+  const entry = e === null ? null : exactKeys(e, ['id', 'state']) && uuid(e.id) && oneOf(MCP_ENTRY_STATES, e.state) ? { id: e.id, state: e.state } : undefined;
   const grant = g === null || g === 'missing' || g === 'unknown' ? g : exactKeys(g, ['revision', 'sessions', 'usage', 'control']) && count(g.revision) && g.revision >= 1 && count(g.usage)
     && typeof g.control === 'boolean' && (g.sessions === null || (exactKeys(g.sessions, ['profiles', 'projects']) && count(g.sessions.profiles) && count(g.sessions.projects)))
     ? { revision: g.revision, sessions: g.sessions === null ? null : { profiles: (g.sessions as { profiles: number }).profiles, projects: (g.sessions as { projects: number }).projects }, usage: g.usage, control: g.control } : undefined;
@@ -2317,8 +2322,8 @@ export function parseMcpView(v: unknown): McpView | undefined {
 /** V1C-T09a (XAIBO-PROD-762; plan V1C-T09 record G r4 section 3): the Xaibo MCP row's view for one profile. Enums, an entry id, counts and
  *  the M10 estimates; never a credential, a registration id or a path. */
 export interface McpView {
-  offer: { state: 'unverified' | 'connected' | 'conflict' | 'layout' | 'unknown' | 'absent' | 'pending-qualification' | 'not-verified' };
-  entry: { id: string; state: 'pending' | 'configured' | 'drift' | 'unknown' } | null;
+  offer: { state: (typeof MCP_OFFERS)[number] };
+  entry: { id: string; state: (typeof MCP_ENTRY_STATES)[number] } | null;
   grant: { revision: number; sessions: { profiles: number; projects: number } | null; usage: number; control: boolean } | 'missing' | 'unknown' | null;
   estimates: { read: number; control: number } | null;
 }

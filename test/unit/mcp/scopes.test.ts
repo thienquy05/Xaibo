@@ -130,6 +130,7 @@ test('b21: a visible folder of 600 astral characters (605 code points, 1219 UTF-
     cursor = r.next;
     pages++;
   } while (cursor !== null && pages < 10);
+  assert.equal(cursor, null, 'paging ends');
   assert.deepEqual(all(s.db, 'projects').out.map(ident).sort(), ['cwd:/tmp/xaibo-fixture/a', 'cwd:/tmp/xaibo-fixture/b']);
   assert.ok(!isCandidate(s.db, { kind: 'project', project: { kind: 'cwd', path: astral } }));
 });
