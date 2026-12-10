@@ -54,8 +54,8 @@
     "smol-toml": "1.9.1"
   },
   "overrides": {
-    "minimatch@^9.0.0": "11.0.8",
-    "minimatch@^10.0.0": "11.0.8",
+    "minimatch@^9.0.0": "11.0.10",
+    "minimatch@^10.0.0": "11.0.10",
     "tar": "8.0.5"
   }
 }
