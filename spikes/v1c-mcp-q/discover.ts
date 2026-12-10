@@ -24,7 +24,7 @@ import { mcpCommand, type McpAccess } from '../../src/service/integrations/mcp.t
 import { openStore } from '../../src/service/store/db.ts';
 import { createGrant, dropGrant, updateGrant } from '../../src/service/mcp-grants.ts';
 import { readGrants } from '../../src/mcp/grants.ts';
-import { BlockError, CREDENTIAL, LSTART, PROMPT_C, absPath, activePart, ctx, deploy, die, diffInv, guardRun, inventory, keyDiff, mk, noLinks, put, readJson, removeKeeping, type Ctx, type Entry, type Inv } from './block.ts';
+import { BlockError, CREDENTIAL, LSTART, PROMPT_C, absPath, activePart, ctx, deploy, die, diffInv, guardRun, inventory, keyDiff, mk, noLinks, put, readJson, removeKeeping, seedAlpha, type Ctx, type Entry, type Inv } from './block.ts';
 import { evaluateDiscover, fileShape, isBackup, parseDStream, type Ctl, type DAgent, type DCaptures, type DChange, type DOp, type DTree, type Hit, type LTrial, type Prompt, type RTrial } from './discover-criteria.ts';
 
 const REPO = join(import.meta.dirname, '..', '..');
@@ -61,6 +61,7 @@ async function seedD(data: string): Promise<Record<keyof typeof REPOS, string[]>
   const ins = db.prepare('INSERT INTO sessions (agent, profile_id, native_session_id, cwd, repo_key, worktree, last_activity) VALUES (?, ?, ?, ?, ?, ?, ?)');
   const id = (n: string, repo: string, t: number) => 's' + Number(ins.run('codex', PKEY, n, dirname(repo), repo, dirname(repo), t).lastInsertRowid);
   const out = { A: [id('v1cd-a1', REPOS.A, 4000), id('v1cd-a2', REPOS.A, 3000)], B: [id('v1cd-b1', REPOS.B, 2000)], C: [id('v1cd-c1', REPOS.C, 1000)] };
+  seedAlpha(db, [out.A[0]!, out.B[0]!].map((r) => Number(r.slice(1)))); // E2 (V1C-CL): t11 b2's search, a granted (A) and an ungranted (B) hit
   db.close();
   return out;
 }

@@ -21,7 +21,7 @@ import { createGrant, dropGrant, revokeGrant, updateGrant } from '../../src/serv
 import { readGrants } from '../../src/mcp/grants.ts';
 import { openStore } from '../../src/service/store/db.ts';
 import { withAuditNet } from '../shared/in-profile.ts';
-import { BlockError, UP, activePart, controls, ctx, die, diffInv, endOwned, exchange, mk, noLinks, ownTo, put, readJson, type Ctx } from './block.ts';
+import { BlockError, UP, activePart, controls, ctx, die, diffInv, endOwned, exchange, mk, noLinks, ownTo, put, readJson, shiftSessions, type Ctx } from './block.ts';
 import { DCRED, PROFILE, argvFor, callD, dactive, dataOf, dfinish, dinit, djournal, done, dp, expectedOf, guardCompare, lAllow, lBlocked, lCheck, lEnd, lPrompt, lSnap, lSole, loadSnap,
   profile, promptOf, scopeOf, snapD, snapGuard, step, version, watch, type DJournal } from './discover.ts';
 import { PINNED, type DAgent, type DTree, type Hit } from './discover-criteria.ts';
@@ -98,7 +98,7 @@ export async function jinit(c: Ctx) {
 export async function rekey(k: Ctx, a: DAgent) {
   const off = randomInt(100_000_000, 900_000_000), data = dataOf(k, a), exp = expectedOf(k, a);
   const { db } = await openStore({ file: join(data, 'xaibo.db'), backupDir: join(data, 'backups') });
-  db.prepare('UPDATE sessions SET id = id + ?').run(off);
+  shiftSessions(db, off);
   db.close();
   put(dp(k, a, 'expected.json'), JSON.stringify(Object.fromEntries(Object.entries(exp).map(([s, refs]) => [s, refs.map((r) => 's' + (Number(r.slice(1)) + off))]))));
   step(k, djournal(k, a), 'rekeyed');

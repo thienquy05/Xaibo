@@ -231,3 +231,15 @@ test('GC-2 e4: the start A audit judges the complete exchange: duplicate, extra 
   assert.deepEqual(x(ok), { exchangeValid: true, list: true, refs: ['s1', 's2'], exit: { code: 0, signal: null } });
   for (const bad of [x([...ok, ok[2]]), x([...ok, null]), x([...ok, { jsonrpc: '2.0', id: 4, result: {} }]), x(ok, '{"jsonrpc"'), x(ok.slice(0, 2))]) assert.equal(bad.exchangeValid, false);
 });
+
+test('E1 (V1C-CL): finish measures codex-home credential entries (metadata only): unchanged -> false, an mtime change -> true', async () => {
+  for (const touch of [false, true]) {
+    const w = world(), auth = join(w.profiles, 'codex-a', 'home', '.codex', 'auth.json');
+    writeFileSync(auth, 'secret-1');
+    await init(w, 'codex');
+    if (touch) utimesSync(auth, new Date(1_000_000), new Date(1_000_000)); // a sign-in refresh: same bytes, new mtime
+    assert.equal(await finish(w), true);
+    assert.equal(journal(w, 'codex').credentialChanged, touch);
+    assert.equal(readFileSync(auth, 'utf8'), 'secret-1'); // never read for content, copied or rewritten
+  }
+});

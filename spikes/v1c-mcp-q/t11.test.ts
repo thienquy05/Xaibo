@@ -12,6 +12,8 @@ import { join } from 'node:path';
 import { readGrants } from '../../src/mcp/grants.ts';
 import { NOTICE } from '../../src/mcp/envelope.ts';
 import { writeFakeClaude } from '../../test/helpers/fake-claude.ts';
+import { openStore } from '../../src/service/store/db.ts';
+import { VISIBLE_EVENT } from '../../src/service/history/visible.ts';
 import { ctx, type Ctx } from './block.ts';
 import { jqCtx, jsnap } from './jq.ts';
 import { CLAUDE_ALLOW, NO_TOOL_SEARCH, READ_TOOLS, evaluateT11, toolName, type Label, type TAgent } from './t11-criteria.ts';
@@ -63,7 +65,7 @@ function launcher(w: W, stream: string, rollout?: string): { file: string; args:
 }
 const argsOf = (l: { args: string }) => readFileSync(l.args, 'utf8').trimEnd().split('\n');
 const rec = (w: W) => JSON.parse(readFileSync(tp(w, w.a, 't11.json'), 'utf8')) as { granted: string[]; others: string[]; model: string | null; prompts: Label[] };
-const ans = (w: W): Record<string, string> => { const g = rec(w).granted; return { sessions: J({ items: g.map((ref) => ({ ref })) }), session: J({ ref: g[0] }), search: J({ items: [] }),
+const ans = (w: W): Record<string, string> => { const g = rec(w).granted; return { sessions: J({ items: g.map((ref) => ({ ref })) }), session: J({ ref: g[0] }), search: J({ items: [{ ref: g[0], snippet: 'alpha' }] }),
   usage: J({ notice: NOTICE, as_of: 1, kind: 'sessions', tokens: {}, cost: {}, sessions_counted: g.length, complete: true, truncated: false }) }; };
 // per agent canned streams
 const ev = (type: string, p: Record<string, unknown>) => ({ type: 'event_msg', payload: { type, ...p } });
@@ -224,4 +226,18 @@ test('codex sole-source: a trust entry naming a path with xaibo passes; an mcp s
   assert.equal(codexTomlSole('[mcp_servers.other]\ncommand = "/bin/sh"\nargs = ["/d/bin/xaibo-mcp", "--registration", "x"]\n'), false);
   assert.equal(codexTomlSole('# >>> xaibo mcp\n# <<< xaibo mcp\n'), false);
   assert.equal(codexTomlSole('this is = = not toml'), false);
+});
+
+test('E1, E2 (V1C-CL): codex credential row unmeasured until finish; the seeded stores answer "alpha" in one granted and one ungranted session', async () => {
+  for (const a of ['codex', 'agy'] as const) { // block.ts seed (codex) and discover.ts seedD (agy, claude), after the run's rekey
+    const w = world(a);
+    await tinit(w, a, w.claude, '/usr/bin:/bin');
+    if (a === 'codex') assert.equal(tload(w, a)!.credentialChanged, null); // block's journal has not measured it yet
+    const { db } = await openStore({ file: join(tp(w, a, 'data'), 'xaibo.db'), backupDir: join(tp(w, a, 'data'), 'backups') });
+    const hits = (db.prepare(`SELECT DISTINCT 's' || e.session_id AS ref FROM event_fts m JOIN events e ON e.id = m.rowid WHERE event_fts MATCH 'alpha' AND ${VISIBLE_EVENT}`).all() as { ref: string }[]).map((x) => x.ref);
+    db.close();
+    const r = rec(w);
+    assert.deepEqual(hits.sort(), [r.granted[0]!, r.others[0]!].sort());
+    assert.equal(await tfinish(w, true), true);
+  }
 });

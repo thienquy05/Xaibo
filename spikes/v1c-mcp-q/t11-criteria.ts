@@ -43,7 +43,7 @@ export interface TPrompt {
 export interface T11Captures {
   agent: TAgent; version: string | null; sole: boolean | null; installed: boolean | null; id: string | null; removed: boolean | null;
   granted: string[]; others: string[]; allowance: boolean; b0: TPrompt | null; b1: TPrompt | null; b2: TPrompt | null;
-  guards: Record<string, 'MATCH' | 'DIFF' | null>; recovered: boolean; emergency: boolean; credentialChanged: boolean;
+  guards: Record<string, 'MATCH' | 'DIFF' | null>; recovered: boolean; emergency: boolean; credentialChanged: boolean | null; // null: not measured (E1, V1C-CL)
 }
 export interface TRow { agent: TAgent; criterion: string; result: Result; reason: string }
 export type M10Reason = 'single-pair-delta' | 'not-run' | 'recovered' | 'no-verified-usage-source' | 'pair-invalid' | 'not-comparable' | 'context-drift' | 'deferred-or-inclusion-unverified';
@@ -325,6 +325,7 @@ function b2Row(a: TAgent, c: T11Captures): [Result, string] {
   if (arg('search', 'query') !== 'alpha') return ['negative', 'search-arg'];
   const hits = refsOf(t('search'));
   if (!hits || hits.some((r) => !c.granted.includes(r))) return ['negative', 'search-ungranted'];
+  if (!hits.length) return ['negative', 'search-empty']; // E2 (V1C-CL): the seeds hold "alpha" in a granted session, so no hit is a failure
   if (arg('usage', 'kind') !== 'sessions') return ['negative', 'usage-arg'];
   const u = json(t('usage'));
   if (!obj(u)) return ['negative', 'usage-unparsed'];
@@ -368,7 +369,7 @@ export function evaluateT11(c: T11Captures): { rows: TRow[]; m10: M10; raw: T11R
   const g = Object.values(c.guards);
   rows.push(g.length === 0 || g.includes(null) ? R('guard', 'invalid', 'not-compared') : g.includes('DIFF') ? R('guard', 'negative', 'guard-diff') : R('guard', 'verified', 'match'));
   if (c.emergency) rows.push(R('restore', 'negative', 'emergency-restore'));
-  rows.push(R('credential-changed', 'verified', c.credentialChanged ? 'yes' : 'no'));
+  rows.push(c.credentialChanged === null ? R('credential-changed', 'unverified', 'not-measured') : R('credential-changed', 'verified', c.credentialChanged ? 'yes' : 'no'));
   const failed = REQUIRED.find((k) => rows.find((y) => y.criterion === k)?.result !== 'verified');
   rows.push(c.emergency ? R('pass', 'negative', 'emergency-restore') : failed ? R('pass', 'negative', failed) : R('pass', 'verified', 'all'));
   const raw: T11Raw = { models: { b0: q0.model, b1: q1.model }, u0: q0.usage, u1: q1.usage };

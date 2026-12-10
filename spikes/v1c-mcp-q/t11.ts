@@ -20,7 +20,7 @@ import { constants, copyFileSync, existsSync, lstatSync, readFileSync, readdirSy
 import { basename, dirname, join, relative } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { openStore } from '../../src/service/store/db.ts';
-import { BlockError, activePart, ctx, die, finish as bfinish, guardCompare as bguardCompare, init as binit, journal as bjournal, lsofNonLoopback, mk, noLinks, put, qInstall, qRemove, readJson,
+import { BlockError, activePart, ctx, die, finish as bfinish, guardCompare as bguardCompare, init as binit, journal as bjournal, lsofNonLoopback, mk, noLinks, put, qInstall, qRemove, readJson, shiftSessions,
   snapGuard as bsnapGuard, version as bversion, done as bdone, type Ctx } from './block.ts';
 import { agyAllow, callD, dactive, djournal, done as ddone, dp, guardCompare as dguardCompare, lSole, launchedIds, profile, snapGuard as dsnapGuard, step, version as dversion } from './discover.ts';
 import { install as jinstall, jfinish, jinit, jqCtx, jsnap, remove as jremove, restore as jrestore } from './jq.ts';
@@ -53,7 +53,7 @@ const tsave = (c: Ctx, r: TRec) => put(tp(c, r.agent, 't11.json'), JSON.stringif
 async function rekeyCodex(c: Ctx): Promise<{ granted: string[]; others: string[] }> {
   const data = tp(c, 'codex', 'data'), f = tp(c, 'codex', 'expected.json'), exp = readJson<string[]>(f) ?? die('missing expected answers', 4), off = randomInt(100_000_000, 900_000_000);
   const { db } = await openStore({ file: join(data, 'xaibo.db'), backupDir: join(data, 'backups') });
-  db.prepare('UPDATE sessions SET id = id + ?').run(off);
+  shiftSessions(db, off);
   const all = (db.prepare('SELECT id FROM sessions').all() as { id: number }[]).map((r) => 's' + r.id);
   db.close();
   const granted = exp.map((r) => 's' + (Number(r.slice(1)) + off));
@@ -234,7 +234,8 @@ export function tload(c: Ctx, a: TAgent): T11Captures | null {
     removed: !x ? null : a === 'codex' ? x.bytesEqual === true && x.grantGone === true : a === 'agy' ? x.conflicts === 0 && x.bytesEqual === true && x.grantGone === true && x.recordGone === true
       : x.result === 'removed' && x.revokedFirst === true && x.grantGone === true && x.recordGone === true && x.dirGone === true,
     granted: r.granted, others: r.others, allowance: r.allow, b0: promptOf(c, a, r, 'b0'), b1: promptOf(c, a, r, 'b1'), b2: promptOf(c, a, r, 'b2'),
-    guards: j.guardResults, recovered: !!j.recovered || !j.finished, emergency: !!j.emergency, credentialChanged: !!j.credentialChanged,
+    guards: j.guardResults, recovered: !!j.recovered || !j.finished, emergency: !!j.emergency,
+    credentialChanged: a === 'codex' ? j.credentialChanged ?? null : !!j.credentialChanged, // E1 (V1C-CL): block's journal measures it only in finish
   };
 }
 export function treduce(c: Ctx, a: TAgent) {
