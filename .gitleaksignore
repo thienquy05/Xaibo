@@ -9,3 +9,5 @@ cd0a289360ae425706e7f61dc3d3442a29e4248e:test/unit/forwarder.test.ts:generic-api
 352c801e8c68c378a3789296054c302eda536fd0:src/service/adapters/codex/appserver/generated/STAMP.json:generic-api-key:1
 # Synthetic vendor-secret canary in the OTel setup test (V1B-T04): proves a vendor exporter secret is never copied or logged, not a credential
 105c4432f5baff6be409742bd41cc0ec793dfe9c:test/integration/integrations/otel-setup.test.ts:generic-api-key:27
+# Plan prose (V1C-T04 record B, MCP grant reader description), not a credential: docs/plans/xaibo_plan.md:3300
+e9d32329406c1352d9584a3e0265041c55bd6d62:docs/plans/xaibo_plan.md:generic-api-key:3300
