@@ -217,8 +217,7 @@ if (pw) {
 }
 let mcpResult: Awaited<ReturnType<NonNullable<typeof mcp>['finish']>> | null = null;
 if (mcp) { await mcp.afterExit(); await mcp.controls('after'); mcpResult = await mcp.finish(); }
-const serviceExits = log().filter((e) => e.event === 'service_exit') as { event: string; code?: unknown }[];
-const serviceExitAtQuit = serviceExits.at(-1)?.code ?? null;
+const serviceExitAtQuit = (log().filter((e) => e.event === 'service_exit') as { event: string; code?: unknown }[]).at(-1)?.code ?? null;
 const controlAttributed = ptyControl !== null && ptyRoot !== undefined && ptyControl.shellPid === ptyRoot && ptyControl.status === 128 + 9;
 
 const unexpected = vanished.filter((pid) => pid !== killed);

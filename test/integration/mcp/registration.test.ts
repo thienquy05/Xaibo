@@ -51,7 +51,7 @@ async function world(o: { verified?: readonly string[] | null; codexVersion?: st
     detection: (a) => (a === 'codex' ? codexDet : c.detection(a)), now: () => t, otlp: () => otlp,
     helpers: { hook: join(helpers, 'xaibo-hook'), forwarder: join(helpers, 'xaibo-forwarder'), statusline: join(helpers, 'xaibo-statusline'), notify: join(helpers, 'xaibo-notify'),
       mcp: join(helpers, 'xaibo-mcp'), mcpServer: join(helpers, 'xaibo-mcp-server') },
-    ...(o.verified === null ? {} : { mcpVerified: o.verified ?? ['0.160.0'] }),
+    ...(o.verified === null ? {} : { mcpVerified: { codex: o.verified ?? ['0.160.0'] } }),
     mcpCandidate: o.candidate ?? (() => true), mcpLabel: (c) => (c.kind === 'profile' ? 'Profile Label' : c.kind === 'usage' ? null : 'Project Label'),
     ...(o.afterMcpApply ? { afterMcpApply: o.afterMcpApply } : {}), ...(o.afterRename ? { afterRename: o.afterRename } : {}) };
   const profiles: Profile[] = [{ id: P1, agent: 'claude', root: claude, origin: 'manual' }, { id: CX, agent: 'codex', root: codex, origin: 'manual' },
@@ -207,6 +207,10 @@ test('widens: anything that is not a subset is widening', () => {
   assert.equal(widens(g, { ...g, sessions: { profiles: SCOPE.sessions!.profiles, projects: [{ kind: 'cwd', path: R1 }] } }), true, 'same text, other kind');
 });
 
+test('P8 pin: widens fails closed on an invalid next (empty sessions lists over null)', () => {
+  assert.equal(widens({ sessions: null, usage: [], control: false }, { sessions: { profiles: [], projects: [] }, usage: [], control: false }), true);
+});
+
 test('grant edits: narrowing saves at the revision, widening needs main (single use), stale and unseen additions refused, a write drops held proposals', async () => {
   const w = await world({ candidate: (c) => !JSON.stringify(c).includes('/tmp/xaibo-fixture/r3') });
   writeFileSync(w.toml, ORIGINAL);
@@ -340,7 +344,7 @@ test('code review S4: a recorded registration stays connected when the version i
   const w = await world();
   writeFileSync(w.toml, ORIGINAL);
   await optIn(w);
-  const v = createConnect({ ...w.ctx, mcpVerified: [] }).mcpView(w.p(CX));
+  const v = createConnect({ ...w.ctx, mcpVerified: { ...w.ctx.mcpVerified, codex: [] } }).mcpView(w.p(CX));
   assert.deepEqual({ offer: v.offer, entry: v.entry?.state }, { offer: { state: 'connected' }, entry: 'configured' });
   writeFileSync(join(w.dataDir, 'integrations', 'manifest.json'), 'garbage', { mode: 0o600 });
   const u = w.c.mcpView(w.p(CX));

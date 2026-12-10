@@ -4,7 +4,8 @@ import { QUERY_MAX, QUERY_MAX_TERMS, SNIPPET_MAX } from '../../shared/ipc.ts';
 
 // Review M1: snippet() re-tokenizes a hit's whole stored content (an event up to the 8 MiB parse cap: ~450 ms when a term
 // repeats through it), so the snippet is cut from this many leading characters instead.
-export const SNIPPET_SCAN = 16_384, SNIPPET_LEAD = 60;
+export const SNIPPET_SCAN = 16_384;
+const SNIPPET_LEAD = 60;
 
 /** The FTS5 query for user text: each whitespace-separated term as a quoted string (inner quotes doubled), at most
  *  QUERY_MAX_TERMS terms from the first QUERY_MAX characters; control characters separate terms. null = nothing to find. */

@@ -9,7 +9,7 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { readDb } from '../../../src/mcp/db.ts';
-import { GRANT_FROM, grantWhere, loadGrant, narrow, usageAllowed, type Grant, type Project, type Scope } from '../../../src/mcp/grants.ts';
+import { GRANT_FROM, grantWhere, loadGrant, narrow, type Grant, type Project, type Scope } from '../../../src/mcp/grants.ts';
 import { mcpTools } from '../../../src/mcp/tools.ts';
 import { createGrant, revokeGrant, updateGrant } from '../../../src/service/mcp-grants.ts';
 import { loadMigrations, openStore } from '../../../src/service/store/db.ts';
@@ -133,18 +133,6 @@ test('migration 045: existing projects get distinct uids; new ones get one; a ui
   assert.throws(() => db.prepare("INSERT INTO projects (name, created_at, uid) VALUES ('E', 1, ?)").run(uids[0]!), /project uid is generated/);
   assert.throws(() => db.prepare("INSERT INTO projects (name, created_at, uid) VALUES ('F', 1, ?)").run('e'.repeat(32)), /project uid is generated/);
   assert.equal(one(db, "SELECT uid FROM projects WHERE name = 'A'"), uids[0]);
-});
-
-test('usage history: only a granted, verified scope', async () => {
-  const { db, scope } = await fixture();
-  const put = (key: string, verified: number) => db.prepare("INSERT INTO usage_scopes (scope_key, profile_id, agent, epoch, verified) VALUES (?, 'p2', 'codex', 'e', ?)").run(key, verified);
-  put('k-granted', 1); put('k-other', 1); put('k-unverified', 0);
-  const g = { sessions: scope, usage: ['k-granted', 'k-unverified', 'k-absent'] } as unknown as Grant;
-  assert.equal(usageAllowed(db, g, 'k-granted'), true);
-  assert.equal(usageAllowed(db, g, 'k-other'), false, 'another verified scope');
-  assert.equal(usageAllowed(db, g, 'k-unverified'), false, 'unverified scopes are ambiguous');
-  assert.equal(usageAllowed(db, g, 'k-absent'), false);
-  assert.equal(usageAllowed(db, { ...g, usage: [] }, 'k-granted'), false, 'project grants never expose account history');
 });
 
 test('revocation while the app is quit: the next call is denied before the store is read', async () => {

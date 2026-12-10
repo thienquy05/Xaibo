@@ -46,9 +46,9 @@ const MCP_UP = `${[{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { prot
   { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' },
   { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'sessions', arguments: {} } }].map((m) => JSON.stringify(m)).join('\n')}\n`;
 type McpFrame = { id: unknown; error?: { code: number }; result?: { content?: { text: string }[]; isError?: boolean } };
-const mcpItems = (t: unknown): unknown => { try { return (JSON.parse(String(t)) as { items?: unknown }).items; } catch { return undefined; } };
-// V1C-T06: in mcp/up the audit's socket server answers MCP live reads, so the bundled client really connects under the audit
-const mcpLive = (t: unknown): boolean => { try { return (JSON.parse(String(t)) as { live?: { available?: unknown } }).live?.available === true; } catch { return false; } };
+// an items array and (V1C-T06: in mcp/up the audit's socket server answers MCP live reads, so the bundled client really connects under the
+// audit) live state available
+const mcpRead = (t: unknown): boolean => { try { const b = JSON.parse(String(t)) as { items?: unknown; live?: { available?: unknown } }; return Array.isArray(b.items) && b.live?.available === true; } catch { return false; } };
 const mcpFrames = (s: string): McpFrame[] => { try { return s.trim().split('\n').map((l) => JSON.parse(l) as McpFrame); } catch { return []; } };
 
 type Helper = 'hook' | 'report' | 'tee' | 'notify' | 'mcp';
@@ -92,7 +92,7 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
   try {
     const bin = path.dirname(deployShim(dir, { hook: path.join(RESOURCES, 'xaibo-hook'), forwarder: path.join(RESOURCES, 'xaibo-forwarder'), statusline: path.join(RESOURCES, 'xaibo-statusline'),
       notify: path.join(RESOURCES, 'xaibo-notify') }));
-    if (helper === 'mcp') for (const n of ['xaibo-mcp', 'xaibo-mcp-server']) { copyFileSync(path.join(RESOURCES, n), path.join(bin, n)); chmodSync(path.join(bin, n), 0o755); } // as V1C-T09 will deploy them
+    if (helper === 'mcp') for (const n of ['xaibo-mcp', 'xaibo-mcp-server']) { copyFileSync(path.join(RESOURCES, n), path.join(bin, n)); chmodSync(path.join(bin, n), 0o755); } // as Connect deploys them
     const { registration, token } = addRegistration(dir, { agent: 'claude', profileKey: 'p1' });
     // V1C-T04: the MCP registration's grant record, so the call reaches the store (synthetic scope)
     const mcpId = createGrant(dir, { client: { agent: 'claude', profile: 'p1' } }).id;
@@ -158,7 +158,7 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
       tee: { up: envelopes === n, down: true, hung: (undo.connections?.() ?? 0) >= n, 'capture-fail': envelopes === 0 },
       notify: { up: envelopes === n, down: true, hung: (undo.connections?.() ?? 0) >= n, 'capture-fail': envelopes === 0 },
       mcp: {
-        up: outs.every((o) => { const f = mcpFrames(o.stdout); const t = f[2]?.result?.content?.[0]?.text; return f.map((x) => x.id).join() === '1,2,3' && f[2]?.result?.isError === undefined && Array.isArray(mcpItems(t)) && mcpLive(t); }),
+        up: outs.every((o) => { const f = mcpFrames(o.stdout); const t = f[2]?.result?.content?.[0]?.text; return f.map((x) => x.id).join() === '1,2,3' && f[2]?.result?.isError === undefined && mcpRead(t); }),
         malformed: outs.every((o) => { const f = mcpFrames(o.stdout); return f.length === 1 && f[0]!.error?.code === -32700; }),
       },
     };

@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from 'smol-toml';
-import { codexMcpEdit, codexMcpLayout, codexMcpRevert, mcpCommandOk, MCP_BEGIN, MCP_END, REG_PLACEHOLDER } from '../../../src/service/config/toml-mcp.ts';
+import { codexMcpEdit, codexMcpLayout, codexMcpRevert, mcpCommandOk, REG_PLACEHOLDER } from '../../../src/service/config/toml-mcp.ts';
 import { codexOtelEdit, codexOtelRevert } from '../../../src/service/config/toml-otel.ts';
 import { codexNotifyEdit, codexNotifyRevert } from '../../../src/service/config/toml-notify.ts';
 import { ConfigError } from '../../../src/service/config/transaction.ts';
@@ -19,7 +19,7 @@ test('absent: the block is appended with no separator and parses to exactly comm
     const e = codexMcpEdit(src, { command: CMD, registration: REG });
     assert.equal(e.prefix, '');
     assert.equal(e.after, (src ?? '') + e.block);
-    assert.ok(e.block.startsWith(MCP_BEGIN + '\n') && e.block.endsWith(MCP_END + '\n'));
+    assert.ok(e.block.startsWith('# >>> xaibo mcp (managed by Xaibo; remove it from Xaibo) >>>\n') && e.block.endsWith('# <<< xaibo mcp <<<\n'));
     const d = parsed(e.after);
     assert.deepEqual((d['mcp_servers'] as Record<string, unknown>)['xaibo'], { command: CMD, args: ['--registration', REG] });
     if (src?.includes('docs')) assert.deepEqual((d['mcp_servers'] as Record<string, unknown>)['docs'], { command: 'run' }, 'other servers untouched');

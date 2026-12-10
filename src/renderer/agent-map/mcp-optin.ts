@@ -10,7 +10,10 @@ export const DETAILS = ['4 read tools: sessions, session, search, usage.', 'Allo
   'Masking is best effort: it does not guarantee that confidential content is removed.', 'Excerpts are pageable: they do not bound what is disclosed over many calls.',
   'Registration grants do not isolate other programs running as your OS user.', 'Xaibo itself makes no model calls or non-loopback connections.',
   'New projects are not included. Project moves change access on the next call.'];
-export const NO_SCOPE = 'Select session access or a usage scope.';
+const NO_SCOPE = 'Select session access or a usage scope.';
+/** c1: a port request that never answers rejects after WAIT_MS (list pages, previews, proposals and the grant reload). */
+export const WAIT_MS = 15_000;
+export const within = <T>(p: Promise<T>): Promise<T> => Promise.race([p, new Promise<T>((_, no) => setTimeout(() => no(new Error('timeout')), WAIT_MS))]);
 
 export function capability(s: { sessions: boolean; usage: boolean; control: boolean }): { can: string[]; cant: string[] } {
   const can = [...(s.sessions ? ['In the projects you pick:', 'Read session titles, project names and paths',
@@ -25,18 +28,20 @@ export function overheadText(est: { read: number; control: number } | null, cont
   if (!est) return 'Token overhead unavailable — tool definitions unavailable';
   return control ? `~${est.control} tokens ~est per request (~${est.read} read-only)` : `~${est.read} tokens ~est per request (~${est.control} with interrupts)`;
 }
-export const scopeLine = (agent: string, profile: string) => `${agent} / ${profile} · Until revoked`;
 
 /** readable: the agent/profile pairs whose sessions may be read (Details); absent: the requesting profile only (design §6.17.2). */
 export interface Selection { agent: string; profile: string; readable?: { agent: string; profile: string }[]; projects: McpProjectWire[]; usageOn: boolean; usage: string[]; control: boolean }
 /** The grant's own bounds (security review T09b 1): a larger selection is refused here with a reason, never sent. */
-export const MAX_PROFILES = 64, MAX_PROJECTS = 256, MAX_USAGE = 64;
+const MAX_PROFILES = 64, MAX_PROJECTS = 256, MAX_USAGE = 64;
 export const TOO_MANY = `Too many selections: at most ${MAX_PROFILES} profiles, ${MAX_PROJECTS} projects and ${MAX_USAGE} usage scopes.`;
 const readableOf = (s: Selection) => s.readable ?? [{ agent: s.agent, profile: s.profile }];
+const overBounds = (s: Selection) => readableOf(s).length > MAX_PROFILES || s.projects.length > MAX_PROJECTS || (s.usageOn && s.usage.length > MAX_USAGE);
+/** Adds x to xs, or removes every item with x's key. */
+export const flip = <T>(xs: readonly T[], x: T, key: (v: T) => string): T[] => (xs.some((y) => key(y) === key(x)) ? xs.filter((y) => key(y) !== key(x)) : [...xs, x]);
 /** The access sent for the preview, or null when no valid scope is selected or a list is over its bound. */
 export function accessOf(s: Selection): McpAccessWire | null {
+  if (overBounds(s)) return null;
   const readable = readableOf(s);
-  if (readable.length > MAX_PROFILES || s.projects.length > MAX_PROJECTS || (s.usageOn && s.usage.length > MAX_USAGE)) return null;
   const sessions = s.projects.length && readable.length ? { profiles: readable.map((p) => ({ agent: p.agent, profile: p.profile })), projects: s.projects.map((p) => ({ ...p })) } : null;
   const usage = s.usageOn ? [...s.usage] : [];
   if (!sessions && !usage.length) return null;
@@ -44,14 +49,16 @@ export function accessOf(s: Selection): McpAccessWire | null {
 }
 export const allowReason = (s: Selection): string | null => {
   if (accessOf(s)) return null;
-  return readableOf(s).length > MAX_PROFILES || s.projects.length > MAX_PROJECTS || (s.usageOn && s.usage.length > MAX_USAGE) ? TOO_MANY : NO_SCOPE;
+  return overBounds(s) ? TOO_MANY : NO_SCOPE;
 };
 /** A stable key for comparing the access a preview was made for with the current selection. */
 export const accessKey = (a: McpAccessWire | null) => JSON.stringify(a);
-/** c3 (design §6.17.2): Save grants, like Allow access, needs a valid selection and the selected definition estimate, nothing running
- *  and, after a stale or unknown save, fresh evidence. */
-export const canSave = (o: { access: McpAccessWire | null; busy: boolean; mustReload: boolean; estimates: { read: number; control: number } | null }): boolean =>
-  !!o.access && !o.busy && !o.mustReload && !!o.estimates;
+/** c3 (design §6.17.2): Allow access needs a valid selection and the selected definition estimate, nothing running (a UI gate only:
+ *  the service checks again). */
+export const canAllow = (o: { access: McpAccessWire | null; busy: boolean; estimates: { read: number; control: number } | null }): boolean =>
+  !!o.access && !o.busy && !!o.estimates;
+/** Save grants: as Allow access and, after a stale or unknown save, fresh evidence. */
+export const canSave = (o: Parameters<typeof canAllow>[0] & { mustReload: boolean }): boolean => canAllow(o) && !o.mustReload;
 
 /** V1C-T09f (XAIBO-PROD-766): the opt-in's debounced configuration preview. run() replaces any pending call; each call gets current(),
  *  false once a newer run() or cancel() happened, so a late reply never lands. Allow access cancels first: the service keeps one preview

@@ -5,8 +5,8 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { closeAll, mcpStore, R1, R2, grantOf, scopeOf } from './helpers.ts';
-import { grantPage, isCandidate, MAX_ID, mcpCandidates } from '../../../src/service/mcp-scopes.ts';
-import { parseMcpCandidatesReply } from '../../../src/shared/ipc.ts';
+import { grantPage, isCandidate, mcpCandidates } from '../../../src/service/mcp-scopes.ts';
+import { MCP_ID as MAX_ID, parseMcpCandidatesReply } from '../../../src/shared/ipc.ts';
 
 after(closeAll);
 const HOME = '/tmp/xaibo-home';
@@ -130,6 +130,48 @@ test('b21: a visible folder of 600 astral characters (605 code points, 1219 UTF-
     cursor = r.next;
     pages++;
   } while (cursor !== null && pages < 10);
+  assert.equal(cursor, null, 'paging ends');
   assert.deepEqual(all(s.db, 'projects').out.map(ident).sort(), ['cwd:/tmp/xaibo-fixture/a', 'cwd:/tmp/xaibo-fixture/b']);
   assert.ok(!isCandidate(s.db, { kind: 'project', project: { kind: 'cwd', path: astral } }));
+});
+
+
+// R2-1 (Codex round 2, XAIBO-PROD-781): eligibility is decided in SQL before LIMIT, so a page whose rows would all be left out never
+// hides later valid candidates; an identity whose cursor would be over 2048 is left out too, and a valid non-ASCII one is still listed.
+const E = String.fromCodePoint(0x1f600);
+const dd = (i: number) => String(i).padStart(2, '0');
+test('r2-1: 51 project ids of "/a/" + 1019 astral characters + 2 digits (1024 code points, 2043 UTF-16 units), then "/z": paging reaches "/z"', async () => {
+  const s = await mcpStore();
+  for (let i = 0; i < 51; i++) s.session({ repo: null, cwd: '/a/' + E.repeat(1019) + dd(i) });
+  s.session({ repo: null, cwd: '/z' });
+  assert.deepEqual(all(s.db, 'projects').out.map(ident), ['cwd:/z']);
+});
+
+test('r2-1: 51 over-long profile ids ahead of the others: paging reaches every listable profile', async () => {
+  const s = await mcpStore();
+  for (let i = 0; i < 51; i++) s.db.prepare("INSERT INTO profiles (id, agent, root, origin) VALUES (?, 'claude', ?, 'default')").run('/a/' + E.repeat(1019) + dd(i), `/tmp/xaibo-fixture/l${i}`);
+  assert.deepEqual(all(s.db, 'profiles').out.map(ident), ['profile:claude/p1', 'profile:claude/p3', 'profile:codex/p2']);
+});
+
+test('r2-1: 51 usage keys of 2 digits + 1022 astral characters (1024 code points, cursor 2050 units) ahead of "k1": paging reaches "k1"', async () => {
+  const s = await mcpStore();
+  const ins = s.db.prepare("INSERT INTO usage_scopes (scope_key, profile_id, agent, verified) VALUES (?, 'p1', 'claude', 1)");
+  for (let i = 0; i < 51; i++) ins.run(dd(i) + E.repeat(1022));
+  ins.run('k1');
+  assert.deepEqual(all(s.db, 'usage').out.map((i) => i['key']), ['k1']);
+});
+
+test('r2-1: an id within 1024 UTF-16 units whose JSON cursor is over 2048 (escaped control characters) is left out and paging moves on', async () => {
+  const s = await mcpStore();
+  s.session({ repo: null, cwd: '/a' });
+  s.session({ repo: null, cwd: '/c/' + String.fromCharCode(1).repeat(400) });
+  s.session({ repo: null, cwd: '/z' });
+  assert.deepEqual(all(s.db, 'projects').out.map(ident), ['cwd:/a', 'cwd:/z']);
+});
+
+test('r2-1 pin: a valid non-ASCII id of 1024 UTF-16 units (2045 UTF-8 bytes) is still listed', async () => {
+  const s = await mcpStore();
+  const id = '/n/' + 'é'.repeat(1021);
+  s.session({ repo: null, cwd: id });
+  assert.deepEqual(all(s.db, 'projects').out.map(ident), [`cwd:${id}`]);
 });

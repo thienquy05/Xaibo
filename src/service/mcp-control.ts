@@ -43,6 +43,8 @@ interface Req {
 const PRE = new Set<McpControlResult>(['not-controlled', 'no-turn', 'expired', 'cancelled', 'busy']);
 const POST = new Set<McpControlResult>(['requested', 'expired', 'failed', 'unavailable']);
 const same = (a: SessionKey, b: SessionKey) => a.agent === b.agent && a.profile === b.profile && a.sessionId === b.sessionId;
+/** c2, GC-1 review 5: a title main's parser would refuse (never truncated). */
+const titleTooLong = (t: string | null) => t !== null && t.length > MCP_TITLE_MAX;
 
 export function createControlStore(d: ControlStoreDeps) {
   const reqs = new Map<string, Req>();
@@ -62,13 +64,14 @@ export function createControlStore(d: ControlStoreDeps) {
     if (count) decline(r.reg.id);
     if (!fromMain) d.emit({ v: 1, type: 'mcpControlGone', req: r.req });
   };
-  const valid = (r: Req): boolean => {
-    if (r.state !== 'pending' || !r.peer) return false;
+  /** The row this revalidation checked (null: it failed), read in the same synchronous step. */
+  const valid = (r: Req): { title: string | null } | null => {
+    if (r.state !== 'pending' || !r.peer) return null;
     const g = d.grant(r.reg.id);
-    if (!g || g.revision !== r.reg.revision || !g.control || !g.sessions) return false;
+    if (!g || g.revision !== r.reg.revision || !g.control || !g.sessions) return null;
     const row = d.resolve(g, r.row, r.k);
     const h = row ? d.holder(row.key) : null;
-    return !!row && same(row.key, r.key) && !!h && h.gen === r.gen && h.channel === r.channel;
+    return row && same(row.key, r.key) && h && h.gen === r.gen && h.channel === r.channel ? row : null;
   };
   return {
     get size() { return reqs.size; },
@@ -80,7 +83,7 @@ export function createControlStore(d: ControlStoreDeps) {
       const h = row ? d.holder(row.key) : null;
       if (!row || !h || h.channel === 'pty') return { status: 'done', outcome: 'not-controlled' };
       // c2: a title main's parser would refuse is never sent (and never truncated): the requester hears unavailable
-      if (row.title !== null && row.title.length > MCP_TITLE_MAX) return { status: 'done', outcome: 'unavailable' };
+      if (titleTooLong(row.title)) return { status: 'done', outcome: 'unavailable' };
       const r: Req = { req: randomUUID(), reg: { id: g.id, revision: g.revision, client: { ...g.client } }, row: s.id, k: s.k, key: { ...row.key }, gen: h.gen, channel: h.channel,
         state: 'pending', offered: false, peer };
       try { d.emit({ v: 1, type: 'mcpControl', req: r.req, agent: r.key.agent, profile: r.key.profile, session: r.key.sessionId, gen: r.gen, channel: r.channel, from: { ...r.reg.client }, title: row.title }); } catch {
@@ -92,11 +95,10 @@ export function createControlStore(d: ControlStoreDeps) {
     offer(req: string): McpControlOffer | null {
       const r = reqs.get(req);
       if (!r) return null;
-      if (!valid(r)) { expire(r); return null; }
-      const g = d.grant(r.reg.id)!;
-      const title = d.resolve(g, r.row, r.k)!.title;
+      const row = valid(r);
       // GC-1 review 5: a session renamed past the IPC bound after admission would make main refuse the offer: expire it here
-      if (title !== null && title.length > MCP_TITLE_MAX) { expire(r); return null; }
+      if (!row || titleTooLong(row.title)) { expire(r); return null; }
+      const title = row.title;
       r.offered = true;
       return { req, title, agent: r.key.agent, profile: r.key.profile, session: r.key.sessionId, gen: r.gen, channel: r.channel,
         registration: { id: r.reg.id, agent: r.reg.client.agent, profile: r.reg.client.profile, label: d.label(r.reg.client) } };

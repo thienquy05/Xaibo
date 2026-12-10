@@ -10,13 +10,15 @@ import { costRows, selectedRows, selectSessionCost, type CostFilter, type CostRo
 import { clean, type Json } from './envelope.ts';
 
 const CODE = 64, MONEY_MAX = 2048, GAPS = 16, REASONS = 8, REVISIONS = 4, REVISION_IDS = 64;
-export interface MoneyPart {
+interface MoneyPart {
   amount: number | null; coverage: SessionCost['coverage']; opaque: boolean; bases: string[]; requests: number; priced: number;
   gaps: string[]; asOf: number | null; revisions: number[]; reasons: string[];
 }
 const distinct = <T>(xs: (T | null | undefined)[], max: number) => [...new Set(xs.filter((x): x is T => x !== null && x !== undefined && x !== ''))].slice(0, max);
 /** a2: distinct revision ids newest (highest) first, so every cap keeps the newest. */
 const newest = (ids: (number | null | undefined)[], max: number) => [...new Set(ids.filter((x): x is number => Number.isSafeInteger(x)))].sort((a, b) => b - a).slice(0, max);
+/** The latest safe-integer time, or null. */
+const latest = (xs: (number | null | undefined)[]) => xs.reduce<number | null>((m, x) => (Number.isSafeInteger(x) && (m === null || x! > m) ? x! : m), null);
 
 /** One session's part (callers pass only ids from a predicate-checked statement in the same read). */
 export function sessionMoney(db: DatabaseSync, sid: number, filter?: CostFilter): MoneyPart {
@@ -26,8 +28,7 @@ export function sessionMoney(db: DatabaseSync, sid: number, filter?: CostFilter)
   }
   const cost = selectSessionCost(rows, filter), used = selectedRows(rows, filter);
   const requests = used.filter((r) => !r.reported);
-  let asOf: number | null = null;
-  for (const r of used) if (Number.isSafeInteger(r.asOf) && (asOf === null || r.asOf! > asOf)) asOf = r.asOf!;
+  const asOf = latest(used.map((r) => r.asOf));
   return { amount: cost.amountUsd, coverage: cost.coverage, opaque: cost.opaqueExcluded, bases: distinct(used.map((r) => r.basis), 3),
     requests: requests.length, priced: requests.filter((r) => r.amountUsd !== null).length, gaps: distinct(used.flatMap((r) => r.gaps ?? []), GAPS + 1), asOf,
     revisions: newest(used.map((r) => r.revisionId), REVISION_IDS),
@@ -47,8 +48,7 @@ export function money(db: DatabaseSync, parts: MoneyPart[]): Json {
   const coverage = amount === null ? 'unavailable' : parts.some((p) => p.coverage === 'uncertain') ? 'uncertain'
     : parts.some((p) => p.coverage !== 'full' || p.opaque) ? 'partial' : 'full';
   const requests = parts.reduce((n, p) => n + p.requests, 0), priced = parts.reduce((n, p) => n + p.priced, 0);
-  let asOf: number | null = null;
-  for (const p of parts) if (p.asOf !== null && (asOf === null || p.asOf > asOf)) asOf = p.asOf;
+  const asOf = latest(parts.map((p) => p.asOf));
   const ids = newest(parts.flatMap((p) => p.revisions), REVISION_IDS);
   const revs = ids.length ? db.prepare('SELECT revision, prices_as_of, source FROM price_revisions WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT ?')
     .all(JSON.stringify(ids), REVISIONS + 1) as Json[] : [];

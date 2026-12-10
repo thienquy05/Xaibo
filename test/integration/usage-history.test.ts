@@ -14,7 +14,7 @@ import { captureRecord } from '../../src/forwarder/statusline-tee.ts';
 import { CodexAdapter } from '../../src/service/adapters/codex/index.ts';
 import { openStore } from '../../src/service/store/db.ts';
 import { Writer } from '../../src/service/store/writer.ts';
-import { sessionCost } from '../../src/service/usage/cost.ts';
+import { sessionCost } from '../../src/service/usage/session-cost.ts';
 import { usageStatusList } from '../../src/service/usage/snapshots.ts';
 import { count } from '../helpers/claude-profile.ts';
 import { envelope, hookStore, SESSION } from '../helpers/hook-store.ts';

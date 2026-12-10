@@ -4,8 +4,7 @@ import { StrictMode, useCallback, useEffect, useLayoutEffect, useMemo, useReduce
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { type CatalogImportResult, parseHealth, parseMetricsReply, parseStartupReply, type MetricsRequest } from '../shared/ipc.ts';
-import type { ConnectReply, McpAccessWire, McpGrantReply } from '../shared/ipc.ts';
-import type { AgentStatus, Banner, GrantAsk, Health, IntegrationKey, LedgerFilter, ProvisionalRow, RevokeTarget, SessionRow, StartupRequest } from '../shared/ipc.ts';
+import type { ConnectReply, McpAccessWire, McpCandidateList, McpGrantReply, AgentStatus, Banner, GrantAsk, Health, IntegrationKey, LedgerFilter, ProvisionalRow, RevokeTarget, SessionRow, StartupRequest } from '../shared/ipc.ts';
 import { askGrant } from './agent-map/grants-view.ts';
 import { askLockClear, confirmedApply } from './agent-map/integration-dialog.ts';
 import { focusInvoker } from './agent-map/integration-panel.ts';
@@ -255,6 +254,7 @@ function App() {
   // without a connection a preview fails and an apply is refused (nothing was sent, so the outcome is known)
   const mapApi = useMemo(() => {
     const gone = () => Promise.reject(new Error('no service connection')), notSent = { status: 'refused', code: 'unavailable' } as const;
+    const viaMain = () => Promise.resolve({ status: 'refused', code: 'needs-confirmation' } as ConnectReply); // applied only through main's confirmation
     return { ...browseApi, integrationPage: (cursor: IntegrationKey | null, limit: number) => client.current?.integrationPage(cursor, limit) ?? gone(),
       integrationDetail: (key: IntegrationKey) => client.current?.integrationDetail(key) ?? gone(),
       inspector: (profile: string) => client.current?.inspector(profile) ?? gone(), // XAIBO-PROD-727
@@ -284,14 +284,14 @@ function App() {
       notifyRemovalPreview: (profileId: string) => client.current?.notifyRemovalPreview(profileId) ?? gone(),
       // V1C-T09b: Xaibo MCP; the opt-in applies only through main's native confirmation (kind mcp, ids only), never over the port
       mcpPreview: (profileId: string, access: McpAccessWire) => client.current?.mcpPreview(profileId, access) ?? gone(),
-      mcpApply: (previewId: string) => confirmedApply('mcp', previewId, () => Promise.resolve({ status: 'refused', code: 'needs-confirmation' } as ConnectReply), window.xaibo?.confirmApply),
+      mcpApply: (previewId: string) => confirmedApply('mcp', previewId, viaMain, window.xaibo?.confirmApply),
       mcpRevoke: (profileId: string, revision: number) => client.current?.mcpRevoke(profileId, revision) ?? Promise.resolve(notSent),
       mcpRemovalPreview: (profileId: string) => client.current?.mcpRemovalPreview(profileId) ?? gone(),
-      mcpCandidates: (list: 'profiles' | 'projects' | 'usage', cursor: string | null, filter: string | null) => client.current?.mcpCandidates(list, cursor, filter) ?? gone(),
+      mcpCandidates: (list: McpCandidateList, cursor: string | null, filter: string | null) => client.current?.mcpCandidates(list, cursor, filter) ?? gone(),
       // V1C-T09c: the grant editor; a widening proposal commits only through main's native confirmation (kind mcp-grant, ids only)
       mcpGrant: (profileId: string, cursor: string | null) => client.current?.mcpGrant(profileId, cursor) ?? gone(),
       mcpPropose: (profileId: string, revision: number, access: McpAccessWire) => client.current?.mcpPropose(profileId, revision, access) ?? gone(),
-      mcpGrantApply: (proposalId: string) => confirmedApply('mcp-grant', proposalId, () => Promise.resolve({ status: 'refused', code: 'needs-confirmation' } as ConnectReply), window.xaibo?.confirmApply) as unknown as Promise<McpGrantReply>,
+      mcpGrantApply: (proposalId: string) => confirmedApply('mcp-grant', proposalId, viaMain, window.xaibo?.confirmApply) as unknown as Promise<McpGrantReply>,
       // XAIBO-PROD-585: without a connection a read fails and a write is unavailable (nothing was sent)
       signIn: (profileId: string, c: SignInCommand) => client.current?.signIn(profileId, c) ?? (c.op === 'read' ? gone() : Promise.resolve({ code: 'unavailable' as const, view: null })) };
   }, [browseApi]);

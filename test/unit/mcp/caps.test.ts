@@ -137,6 +137,6 @@ describe('page(): the candidate is measured as the final result [R-ab2-1, EC-34]
     assert.equal(r.isError, undefined, r.content[0]!.text.slice(0, 80));
     assert.ok(Buffer.byteLength(JSON.stringify(r)) <= CAP);
     const j = JSON.parse(r.content[0]!.text) as { items: unknown[]; next?: string; truncated: boolean };
-    assert.ok(j.items.length >= 19 && typeof j.next === 'string', 'the page still carries its items and a cursor');
+    assert.deepEqual([j.items.length, j.truncated, j.next], [19, true, 'c18'], 'the page still carries its items and a cursor');
   });
 });

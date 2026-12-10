@@ -7,10 +7,10 @@
 // record is taken and the channel compares and writes on the bound turn. A dispatch record lives in main (a service restart keeps it)
 // and blocks new requests for that session from any registration until evidence from the originating channel reconciles it: the
 // bound turn ended (stopped when interrupted) or the channel's process ended. Every result goes back as mcpControlDone. No Electron.
-import { IPC_VERSION, type McpControlChannel, type McpControlEntry, type McpControlOffer, type McpControlResult, type McpControlState, type ServiceCommand, type ServiceEvent } from '../shared/ipc.ts';
+import { IPC_VERSION, MCP_SETTLED as SETTLED, type McpControlChannel, type McpControlEntry, type McpControlOffer, type McpControlResult, type McpControlState, type ServiceCommand, type ServiceEvent } from '../shared/ipc.ts';
+import { sessionKey as sk, type SessionKey as Key } from '../service/status/control.ts';
 import { esc, q } from './grants.ts';
 
-type Key = { agent: string; profile: string; sessionId: string };
 /** One channel kind's adapter (appserver/control.ts, acp.ts mcp): turns are opaque strings. */
 export interface McpChannels {
   target(gen: string, k: Key): { handle: string; turn: string | null } | null;
@@ -19,10 +19,8 @@ export interface McpChannels {
   /** uncertain: some frames went out but the interrupt itself was not written (kept as a dispatch, outcome unavailable). */
   interrupt(handle: string, gen: string, turn: string): 'written' | 'changed' | 'refused' | 'uncertain';
 }
-/** What the renderer gets (ids and state only; shared/ipc.ts parses it in the page). */
-export type { McpControlEntry, McpControlState };
-export interface InterruptDialog { type: 'warning'; title: string; message: string; detail: string; buttons: [string, string]; defaultId: 0; cancelId: 0; noLink: true }
-export interface McpControlDeps {
+interface InterruptDialog { type: 'warning'; title: string; message: string; detail: string; buttons: [string, string]; defaultId: 0; cancelId: 0; noLink: true }
+interface McpControlDeps {
   channels: Record<McpControlChannel, McpChannels>;
   send(c: ServiceCommand): void;
   /** The native warning; true only for Interrupt. Aborting the signal closes it. */
@@ -40,7 +38,6 @@ const CLICK_MS = 750; // a click this soon after the dialog opened counts as Can
 const REPLY_MS = 10_000;
 const KEPT = 8; // settled, reconciled entries kept for the renderer
 const PENDING_MAX = 32; // the service holds at most 4; this only bounds main against a misbehaving service
-const SETTLED = new Set<McpControlState>(['stopped', 'ended', 'cancelled', 'expired', 'failed']);
 
 /** The native confirmation (design §6.17.4): three rows and one consequence; null when its escaped detail is over the budget. */
 export function interruptDialog(o: McpControlOffer, turn: string): InterruptDialog | null {
@@ -61,7 +58,6 @@ export function createMcpControl(d: McpControlDeps) {
   const records = new Map<string, { req: string; channel: McpControlChannel; handle: string; turn: string }>();
   const waits = new Map<number, (r: Reply | null) => void>();
   let nextId = 0, epoch = 0, admission = true, open = false, scheduled = false;
-  const sk = (agent: string, profile: string, session: string) => `${agent}\0${profile}\0${session}`;
   const list = (): McpControlEntry[] => [...entries.values()].map((e) => ({ req: e.req, agent: e.agent, profile: e.profile, session: e.session, channel: e.channel, state: e.state, from: { ...e.from }, title: e.title }));
   const push = () => { if (!scheduled) { scheduled = true; setImmediate(() => { scheduled = false; d.push(list()); }); } };
   const done = (req: string, outcome: McpControlResult) => { d.send({ v: IPC_VERSION, type: 'mcpControlDone', req, outcome }); d.log(`mcp_control_${outcome}`); };

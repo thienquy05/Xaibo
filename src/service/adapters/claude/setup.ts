@@ -26,7 +26,7 @@ import {
   type Bounds, type ManifestEntry, type Op, type Plan,
 } from '../../config/transaction.ts';
 import { run, succeeded } from '../../spawn.ts';
-import { inRepository, mcpCommand } from '../../integrations/mcp.ts';
+import { inRepository, mcpCommand, mcpServer } from '../../integrations/mcp.ts';
 import { CLAUDE_HOOK_EVENTS } from './hooks.ts';
 
 export const MARKETPLACE = 'xaibo';
@@ -550,7 +550,7 @@ export const MCP_MARKETPLACE = 'xaibo-mcp';
 const MCP_PLUGIN = 'xaibo-mcp';
 export const MCP_PLUGIN_REF = MCP_PLUGIN + '@' + MCP_MARKETPLACE;
 const MCP_ENABLED = '/enabledPlugins/' + MCP_PLUGIN_REF;
-const MCP_OWNERSHIP = 'marketplace:' + MCP_MARKETPLACE;
+export const MCP_OWNERSHIP = 'marketplace:' + MCP_MARKETPLACE;
 export type McpStep = 'before-entry' | 'written' | 'marketplace-add' | 'install' | 'uninstall' | 'marketplace-remove' | 'cleanup' | 'cleanup-file' | 'dispose';
 export interface McpPluginRemoval {
   result: 'removed' | 'unchanged';
@@ -578,7 +578,7 @@ function mcpContents(dataDir: string, registration: string): [string, string][] 
   return [
     [MCP_PLUGIN_FILES[0], text({ name: MCP_MARKETPLACE, owner: { name: 'Xaibo' }, plugins: [{ name: MCP_PLUGIN, source: './' + MCP_PLUGIN, description }] })],
     [MCP_PLUGIN_FILES[1], text({ name: MCP_PLUGIN, version: '1.0.0', description })],
-    [MCP_PLUGIN_FILES[2], text({ mcpServers: { xaibo: { command: mcpCommand(dataDir), args: ['--registration', registration] } } })],
+    [MCP_PLUGIN_FILES[2], text({ mcpServers: { xaibo: mcpServer(dataDir, registration) } })],
   ];
 }
 
@@ -715,7 +715,7 @@ function mcpEffect(o: PluginOptions, dir: string, registration: string): boolean
     const recs = isObj(pl) ? pl[MCP_PLUGIN_REF] : undefined;
     if (!Array.isArray(recs) || !recs.length) return false;
     const cache = realpathSync(path.join(o.configDir, 'plugins', 'cache'));
-    const want = { mcpServers: { xaibo: { command: mcpCommand(o.dataDir), args: ['--registration', registration] } } };
+    const want = { mcpServers: { xaibo: mcpServer(o.dataDir, registration) } };
     for (const r of recs) {
       const p = isObj(r) ? r['installPath'] : undefined;
       if (typeof p !== 'string' || !path.isAbsolute(p)) return false;
@@ -745,8 +745,7 @@ export function mcpPluginEvidence(configDir: string, dataDir: string, profileKey
 export function mcpPluginRegistered(configDir: string, dataDir: string, profileKey: string, registration: string): 'yes' | 'drift' | 'unknown' {
   const o: PluginOptions = { dataDir, profileKey, configDir, claude: '', bounds: { root: configDir, denied: [] }, path: '' };
   try {
-    confine(o);
-    if (mcpPluginEvidence(configDir, dataDir, profileKey) !== 'connected') return 'drift';
+    if (mcpPluginEvidence(configDir, dataDir, profileKey) !== 'connected') return 'drift'; // confines first
   } catch { return 'unknown'; }
   return mcpEffect(o, mcpDir(dataDir, profileKey), registration) ? 'yes' : 'drift';
 }
@@ -801,7 +800,7 @@ const STRUCTURAL: Record<string, string[]> = {
   'plugins/known_marketplaces.json': [],
   'plugins/installed_plugins.json': [seg('version'), seg('plugins')],
 };
-type Evidence = { residue: string[]; changes: string[]; evidence: 'complete' | 'missing' | 'truncated'; omitted?: number };
+type Evidence = NonNullable<ManifestEntry['report']>;
 /** Fix-check 1: a label never exceeds the entry schema's 512 characters: a longer one keeps a prefix and a SHA-256 suffix. */
 const label = (p: string) => (p.length <= 512 ? p : p.slice(0, 480) + '…#' + sha(p).slice(0, 16));
 /** Fix-check 2: at most MAX_REPORT labels per list; what is cut is counted and the report says truncated, never complete. */
@@ -991,16 +990,13 @@ export async function uninstallMcpPlugin(o: PluginOptions): Promise<McpPluginRem
     const ev: Evidence = entry.report ?? { residue: [], changes: [], evidence: 'missing' };
     return { result: 'removed', ...ev, conflicts: [], kept: mcpCleanup(o, entry, dir, ev) };
   }
+  const left = mcpLeftovers(o.configDir); // once, after the opening confine (no await since)
   // review 3: a prepare entry never runs a CLI step (no CLI step had started); any trace of the plugin beside it is kept for review
-  if (entry.phase === 'prepare') {
-    confine(o);
-    if (mcpLeftovers(o.configDir).length) return { result: 'unchanged', residue: mcpLeftovers(o.configDir), conflicts: [{ pointer: MCP_OWNERSHIP }], kept: [], changes: [] };
-    const ev = capped(evidence(o, snap, entry.claudeKey));
-    return { result: 'removed', ...ev, conflicts: [], kept: mcpCleanup(o, entry, dir, ev) };
-  }
+  if (entry.phase === 'prepare' && left.length) return { result: 'unchanged', residue: left, conflicts: [{ pointer: MCP_OWNERSHIP }], kept: [], changes: [] };
   // R-b1-1: no Claude trace left (removed through Claude itself): no CLI step can run, so cleanup goes ahead without one, before the
-  // owned-file check (which guards CLI steps only); a missing plugin dir is fine and a changed or extra owned file is kept and reported
-  if (!mcpLeftovers(o.configDir).length) {
+  // owned-file check (which guards CLI steps only); a missing plugin dir is fine and a changed or extra owned file is kept and reported.
+  // A prepare entry without traces is cleaned up the same way.
+  if (entry.phase === 'prepare' || !left.length) {
     const ev = capped(evidence(o, snap, entry.claudeKey));
     return { result: 'removed', ...ev, conflicts: [], kept: mcpCleanup(o, entry, dir, ev) };
   }

@@ -24,7 +24,7 @@ import { McpOptIn, type McpEdit, type McpOptInApi } from './McpOptIn.tsx';
 import type { McpGrantPageReply, McpRevokeReply, McpSaved } from '../../shared/ipc.ts';
 import { askMcp, useMcpRequests } from '../overview/mcp-list.ts';
 
-/** V1C-T09b: the Xaibo MCP sheet's calls and Revoke (main.tsx's map API); absent: the row shows no actions. */
+/** V1C-T09b: the Xaibo MCP sheet's calls and Revoke (main.tsx's map API). */
 export type McpPanelApi = McpOptInApi & { mcpRevoke(profileId: string, revision: number): Promise<McpRevokeReply>; mcpGrant(profileId: string, cursor: string | null): Promise<McpGrantPageReply> };
 
 export type DetailFetch = (key: IntegrationKey) => Promise<IntegrationDetailResult>;
@@ -32,9 +32,13 @@ const REFUSED: Record<(typeof DETAIL_REFUSALS)[number], string> = {
   starting: 'Agents are still being detected', unavailable: 'Agent evidence is unavailable', 'not-found': 'This agent or profile is no longer listed', failed: "Couldn't load this integration",
 };
 const ACTION: Record<PanelAction, string> = { connect: 'Connect', disconnect: 'Disconnect', uninstall: 'Full Uninstall', cleanup: 'Clean up' };
+/** code review T09c 6: the reviewed request's outcome, said in the panel (focus goes to the panel heading: the row may change). */
+const REVIEWED = new Map([['busy', 'Review unavailable — another dialog is open'], ['requested', 'Interrupt requested.'], ['cancelled', 'Interrupt not sent.'], ['expired', 'Request expired — nothing interrupted'],
+  ['failed', 'Interrupt failed.'], ['unknown', 'Interrupt outcome unavailable'], ['unavailable', 'Interrupt outcome unavailable'],
+  ['pending', 'Nothing was sent.'], ['confirming', 'Review in progress'], ['stopped', 'Turn stopped.'], ['ended', 'The turn had already ended — nothing interrupted']]);
 
 export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants, inspector, target, lastKnown, onBack, onReturn, onProfile, onChanged }: {
-  fetchDetail: DetailFetch; fetchPage: PageFetch; write: WriteApi & Partial<McpPanelApi>; signIn: SignInApi; grants: GrantApi; inspector: InspectorFetch; target: IntegrationKey; lastKnown: string | null; onBack: () => void;
+  fetchDetail: DetailFetch; fetchPage: PageFetch; write: WriteApi & McpPanelApi; signIn: SignInApi; grants: GrantApi; inspector: InspectorFetch; target: IntegrationKey; lastKnown: string | null; onBack: () => void;
   /** XAIBO-PROD-610 (design §6.5.2): set only on a panel opened from the Dashboard. */
   onReturn?: (() => void) | undefined; onProfile: (profileId: string | null) => void;
   /** An apply was sent: evidence elsewhere (the Agents list) may have changed. */
@@ -123,7 +127,6 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
   const why = d ? reasonsText(d.row) : null, tee = d ? teeText(d) : null, said = testText(test);
   const requests = useMcpRequests(); // V1C-T09c: open interrupt requests from this registration (D-C-05 Q4)
   const mcpRow = d ? mcpRows(d, requests)[0] ?? null : null; // V1C-T09b: the Xaibo MCP row, with its own Details (Revoke)
-  const mcpApi: McpPanelApi | null = write.mcpCandidates && write.mcpPreview && write.mcpApply && write.mcpRevoke && write.mcpGrant && write.mcpPropose && write.mcpGrantApply ? write as McpPanelApi : null;
   /** V1C-T09c (record G S4): every page of the saved grant at one revision (a revision change restarts, at most three reads); null when unreadable. */
   // code review T09c 5: bounded by the grant's identity count (64 + 256 + 64 = 384 items, at least one per page) and cursor progress
   const loadGrant = async (profile: string): Promise<McpEdit | null> => {
@@ -131,7 +134,7 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
       const items: McpSaved[] = [];
       let cursor: string | null = null, rev: number | null = null, control = false, restart = false;
       for (let n = 0; n < 385; n++) {
-        const r: McpGrantPageReply = await mcpApi!.mcpGrant(profile, cursor);
+        const r: McpGrantPageReply = await write.mcpGrant(profile, cursor);
         if (r.status !== 'page') return null;
         if (rev !== null && r.revision !== rev) { restart = true; break; }
         if (!r.items.length && r.next !== null) return null; // no progress
@@ -148,7 +151,7 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
   const pidRef = useRef(pid);
   pidRef.current = pid;
   const openEditor = async (el: HTMLElement) => {
-    if (!mcpApi || !pid || refreshing) return;
+    if (!pid || refreshing) return;
     const g = ++editGen.current, asked = pid;
     trigger.current = el;
     setNote('Loading grants');
@@ -157,24 +160,21 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
     if (!e) { setNote("Couldn't load grants. Try Edit again."); return; }
     setNote(null); setEdit(e); setSheet((n) => (n ?? 0) + 1);
   };
-  // code review T09c 6: the reviewed request's outcome is said here; focus goes to the panel heading (the row may change)
-  const REVIEWED = new Map([['busy', 'Review unavailable — another dialog is open'], ['requested', 'Interrupt requested.'], ['cancelled', 'Interrupt not sent.'], ['expired', 'Request expired — nothing interrupted'],
-    ['failed', 'Interrupt failed.'], ['unknown', 'Interrupt outcome unavailable'], ['unavailable', 'Interrupt outcome unavailable'],
-    ['pending', 'Nothing was sent.'], ['confirming', 'Review in progress'], ['stopped', 'Turn stopped.'], ['ended', 'The turn had already ended — nothing interrupted']]);
   const review = async (req: string) => {
     const s = (await askMcp('review', req).catch(() => null))?.status;
     setNote((s && REVIEWED.get(s)) ?? 'Review unavailable');
     heading.current?.focus();
   };
+  // XAIBO-PROD-732; XAIBO-PROD-739: the Codex notify row beside telemetry
   const sources = d ? [...telemetryRows(d), ...notifyRows(d), ...(mcpRow ? [mcpRow] : [])] : [], sourceDetails = sources.find((r) => r.details && r !== mcpRow)?.details ?? null;
   const revoke = async (revision: number, el: HTMLElement) => {
-    if (!mcpApi || !pid || refreshing) return;
+    if (!pid || refreshing) return;
     trigger.current = el;
     let r: McpRevokeReply;
-    try { r = await mcpApi.mcpRevoke(pid, revision); } catch { r = { status: 'refused', code: 'unknown' }; }
+    try { r = await write.mcpRevoke(pid, revision); } catch { r = { status: 'refused', code: 'unknown' }; }
     // code review T09b 5: the refresh removes or replaces the Revoke button: focus the heading (design §5.4 fallback)
     done({ note: r.status === 'revoked' ? 'Access revoked. Already returned content cannot be recalled.' : r.code === 'stale' || r.code === 'revoked' ? 'Grant changed — review current scope' : r.code === 'unknown' ? 'Outcome unavailable — review current state' : `Couldn't revoke access (${r.code}).`, focus: 'heading', sent: true });
-  }; // XAIBO-PROD-732; XAIBO-PROD-739: the Codex notify row beside telemetry
+  };
   return (
     <section className="x-pane x-map-detail x-integration" aria-labelledby="integration-heading">
       <div className="x-pane-head">
@@ -234,7 +234,7 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
                           onClick={(e) => {
                             const x = r.action!;
                             if (pid && x.target === 'mcp') {
-                              if (x.kind === 'preview') { if (mcpApi && !refreshing) { trigger.current = e.currentTarget; setNote(null); setEdit(null); setSheet((n) => (n ?? 0) + 1); } }
+                              if (x.kind === 'preview') { if (!refreshing) { trigger.current = e.currentTarget; setNote(null); setEdit(null); setSheet((n) => (n ?? 0) + 1); } }
                               else if (x.kind === 'edit') void openEditor(e.currentTarget);
                               else if (x.kind === 'review' && x.req) void review(x.req);
                               else act({ kind: 'mcp', profileId: pid, enabled: false, agent: d.row.key.agent }, e.currentTarget);
@@ -248,7 +248,7 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
                   {sourceDetails ? <details><summary>Details</summary><p className="x-hint">{sourceDetails}</p></details> : null}
                   {mcpRow && (mcpRow.details || mcpRow.revoke !== undefined) ? ( /* V1C-T09b (design §6.17.1, §6.17.3): Xaibo MCP Details: scope, Revoke */
                     <details><summary>Xaibo MCP details</summary>{mcpRow.details ? <p className="x-hint">{mcpRow.details}</p> : null}
-                      {mcpRow.revoke !== undefined && mcpApi && lastKnown === null ? <button type="button" className="x-btn x-btn-danger" aria-disabled={refreshing || undefined}
+                      {mcpRow.revoke !== undefined && lastKnown === null ? <button type="button" className="x-btn x-btn-danger" aria-disabled={refreshing || undefined}
                         onClick={(e) => void revoke(mcpRow.revoke!, e.currentTarget)}>Revoke</button> : null}
                       {mcpRow.removal && pid && lastKnown === null ? <button type="button" className="x-btn x-btn-secondary" aria-disabled={refreshing || undefined}
                         onClick={(e) => act({ kind: 'mcp', profileId: pid, enabled: false, agent: d.row.key.agent }, e.currentTarget)}>Preview removal</button> : null}</details>
@@ -260,8 +260,8 @@ export function IntegrationPanel({ fetchDetail, fetchPage, write, signIn, grants
           )}
       </div>
       {detailRef.current ? <IntegrationDiffDialog open={dialogReq} detail={detailRef.current} api={write} lastKnown={lastKnown} onDone={done} /> : null}
-      {mcpApi && detailRef.current && pid ? <McpOptIn open={sheet} edit={edit} reload={pid ? () => loadGrant(pid) : undefined} agent={detailRef.current.row.key.agent} agentName={detailRef.current.row.name} profileId={pid}
-        profileLabel={detailRef.current.row.profileLabel ?? 'No profile'} estimates={detailRef.current.mcp?.estimates ?? null} api={mcpApi}
+      {detailRef.current && pid ? <McpOptIn open={sheet} edit={edit} reload={() => loadGrant(pid)} agent={detailRef.current.row.key.agent} agentName={detailRef.current.row.name} profileId={pid}
+        profileLabel={detailRef.current.row.profileLabel ?? 'No profile'} estimates={detailRef.current.mcp?.estimates ?? null} api={write}
         onDone={({ note: said2, sent }) => { setSheet(null); done({ note: said2, focus: 'trigger', sent }); }} /> : null}
     </section>
   );

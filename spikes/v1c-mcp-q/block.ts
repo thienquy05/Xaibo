@@ -15,6 +15,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync,
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import type { DatabaseSync } from 'node:sqlite';
 import { openStore } from '../../src/service/store/db.ts';
 import { installMcp, mcpCommand, mcpPlan, registered, type McpAccess } from '../../src/service/integrations/mcp.ts';
 import { codexMcpOffer } from '../../src/service/catalog/setup-plans.ts';
@@ -92,7 +93,7 @@ function profileOf(c: Ctx, part: Part): Prof {
 
 // ---- journal --------------------------------------------------------------------------------------------------------------
 export interface Journal { part: Part; steps: string[]; guards: string[]; guardResults: Record<string, 'MATCH' | 'DIFF' | null>; entry?: ManifestEntry; grant?: string;
-  auditGrant?: string; finished?: boolean; recovered?: boolean; emergency?: boolean }
+  auditGrant?: string; finished?: boolean; recovered?: boolean; emergency?: boolean; credentialChanged?: boolean }
 const jfile = (c: Ctx, part: Part) => rawp(c, part, 'journal.json');
 export function journal(c: Ctx, part: Part): Journal { return readJson<Journal>(jfile(c, part)) ?? die('no journal for this part', 4); }
 const save = (c: Ctx, j: Journal) => put(jfile(c, j.part), JSON.stringify(j));
@@ -219,13 +220,27 @@ export function removeKeeping(base: string, root: string): boolean {
 }
 
 // ---- init -----------------------------------------------------------------------------------------------------------------
+/** E2 (V1C-CL): one visible, indexed "alpha" message in each given session (as the writer indexes), so t11 b2's search has a granted hit
+ *  to return and an ungranted one to withhold. Shared with discover's seedD. */
+export function seedAlpha(db: DatabaseSync, sessions: number[]) {
+  const ins = db.prepare(`INSERT INTO events (session_id, schema_version, source, confidence, native_id, kind, role, source_seq, received_ts, content)
+    VALUES (?, 1, 'transcript', 'observed', ?, 'message', 'user', 1, 1000, 'alpha synthetic note')`), fts = db.prepare('INSERT INTO event_fts (rowid, content) VALUES (?, ?)');
+  for (const s of sessions) fts.run(Number(ins.run(s, 'v1cq-alpha-' + s).lastInsertRowid), 'alpha synthetic note');
+}
+/** Every session id moved by off, the seeded events with them (foreign keys checked at commit). Shared with t11 and jq rekey. */
+export function shiftSessions(db: DatabaseSync, off: number) {
+  db.exec('BEGIN; PRAGMA defer_foreign_keys = ON');
+  db.prepare('UPDATE sessions SET id = id + ?').run(off);
+  db.prepare('UPDATE events SET session_id = session_id + ?').run(off);
+  db.exec('COMMIT');
+}
 async function seed(dataDir: string): Promise<string[]> {
   const { db } = await openStore({ file: join(dataDir, 'xaibo.db'), backupDir: join(dataDir, 'backups') });
   db.prepare("INSERT INTO profiles (id, agent, root, origin) VALUES (?, 'codex', '/tmp/xaibo-fixture/v1cq-profile', 'default')").run(PROFILE_KEY.codex);
   const ins = db.prepare('INSERT INTO sessions (agent, profile_id, native_session_id, cwd, repo_key, worktree, last_activity) VALUES (?, ?, ?, ?, ?, ?, ?)');
   const id = (n: string, repo: string, t: number) => Number(ins.run('codex', PROFILE_KEY.codex, n, dirname(repo), repo, dirname(repo), t).lastInsertRowid);
-  const refs = ['s' + id('v1cq-a1', REPO_A, 3000), 's' + id('v1cq-a2', REPO_A, 2000)];
-  id('v1cq-b1', REPO_B, 1000); // excluded by the grant (O2)
+  const a1 = id('v1cq-a1', REPO_A, 3000), refs = ['s' + a1, 's' + id('v1cq-a2', REPO_A, 2000)];
+  seedAlpha(db, [a1, id('v1cq-b1', REPO_B, 1000)]); // b1: excluded by the grant (O2)
   db.close();
   return refs;
 }
@@ -604,14 +619,24 @@ export async function finish(c: Ctx, recovering = false): Promise<boolean> {
   }
   for (const g of existsSync(dataDir) ? readGrants(dataDir) ?? [] : []) dropGrant(dataDir, g.id);
   if (existsSync(rawp(c, part, 'proj-s0.json'))) put(rawp(c, part, 'proj-end.json'), JSON.stringify(inventory(c.project)));
-  if (part === 'codex' && existsSync(rawp(c, part, 'codex-home-s0.json'))) put(rawp(c, part, 'codex-home-end.json'), JSON.stringify(inventory(noLinks(c.profilesBase, profileOf(c, 'codex').codexHome), () => true, CODEX_HOME_CAP)));
+  let cred: boolean | undefined; // E1 (V1C-CL): a credential-named entry differs between S0 and end (metadata and mtime markers, GC-2 e1)
+  if (part === 'codex' && existsSync(rawp(c, part, 'codex-home-s0.json'))) {
+    const end = inventory(noLinks(c.profilesBase, profileOf(c, 'codex').codexHome), () => true, CODEX_HOME_CAP), s0 = readJson<Inv>(rawp(c, part, 'codex-home-s0.json'));
+    put(rawp(c, part, 'codex-home-end.json'), JSON.stringify(end));
+    if (s0) cred = diffInv('codex-home', s0, end).some((x) => CREDENTIAL.test(x.rel));
+  }
   let okay = true;
   for (const label of j.guards) okay = guardCompare(c, label) && okay;
   const after = journal(c, part);
   after.recovered = j.recovered;
+  if (cred !== undefined) after.credentialChanged = cred;
   save(c, after);
   if (!okay) return false; // review #6: the data dir and the active marker stay for recover and review
-  if (removeKeeping(c.rawBase, dataDir)) process.stderr.write('block: credential-named files were kept in the raw data dir (never deleted by the run): review, then delete them yourself\n'); // GC-2 e2
+  if (removeKeeping(c.rawBase, dataDir)) { // GC-2 e2; E1 (V1C-CL): a kept credential file is a credential change too
+    after.credentialChanged = true;
+    save(c, after);
+    process.stderr.write('block: credential-named files were kept in the raw data dir (never deleted by the run): review, then delete them yourself\n');
+  }
   rmSync(rawp(c, 'active'), { force: true });
   return true;
 }

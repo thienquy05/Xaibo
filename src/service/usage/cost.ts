@@ -62,9 +62,6 @@ export function priceRequest(u: UsageIn, r: PriceRates | null, q: Qualifiers, mo
   return { amountUsd: priced ? sum / 1e6 : null, coverage, gaps, applied: rates, reason: coverage === 'none' ? 'no-priced-component' : null };
 }
 
-// V1C-T05c: session cost selection lives in the import-free leaf session-cost.ts (shared with xaibo-mcp); re-exported by name.
-export { selectSessionCost, sessionCost, type CostRow, type SessionCost } from './session-cost.ts';
-
 type UsageRow = {
   sid: number; agent: string; source: string; identity: string; model_id: string | null; uncached_input: number | null; cache_read: number | null;
   cache_write: number | null; cache_write_classes: string | null; output: number | null; raw: string | null; completeness: string | null;

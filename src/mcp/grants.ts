@@ -11,6 +11,7 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { notPurging } from '../service/history/suppression.ts';
 import { AGENT, isProfileKey, UUID } from '../shared/hook-protocol.ts';
+import { isObj as obj } from '../shared/ipc.ts';
 
 export const GRANTS_FILE = 'mcp-grants.json';
 export const MAX_BYTES = 1 << 20, MAX_RECORDS = 64;
@@ -24,18 +25,21 @@ export interface Grant {
   id: string; client: Pair; credential: string; revision: number; created_at: number;
   sessions: Scope | null; usage: string[]; control: boolean;
 }
+/** What a grant allows (the editor's proposal shape). */
+export type Access = Pick<Grant, 'sessions' | 'usage' | 'control'>;
 export interface Filter { agents?: string[]; profiles?: Pair[]; projects?: Project[] }
 
 type O = Record<string, unknown>;
-const obj = (x: unknown): x is O => typeof x === 'object' && x !== null && !Array.isArray(x);
-const exact = (x: O, k: string[]) => Object.keys(x).length === k.length && k.every((key) => Object.hasOwn(x, key));
+/** Exactly these own keys. */
+export const exact = (x: O, k: string[]) => Object.keys(x).length === k.length && k.every((key) => Object.hasOwn(x, key));
 const int = (x: unknown, min: number) => Number.isSafeInteger(x) && (x as number) >= min;
 const str = (x: unknown, max: number): x is string => typeof x === 'string' && x.length >= 1 && x.length <= max;
 const CREDENTIAL = /^[A-Za-z0-9_-]{43}$/, UID = /^[0-9a-f]{32}$/;
 const RECORD = ['id', 'client', 'credential', 'revision', 'created_at', 'sessions', 'usage', 'control'];
 
-const pairKey = (p: Pair) => `${p.agent}\0${p.profile}`;
-const projectKey = (p: Project) => (p.kind === 'project' ? `p\0${p.uid}` : p.kind === 'repo' ? `r\0${p.key}` : `c\0${p.path}`);
+/** Canonical identity keys (kind included), never JSON key order. */
+export const pairKey = (p: Pair) => `${p.agent}\0${p.profile}`;
+export const projectKey = (p: Project) => (p.kind === 'project' ? `p\0${p.uid}` : p.kind === 'repo' ? `r\0${p.key}` : `c\0${p.path}`);
 const isPair = (x: unknown): x is Pair => obj(x) && exact(x, ['agent', 'profile']) && typeof x.agent === 'string' && AGENT.test(x.agent)
   && typeof x.profile === 'string' && isProfileKey(x.profile);
 const isProject = (x: unknown): x is Project => obj(x) && (
@@ -65,9 +69,8 @@ export function parseGrants(text: string): Grant[] | null {
   return regs.every(validRecord) && new Set(regs.map((r) => r.id)).size === regs.length ? regs : null;
 }
 
-/** [] when absent; null when present but not ours, not private, too large or not valid. `identity` (V1C-T06 verifier cache) gets
- *  the file identity from fstat of the same fd that is read, so a cached result is never paired with another file's key. */
-export function readGrants(dataDir: string, identity?: (key: string) => void): Grant[] | null {
+/** [] when absent; null when present but not ours, not private, too large or not valid. */
+export function readGrants(dataDir: string): Grant[] | null {
   let fd: number;
   try { fd = openSync(path.join(dataDir, GRANTS_FILE), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (e) {
     return (e as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null;
@@ -76,13 +79,10 @@ export function readGrants(dataDir: string, identity?: (key: string) => void): G
     const st = fstatSync(fd);
     const uid = process.getuid?.();
     if (!st.isFile() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o077) !== 0 || st.size > MAX_BYTES) return null;
-    const before = identity ? fileKey(fstatSync(fd, { bigint: true })) : null;
     const buf = Buffer.alloc(st.size);
     let n = 0;
     for (let got = 1; n < buf.length && got > 0; n += got) got = readSync(fd, buf, n, buf.length - n, null);
     if (n !== buf.length) return null;
-    // only content read whole from an unchanged file names its identity (never a read error, never a file changed meanwhile)
-    if (identity && before === fileKey(fstatSync(fd, { bigint: true }))) identity(before);
     return parseGrants(new TextDecoder('utf-8', { fatal: true }).decode(buf));
   } catch {
     return null;
@@ -90,9 +90,6 @@ export function readGrants(dataDir: string, identity?: (key: string) => void): G
     closeSync(fd);
   }
 }
-
-/** A file's identity: any rewrite (the writer's atomic replacement is a new inode) or touch changes it. */
-export const fileKey = (st: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }): string => `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
 
 /** The current record of a registration, or null (never registered, revoked, or an invalid file). */
 export const loadGrant = (dataDir: string, id: string): Grant | null => readGrants(dataDir)?.find((r) => r.id === id) ?? null;
@@ -127,12 +124,12 @@ export const grantJoin = (on: string): string => `CROSS JOIN sessions s ON ${on}
 const UNSUPPRESSED = `NOT EXISTS (SELECT 1 FROM suppressions x WHERE x.agent = s.agent AND x.profile_id = s.profile_id
   AND x.native_session_id = s.native_session_id AND x.cleared_at IS NULL)`;
 
-/** The one session predicate (record B section 3): visible (not in Trash, not being purged, no uncleared suppression), a
- *  granted agent/profile pair, and an effective project in the scope. Each OR is one parenthesized term; every value is bound.
- *  The uid is resolved to a project row inside this same statement, never earlier. */
 /** Visible: not in Trash, not being purged, no uncleared suppression (V1C-T09a: also the service's grant candidate lists). */
 export const visibleWhere = (db: DatabaseSync): string[] => ['o.trashed_at IS NULL', notPurging(db), UNSUPPRESSED];
 
+/** The one session predicate (record B section 3): visible (not in Trash, not being purged, no uncleared suppression), a
+ *  granted agent/profile pair, and an effective project in the scope. Each OR is one parenthesized term; every value is bound.
+ *  The uid is resolved to a project row inside this same statement, never earlier. */
 export function grantWhere(db: DatabaseSync, scope: Scope): { where: string[]; args: string[] } {
   if (scope.profiles.length === 0 || scope.projects.length === 0) throw new Error('empty grant scope');
   const args: string[] = [];
@@ -145,8 +142,3 @@ export function grantWhere(db: DatabaseSync, scope: Scope): { where: string[]; a
   });
   return { where: [...visibleWhere(db), `(${pairs.join(' OR ')})`, `(${projects.join(' OR ')})`], args };
 }
-
-/** Account-level usage history: only a scope the grant names that is verified in the store (an unverified per-session scope
- *  is ambiguous). Session grants never imply it. */
-export const usageAllowed = (db: DatabaseSync, g: Pick<Grant, 'usage'>, scopeKey: string): boolean =>
-  g.usage.includes(scopeKey) && db.prepare('SELECT 1 FROM usage_scopes WHERE scope_key = ? AND verified = 1').get(scopeKey) !== undefined;

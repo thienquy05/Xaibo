@@ -7,8 +7,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { GRANTS_FILE, loadGrant, narrow, readGrants, registrationArg, type Grant } from '../../../src/mcp/grants.ts';
-import { mcpTools, type ReadDb } from '../../../src/mcp/tools.ts';
-import { createGrant, GrantError, revokeGrant, updateGrant, verifyMcp } from '../../../src/service/mcp-grants.ts';
+import { mcpTools } from '../../../src/mcp/tools.ts';
+import type { ReadDb } from '../../../src/mcp/db.ts';
+import { createGrant, GrantError, mcpVerifier, revokeGrant, updateGrant } from '../../../src/service/mcp-grants.ts';
+const verifyMcp = (dir: string, id: string, credential: string) => mcpVerifier(dir).verify(id, credential);
 import { addRegistration } from '../../../src/service/receivers/registrations.ts';
 
 const ID = '00000000-0000-4000-8000-000000000041', ID2 = '00000000-0000-4000-8000-000000000042';
@@ -171,7 +173,7 @@ describe('the grant is checked before any DB access', () => {
   });
 });
 
-describe('the MCP credential (verifyMcp)', () => {
+describe('the MCP credential (mcpVerifier)', () => {
   test('only the registration\'s own credential verifies; other channels\' tokens never do', () => {
     const dir = dirOf();
     const a = createGrant(dir, { client: { agent: 'claude', profile: 'p1' } });

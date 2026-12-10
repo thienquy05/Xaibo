@@ -44,7 +44,7 @@ async function world(o: { verified?: readonly string[] | null; codexVerified?: r
     detection: (a) => (a === 'agy' ? det('agy', o.agyVersion ?? '1.5.6') : a === 'codex' ? det('codex', '0.160.0') : c.detection(a)),
     helpers: { hook: join(helpers, 'xaibo-hook'), forwarder: join(helpers, 'xaibo-forwarder'), statusline: join(helpers, 'xaibo-statusline'), notify: join(helpers, 'xaibo-notify'),
       mcp: join(helpers, 'xaibo-mcp'), mcpServer: join(helpers, 'xaibo-mcp-server') },
-    ...(o.verified === null ? {} : { mcpVerifiedAgy: o.verified ?? ['1.5.6'] }), ...(o.codexVerified ? { mcpVerified: o.codexVerified } : {}),
+    mcpVerified: { ...(o.verified === null ? {} : { agy: o.verified ?? ['1.5.6'] }), ...(o.codexVerified ? { codex: o.codexVerified } : {}) },
     mcpCandidate: () => true, mcpLabel: (x) => (x.kind === 'profile' ? 'Profile Label' : x.kind === 'usage' ? null : 'Project Label') };
   const profiles: Profile[] = [{ id: AG, agent: 'agy', root, origin: 'default' }, { id: AM, agent: 'agy', root: join(base, 'm', '.gemini', 'antigravity-cli'), origin: 'manual' },
     { id: CX, agent: 'codex', root: join(base, 'c', '.codex'), origin: 'manual' }, { id: GM, agent: 'gemini', root: join(home, '.gemini'), origin: 'default' }];
@@ -212,7 +212,7 @@ test('J-C2 (security review 2, 6): after dequalification the recorded entry stay
   const w = await world();
   writeFileSync(w.file, '');
   assert.equal((await optIn(w)).reply.status, 'applied');
-  const c2 = createConnect({ ...w.ctx, mcpVerifiedAgy: [] });
+  const c2 = createConnect({ ...w.ctx, mcpVerified: { ...w.ctx.mcpVerified, agy: [] } });
   assert.deepEqual((c2.mcpView(w.p(AG)) as { offer: unknown }).offer, { state: 'connected' });
   const rev = agyGrants(w)[0]!.revision;
   assert.deepEqual(c2.revokeMcp(w.p(AG), rev), { status: 'revoked' });

@@ -18,7 +18,6 @@ const WINDOW = 64;
 const EXCERPT_RECORD_MAX = 128 * 1024;
 /** A session's visible main-transcript records (parameter: session id); defined in the import-free leaf visible.ts (V1C-T05a). */
 import { VISIBLE } from './visible.ts';
-export { VISIBLE };
 
 /** At most `max` code points, the last an ellipsis when cut. */
 export const cutPoints = (s: string, max: number) => { const cp = [...s]; return cp.length <= max ? s : `${cp.slice(0, max - 1).join('')}…`; };

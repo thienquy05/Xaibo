@@ -12,10 +12,11 @@ import { readDb } from '../../../src/mcp/db.ts';
 import { loadGrant } from '../../../src/mcp/grants.ts';
 import { liveClient } from '../../../src/mcp/live.ts';
 import { CONTROL_TEXT } from '../../../src/mcp/tools/control.ts';
-import { mcpTools, type ToolResult } from '../../../src/mcp/tools.ts';
+import { mcpTools } from '../../../src/mcp/tools.ts';
+import type { ToolResult } from '../../../src/mcp/envelope.ts';
 import { createControlStore } from '../../../src/service/mcp-control.ts';
 import { profileLabel } from '../../../src/service/api.ts';
-import { controlResolve, createGrant, liveAnswer, mcpVerifier, onGrantWrite, registrationLabel, updateGrant } from '../../../src/service/mcp-grants.ts';
+import { controlResolve, createGrant, dropGrant, liveAnswer, mcpVerifier, onGrantWrite, registrationLabel, updateGrant } from '../../../src/service/mcp-grants.ts';
 import { addRegistration, openRegistry } from '../../../src/service/receivers/registrations.ts';
 import { startSocketServer, type McpLimits } from '../../../src/service/receivers/socket.ts';
 import { createDecoder, encodeFrame, liveKey } from '../../../src/shared/hook-protocol.ts';
@@ -165,6 +166,28 @@ describe('control over the service socket', { skip }, () => {
         assert.ok(!r.some((x) => x.status === 'pending' || x.status === 'done'), JSON.stringify(r));
       }
       assert.equal(f.events.length, 0);
+    } finally { await f.close(); }
+  });
+  test('P15 pin: a valid-shape op whose grant moved on or whose credential no longer verifies answers auth, never busy (rate after verify)', async () => {
+    const f = await fixture({ limits: { concurrent: 4, failuresPerSecond: 50, perRegistrationPerSecond: 1 } });
+    try {
+      const hello = () => ({ v: 1, mcp: f.grant, credential: f.credential() });
+      assert.deepEqual(await talk(f.server.path, [hello(), op(f.plain, f.k('plain-1'))]), [{ v: 1, status: 'done', outcome: 'not-controlled' }], 'the one op this second');
+      /** The hello verifies; then `between` runs; then the op goes out on the same connection. */
+      const staged = (between: () => void) => new Promise<Record<string, unknown>[]>((resolve) => {
+        const push = createDecoder();
+        const replies: Record<string, unknown>[] = [];
+        const c = net.connect(f.server.path);
+        const end = () => { clearTimeout(t); c.destroy(); resolve(replies); };
+        const t = setTimeout(end, 2000);
+        c.on('connect', () => { c.write(encodeFrame(hello())); setTimeout(() => { between(); c.write(encodeFrame(op(f.plain, f.k('plain-1')))); }, 50); });
+        c.on('data', (d: Buffer) => { try { replies.push(...(push(d) as Record<string, unknown>[])); } catch { /* not a frame */ } });
+        c.on('error', () => { /* reset counts as closed */ });
+        c.on('close', end);
+      });
+      const rejected = (code: string) => [{ v: 1, delivery_id: null, status: 'rejected', code }];
+      assert.deepEqual(await staged(() => updateGrant(f.s.dir, f.grant, 2, { sessions: SCOPE, usage: [], control: true })), rejected('auth'), 'revision moved on');
+      assert.deepEqual(await staged(() => { dropGrant(f.s.dir, f.grant); }), rejected('auth'), 'credential no longer verifies');
     } finally { await f.close(); }
   });
   test('a grant with control off is denied at the service even when the op is sent anyway', async () => {

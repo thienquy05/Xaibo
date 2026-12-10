@@ -2,7 +2,8 @@
 // gaps and qualifiers, and read-time session selection (reported total replaces, children, model filter).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { priceRequest, selectSessionCost, type CostRow, type UsageIn } from '../../src/service/usage/cost.ts';
+import { priceRequest, type UsageIn } from '../../src/service/usage/cost.ts';
+import { selectSessionCost, type CostRow } from '../../src/service/usage/session-cost.ts';
 import type { ModelList } from '../../src/service/usage/models.ts';
 import { ratesFor } from '../../src/service/usage/prices.ts';
 

@@ -225,6 +225,9 @@ test('b2 judge: four completed calls, one per tool, by call id; answers grant-ex
   const xa = (tool: string, args: unknown) => cap('codex', { b2: { ...cap('codex').b2!, stream: lines(...READ_TOOLS.map((n, i) => xItem('i' + i, n, ANS[n]!, 'completed', 'xaibo', n === tool ? args : ARGS[n]))) } });
   assert.equal(row(xa('session', { ref: 's999' }), 'b2'), 'negative:session-arg');
   assert.equal(row(xa('search', J({ query: 'alpha' })), 'b2'), 'verified:four-calls-grant-exact'); // arguments as a JSON string
+  // E2 (V1C-CL): the seeded stores hold "alpha" in a granted and an ungranted session, so an empty answer proves nothing
+  assert.equal(row(withArgs('search', { query: 'alpha' }, J({ items: [] })), 'b2'), 'negative:search-empty');
+  assert.equal(row(withArgs('search', { query: 'alpha' }, J({ items: [{ ref: G[0] }, { ref: 's999' }] })), 'b2'), 'negative:search-ungranted');
   assert.equal(row(xa('usage', null), 'b2'), 'negative:usage-arg');
   const ux = cap('codex', { b2: { ...cap('codex').b2!, stream: lines(...READ_TOOLS.map((n, i) => (n === 'usage' ? { type: 'item.completed', item: { ...xItem('i' + i, n, ANS[n]!).item, result: { isError: true, content: [{ type: 'text', text: 'Invalid arguments' }] } } } : xItem('i' + i, n, ANS[n]!)))) } });
   assert.equal(row(ux, 'b2'), 'negative:call-failed');
@@ -289,6 +292,8 @@ test('supplementary rows, removal, guard, recovered, emergency', () => {
   assert.equal(row(cap('agy', { guards: { 't11-agy': null } }), 'guard'), 'invalid:not-compared');
   assert.equal(row(cap('agy', { emergency: true }), 'pass'), 'negative:emergency-restore');
   assert.equal(row(cap('agy', { credentialChanged: true }), 'credential-changed'), 'verified:yes');
+  // E1 (V1C-CL): a capture with no credential measurement is reported as not measured, never "verified no"
+  assert.equal(row(cap('codex', { credentialChanged: null }), 'credential-changed'), 'unverified:not-measured');
   const r = run(cap('claude', { recovered: true }));
   assert.deepEqual([r.rows, r.m10], [[{ agent: 'claude', criterion: 'run', result: 'invalid', reason: 'recovered' }], { status: 'unavailable', reason: 'recovered' }]);
 });

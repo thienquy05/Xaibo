@@ -191,7 +191,18 @@ test('code review L3: removed or restored counts only entries that changed; unch
 test('GC-1 review 1: a Disconnect that removed the Claude MCP plugin shows its removal summary (counts only)', () => {
   const u = reply(openDialog({ kind: 'disconnect', profileId: P }).s, { status: 'preview', previewId: V1, profileId: P, ttlMs: 1, items: [{ entry: E1, route: 'claude-mcp-plugin', profileId: P, state: 'connected', reason: null }] });
   const r = reply(dialogStep(u.s, { type: 'apply' }).s, { status: 'disconnected', reverted: [{ entry: E1, route: 'claude-mcp-plugin', result: 'removed', summary: { residue: 2, changes: 1, kept: 1, evidence: 'complete' } }], conflicts: [], remaining: [] });
-  assert.equal(r.s.text, 'Disconnected: 1 entry removed or restored. Left in the profile: 2 items; other changes seen: 1; files kept: 1.');
+  assert.equal(r.s.text, 'Disconnected: 1 entry removed or restored. Left in the profile: 2 items; 1 other change seen; 1 file kept.');
+});
+
+test('NR3: uninstall with two profile summaries sums the counts (n() on all; the omitted suffix only when set)', () => {
+  const items: RemovalPreview['items'] = [{ entry: E1, route: 'claude-mcp-plugin', profileId: P, state: 'connected', reason: null }, { entry: E2, route: 'claude-mcp-plugin', profileId: Q, state: 'connected', reason: null }];
+  const u = reply(openDialog({ kind: 'uninstall' }).s, { status: 'preview', previewId: V1, profileId: null, ttlMs: 1, items });
+  const done = (a: object, b: object) => reply(dialogStep(u.s, { type: 'apply' }).s, { status: 'disconnected', conflicts: [], remaining: [], reverted: [
+    { entry: E1, route: 'claude-mcp-plugin', result: 'removed', summary: a }, { entry: E2, route: 'claude-mcp-plugin', result: 'removed', summary: b }] }).s.text;
+  assert.equal(done({ residue: 1, changes: 1, kept: 0, evidence: 'complete' }, { residue: 2, changes: 2, kept: 1, evidence: 'truncated', omitted: 3 }),
+    'Uninstalled from all profiles: 2 entries removed or restored. Left in the profile: 3 items; 3 other changes seen; 1 file kept (3 more not counted).');
+  assert.equal(done({ residue: 0, changes: 0, kept: 2, evidence: 'complete' }, { residue: 1, changes: 0, kept: 0, evidence: 'truncated' }),
+    'Uninstalled from all profiles: 2 entries removed or restored. Left in the profile: 1 item; 0 other changes seen; 2 files kept.', 'no "(0 more not counted)"');
 });
 
 test('cleanup lists each leftover in words and reports what was removed', () => {

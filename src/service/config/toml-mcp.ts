@@ -12,13 +12,16 @@ import { isObj } from '../../shared/ipc.ts';
 import type { Owned } from './transaction.ts';
 import { cutBlock, doc, fail, tryParse, type CodexOtelEdit, type Doc } from './toml-otel.ts';
 
-export const MCP_BEGIN = '# >>> xaibo mcp (managed by Xaibo; remove it from Xaibo) >>>';
-export const MCP_END = '# <<< xaibo mcp <<<';
+const MCP_BEGIN = '# >>> xaibo mcp (managed by Xaibo; remove it from Xaibo) >>>';
+const MCP_END = '# <<< xaibo mcp <<<';
 /** Stands for the registration id in every preview and offer; the real id exists from apply on. */
 export const REG_PLACEHOLDER = '<registration id>';
 /** X2: an absolute path of printable ASCII without " # ' [ \\ ] (nothing TOML or a shell reader could reinterpret), <= 1024 bytes. */
 const COMMAND = /^\/[ !$-&(-Z^-~]{0,1023}$/;
 export const mcpCommandOk = (p: unknown): p is string => typeof p === 'string' && COMMAND.test(p);
+/** Xaibo's server entry: exactly two keys, our command and args ['--registration', id], where idOk decides the id. */
+export const isXaiboServer = (v: unknown, idOk: (id: unknown) => boolean): boolean => isObj(v) && Object.keys(v).length === 2 && mcpCommandOk(v['command'])
+  && Array.isArray(v['args']) && v['args'].length === 2 && v['args'][0] === '--registration' && idOk(v['args'][1]);
 
 const xaiboIn = (d: Doc) => isObj(d['mcp_servers']) && Object.hasOwn(d['mcp_servers'], 'xaibo');
 

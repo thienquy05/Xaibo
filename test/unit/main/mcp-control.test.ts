@@ -6,8 +6,8 @@
 // originating channel reconciles them. Fake channels and a fake service; no Electron.
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { createMcpControl, interruptDialog, type McpChannels, type McpControlEntry } from '../../../src/main/mcp-control.ts';
-import type { McpControlOffer, ServiceCommand } from '../../../src/shared/ipc.ts';
+import { createMcpControl, interruptDialog, type McpChannels } from '../../../src/main/mcp-control.ts';
+import type { McpControlEntry, McpControlOffer, ServiceCommand } from '../../../src/shared/ipc.ts';
 
 const REQ = (n: number) => `00000000-0000-4000-8000-0000000003${String(n).padStart(2, '0')}`;
 const REG = '00000000-0000-4000-8000-000000000401';

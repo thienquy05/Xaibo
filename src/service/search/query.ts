@@ -11,9 +11,8 @@ import { hasTable, pageSize } from '../api.ts';
 import { needsOverlay, scopeWhere } from '../history/overlay.ts';
 import { notPurging } from '../history/suppression.ts';
 import { type HistoryFilter, type SearchKey } from '../../shared/ipc.ts';
-// V1C-T05b: the FTS helpers live in the import-light leaf fts.ts (shared with xaibo-mcp); re-exported by name
+// V1C-T05b: the FTS helpers live in the import-light leaf fts.ts (shared with xaibo-mcp)
 import { ftsQuery, SNIPPET_SCAN, snippetOf, termsOf } from './fts.ts';
-export { ftsQuery, snippetOf };
 
 export interface SearchHit { session: number; event: number; snippet: string; rank: number }
 

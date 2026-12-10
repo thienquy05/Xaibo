@@ -107,12 +107,13 @@ export function dialogStep(s: DialogState, e: DialogEvent): { s: DialogState; se
 }
 
 const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
-/** b12: one short line from a removal summary (counts and the evidence status, never labels); empty without one. */
+/** b12: one short line summing every removal summary (counts and the evidence status, never labels); empty without one. */
 function summaryLine(o: ConnectOutcome): string {
-  const s = o.reverted.find((x) => x.summary)?.summary;
-  if (!s) return '';
-  const more = s.evidence === 'missing' ? ' (no pre-install record to compare)' : s.evidence === 'truncated' ? ` (${s.omitted ?? 0} more not counted)` : '';
-  return ` Left in the profile: ${n(s.residue, 'item')}; other changes seen: ${s.changes}; files kept: ${s.kept}${more}.`;
+  const ss = o.reverted.flatMap((x) => (x.summary ? [x.summary] : []));
+  if (!ss.length) return '';
+  const sum = (k: 'residue' | 'changes' | 'kept' | 'omitted') => ss.reduce((t, s) => t + (s[k] ?? 0), 0); // NR3: every profile's summary
+  const more = ss.some((s) => s.evidence === 'missing') ? ' (no pre-install record to compare)' : ss.some((s) => s.omitted !== undefined) ? ` (${sum('omitted')} more not counted)` : '';
+  return ` Left in the profile: ${n(sum('residue'), 'item')}; ${n(sum('changes'), 'other change')} seen; ${n(sum('kept'), 'file')} kept${more}.`;
 }
 const removed = (kind: ActionKind, o: ConnectOutcome) => (kind === 'tee' ? { done: true, text: `Status-line tee off${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.` } : { done: true, text: `${kind === 'uninstall' ? 'Uninstalled from all profiles' : 'Disconnected'}: ${n(o.reverted.filter((x) => x.result !== 'unchanged').length, 'entry', 'entries')} removed or restored${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.${summaryLine(o)}` }); // GC-1 review 1: Disconnect/Uninstall show the b12 summary too
 function outcomeText(kind: ActionKind, r: Reply, enabled = true): { done: boolean; text: string } {

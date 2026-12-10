@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseMcpView, parsePortMessage, parsePortRequest, type IntegrationDetail, type McpView } from '../../../src/shared/ipc.ts';
 import { mcpRows } from '../../../src/renderer/agent-map/integration-panel.ts';
-import { accessOf, allowReason, capability, CAUTION, DETAILS, fromSaved, MEASURED, overheadText, previewer, scopeLine, TOO_MANY } from '../../../src/renderer/agent-map/mcp-optin.ts';
+import { accessOf, allowReason, capability, CAUTION, DETAILS, fromSaved, MEASURED, overheadText, previewer, TOO_MANY } from '../../../src/renderer/agent-map/mcp-optin.ts';
 import type { McpControlEntry } from '../../../src/shared/ipc.ts';
-import * as optinModel from '../../../src/renderer/agent-map/mcp-optin.ts'; // c3: canSave is an intended export; a namespace import keeps the other tests running
+import { canSave, WAIT_MS, within } from '../../../src/renderer/agent-map/mcp-optin.ts';
 import { answerIntegrations, type Connect } from '../../../src/service/integrations-ipc.ts';
 
 const P = '00000000-0000-4000-8000-0000000f9101', E = '00000000-0000-4000-8000-0000000f91e1', PV = '00000000-0000-4000-8000-0000000f91a1';
@@ -109,7 +109,6 @@ test('opt-in sheet copy (design §6.17.2): Can/Cant follow the selection; overhe
   assert.equal(MEASURED, 'Measured prompt-token delta unavailable — not qualified');
   assert.ok(DETAILS.includes('4 read tools: sessions, session, search, usage.') && DETAILS.includes('Registration grants do not isolate other programs running as your OS user.')
     && DETAILS.includes('Xaibo itself makes no model calls or non-loopback connections.'));
-  assert.equal(scopeLine('Codex', 'Default profile'), 'Codex / Default profile · Until revoked');
   const base = { agent: 'codex', profile: P, projects: [], usageOn: false, usage: [], control: false };
   assert.equal(allowReason(base), 'Select session access or a usage scope.');
   assert.equal(accessOf(base), null);
@@ -265,17 +264,35 @@ test('V1C-T09f: allow() cancels the pending preview before anything else; the pr
   assert.equal((src.match(/if \(current\(\) && keyRef\.current === key\)/g) ?? []).length, 2); // both reply paths check the generation
 });
 
-type CanSave = (o: { access: ReturnType<typeof accessOf>; busy: boolean; mustReload: boolean; estimates: { read: number; control: number } | null }) => boolean;
 test('c3: Save grants needs the selected definition estimate (design §6.17.2): unavailable estimates disable Save as they disable Allow access', () => {
-  const canSave = (optinModel as unknown as { canSave?: CanSave }).canSave;
-  assert.equal(typeof canSave, 'function', 'mcp-optin.ts exports canSave({ access, busy, mustReload, estimates })');
   for (const control of [false, true]) {
     const access = accessOf({ agent: 'codex', profile: P, projects: [{ kind: 'repo', key: '/r/.git' }], usageOn: false, usage: [], control });
     const ready = { access, busy: false, mustReload: false, estimates: EST };
-    assert.equal(canSave!(ready), true, 'control ' + control);
-    assert.equal(canSave!({ ...ready, estimates: null }), false, 'estimates unavailable, control ' + control);
-    assert.equal(canSave!({ ...ready, access: null }), false);
-    assert.equal(canSave!({ ...ready, busy: true }), false);
-    assert.equal(canSave!({ ...ready, mustReload: true }), false);
+    assert.equal(canSave(ready), true, 'control ' + control);
+    assert.equal(canSave({ ...ready, estimates: null }), false, 'estimates unavailable, control ' + control);
+    assert.equal(canSave({ ...ready, access: null }), false);
+    assert.equal(canSave({ ...ready, busy: true }), false);
+    assert.equal(canSave({ ...ready, mustReload: true }), false);
   }
+});
+
+test('c1: within() rejects after WAIT_MS for a never-settling reload; refresh then says "Still couldn\'t load grants" and keeps the draft', async (t) => {
+  assert.equal(WAIT_MS, 15_000);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const flush = () => new Promise((r) => setImmediate(r));
+  let settled = 'pending';
+  within(new Promise<never>(() => {})).then(() => { settled = 'resolved'; }, (e: Error) => { settled = e.message; });
+  t.mock.timers.tick(WAIT_MS - 1);
+  await flush();
+  assert.equal(settled, 'pending');
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(settled, 'timeout');
+  assert.equal(await within(Promise.resolve(7)), 7, 'a reply passes through');
+  await assert.rejects(within(Promise.reject(new Error('down'))), /down/);
+  // the sheet uses this shared helper; a timed-out reload is null, the draft is kept and Save waits for fresh evidence
+  const src = readFileSync(new URL('../../../src/renderer/agent-map/McpOptIn.tsx', import.meta.url), 'utf8');
+  assert.match(src, /import \{[^}]*\bwithin\b[^}]*\} from '\.\/mcp-optin\.ts'/);
+  assert.match(src, /const e = await within\(reload\(\)\)\.catch\(\(\) => null\);/);
+  assert.match(src, /if \(!e \|\| e\.profileId !== profileId\) \{ setSaid\("Still couldn't load grants\. Your edits are kept\."\); return; \}/);
 });

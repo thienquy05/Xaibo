@@ -295,7 +295,10 @@ const request = accept(parsePortRequest, (req, port: MessagePortMain) => {
       }
       case 'mcpCandidates': { // V1C-T09b (record G section 5): one bounded page of grant candidates from this store; failed, never a partial list
         let result: McpCandidatesReply;
-        try { result = parseMcpCandidatesReply((() => { const r = mcpCandidates(db, { home: homedir(), list: req.list, cursor: req.cursor, ...(req.filter === null ? {} : { filter: req.filter }) }); return r ? { status: 'page', ...r } : { status: 'refused', code: 'invalid' }; })()) ?? { status: 'refused', code: 'too-large' }; }
+        try {
+          const r = mcpCandidates(db, { home: homedir(), list: req.list, cursor: req.cursor, ...(req.filter === null ? {} : { filter: req.filter }) });
+          result = parseMcpCandidatesReply(r ? { status: 'page', ...r } : { status: 'refused', code: 'invalid' }) ?? { status: 'refused', code: 'too-large' };
+        }
         catch { result = { status: 'refused', code: 'failed' }; }
         port.postMessage({ v: IPC_VERSION, type: 'mcpCandidates', id: req.id, result } satisfies PortMessage);
         break;

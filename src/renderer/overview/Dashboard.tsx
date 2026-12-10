@@ -263,7 +263,7 @@ function McpRequests({ list, name }: { list: McpControlEntry[]; name: (id: strin
               <li key={e.req} className="x-record">
                 <p><strong id={`mcp-state-${e.req}`} tabIndex={-1}>{MCP_STATE_TEXT[e.state]}</strong></p>
                 <p id={`mcp-title-${e.req}`}>{e.title === null ? 'Untitled' : visible(e.title)}</p>
-                <p>{requestLine(e, name, () => null)}</p>
+                <p>{requestLine(e, name)}</p>
                 <p>
                   {e.state === 'pending' ? <button type="button" className="x-button" aria-label={`Review interrupt request from ${name(e.from.agent)}`} aria-describedby={`mcp-title-${e.req}`}
                     onClick={() => { void review(e); }}>Review</button> : null}

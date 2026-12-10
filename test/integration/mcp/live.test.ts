@@ -373,22 +373,17 @@ describe('the client turns every fault into Live state unavailable', { skip }, (
   });
 });
 
-test('the grant verifier re-reads only when the file identity changes; an invalid file is cached as deny-all', async () => {
+test('the grant verifier reads the current file on every call; an invalid file denies, never "no grants"', async () => {
   const s = await mcpStore('xv-');
   const id = createGrant(s.dir, { client: { agent: 'claude', profile: 'p1' } }).id;
   const v = mcpVerifier(s.dir);
   const cred = loadGrant(s.dir, id)!.credential;
   assert.equal(v.verify(id, cred)?.id, id);
-  assert.equal(v.verify(id, cred)?.id, id);
-  assert.equal(v.reads, 1, 'same identity: cached');
   assert.equal(v.verify(id, 'D'.repeat(43)), null);
   updateGrant(s.dir, id, 1, { sessions: SCOPE, usage: [], control: false });
-  assert.equal(v.verify(id, cred)?.revision, 2, 'an atomic replacement is a new identity');
-  assert.equal(v.reads, 2);
+  assert.equal(v.verify(id, cred)?.revision, 2, 'the rewrite is seen at once');
   writeFileSync(path.join(s.dir, 'mcp-grants.json'), 'not json', { mode: 0o600 });
   assert.equal(v.verify(id, cred), null);
-  assert.equal(v.verify(id, cred), null);
-  assert.equal(v.reads, 3, 'invalid is cached too, as deny-all');
 });
 
 test('production wiring: a booted service answers MCP live reads on its own socket', { skip, timeout: 30_000 }, async () => {

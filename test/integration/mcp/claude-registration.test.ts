@@ -81,7 +81,7 @@ async function world(o: WorldOpts = {}) {
     helpers: { hook: join(helpers, 'xaibo-hook'), forwarder: join(helpers, 'xaibo-forwarder'), statusline: join(helpers, 'xaibo-statusline'), notify: join(helpers, 'xaibo-notify'),
       mcp: join(helpers, 'xaibo-mcp'), mcpServer: join(helpers, 'xaibo-mcp-server') },
     realRoots: { claude: [cfg] }, realProfiles: true,
-    ...(o.verified === null ? {} : { mcpVerifiedClaude: o.verified ?? [VERSION] }), ...(o.pluginReal === undefined ? {} : { mcpPluginReal: o.pluginReal }),
+    ...(o.verified === null ? {} : { mcpVerified: { claude: o.verified ?? [VERSION] } }), ...(o.pluginReal === undefined ? {} : { mcpPluginReal: o.pluginReal }),
     mcpCandidate: () => true, mcpLabel: (x) => (x.kind === 'profile' ? 'Profile Label' : x.kind === 'usage' ? null : 'Project Label') };
   const profiles: Profile[] = [{ id: P, agent: 'claude', root: cfg, origin: 'default' }];
   const lines = <T,>(f: string): T[] => (existsSync(join(side, f)) ? readFileSync(join(side, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as T) : []);
@@ -136,9 +136,9 @@ test('J-E2 gates: the claude route, agent and transaction route; MCP_VERIFIED.cl
   assert.deepEqual(plans.MCP_VERIFIED.claude, ['2.1.340', '2.1.341']); // J-Q passes on claude-a (774: 9953d17; 776: cd153e4), spikes/v1c-mcp-q/evidence/v1c-mcp-q-jq-claude.json
   assert.equal(plans.MCP_PLUGIN_REAL, false); // a namespace import: a missing export fails this test, not the file
   const ctx = connectContext({ dataDir: iso, login: { PATH: '/usr/bin:/bin' }, bin: '', catalog: null, detection: () => undefined });
-  assert.ok(!('mcpVerifiedClaude' in ctx) && !('mcpPluginReal' in ctx));
+  assert.ok(!('mcpVerified' in ctx) && !('mcpPluginReal' in ctx));
   const ipc = readFileSync(join(REPO, 'src', 'service', 'integrations-ipc.ts'), 'utf8');
-  assert.ok(!ipc.includes('mcpVerifiedClaude') && !ipc.includes('mcpPluginReal'), 'never set by the production context');
+  assert.ok(!ipc.includes('mcpVerified') && !ipc.includes('mcpPluginReal'), 'never set by the production context');
 });
 
 test('offer: the shipped list offers exactly 2.1.340 and 2.1.341 on a disposable profile (never a real one) and is unverified for an inexact version or an empty list; absent with the override; not-verified for a manual, out-of-range or undetected Claude; another agent\'s list never qualifies Claude', { timeout: 60_000 }, async () => {
@@ -153,7 +153,7 @@ test('offer: the shipped list offers exactly 2.1.340 and 2.1.341 on a disposable
   assert.deepEqual(offerOf(we), { state: 'unverified' });
   assert.deepEqual(we.c.previewMcp(we.p, SCOPE, {}), { status: 'refused', code: 'unverified' });
   const wx = await world({ verified: [] });
-  const cx = createConnect({ ...wx.ctx, mcpVerified: [VERSION], mcpVerifiedAgy: [VERSION] });
+  const cx = createConnect({ ...wx.ctx, mcpVerified: { ...wx.ctx.mcpVerified, codex: [VERSION], agy: [VERSION] } });
   assert.deepEqual(offerOf(wx, cx), { state: 'unverified' }, 'codex and agy lists never qualify claude');
   const w = await world();
   assert.deepEqual(offerOf(w), { state: 'absent' });
@@ -431,7 +431,7 @@ test('S10: a connected offer never reaches the CLI install; after dequalificatio
   const n = w.spy().length;
   assert.deepEqual(w.c.previewMcp(w.p, SCOPE, {}), { status: 'refused', code: 'connected' });
   assert.equal(w.spy().length, n);
-  const c2 = createConnect({ ...w.ctx, mcpVerifiedClaude: [] });
+  const c2 = createConnect({ ...w.ctx, mcpVerified: { ...w.ctx.mcpVerified, claude: [] } });
   assert.deepEqual(offerOf(w, c2), { state: 'connected' });
   assert.deepEqual(c2.revokeMcp(w.p, 2), { status: 'revoked' });
   assert.deepEqual(claudeGrants(w), []);

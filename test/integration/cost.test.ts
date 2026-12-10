@@ -12,7 +12,8 @@ import { ClaudeAdapter } from '../../src/service/adapters/claude/index.ts';
 import { CodexAdapter } from '../../src/service/adapters/codex/index.ts';
 import { boot } from '../../src/service/boot.ts';
 import { loadCatalog, type Catalog } from '../../src/service/catalog/validate.ts';
-import { priceUsage, sessionCost } from '../../src/service/usage/cost.ts';
+import { priceUsage } from '../../src/service/usage/cost.ts';
+import { sessionCost } from '../../src/service/usage/session-cost.ts';
 import { loadPrices } from '../../src/service/usage/prices.ts';
 import { claudeProfile, FIXTURES } from '../helpers/claude-profile.ts';
 
