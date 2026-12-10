@@ -3410,12 +3410,12 @@ None with B1. B2 needs an owner OK to pin `rolldown` as a direct devDependency (
 **V1C-T12 — v1-C gate** — GS.
 
 **v1-C gate checklist**
-- [ ] S10 re-run with the MCP process clean.
-- [ ] MCP path in the `sanitize()` and canary set; M6 and M9 re-measured with it.
-- [ ] EC-34 (U (v1)), EC-36 (U (v1)), EC-37 (I (v1)), EC-65 (I (v1)), EC-75 (U + I (v1)) pass, incl. cost metadata, coverage and history grants.
-- [ ] M10: 4 read tools (+ `control` only when enabled); every response ≤8 KiB after sanitization and serialization; tool-definition overhead shown before opt-in.
-- [ ] MCP opt-in E2E green with disclosure visible; baselines added.
-- [ ] GS complete; license recorded if the SDK was chosen.
+- [x] S10 re-run with the MCP process clean.
+- [x] MCP path in the `sanitize()` and canary set; M6 and M9 re-measured with it.
+- [x] EC-34 (U (v1)), EC-36 (U (v1)), EC-37 (I (v1)), EC-65 (I (v1)), EC-75 (U + I (v1)) pass, incl. cost metadata, coverage and history grants.
+- [x] M10: 4 read tools (+ `control` only when enabled); every response ≤8 KiB after sanitization and serialization; tool-definition overhead shown before opt-in.
+- [x] MCP opt-in E2E green with disclosure visible; baselines added.
+- [x] GS complete; license recorded if the SDK was chosen (no SDK; `rolldown` MIT recorded). Approved 2026-12-10 on `0c76449` (D-C-19; `docs/plans/gates/gateC.md`); Codex round 2 deferred to before push (D-C-18).
 
 **Metrics.** M10 (tool count from `tools/list`; max response bytes across the cap suite and fuzzed queries; token overhead per OQ-V1C-2); M6 (S10 re-run plus E2E audit); M9 (canary suite incl. MCP).
 **Risks.** Confidential data leaks through MCP answers to the cloud provider (§11; masking best effort) → disclosure, minimal excerpts, canaries. Authorization gap → per-call grant checks, offline revocation. Hand-written protocol drift → V1C-T11 live registration; SDK fallback with approval.
