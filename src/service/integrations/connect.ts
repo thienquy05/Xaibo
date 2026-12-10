@@ -21,7 +21,7 @@ import { isProfileKey } from '../../shared/hook-protocol.ts';
 import { APPLY_ITEMS, isObj, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type McpView, type RemovalItem, type RemovalSummary, type NotifyView, type TelemetryView } from '../../shared/ipc.ts';
 import { agyHooksFile, checkAgyInstall } from '../adapters/agy/setup.ts';
 import {
-  deployShim, installMcpPlugin, installPlugin, MCP_PLUGIN_REF, PLUGIN_REF, pluginHooks, previewMcpPlugin, previewPlugin, teePlan, uninstallMcpPlugin, uninstallPlugin, type PluginOptions, type PluginPreview,
+  deployShim, installMcpPlugin, installPlugin, MCP_OWNERSHIP, MCP_PLUGIN_REF, PLUGIN_REF, pluginHooks, previewMcpPlugin, previewPlugin, teePlan, uninstallMcpPlugin, uninstallPlugin, type PluginOptions, type PluginPreview,
 } from '../adapters/claude/setup.ts';
 import { codexHookOps, codexTrustSteps, shimPath } from '../adapters/codex/setup.ts';
 import type { Detection, Profile } from '../catalog/detect.ts';
@@ -30,7 +30,7 @@ import { agyMcpOffer, claudeConnectRoute, claudeMcpOffer, claudeOtelOffer, MCP_P
 import { genericOtlpAgent, installOtel, otelPlan, type OtelOptions } from './otel.ts';
 import { installNotify, notifyPlan, type NotifyOptions } from './notify.ts';
 import { installMcp, isMcpAgent, MCP_ROUTE, mcpCommand, mcpPlan, registered, type McpAccess, type McpAgent, type McpOptions } from './mcp.ts';
-import { createGrant, dropGrant, GrantError, onGrantWrite, revokeGrant, updateGrant, widens } from '../mcp-grants.ts';
+import { added, createGrant, dropGrant, GrantError, onGrantWrite, revokeGrant, updateGrant, widens } from '../mcp-grants.ts';
 import { readGrants, validRecord, type Grant, type Project } from '../../mcp/grants.ts';
 import { mcpEstimate } from '../mcp-estimate.ts';
 import type { Check } from '../mcp-scopes.ts';
@@ -76,12 +76,9 @@ export interface ConnectContext {
   mcpCandidate?: (c: Check) => boolean;
   /** V1C-T09a (code review C5): the human label beside an identity in main's confirmation (mcp-scopes labelOf); absent: "unknown". */
   mcpLabel?: (c: Check) => string | null;
-  /** Test only (Q1): the Codex versions MCP registration is offered for (default MCP_VERIFIED.codex). The service never sets it. */
-  mcpVerified?: readonly string[];
-  /** Test only (V1C-J-C2): the agy versions MCP registration is offered for (default MCP_VERIFIED.agy). Never shared with codex. */
-  mcpVerifiedAgy?: readonly string[];
-  /** Test only (V1C-J-E2): the Claude versions the MCP plugin route is offered for (default MCP_VERIFIED.claude). Never shared. */
-  mcpVerifiedClaude?: readonly string[];
+  /** Test only (Q1, V1C-J-C2, V1C-J-E2): per agent, the versions MCP registration is offered for (default MCP_VERIFIED[agent]); each
+   *  agent reads only its own list. The service never sets it. */
+  mcpVerified?: Partial<Record<McpAgent, readonly string[]>>;
   /** Test only (V1C-J-E2, security review S3): overrides MCP_PLUGIN_REAL. The service's connectContext() never sets it. */
   mcpPluginReal?: boolean;
   /** Test only: injected after the MCP config holds the block, before the scope is written. The service never sets it. */
@@ -167,7 +164,7 @@ const pluginView = (pp: PluginPreview, version: string): StepView => ({
 /** V1C-J-E2 (Codex review 3): realpath as the engine's bind() takes it; null when unresolvable. */
 const canonical = (f: string) => { try { return realpathSync(f); } catch { return null; } };
 /** V1C-J-E2 (Codex review 2): the Claude MCP plugin conflict pointers Xaibo owns (its plugin files, marketplace, enabled key, the document). */
-const MCP_OWNED_POINTERS: ReadonlySet<string> = new Set([...MCP_PLUGIN_FILES.map((f) => 'file:' + f), 'marketplace:xaibo-mcp', `/enabledPlugins/${MCP_PLUGIN_REF}`, '/']);
+const MCP_OWNED_POINTERS: ReadonlySet<string> = new Set([...MCP_PLUGIN_FILES.map((f) => 'file:' + f), MCP_OWNERSHIP, `/enabledPlugins/${MCP_PLUGIN_REF}`, '/']);
 const regularFile = (f: string) => { try { return lstatSync(f).isFile(); } catch { return false; } };
 /** XAIBO-PROD-749 (V1B-CL): the loopback port named in an otel entry's owned values; NaN when none (each caller checks its range). */
 const portOf = (owned: readonly { value: unknown }[]) => Number(/http:\/\/127\.0\.0\.1:(\d+)/.exec(JSON.stringify(owned.map((o) => o.value)))?.[1] ?? NaN);
@@ -1166,9 +1163,10 @@ export function createConnect(ctx: ConnectContext) {
     try { manifest = readManifest(ctx.dataDir); } catch { return refused('manifest'); }
     if (manifest.some((e) => e.route === 'report-setup' && e.target === file)) return refused('duplicate');
     const d = ctx.detection(p.agent), version = d?.state === 'detected' ? d.version : null, route = MCP_ROUTE[p.agent];
-    // V1C-J-C2 (security review 1, 3): each agent its own verified list and its own route
-    const offer = p.agent === 'agy' ? agyMcpOffer(file, version, manifest, ctx.mcpVerifiedAgy) : claude ? claudeMcpOffer(file, ctx.catalog, d, manifest, ctx.mcpVerifiedClaude)
-      : codexMcpOffer(t.dir, version, manifest, ctx.mcpVerified);
+    // V1C-J-C2 (security review 1, 3): each agent its own verified list (by p.agent only) and its own route
+    const verified = ctx.mcpVerified?.[p.agent];
+    const offer = p.agent === 'agy' ? agyMcpOffer(file, version, manifest, verified) : claude ? claudeMcpOffer(file, ctx.catalog, d, manifest, verified)
+      : codexMcpOffer(t.dir, version, manifest, verified);
     return { t, bounds, offer, entry: manifest.find((e) => e.route === route && e.target === file), file };
   }
   const mcpOpts = (p: Profile, b: McpBase): McpOptions => ({ dataDir: ctx.dataDir, profileKey: isProfileKey(p.id) ? p.id : fail('ops'), bounds: b.bounds,
@@ -1183,6 +1181,11 @@ export function createConnect(ctx: ConnectContext) {
   };
   /** X5: the bundled helpers main gave the service, each a regular file (never a path from IPC); else null. */
   const mcpHelpers = () => { const { mcp, mcpServer } = ctx.helpers; return mcp && mcpServer && [mcp, mcpServer, ctx.helpers.hook, ctx.helpers.forwarder].every(regularFile) ? { mcp, mcpServer } : null; };
+  /** The MCP helpers deployed beside the hook and forwarder; a refusal when that fails, else null. */
+  const deploy = (h: { mcp: string; mcpServer: string }) => {
+    try { deployShim(ctx.dataDir, { hook: ctx.helpers.hook, forwarder: ctx.helpers.forwarder, mcp: h.mcp, mcpServer: h.mcpServer }); return null; }
+    catch (e) { return refused(e instanceof ConfigError ? e.code : 'helpers-unavailable'); }
+  };
   const SAMPLE = { id: '00000000-0000-4000-8000-000000000000', client: { agent: 'codex', profile: 'x' }, credential: 'A'.repeat(43), revision: 1, created_at: 0 };
   /** The access as the grant reader would hold it (exact keys, its bounds), or null. */
   function accessOf(x: unknown): McpAccess | null {
@@ -1193,11 +1196,7 @@ export function createConnect(ctx: ConnectContext) {
   /** S3: every identity in `next` that `keep` does not already hold must be a current candidate. */
   function candidatesOk(next: McpAccess, keep: McpAccess | null): boolean {
     const ok = ctx.mcpCandidate ?? (() => false);
-    // code review C4: canonical (kind, identity) keys, never JSON key order
-    const kp = new Set((keep?.sessions?.profiles ?? []).map(pairId)), kj = new Set((keep?.sessions?.projects ?? []).map(projectId));
-    return (next.sessions?.profiles ?? []).every((p) => kp.has(pairId(p)) || ok({ kind: 'profile', agent: p.agent, profile: p.profile }))
-      && (next.sessions?.projects ?? []).every((p) => kj.has(projectId(p)) || ok({ kind: 'project', project: p }))
-      && next.usage.every((k) => (keep?.usage ?? []).includes(k) || ok({ kind: 'usage', key: k }));
+    return added(keep, next).every((c) => ok(c)); // code review C4: canonical (kind, identity) keys, never JSON key order
   }
   const projectText = (p: Project) =>
     (p.kind === 'project' ? `manual project ${p.uid}` : p.kind === 'repo' ? `repository ${p.key}` : `folder ${p.path}`);
@@ -1207,8 +1206,6 @@ export function createConnect(ctx: ConnectContext) {
     ...(a.sessions ? [...a.sessions.profiles.map((p) => `profile: ${label({ kind: 'profile', agent: p.agent, profile: p.profile })} (${p.agent} · ${p.profile})`),
       ...a.sessions.projects.map((p) => `project: ${label({ kind: 'project', project: p })} (${projectText(p)})`)] : ['no session access']),
     ...a.usage.map((k) => `usage scope: ${label({ kind: 'usage', key: k })} (${k})`)];
-  const pairId = (p: { agent: string; profile: string }) => `${p.agent}\u{0}${p.profile}`;
-  const projectId = (p: Project) => `${p.kind}\u{0}${p.kind === 'project' ? p.uid : p.kind === 'repo' ? p.key : p.path}`;
   function lockedSync<T>(fn: () => T): T | Refused {
     let lock;
     try { lock = acquireLock(ctx.dataDir, 'service'); } catch (e) { return refused(e instanceof ConfigError ? e.code : 'failed'); }
@@ -1290,8 +1287,8 @@ export function createConnect(ctx: ConnectContext) {
         const o = mcpPluginOpts(h.profile, b);
         // V1C-J-E2 (Codex review 3): the fresh detection's canonical path too (the engine runs the previewed path; a same-identity hardlink is not it)
         if (!o || canonical(o.claude) !== h.pp.exe.path || !isDeepStrictEqual(o.expect, h.pp.exe.id)) return again();
-        try { deployShim(ctx.dataDir, { hook: ctx.helpers.hook, forwarder: ctx.helpers.forwarder, mcp: helpers.mcp, mcpServer: helpers.mcpServer }); }
-        catch (e) { return refused(e instanceof ConfigError ? e.code : 'helpers-unavailable'); }
+        const notDeployed = deploy(helpers);
+        if (notDeployed) return notDeployed;
         let id: string, entry: ManifestEntry;
         try { id = createGrant(ctx.dataDir, { client: { agent: 'claude', profile: o.profileKey } }).id; } catch (err) { return refused(grantCode(err)); }
         try { entry = await installMcpPlugin(o, h.pp, id); } catch (e) {
@@ -1305,8 +1302,8 @@ export function createConnect(ctx: ConnectContext) {
       let cur: ReturnType<typeof readFile>;
       try { cur = readFile(pl.target); } catch { return again(); }
       if (!isDeepStrictEqual(cur ? { hash: sha256(cur.bytes), dev: cur.dev, ino: cur.ino, mode: cur.mode } : null, pl.preHash === null ? null : { hash: pl.preHash, dev: pl.dev, ino: pl.ino, mode: pl.mode })) return again();
-      try { deployShim(ctx.dataDir, { hook: ctx.helpers.hook, forwarder: ctx.helpers.forwarder, mcp: helpers.mcp, mcpServer: helpers.mcpServer }); }
-      catch (e) { return refused(e instanceof ConfigError ? e.code : 'helpers-unavailable'); }
+      const notDeployed = deploy(helpers);
+      if (notDeployed) return notDeployed;
       try { return { status: 'applied' as const, entry: installMcp(mcpOpts(h.profile, b), pl, h.access).id }; } catch (e) {
         if (e instanceof ConfigError) return e.code === 'changed' ? again() : refused(e.code);
         return refused('failed'); // the engine and installMcp already reverted or kept a pending entry without access

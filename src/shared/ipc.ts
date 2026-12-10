@@ -97,18 +97,22 @@ export type ServiceEvent =
  *  cancelled | busy; after it requested | expired | failed | unavailable (V1C-T08b: some frames went out, the interrupt did not). The store ignores a result its state does not accept. */
 const MCP_CONTROL_RESULTS = ['not-controlled', 'no-turn', 'expired', 'cancelled', 'busy', 'requested', 'failed', 'unavailable'] as const;
 export type McpControlResult = (typeof MCP_CONTROL_RESULTS)[number];
-export type McpControlChannel = 'app-server' | 'acp';
+const MCP_CHANNELS = ['app-server', 'acp'] as const;
+export type McpControlChannel = (typeof MCP_CHANNELS)[number];
 /** The authoritative facts main shows in the confirmation (title: the stored title, recorded text). */
 export interface McpControlOffer {
   req: string; title: string | null; agent: string; profile: string; session: string; gen: string; channel: McpControlChannel;
   registration: { id: string; agent: string; profile: string; label: string };
 }
 export const MCP_TITLE_MAX = 8192;
+type ControlFacts = { req: string; agent: string; profile: string; session: string; channel: McpControlChannel; title: string | null };
+/** The facts a control offer, entry and event all carry; each parser keeps its own exact keys and checks its other fields itself. */
+const controlFacts = (x: Msg): x is Msg & ControlFacts => uuid(x.req) && boundedId(x.agent) && boundedId(x.profile) && boundedId(x.session)
+  && oneOf(MCP_CHANNELS, x.channel) && (x.title === null || text(x.title, MCP_TITLE_MAX));
 function parseMcpControlOffer(o: unknown): McpControlOffer | null {
   if (!exactKeys(o, ['req', 'title', 'agent', 'profile', 'session', 'gen', 'channel', 'registration'])) return null;
   const r = o.registration;
-  const ok = uuid(o.req) && (o.title === null || text(o.title, MCP_TITLE_MAX)) && boundedId(o.agent) && boundedId(o.profile) && boundedId(o.session) && boundedId(o.gen)
-    && oneOf(['app-server', 'acp'] as const, o.channel) && exactKeys(r, ['id', 'agent', 'profile', 'label']) && uuid(r.id) && boundedId(r.agent) && boundedId(r.profile) && boundedId(r.label);
+  const ok = controlFacts(o) && boundedId(o.gen) && exactKeys(r, ['id', 'agent', 'profile', 'label']) && uuid(r.id) && boundedId(r.agent) && boundedId(r.profile) && boundedId(r.label);
   if (!ok) return null;
   const g = r as { id: string; agent: string; profile: string; label: string };
   return { req: o.req as string, title: o.title as string | null, agent: o.agent as string, profile: o.profile as string, session: o.session as string, gen: o.gen as string,
@@ -121,6 +125,8 @@ const pairOf = (x: unknown): AgentPair | null =>
 /** V1C-T08c (record F r4 section 5): main's MCP interrupt entries for the renderer (ids and state only) and the renderer's asks. */
 export const MCP_CONTROL_STATES = ['pending', 'confirming', 'requested', 'unavailable', 'stopped', 'ended', 'cancelled', 'expired', 'failed'] as const;
 export type McpControlState = (typeof MCP_CONTROL_STATES)[number];
+/** Settled states: reconciled, so main may drop them (KEPT) and the renderer may dismiss them. */
+export const MCP_SETTLED: ReadonlySet<McpControlState> = new Set<McpControlState>(['stopped', 'ended', 'cancelled', 'expired', 'failed']);
 export interface McpControlEntry { req: string; agent: string; profile: string; session: string; channel: McpControlChannel; state: McpControlState; from: AgentPair; title: string | null }
 export type McpControlAsk = { op: 'list' } | { op: 'review' | 'dismiss'; req: string };
 const MCP_ENTRIES_MAX = 128; // main keeps at most 32 pending + 8 settled + one unresolved per controlled session (bounded by the live channel caps)
@@ -129,9 +135,8 @@ export function parseMcpControlEntries(x: unknown): McpControlEntry[] | null {
   const out: McpControlEntry[] = [];
   for (const e of x) {
     const from = isObj(e) ? pairOf(e.from) : null;
-    if (!exactKeys(e, ['req', 'agent', 'profile', 'session', 'channel', 'state', 'from', 'title']) || !uuid(e.req) || !boundedId(e.agent) || !boundedId(e.profile) || !boundedId(e.session)
-      || !oneOf(['app-server', 'acp'] as const, e.channel) || !oneOf(MCP_CONTROL_STATES, e.state) || !from || !(e.title === null || text(e.title, MCP_TITLE_MAX))) return null;
-    out.push({ req: e.req, agent: e.agent, profile: e.profile, session: e.session, channel: e.channel, state: e.state, from, title: e.title as string | null });
+    if (!exactKeys(e, ['req', 'agent', 'profile', 'session', 'channel', 'state', 'from', 'title']) || !controlFacts(e) || !oneOf(MCP_CONTROL_STATES, e.state) || !from) return null;
+    out.push({ req: e.req, agent: e.agent, profile: e.profile, session: e.session, channel: e.channel, state: e.state, from, title: e.title });
   }
   return out;
 }
@@ -150,9 +155,8 @@ function parseMcpControlCommand(m: Msg): ServiceCommand | null {
 function parseMcpControlEvent(m: Msg): ServiceEvent | null {
   if (m.type === 'mcpControl') {
     const from = pairOf(m.from);
-    return exactKeys(m, ['v', 'type', 'req', 'agent', 'profile', 'session', 'gen', 'channel', 'from', 'title']) && uuid(m.req) && boundedId(m.agent) && boundedId(m.profile) && boundedId(m.session)
-      && boundedId(m.gen) && oneOf(['app-server', 'acp'] as const, m.channel) && from && (m.title === null || text(m.title, MCP_TITLE_MAX))
-      ? { v: 1, type: 'mcpControl', req: m.req, agent: m.agent, profile: m.profile, session: m.session, gen: m.gen, channel: m.channel, from, title: m.title as string | null } : null;
+    return exactKeys(m, ['v', 'type', 'req', 'agent', 'profile', 'session', 'gen', 'channel', 'from', 'title']) && controlFacts(m) && boundedId(m.gen) && from
+      ? { v: 1, type: 'mcpControl', req: m.req, agent: m.agent, profile: m.profile, session: m.session, gen: m.gen, channel: m.channel, from, title: m.title } : null;
   }
   if (m.type === 'mcpControlGone') return exactKeys(m, ['v', 'type', 'req']) && uuid(m.req) ? { v: 1, type: 'mcpControlGone', req: m.req } : null;
   if (!exactKeys(m, ['v', 'type', 'id', 'result']) || !count(m.id) || !isObj(m.result)) return null;
@@ -2294,8 +2298,8 @@ export function parseMcpGrantPage(r: unknown): McpGrantPageReply | null {
   return { status: 'page', revision: r.revision, control: r.control, items, next: r.next as string | null };
 }
 export function parseMcpProposeReply(r: unknown): McpProposeReply | null {
-  if (refusal(r)) return r as ConnectRefused;
-  if (exactKeys(r, ['status', 'revision']) && r.status === 'saved' && count(r.revision) && r.revision >= 1) return { status: 'saved', revision: r.revision };
+  const saved = parseMcpGrantReply(r);
+  if (saved) return saved;
   return exactKeys(r, ['status', 'proposalId']) && r.status === 'confirm' && uuid(r.proposalId) ? { status: 'confirm', proposalId: r.proposalId } : null;
 }
 export function parseMcpCandidatesReply(r: unknown): McpCandidatesReply | null {

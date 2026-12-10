@@ -53,10 +53,12 @@ export const allowReason = (s: Selection): string | null => {
 };
 /** A stable key for comparing the access a preview was made for with the current selection. */
 export const accessKey = (a: McpAccessWire | null) => JSON.stringify(a);
-/** c3 (design §6.17.2): Save grants, like Allow access, needs a valid selection and the selected definition estimate, nothing running
- *  and, after a stale or unknown save, fresh evidence. */
-export const canSave = (o: { access: McpAccessWire | null; busy: boolean; mustReload: boolean; estimates: { read: number; control: number } | null }): boolean =>
-  !!o.access && !o.busy && !o.mustReload && !!o.estimates;
+/** c3 (design §6.17.2): Allow access needs a valid selection and the selected definition estimate, nothing running (a UI gate only:
+ *  the service checks again). */
+export const canAllow = (o: { access: McpAccessWire | null; busy: boolean; estimates: { read: number; control: number } | null }): boolean =>
+  !!o.access && !o.busy && !!o.estimates;
+/** Save grants: as Allow access and, after a stale or unknown save, fresh evidence. */
+export const canSave = (o: Parameters<typeof canAllow>[0] & { mustReload: boolean }): boolean => canAllow(o) && !o.mustReload;
 
 /** V1C-T09f (XAIBO-PROD-766): the opt-in's debounced configuration preview. run() replaces any pending call; each call gets current(),
  *  false once a newer run() or cancel() happened, so a late reply never lands. Allow access cancels first: the service keeps one preview

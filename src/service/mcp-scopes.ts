@@ -1,8 +1,8 @@
 // V1C-T09a (XAIBO-PROD-762; plan V1C-T09 record G r4 sections 5, 7 R6/R7/R8/S3/S4, 11 X7; code reviews C2-C5, S1-S3): what an MCP grant
 // may name, for the opt-in sheet and the grant editor, and the saved grant read back. Candidates: every known profile; the effective
 // groupings of visible sessions (manual project by uid, else repository key, else exact cwd; the reader's own visibility rule), each with
-// Why grouped; and verified usage scope keys. An identity longer than MAX_ID is not a candidate (an item must fit a page and the native
-// confirmation). Each list pages in SQL in a stable (kind, identity) order: keyset on a validated cursor and LIMIT, the filter a literal
+// Why grouped; and verified usage scope keys. An identity longer than MCP_ID is not a candidate (an item must fit a page and the native
+// confirmation); R2-1: neither is one whose cursor would be over CURSOR, and both are decided in SQL before LIMIT (mcp_key_ok). Each list pages in SQL in a stable (kind, identity) order: keyset on a validated cursor and LIMIT, the filter a literal
 // case-insensitive instr() (no LIKE). A page is <= 50 items and its whole serialized reply, next cursor included, <= 64 KiB. isCandidate
 // and labelOf check one identity directly. The saved grant pages in grant order at its revision, each item resolved on its own; an
 // identity that is no longer a candidate is marked unavailable, never dropped.
@@ -10,14 +10,22 @@
 // that shows up in a profile.
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { visibleWhere, type Grant, type Project } from '../mcp/grants.ts';
+import { GRANT_FROM, visibleWhere, type Grant, type Project } from '../mcp/grants.ts';
 import { MCP_ID, type McpCandidateList } from '../shared/ipc.ts';
 import { profileLabel } from './api.ts';
 
 const PAGE = 50, REPLY = 64 * 1024, CURSOR = 2048, FILTER = 128;
-/** In UTF-16 units, the IPC parser's own bound (SQL length() counts code points, so a page drops longer ids again: b21). */
-export const MAX_ID = MCP_ID;
-const OVERLAY = 'LEFT JOIN overlays o ON o.agent = s.agent AND o.profile_id = s.profile_id AND o.native_session_id = s.native_session_id';
+/** R2-1 (Codex round 2): a candidate's cursor tuple, exactly as key() builds it, is listable when every part is at most MCP_ID UTF-16 units
+ *  (the IPC parser's bound; SQL length() counts code points) and its JSON is at most CURSOR. Never throws: anything else is 0. */
+const keyOk = (...k: unknown[]): number => (k.every((s) => typeof s === 'string' && s.length <= MCP_ID) && JSON.stringify(k).length <= CURSOR ? 1 : 0);
+const ready = new WeakSet<DatabaseSync>();
+/** mcp_key_ok(a, b) and mcp_key_ok(a) on this connection, registered once before its first query, so no page is ever unfiltered. */
+function eligible(db: DatabaseSync): void {
+  if (ready.has(db)) return;
+  db.function('mcp_key_ok', { deterministic: true, varargs: false }, (a, b) => keyOk(a, b));
+  db.function('mcp_key_ok', { deterministic: true, varargs: false }, (a) => keyOk(a));
+  ready.add(db);
+}
 const CWD_OK = 'length(s.cwd) BETWEEN 1 AND 32768';
 
 export type Candidate =
@@ -39,39 +47,35 @@ function cursorOf(c: string | null, n: number): string[] | null | false {
   try { const v: unknown = JSON.parse(c); return Array.isArray(v) && v.length === n && v.every((x) => typeof x === 'string') ? v as string[] : false; } catch { return false; }
 }
 
-/** Up to PAGE items while the whole reply (items, next cursor, revision fields) stays within REPLY; null when not even one fits.
- *  b21: a row whose identity is over MAX_ID UTF-16 units is skipped, and the next cursor follows the last row scanned (null when no
- *  scanned row has a usable cursor), so an all-skipped batch still moves on. */
+/** Up to PAGE items while the whole reply (items, next cursor, revision fields) stays within REPLY; null when not even one fits. Rows
+ *  are eligible already (SQL, R2-1); a cursor over CURSOR still ends the page here (fails closed), so no row is skipped in JS. */
 function take<T>(rows: T[], key: (t: T) => string[], more: boolean): { items: T[]; next: string | null } | null {
   const out: T[] = [];
   let bytes = 128; // the envelope and the other fields
-  let at: string | null = null;
+  const page = () => (out.length ? { items: out, next: JSON.stringify(key(out.at(-1)!)) } : null);
   for (const it of rows.slice(0, PAGE)) {
-    const k = key(it), next = JSON.stringify(k);
-    if (k.some((s) => s.length > MAX_ID)) { if (next.length <= CURSOR) at = next; continue; }
-    const b = Buffer.byteLength(JSON.stringify(it)) + 1;
-    if (bytes + b + Buffer.byteLength(next) > REPLY || next.length > CURSOR) return out.length ? { items: out, next: JSON.stringify(key(out.at(-1)!)) } : null;
+    const next = JSON.stringify(key(it)), b = Buffer.byteLength(JSON.stringify(it)) + 1;
+    if (bytes + b + Buffer.byteLength(next) > REPLY || next.length > CURSOR) return page();
     out.push(it);
     bytes += b;
-    at = next;
   }
-  if (!more && rows.length <= PAGE) return { items: out, next: null };
-  return at === null ? null : { items: out, next: at };
+  return !more && rows.length <= PAGE ? { items: out, next: null } : page();
 }
 
 /** One page of candidates; null for a malformed cursor or filter. */
 export function mcpCandidates(db: DatabaseSync, q: { home: string; list: McpCandidateList; cursor: string | null; filter?: string }): { items: Candidate[]; next: string | null } | null {
   if (q.filter !== undefined && (typeof q.filter !== 'string' || q.filter.length > FILTER)) return null;
   const f = q.filter?.toLowerCase() ?? '';
+  eligible(db);
   if (q.list === 'projects') {
     const after = cursorOf(q.cursor, 2);
     if (after === false) return null;
     const rows = db.prepare(`SELECT kind, id, name FROM (SELECT DISTINCT
         CASE WHEN o.project_id IS NOT NULL THEN 'project' WHEN s.repo_key IS NOT NULL THEN 'repo' ELSE 'cwd' END AS kind,
         CASE WHEN o.project_id IS NOT NULL THEN p.uid WHEN s.repo_key IS NOT NULL THEN s.repo_key ELSE s.cwd END AS id, p.name AS name
-      FROM sessions s ${OVERLAY} LEFT JOIN projects p ON p.id = o.project_id
+      FROM ${GRANT_FROM} LEFT JOIN projects p ON p.id = o.project_id
       WHERE ${visibleWhere(db).join(' AND ')} AND (o.project_id IS NOT NULL OR s.repo_key IS NOT NULL OR ${CWD_OK}))
-      WHERE id IS NOT NULL AND length(id) <= ${MAX_ID} AND (? IS NULL OR (kind, id) > (?, ?))
+      WHERE id IS NOT NULL AND mcp_key_ok(kind, id) AND (? IS NULL OR (kind, id) > (?, ?))
         AND (? = '' OR instr(lower(id), ?) > 0 OR instr(lower(coalesce(name, '')), ?) > 0)
       ORDER BY kind, id LIMIT ${PAGE + 1}`).all(after ? 1 : null, after?.[0] ?? null, after?.[1] ?? null, f, f, f) as { kind: string; id: string; name: string | null }[];
     return take(rows.map((r) => grouping(r.kind, r.id, r.name, q.home)), (c) => [c.kind, c.kind === 'project' ? c.uid : c.kind === 'repo' ? c.key : (c as { path: string }).path], false);
@@ -79,7 +83,7 @@ export function mcpCandidates(db: DatabaseSync, q: { home: string; list: McpCand
   if (q.list === 'profiles') {
     const after = cursorOf(q.cursor, 2);
     if (after === false) return null;
-    const rows = db.prepare(`SELECT id, agent, origin, root FROM profiles WHERE (? IS NULL OR (agent, id) > (?, ?))
+    const rows = db.prepare(`SELECT id, agent, origin, root FROM profiles WHERE mcp_key_ok(agent, id) AND (? IS NULL OR (agent, id) > (?, ?))
         AND (? = '' OR instr(lower(agent || ' ' || id || ' ' || root), ?) > 0) ORDER BY agent, id LIMIT ${PAGE + 1}`)
       .all(after ? 1 : null, after?.[0] ?? null, after?.[1] ?? null, f, f) as { id: string; agent: string; origin: string; root: string }[];
     return take(rows.map((p): Candidate => ({ kind: 'profile', agent: p.agent, profile: p.id, label: profileLabel(p.origin, p.root, q.home) })),
@@ -90,7 +94,7 @@ export function mcpCandidates(db: DatabaseSync, q: { home: string; list: McpCand
   const rows = db.prepare(`SELECT sc.scope_key AS key, sc.agent, sc.profile_id AS profile, p.origin, p.root,
       (SELECT max(x.measured_at) FROM usage_history x WHERE x.usage_scope_id = sc.id) AS at
     FROM usage_scopes sc LEFT JOIN profiles p ON p.id = sc.profile_id
-    WHERE sc.verified = 1 AND length(sc.scope_key) <= ${MAX_ID} AND (? IS NULL OR sc.scope_key > ?) AND (? = '' OR instr(lower(sc.scope_key || ' ' || sc.agent), ?) > 0)
+    WHERE sc.verified = 1 AND mcp_key_ok(sc.scope_key) AND (? IS NULL OR sc.scope_key > ?) AND (? = '' OR instr(lower(sc.scope_key || ' ' || sc.agent), ?) > 0)
     ORDER BY sc.scope_key LIMIT ${PAGE + 1}`).all(after ? 1 : null, after?.[0] ?? null, f, f) as { key: string; agent: string; profile: string; origin: string | null; root: string | null; at: number | null }[];
   return take(rows.map((u): Candidate => ({ kind: 'usage', key: u.key, agent: u.agent, profile: u.profile, label: u.origin !== null && u.root !== null ? profileLabel(u.origin, u.root, q.home) : u.profile, at: u.at })),
     (c) => [(c as { key: string }).key], false);
@@ -99,13 +103,13 @@ export function mcpCandidates(db: DatabaseSync, q: { home: string; list: McpCand
 const idLen = (c: Check) => (c.kind === 'profile' ? c.profile.length : c.kind === 'usage' ? c.key.length : c.project.kind === 'project' ? c.project.uid.length : c.project.kind === 'repo' ? c.project.key.length : c.project.path.length);
 /** Whether one identity is a current candidate (S3: required for every addition). */
 export function isCandidate(db: DatabaseSync, c: Check): boolean {
-  if (idLen(c) > MAX_ID) return false;
+  if (idLen(c) > MCP_ID) return false;
   if (c.kind === 'profile') return db.prepare('SELECT 1 FROM profiles WHERE id = ? AND agent = ?').get(c.profile, c.agent) !== undefined;
   if (c.kind === 'usage') return db.prepare('SELECT 1 FROM usage_scopes WHERE scope_key = ? AND verified = 1').get(c.key) !== undefined;
   const p = c.project;
   const [term, arg] = p.kind === 'project' ? ['EXISTS (SELECT 1 FROM projects x WHERE x.id = o.project_id AND x.uid = ?)', p.uid]
     : p.kind === 'repo' ? ['(o.project_id IS NULL AND s.repo_key = ?)', p.key] : [`(o.project_id IS NULL AND s.repo_key IS NULL AND s.cwd = ? AND ${CWD_OK})`, p.path];
-  return db.prepare(`SELECT 1 FROM sessions s ${OVERLAY} WHERE ${visibleWhere(db).join(' AND ')} AND ${term} LIMIT 1`).get(arg) !== undefined;
+  return db.prepare(`SELECT 1 FROM ${GRANT_FROM} WHERE ${visibleWhere(db).join(' AND ')} AND ${term} LIMIT 1`).get(arg) !== undefined;
 }
 
 /** C5/S3: the human label shown beside an exact identity in main's confirmation; null when the identity is unknown here. */

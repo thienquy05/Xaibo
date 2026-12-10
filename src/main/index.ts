@@ -2,7 +2,7 @@
 // Close hides the window and collection continues; Quit stops the service, then exits. The service is supervised
 // (P1-T06): restarted with backoff, a fresh port brokered to the renderer after every start and every page load.
 import { app, BrowserWindow, dialog, ipcMain, Menu, MessageChannelMain, Notification, powerMonitor, shell, utilityProcess } from 'electron';
-import type { MessageBoxOptions, MessagePortMain, OpenDialogOptions, SaveDialogOptions, Tray } from 'electron';
+import type { MessageBoxOptions, MessagePortMain, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -37,6 +37,7 @@ import { composeQuit, createQuitFlow, failedDetail } from './pty/quit.ts';
 import { acpAgent, acpProfile, acpStored, bundledAcp, createAcpRegistry, NO_LOAD } from './acp.ts';
 import { createOwnedControl, homeOf } from './appserver/control.ts';
 import { createMcpControl, type McpControl } from './mcp-control.ts';
+import { busy, sheets } from './modals.ts';
 import { createPtyBridge, ptyStubRow } from './pty/bridge.ts';
 import { ptyEnv } from './pty/env.ts';
 import { createMissionRuntime } from './missions/runtime.ts';
@@ -86,12 +87,8 @@ function start(dataDir: string) {
   let serviceMetrics: ServiceMetrics | null = null;
 
   const show = () => showWindow(win);
-  // V1C-T08b (security review M1): native sheets open on our window, so an MCP interrupt dialog never queues behind another one
-  let modals = 0;
-  const box = async (w: BrowserWindow, o: MessageBoxOptions) => { modals++; try { return await dialog.showMessageBox(w, o); } finally { modals--; } };
-  // R-c-4: the window's file sheets count too
-  const openSheet = async (w: BrowserWindow, o: OpenDialogOptions) => { modals++; try { return await dialog.showOpenDialog(w, o); } finally { modals--; } };
-  const saveSheet = async (w: BrowserWindow, o: SaveDialogOptions) => { modals++; try { return await dialog.showSaveDialog(w, o); } finally { modals--; } };
+  // V1C-T08b (security review M1), R-c-4: every native sheet is counted (modals.ts), so an MCP interrupt dialog never queues behind another one
+  const { box, openSheet, saveSheet } = sheets(dialog);
   let pageReady = false; // a port sent to a loading page is lost; did-finish-load sends one
   const sendPort = () => {
     if (!win || !pageReady) return;
@@ -107,7 +104,7 @@ function start(dataDir: string) {
       return r.canceled ? null : r.filePaths[0] ?? null;
     },
     realpath: (p) => realpathSync.native(p),
-    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
+    confirm: (d) => sheet(d, false),
     send: (c) => supervisor.send(c),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),
@@ -116,7 +113,7 @@ function start(dataDir: string) {
   // XAIBO-PROD-600 (P6-T12 slice 2; D-P6-21): main owns the confirmation of a real-profile apply (apply-confirm.ts); the message
   // box is a sheet on our window and refused while it does not exist; only the apply button sends the binding.
   const applies = applyFlow({
-    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
+    confirm: (d) => sheet(d, false),
     send: (c) => supervisor.send(c),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as NodeJS.Timeout),
@@ -162,7 +159,7 @@ function start(dataDir: string) {
     dataDir: dataDir!,
     info: launchInfo,
     uuid: randomUUID, now: Date.now, mono: () => performance.now(),
-    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
+    confirm: (d) => sheet(d, false),
     spawner: launchStub ? { open: async (file) => { appendQuiet(launchStub, `${JSON.stringify({ script: readFileSync(file, 'utf8') })}\n`); unlinkSync(file); return true; } } : terminalSpawner,
     register: (row) => new Promise((resolve) => {
       const timer = setTimeout(() => { ackWaits.delete(row.key); resolve(false); }, 5_000);
@@ -346,7 +343,7 @@ function start(dataDir: string) {
     },
     runtime: missions,
     send: (admission) => supervisor.send({ v: IPC_VERSION, type: 'missionAdmission', admission }),
-    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
+    confirm: (d) => sheet(d, false),
     now: () => performance.now(),
     readContract: (id) => readContract(CONFIG_PATH, id),
     managed: () => managedState(),
@@ -355,7 +352,7 @@ function start(dataDir: string) {
       (p) => secureChain(p, (x) => { try { return lstatSync(x); } catch { return null; } }, MISSION_ROOT, hasAllowAcl)),
   });
   const missionApprovals = createApprovalFlow({ port: remoteMissions.port, facts: () => provision.facts(),
-    confirm: async (d) => (win && !win.isDestroyed() ? (await box(win, d)).response === 1 : false),
+    confirm: (d) => sheet(d, false),
     now: () => performance.now(), uuid: randomUUID, runtime: missions });
   let mcpCtl: McpControl | null = null; // V1C-T08b: created with the channel registries below
   const supervisor = new Supervisor<MessagePortMain>({
@@ -474,7 +471,7 @@ function start(dataDir: string) {
     send: (c) => supervisor.send(c),
     confirm: (d, signal) => sheet({ ...d, signal }),
     push: (list) => { if (win && !win.isDestroyed()) win.webContents.send('mcpControl', list); },
-    busy: () => modals > 0,
+    busy,
     now: () => performance.now(),
     log: (event) => log.log(event),
   });
@@ -522,7 +519,7 @@ function start(dataDir: string) {
     saving = true;
     try {
       const opts = { title: 'Save diagnostics', defaultPath: 'xaibo-diagnostics.json' };
-      const r = win ? await saveSheet(win, opts) : await dialog.showSaveDialog(opts);
+      const r = await saveSheet(win, opts);
       if (r.canceled || !r.filePath) return 'canceled';
       writeBundle(r.filePath, buildBundle({
         app: { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },

@@ -15,13 +15,13 @@ import { VISIBLE_EVENT } from '../../service/history/visible.ts';
 import { ftsQuery, SNIPPET_SCAN, snippetOf, termsOf } from '../../service/search/fts.ts';
 import { QUERY_MAX } from '../../shared/ipc.ts';
 import { sanitize } from '../../shared/sanitize.ts';
-import { cursors, fail, int, OMITTED, only, page, PAGE, stored, type Json, type ToolResult } from '../envelope.ts';
+import { cursors, fail, int, keyset, OMITTED, only, page, PAGE, stored, type Json, type ToolResult } from '../envelope.ts';
 import { grantJoin, grantWhere, type Grant } from '../grants.ts';
 import { NOT_INCLUDED_HEAD } from '../live.ts';
-import { filtersOf } from './sessions.ts';
+import { FILTER_KEYS, filtersOf } from './sessions.ts';
 
 const EXAMINE_MAX = 2000;
-const KEYS = ['query', 'agents', 'profiles', 'projects', 'since', 'until', 'cursor'];
+const KEYS = ['query', ...FILTER_KEYS];
 /** unicode61-like: lowercase, then diacritics removed (review #2: lowercase first). */
 const fold = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
 /** Whole folded tokens joined by single spaces, redaction labels removed, padded so a phrase matches only on token edges. */
@@ -43,15 +43,13 @@ export function searchTool(db: DatabaseSync, g: Grant, a: Json, now: number): To
   const fq = ftsQuery(a.query);
   if (fq === null) return bad();
   const c = cursors('search', a);
-  const k = c.decode();
-  const key = k === undefined ? null : Array.isArray(k) && k.length === 1 && int(k[0]) && k[0] > 0 ? k[0] : undefined;
-  if (key === undefined) return bad();
+  const ks = keyset(c.decode(), 1, true); // a rowid: above 0
+  if (ks === undefined) return bad();
+  const key = ks?.[0] ?? null;
   const f = filtersOf(g, a);
   if ('content' in f) return f;
   const gw = grantWhere(db, f.scope);
-  const w = { where: [...gw.where], args: [...gw.args] as (string | number)[] };
-  if (f.since !== undefined) { w.where.push('coalesce(s.last_activity, s.started_at) >= ?'); w.args.push(f.since); }
-  if (f.until !== undefined) { w.where.push('coalesce(s.started_at, s.last_activity) < ?'); w.args.push(f.until); }
+  const w = { where: [...gw.where, ...f.when.where], args: [...gw.args, ...f.when.args] as (string | number)[] };
   const raw = termsOf(a.query), phrases = raw.map((t) => tokens(t)).filter((p) => p.trim() !== '');
   const rows = db.prepare(searchStatement(w, key !== null)).iterate(...(key === null ? [fq, ...w.args] : [fq, ...w.args, key])) as Iterable<R>;
   const hits: Hit[] = [];

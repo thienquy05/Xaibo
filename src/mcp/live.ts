@@ -12,7 +12,7 @@ import path from 'node:path';
 import { encodeFrame, MAX_MCP_FRAME, type LiveKey } from '../shared/hook-protocol.ts';
 import { HEALTHS, isObj, LIFECYCLES } from '../shared/ipc.ts';
 import type { ToolResult } from './envelope.ts';
-import type { Grant } from './grants.ts';
+import { exact, type Grant } from './grants.ts';
 
 export const NOT_RUNNING = 'Xaibo app not running', UNAVAILABLE = 'Live state unavailable', NOT_INCLUDED = 'Live state not included';
 export const BUDGET_MS = 1000;
@@ -31,12 +31,11 @@ export interface LiveSource {
   ask(g: Grant, sessions: LiveKey[], signal?: AbortSignal): Promise<LiveAnswer>;
   /** V1C-T08a: one interrupt request; waits (no deadline once the service says pending) until its outcome. Never rejects. */
   control(g: Grant, session: LiveKey, signal?: AbortSignal): Promise<ControlAnswer>;
-  /** false only when the app is not running (no socket, or refused); a connection-only probe: no frame is sent. Never rejects. */
-  running(signal?: AbortSignal): Promise<boolean>;
 }
 
 type Outcome = { kind: 'down' } | { kind: 'fail' } | { kind: 'ok'; reply: unknown };
-const DOWN: LiveAnswer = { available: false, reason: NOT_RUNNING }, BAD: LiveAnswer = { available: false, reason: UNAVAILABLE };
+const DOWN: LiveAnswer = { available: false, reason: NOT_RUNNING };
+export const BAD: LiveAnswer = { available: false, reason: UNAVAILABLE };
 
 /** Our own socket under a private run/ dir; 'absent' when either is missing; null for anything else (never connected through). */
 function socketPath(dataDir: string): string | 'absent' | null {
@@ -53,8 +52,18 @@ function socketPath(dataDir: string): string | 'absent' | null {
   }
 }
 
-/** One connection within the budget: sends `out` (or nothing: a probe resolves ok on connect) and takes the first reply frame. */
-function exchange(sock: string, out: Buffer | null, budgetMs: number, signal: AbortSignal | undefined): Promise<Outcome> {
+/** The first frame of buf: 'short' until it is whole; 'bad' for a refused length (checked before buffering more: never a hostile
+ *  length) or a body that is not strict UTF-8 JSON. Pure: each exchange keeps its own close, error and timer mapping (review P2). */
+function frame(buf: Buffer): 'short' | 'bad' | { value: unknown; size: number } {
+  if (buf.length < 4) return 'short';
+  const n = buf.readUInt32BE(0);
+  if (n === 0 || n > MAX_MCP_FRAME) return 'bad';
+  if (buf.length < 4 + n) return 'short';
+  try { return { value: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buf.subarray(4, 4 + n))), size: 4 + n }; } catch { return 'bad'; }
+}
+
+/** One connection within the budget: sends `out` and takes the first reply frame. */
+function exchange(sock: string, out: Buffer, budgetMs: number, signal: AbortSignal | undefined): Promise<Outcome> {
   return new Promise((resolve) => {
     if (signal?.aborted) { resolve({ kind: 'fail' }); return; }
     const c = connect({ path: sock });
@@ -73,14 +82,11 @@ function exchange(sock: string, out: Buffer | null, budgetMs: number, signal: Ab
     const timer = setTimeout(() => end({ kind: 'fail' }), budgetMs);
     c.on('error', (e: NodeJS.ErrnoException) => end(e.code === 'ECONNREFUSED' || e.code === 'ENOENT' ? { kind: 'down' } : { kind: 'fail' }));
     c.on('close', () => end({ kind: 'fail' }));
-    c.on('connect', () => { if (out) c.write(out); else end({ kind: 'ok', reply: null }); });
+    c.on('connect', () => c.write(out));
     c.on('data', (chunk: Buffer) => {
       buf = Buffer.concat([buf, chunk]);
-      if (buf.length < 4) return;
-      const n = buf.readUInt32BE(0);
-      if (n === 0 || n > MAX_MCP_FRAME) { end({ kind: 'fail' }); return; } // never buffer a hostile length
-      if (buf.length < 4 + n) return;
-      try { end({ kind: 'ok', reply: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buf.subarray(4, 4 + n))) }); } catch { end({ kind: 'fail' }); }
+      const f = frame(buf);
+      if (f !== 'short') end(f === 'bad' ? { kind: 'fail' } : { kind: 'ok', reply: f.value });
     });
   });
 }
@@ -115,13 +121,12 @@ function controlExchange(sock: string, out: Buffer, budgetMs: number, signal: Ab
     c.on('connect', () => { written = true; c.write(out); });
     c.on('data', (chunk: Buffer) => {
       buf = Buffer.concat([buf, chunk]);
-      while (!settled && buf.length >= 4) {
-        const n = buf.readUInt32BE(0);
-        if (n === 0 || n > MAX_MCP_FRAME) { end(after()); return; }
-        if (buf.length < 4 + n) return;
-        let x: unknown;
-        try { x = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buf.subarray(4, 4 + n))); } catch { end(after()); return; }
-        buf = buf.subarray(4 + n);
+      while (!settled) {
+        const f = frame(buf);
+        if (f === 'short') return;
+        if (f === 'bad') { end(after()); return; }
+        const x = f.value;
+        buf = buf.subarray(f.size);
         if (!pending && isObj(x) && exact(x, ['v', 'status']) && x.v === 1 && x.status === 'pending') { pending = true; clearTimeout(timer); continue; }
         if (isObj(x) && exact(x, ['v', 'status', 'outcome']) && x.v === 1 && x.status === 'done' && (CONTROL_OUTCOMES as readonly unknown[]).includes(x.outcome)) {
           end({ kind: 'done', outcome: x.outcome as (typeof CONTROL_OUTCOMES)[number] });
@@ -134,7 +139,6 @@ function controlExchange(sock: string, out: Buffer, budgetMs: number, signal: Ab
   });
 }
 
-const exact = (x: Record<string, unknown>, keys: string[]) => Object.keys(x).length === keys.length && keys.every((k) => Object.hasOwn(x, k));
 /** Exactly {v: 1, status: 'ok', as_of, live: [{id, lifecycle, health}]}, ids among those asked, no duplicates; else null. */
 function parseLiveReply(x: unknown, asked: ReadonlySet<number>): Extract<LiveAnswer, { available: true }> | null {
   if (!isObj(x) || !exact(x, ['v', 'status', 'as_of', 'live']) || x.v !== 1 || x.status !== 'ok' || !Number.isSafeInteger(x.as_of) || (x.as_of as number) < 0
@@ -173,16 +177,5 @@ export function liveClient(dataDir: string, budgetMs = BUDGET_MS): LiveSource {
       } catch {
         return { kind: 'fail' };
       }
-    },
-    async running(signal) {
-      try {
-        const sock = socketPath(dataDir);
-        if (sock === 'absent') return false;
-        if (sock === null) return true; // not ours to judge: never "not running"
-        return (await exchange(sock, null, budgetMs, signal)).kind !== 'down';
-      } catch {
-        return true;
-      }
-    },
-  };
+    },  };
 }

@@ -18,7 +18,7 @@ import { isObj } from '../../shared/ipc.ts';
 import { atomicWrite, fsyncDir, privateDir, writeExclusive } from '../fs-private.ts';
 import { codexOtelRevert, type CodexOtelEdit } from './toml-otel.ts';
 import { codexNotifyRevert, isArgv, isWrapperArgv } from './toml-notify.ts';
-import { codexMcpRevert, mcpCommandOk, REG_PLACEHOLDER } from './toml-mcp.ts';
+import { codexMcpRevert, isXaiboServer, REG_PLACEHOLDER } from './toml-mcp.ts';
 import { dropGrant } from '../mcp-grants.ts';
 import { isProfileKey, UUID } from '../../shared/hook-protocol.ts';
 import { removeRegistration } from '../receivers/registrations.ts';
@@ -323,9 +323,8 @@ const agyMcpTarget = (f: string) => f.split(path.sep).slice(-3).join('/') === '.
 function checkAgyMcp(target: string, file: string, ops: Op[], base: Record<string, unknown>) {
   if (file !== path.resolve(target) || !agyMcpTarget(file)) fail('outside-root');
   const o = ops[0], v = o?.value;
-  if (ops.length !== 1 || o!.op !== 'set' || o!.pointer !== '/mcpServers/xaibo' || !isObj(v) || Object.keys(v).length !== 2 || !mcpCommandOk(v['command'])
-    || !Array.isArray(v['args']) || v['args'].length !== 2 || v['args'][0] !== '--registration'
-    || !(v['args'][1] === REG_PLACEHOLDER || (typeof v['args'][1] === 'string' && UUID.test(v['args'][1])))) fail('ops');
+  if (ops.length !== 1 || o!.op !== 'set' || o!.pointer !== '/mcpServers/xaibo'
+    || !isXaiboServer(v, (id) => id === REG_PLACEHOLDER || (typeof id === 'string' && UUID.test(id)))) fail('ops');
   const servers = base['mcpServers'];
   if (isObj(servers) && Object.hasOwn(servers, 'xaibo')) fail('existing');
 }
@@ -534,16 +533,14 @@ export function checkEntry(e: ManifestEntry) {
   // V1C-J-C1 (record L r2.1, security review 3, 5, 9): exactly Xaibo's entry in agy's one file; no text, mode or plugin fields
   if (e.route === 'agy-mcp') {
     const o = e.owned[0], v = o?.value;
-    if (!(e.owned.length === 1 && o!.pointer === '/mcpServers/xaibo' && !('old' in o!) && isObj(v) && Object.keys(v).length === 2 && mcpCommandOk(v['command'])
-      && typeof e.registration === 'string' && isDeepStrictEqual(v['args'], ['--registration', e.registration])
+    if (!(e.owned.length === 1 && o!.pointer === '/mcpServers/xaibo' && !('old' in o!) && typeof e.registration === 'string' && isXaiboServer(v, (id) => id === e.registration)
       && (e.created.length === 0 || (e.created.length === 1 && e.created[0] === '/mcpServers'))
       && e.text === undefined && e.preMode === undefined && e.phase === undefined && e.exe === undefined && e.profileKey === undefined
       && (e.backup === null) === !e.existed && agyMcpTarget(e.target))) fail('manifest');
   }
   if (e.route === 'codex-mcp') {
-    const v = e.owned[0]?.value as { command?: unknown; args?: unknown } | undefined;
-    if (!(e.owned.length === 1 && e.owned[0]!.pointer === '/mcp_servers/xaibo' && !('old' in e.owned[0]!) && isObj(v) && Object.keys(v).length === 2 && mcpCommandOk(v.command)
-      && isDeepStrictEqual(v.args, ['--registration', e.registration]) && !e.created.length && !e.text?.kept.length && e.text?.prefix === '')) fail('manifest');
+    if (!(e.owned.length === 1 && e.owned[0]!.pointer === '/mcp_servers/xaibo' && !('old' in e.owned[0]!) && typeof e.registration === 'string'
+      && isXaiboServer(e.owned[0]!.value, (id) => id === e.registration) && !e.created.length && !e.text?.kept.length && e.text?.prefix === '')) fail('manifest');
   }
   // V1C-J-E1 (security review H3, L4): claude-mcp-plugin names no file path of its own (its plugin dir comes from the data dir and the profile
   // key); exactly the three owned hashes, a uuid registration, snapshot ids in their own field, a known phase; no backup, values or text

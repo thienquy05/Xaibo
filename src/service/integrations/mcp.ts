@@ -13,7 +13,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { parse as parseToml } from 'smol-toml';
 import { isProfileKey } from '../../shared/hook-protocol.ts';
 import { isObj } from '../../shared/ipc.ts';
-import { readGrants, type Scope } from '../../mcp/grants.ts';
+import { readGrants, type Access, type Scope } from '../../mcp/grants.ts';
 import { twoEolBlock } from '../catalog/setup-plans.ts';
 import { codexMcpEdit, REG_PLACEHOLDER } from '../config/toml-mcp.ts';
 import { apply, ConfigError, MCP_ROUTES, plan, planText, readFile, readManifest, resolveTarget, revert, type Bounds, type ManifestEntry, type Plan } from '../config/transaction.ts';
@@ -26,7 +26,7 @@ export const MCP_CONNECT_AGENTS: ReadonlySet<string> = new Set(['codex', 'agy', 
 export const MCP_ROUTE = { codex: 'codex-mcp', agy: 'agy-mcp', claude: 'claude-mcp-plugin' } as const; // V1C-J-E2: the Claude MCP plugin route
 export type McpAgent = keyof typeof MCP_ROUTE;
 export const isMcpAgent = (a: string): a is McpAgent => Object.hasOwn(MCP_ROUTE, a);
-export interface McpAccess { sessions: Scope | null; usage: string[]; control: boolean }
+export type McpAccess = Access;
 export interface McpOptions {
   dataDir: string; profileKey: string;
   /** codex: the profile's CODEX_HOME; agy: its <home>/.gemini/config folder; inside `bounds`. */
@@ -39,6 +39,8 @@ export interface McpOptions {
 }
 const fail = (code: ConfigError['code']): never => { throw new ConfigError(code); };
 export const mcpCommand = (dataDir: string) => path.join(dataDir, 'integrations', 'bin', 'xaibo-mcp');
+/** Xaibo's MCP server entry: our command and the registration selector. */
+export const mcpServer = (dataDir: string, registration: string) => ({ command: mcpCommand(dataDir), args: ['--registration', registration] });
 
 /** X6: the folder's realpath or an ancestor holds .git (a file or a directory); an unreadable entry refuses too (fail closed). */
 export function inRepository(dir: string): boolean {
@@ -60,7 +62,7 @@ export function mcpPlan(o: McpOptions, registration = REG_PLACEHOLDER): Plan {
     const target = resolveTarget(path.join(o.dir, 'mcp_config.json'), o.bounds);
     if (inRepository(path.dirname(target))) fail('repository');
     if (readManifest(o.dataDir).some((e) => e.target === target && e.route === 'agy-mcp')) fail('duplicate');
-    return plan(target, 'agy-mcp', [{ op: 'set', pointer: '/mcpServers/xaibo', value: { command: mcpCommand(o.dataDir), args: ['--registration', registration] } }], o.bounds);
+    return plan(target, 'agy-mcp', [{ op: 'set', pointer: '/mcpServers/xaibo', value: mcpServer(o.dataDir, registration) }], o.bounds);
   }
   const target = resolveTarget(path.join(o.dir, 'config.toml'), o.bounds);
   if (inRepository(path.dirname(target))) fail('repository');
@@ -107,27 +109,21 @@ export function registered(e: ManifestEntry, dataDir: string): 'yes' | 'drift' |
   if (e.route === 'claude-mcp-plugin') {
     return e.profileKey && isProfileKey(e.profileKey) && e.registration ? mcpPluginRegistered(path.dirname(e.target), dataDir, e.profileKey, e.registration) : 'unknown';
   }
-  if (e.route === 'agy-mcp') { // V1C-J-C2 (security review 8): JSON; missing -> drift; 0 bytes or invalid -> unknown
-    let j: unknown;
-    try {
-      const cur = readFile(e.target);
-      if (!cur) return 'drift';
-      if (!cur.bytes.length) return 'unknown';
-      j = JSON.parse(cur.bytes.toString('utf8'));
-    } catch { return 'unknown'; }
-    const servers = isObj(j) ? j['mcpServers'] : undefined;
-    const v = isObj(servers) && Object.hasOwn(servers, 'xaibo') ? servers['xaibo'] : undefined;
-    const owned = e.owned[0]?.value as { args?: unknown } | undefined;
-    return e.owned.length === 1 && isDeepStrictEqual(v, owned) && isDeepStrictEqual(owned?.args, ['--registration', e.registration]) ? 'yes' : 'drift';
-  }
-  if (e.route !== 'codex-mcp') return 'unknown';
-  let d: unknown;
+  if (e.route !== 'agy-mcp' && e.route !== 'codex-mcp') return 'unknown';
+  let v: unknown;
   try {
     const cur = readFile(e.target);
     if (!cur) return 'drift';
-    d = structuredClone(parseToml(cur.bytes.toString('utf8')));
+    if (e.route === 'agy-mcp') { // V1C-J-C2 (security review 8): JSON; missing -> drift; 0 bytes or invalid -> unknown
+      if (!cur.bytes.length) return 'unknown';
+      const j: unknown = JSON.parse(cur.bytes.toString('utf8'));
+      const servers = isObj(j) ? j['mcpServers'] : undefined;
+      v = isObj(servers) && Object.hasOwn(servers, 'xaibo') ? servers['xaibo'] : undefined;
+    } else {
+      const d: unknown = structuredClone(parseToml(cur.bytes.toString('utf8')));
+      v = isObj(d) && isObj(d['mcp_servers']) ? d['mcp_servers']['xaibo'] : undefined;
+    }
   } catch { return 'unknown'; }
-  const v = isObj(d) && isObj(d['mcp_servers']) ? d['mcp_servers']['xaibo'] : undefined;
   const owned = e.owned[0]?.value as { args?: unknown } | undefined;
   return e.owned.length === 1 && isDeepStrictEqual(v, owned) && isDeepStrictEqual(owned?.args, ['--registration', e.registration]) ? 'yes' : 'drift';
 }

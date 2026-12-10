@@ -9,7 +9,7 @@ import { readDb } from '../../../src/mcp/db.ts';
 import type { Grant } from '../../../src/mcp/grants.ts';
 import type { ControlAnswer, LiveSource } from '../../../src/mcp/live.ts';
 import { serve } from '../../../src/mcp/server.ts';
-import { CONTROL_TEXT } from '../../../src/mcp/tools/control.ts';
+import { CONTROL_TEXT, controlResult } from '../../../src/mcp/tools/control.ts';
 import { mcpTools, type Tools } from '../../../src/mcp/tools.ts';
 import type { ToolResult } from '../../../src/mcp/envelope.ts';
 import { liveKey, parseControlOp } from '../../../src/shared/hook-protocol.ts';
@@ -25,7 +25,6 @@ function fakeLive(answer: ControlAnswer = { kind: 'done', outcome: 'requested' }
   const calls: { g: Grant; session: { id: number; k: string }; signal: AbortSignal | undefined }[] = [];
   const live: LiveSource = {
     ask: async () => ({ available: false, reason: 'Live state unavailable' }),
-    running: async () => true,
     control: async (g, session, signal) => { calls.push({ g, session, signal }); return answer; },
   };
   return { live, calls };
@@ -108,6 +107,12 @@ describe('control tool', () => {
       try { assert.deepEqual(await f.call(ok(f.inside)), { content: [{ type: 'text', text }], isError: true }); } finally { f.close(); }
     }
   });
+});
+
+test('P10 pin: the control success result is exactly {content:[{type, text}]}: no isError key, no notice wrapping', () => {
+  const r = controlResult({ kind: 'done', outcome: 'requested' });
+  assert.deepEqual(Object.keys(r), ['content']);
+  assert.deepEqual(r, { content: [{ type: 'text', text: CONTROL_TEXT.requested }] });
 });
 
 describe('protocol server: notifications/cancelled', () => {

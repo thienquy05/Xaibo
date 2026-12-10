@@ -10,7 +10,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ConnectReply, McpAccessWire, McpCandidate, McpCandidateList, McpCandidatesReply, McpGrantReply, McpProjectWire, McpProposeReply, McpSaved } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
-import { accessKey, accessOf, allowReason, canSave, capability, CAUTION, DETAILS, flip, fromSaved, MEASURED, overheadText, previewer, projectKey, projectOf, within } from './mcp-optin.ts';
+import { accessKey, accessOf, allowReason, canAllow, canSave, capability, CAUTION, DETAILS, flip, fromSaved, MEASURED, overheadText, previewer, projectKey, projectOf, within } from './mcp-optin.ts';
 
 export interface McpOptInApi {
   mcpCandidates(list: McpCandidateList, cursor: string | null, filter: string | null): Promise<McpCandidatesReply>;
@@ -122,7 +122,7 @@ export function McpOptIn({ open, edit: given, reload, agent, agentName, profileI
   };
   const allow = async () => {
     previews.cancel(); // V1C-T09f: before the preview is read, so no late preview evicts the one applied
-    if (!access || busy || !estimates) return;
+    if (!access || !canAllow({ access, busy, estimates })) return;
     setBusy(true); setSaid('Applying changes');
     let id = preview && preview.key === key && 'previewId' in preview ? preview.previewId : null;
     try {
@@ -216,7 +216,7 @@ export function McpOptIn({ open, edit: given, reload, agent, agentName, profileI
         <button type="button" className="x-btn x-btn-secondary" aria-disabled={busy || undefined} onClick={() => { if (!busy) close(null, false); }}>Cancel</button>
         {edit && mustReload ? <button type="button" className="x-btn x-btn-secondary" aria-disabled={busy || undefined} onClick={() => void refresh()}>Reload grants</button> : null}
         {edit ? <button type="button" className="x-btn x-btn-primary" aria-disabled={!canSave({ access, busy, mustReload, estimates }) || undefined} aria-busy={busy || undefined} onClick={() => void save()}>Save grants</button>
-          : <button type="button" className="x-btn x-btn-primary" aria-disabled={!access || busy || !estimates || undefined} aria-busy={busy || undefined} onClick={() => void allow()}>Allow access</button>}
+          : <button type="button" className="x-btn x-btn-primary" aria-disabled={!canAllow({ access, busy, estimates }) || undefined} aria-busy={busy || undefined} onClick={() => void allow()}>Allow access</button>}
       </div>
     </dialog>
   );

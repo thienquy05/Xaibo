@@ -5,7 +5,7 @@
 // again on its own connection. The service and the owner decide; this module only asks and maps the answer to a fixed text.
 import type { DatabaseSync } from 'node:sqlite';
 import { liveKey, type LiveKey } from '../../shared/hook-protocol.ts';
-import { fail, int, only, type Json, type ToolResult } from '../envelope.ts';
+import { DENIED, fail, only, refId, type Json, type ToolResult } from '../envelope.ts';
 import { GRANT_FROM, grantWhere, narrow, type Grant } from '../grants.ts';
 import type { ControlAnswer } from '../live.ts';
 
@@ -17,7 +17,7 @@ export const CONTROL_TEXT = {
   'no-turn': 'No turn is running in this session. Nothing was interrupted.',
   busy: 'Xaibo cannot take this interrupt request now. Nothing was interrupted.',
   failed: 'Xaibo could not send the interrupt. Nothing was interrupted.',
-  denied: 'Xaibo access not granted',
+  denied: DENIED,
   unavailable: 'Interrupt outcome unavailable.',
   down: 'Xaibo app not running — nothing interrupted',
   fail: 'Control unavailable — nothing interrupted',
@@ -30,15 +30,12 @@ export const CONTROL_DEF = {
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 };
 
-const REF = /^s[1-9][0-9]{0,15}$/;
 /** The session a control call names, as the service's selector; or the fixed error result (nothing is sent). */
 export function controlTarget(db: DatabaseSync, g: Grant, a: Json): LiveKey | ToolResult {
-  if (!only(a, ['version', 'action', 'ref']) || a.version !== 1 || a.action !== 'interrupt' || typeof a.ref !== 'string' || !REF.test(a.ref) || !int(Number(a.ref.slice(1)))) {
-    return fail('Invalid arguments');
-  }
+  const id = refId(a.ref);
+  if (!only(a, ['version', 'action', 'ref']) || a.version !== 1 || a.action !== 'interrupt' || id === null) return fail('Invalid arguments');
   const scope = narrow(g, {});
   if (scope === 'denied' || scope === 'outside') return fail(CONTROL_TEXT.denied);
-  const id = Number(a.ref.slice(1));
   const w = grantWhere(db, scope);
   const r = db.prepare(`SELECT s.agent, s.profile_id, s.native_session_id FROM ${GRANT_FROM} WHERE s.id = ? AND ${w.where.join(' AND ')}`).get(id, ...w.args) as
     { agent: string; profile_id: string; native_session_id: string } | undefined;
@@ -49,5 +46,5 @@ export function controlTarget(db: DatabaseSync, g: Grant, a: Json): LiveKey | To
 /** The service's answer as the tool's result: requested is the only non-error. */
 export function controlResult(a: ControlAnswer): ToolResult {
   const text = a.kind === 'done' ? CONTROL_TEXT[a.outcome] : CONTROL_TEXT[a.kind];
-  return a.kind === 'done' && a.outcome === 'requested' ? { content: [{ type: 'text', text }] } : { content: [{ type: 'text', text }], isError: true };
+  return a.kind === 'done' && a.outcome === 'requested' ? { content: [{ type: 'text', text }] } : fail(text);
 }

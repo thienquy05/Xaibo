@@ -12,6 +12,7 @@
 // exit); EOF waits for it. A rejected call is -32603.
 import type { Readable, Writable } from 'node:stream';
 import { isObj } from '../shared/ipc.ts';
+import { fail as failed, only } from './envelope.ts';
 import type { Tools } from './tools.ts';
 import { CONTROL_TEXT } from './tools/control.ts';
 
@@ -25,7 +26,6 @@ type Obj = Record<string, unknown>;
 type Frame = { kind: 'request'; id: Id; method: string; params: Obj | undefined } | { kind: 'notification'; method: string; params: Obj | undefined } | { kind: 'response' };
 
 const idOk = (x: unknown): x is Id => Number.isSafeInteger(x) || (typeof x === 'string' && x.length > 0 && x.length <= 256);
-const only = (o: Obj, keys: string[]) => Object.keys(o).every((k) => keys.includes(k));
 const idKey = (id: Id) => `${typeof id === 'number' ? 'n' : 's'}:${id}`;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
@@ -154,7 +154,7 @@ export function serve(o: ServeOptions): void {
       if (f.kind === 'notification') { if (f.method === 'notifications/initialized' && state === 'awaiting-initialized') state = 'ready'; continue; }
       if (f.kind === 'response') continue; // we never send requests
       // V1C-T08a (code review 1): after EOF a queued control call never starts (its requester is gone): answered expired, id released
-      if (ended && f.method === 'tools/call' && f.params?.name === 'control') { answer(f.id, { result: { content: [{ type: 'text', text: CONTROL_TEXT.expired }], isError: true } }); continue; }
+      if (ended && f.method === 'tools/call' && f.params?.name === 'control') { answer(f.id, { result: failed(CONTROL_TEXT.expired) }); continue; }
       const ac = new AbortController();
       let reply: Obj | Promise<Obj>;
       try { reply = respond(f, ac.signal); } catch { reply = fail(-32603, f.id); }

@@ -261,42 +261,44 @@ export async function startSocketServer(o: SocketOptions): Promise<SocketServer>
       if (mcpCounted) mcpOpen--;
       if (held !== null) { const req = held; held = null; o.mcp?.control?.closed(req); } // before the commit: expired (record F r4 section 3)
     });
-    /** The one live op of an MCP connection: re-verified, bound to the hello's revision, answered once, then ended. */
-    const live = (f: unknown) => {
-      const op = parseLiveOp(f);
-      if (!op) { reject('shape'); return; }
-      const g = o.mcp!.verify(mcp!.id, mcp!.credential);
-      if (!g || g.revision !== mcp!.revision || !g.sessions) { reject('auth'); return; }
-      if (!registrationOk(g.id)) { reject('busy'); return; }
-      let a: LiveReply | null;
-      try { a = o.mcp!.live(g, op.sessions); } catch { a = null; }
-      if (!a) { reject('unavailable'); return; }
+    /** An MCP connection's one reply, then the end; a client that never closes cannot hold an MCP slot (record D R2-1). */
+    const endWith = (frame: Record<string, unknown>) => {
       stop();
       answered = true;
-      c.end(encodeFrame({ v: PROTOCOL_VERSION, status: 'ok', as_of: a.as_of, live: a.live }));
-      setTimeout(() => c.destroy(), REJECT_GRACE_MS).unref(); // a client that never closes cannot hold an MCP slot (record D R2-1)
-    };
-    /** The one done frame of a control op, then the end (as a live reply). */
-    const finish = (outcome: string) => {
-      stop();
-      answered = true;
-      c.end(encodeFrame({ v: PROTOCOL_VERSION, status: 'done', outcome }));
+      c.end(encodeFrame(frame));
       setTimeout(() => c.destroy(), REJECT_GRACE_MS).unref();
     };
+    /** An op's shape, then its re-verification bound to the hello's revision (live: a session grant too), then the per-registration
+     *  rate, counted only after verification and keyed by the verified id; null once rejected. */
+    const verified = <T>(op: T | null, needSessions: boolean): { op: T; g: Grant } | null => {
+      if (!op) { reject('shape'); return null; }
+      const g = o.mcp!.verify(mcp!.id, mcp!.credential);
+      if (!g || g.revision !== mcp!.revision || (needSessions && !g.sessions)) { reject('auth'); return null; }
+      if (!registrationOk(g.id)) { reject('busy'); return null; }
+      return { op, g };
+    };
+    /** The one live op of an MCP connection: re-verified, bound to the hello's revision, answered once, then ended. */
+    const live = (f: unknown) => {
+      const v = verified(parseLiveOp(f), true);
+      if (!v) return;
+      let a: LiveReply | null;
+      try { a = o.mcp!.live(v.g, v.op.sessions); } catch { a = null; }
+      if (!a) { reject('unavailable'); return; }
+      endWith({ v: PROTOCOL_VERSION, status: 'ok', as_of: a.as_of, live: a.live });
+    };
+    /** The one done frame of a control op, then the end (as a live reply). */
+    const finish = (outcome: string) => endWith({ v: PROTOCOL_VERSION, status: 'done', outcome });
     /** V1C-T08a (record F r4 section 2): the control op: re-verified at the op and bound to the hello's revision like live; the store
      *  admits (denied, busy, not-controlled answer at once) or holds it: then the connection leaves the MCP concurrency count (the
      *  store caps held requests), its deadline is off, 'pending' goes out and the store's outcome ends it. */
     const control = (f: unknown) => {
-      const op = parseControlOp(f);
-      if (!op) { reject('shape'); return; }
-      const g = o.mcp!.verify(mcp!.id, mcp!.credential);
-      if (!g || g.revision !== mcp!.revision) { reject('auth'); return; }
-      if (!registrationOk(g.id)) { reject('busy'); return; }
+      const v = verified(parseControlOp(f), false);
+      if (!v) return;
       const store = o.mcp!.control;
       if (!store) { finish('unavailable'); return; }
-      const peer = { done: (outcome: string) => { if (held === null) return; held = null; answered = true; c.end(encodeFrame({ v: PROTOCOL_VERSION, status: 'done', outcome })); setTimeout(() => c.destroy(), REJECT_GRACE_MS).unref(); } };
+      const peer = { done: (outcome: string) => { if (held === null) return; held = null; finish(outcome); } }; // stop() is idempotent
       let r: ReturnType<ControlStore['admit']>;
-      try { r = store.admit(g, op.session, peer); } catch { r = { status: 'done', outcome: 'unavailable' }; }
+      try { r = store.admit(v.g, v.op.session, peer); } catch { r = { status: 'done', outcome: 'unavailable' }; }
       if (r.status === 'done') { finish(r.outcome); return; }
       stop();
       held = r.req;

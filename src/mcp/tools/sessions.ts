@@ -4,7 +4,7 @@
 // (row 21 only signals a next page), and the page is built from the answer: lifecycle and health per item, null when absent.
 import type { DatabaseSync } from 'node:sqlite';
 import { GRANT_FROM, grantWhere, narrow, type Filter, type Grant, type Scope } from '../grants.ts';
-import { clean, count, cursors, fail, int, OMITTED, only, page, PAGE, stored, TEXT, type Json, type ToolResult } from '../envelope.ts';
+import { clean, count, cursors, DENIED, fail, int, OMITTED, only, page, PAGE, stored, TEXT, time, type Json, type ToolResult } from '../envelope.ts';
 import { liveHead, type Deferred, type LiveState } from '../live.ts';
 import { liveKey, type LiveKey } from '../../shared/hook-protocol.ts';
 
@@ -45,16 +45,18 @@ export const item = (r: Row, st: Status): Json => build(r, clean, st);
 /** What still fits when nothing else does: every text field OMITTED, built from the raw row without sanitizing (review #5). */
 const minimal = (r: Row, st: Status): Json => build(r, (v) => (v === null || v === undefined ? null : OMITTED), st);
 
-const FILTER_KEYS = ['agents', 'profiles', 'projects', 'since', 'until', 'cursor'];
-const time = (x: unknown) => x === undefined || (int(x) && x >= 0);
+export const FILTER_KEYS = ['agents', 'profiles', 'projects', 'since', 'until', 'cursor'];
 
-/** Validated filter arguments, or the fixed error to answer. */
-export function filtersOf(g: Grant, a: Json): { scope: Scope; since?: number; until?: number } | ToolResult {
+/** Validated filter arguments, or the fixed error to answer. `when`: the since/until terms over sessions as s, with their arguments. */
+export function filtersOf(g: Grant, a: Json): { scope: Scope; since?: number; until?: number; when: { where: string[]; args: number[] } } | ToolResult {
   if (!time(a.since) || !time(a.until)) return fail('Invalid arguments');
   const n = narrow(g, { agents: a.agents, profiles: a.profiles, projects: a.projects } as Filter);
-  if (n === 'denied') return fail('Xaibo access not granted');
+  if (n === 'denied') return fail(DENIED);
   if (n === 'outside') return fail('Outside this grant');
-  return { scope: n, ...(a.since !== undefined ? { since: a.since as number } : {}), ...(a.until !== undefined ? { until: a.until as number } : {}) };
+  const when = { where: [] as string[], args: [] as number[] };
+  if (a.since !== undefined) { when.where.push('coalesce(s.last_activity, s.started_at) >= ?'); when.args.push(a.since as number); }
+  if (a.until !== undefined) { when.where.push('coalesce(s.started_at, s.last_activity) < ?'); when.args.push(a.until as number); }
+  return { scope: n, ...(a.since !== undefined ? { since: a.since as number } : {}), ...(a.until !== undefined ? { until: a.until as number } : {}), when };
 }
 
 export function sessionsTool(db: DatabaseSync, g: Grant, a: Json, now: number): ToolResult | Deferred {
@@ -67,9 +69,7 @@ export function sessionsTool(db: DatabaseSync, g: Grant, a: Json, now: number): 
   const f = filtersOf(g, a);
   if ('content' in f) return f;
   const w = grantWhere(db, f.scope);
-  const where = [...w.where], args: (string | number)[] = [...w.args];
-  if (f.since !== undefined) { where.push('coalesce(s.last_activity, s.started_at) >= ?'); args.push(f.since); }
-  if (f.until !== undefined) { where.push('coalesce(s.started_at, s.last_activity) < ?'); args.push(f.until); }
+  const where = [...w.where, ...f.when.where], args: (string | number)[] = [...w.args, ...f.when.args];
   if (key) {
     if (key.a === null) { where.push('(s.last_activity IS NULL AND s.id > ?)'); args.push(key.id); }
     else { where.push('(s.last_activity < ? OR s.last_activity IS NULL OR (s.last_activity = ? AND s.id > ?))'); args.push(key.a, key.a, key.id); }

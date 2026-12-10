@@ -113,12 +113,14 @@ export function parseMcpHello(x: unknown): McpHello | null {
 }
 
 const KEY = /^[0-9a-f]{16}$/;
+/** Exactly {id >= 1, k: the 16-hex selector}. */
+const liveKeyOk = (e: unknown): e is LiveKey => isObj(e) && Object.keys(e).length === 2 && Number.isSafeInteger(e['id']) && (e['id'] as number) >= 1
+  && typeof e['k'] === 'string' && KEY.test(e['k']);
 /** Exactly {v, op: 'live', sessions: [{id, k}] 0..20, ids unique}. */
 export function parseLiveOp(x: unknown): LiveOp | null {
   if (!isObj(x) || Object.keys(x).length !== 3 || x['v'] !== PROTOCOL_VERSION || x['op'] !== 'live' || !Array.isArray(x['sessions'])) return null;
   const s: unknown[] = x['sessions'];
-  const ok = s.length <= MAX_LIVE && s.every((e) => isObj(e) && Object.keys(e).length === 2 && Number.isSafeInteger(e['id']) && (e['id'] as number) >= 1
-    && typeof e['k'] === 'string' && KEY.test(e['k'])) && new Set(s.map((e) => (e as LiveKey).id)).size === s.length;
+  const ok = s.length <= MAX_LIVE && s.every(liveKeyOk) && new Set(s.map((e) => (e as LiveKey).id)).size === s.length;
   return ok ? (x as unknown as LiveOp) : null;
 }
 
@@ -126,8 +128,7 @@ export function parseLiveOp(x: unknown): LiveOp | null {
 export function parseControlOp(x: unknown): ControlOp | null {
   if (!isObj(x) || Object.keys(x).length !== 5 || x['v'] !== PROTOCOL_VERSION || x['op'] !== 'control' || x['version'] !== 1 || x['action'] !== 'interrupt') return null;
   const s = x['session'];
-  return isObj(s) && Object.keys(s).length === 2 && Number.isSafeInteger(s['id']) && (s['id'] as number) >= 1 && typeof s['k'] === 'string' && KEY.test(s['k'])
-    ? { v: 1, op: 'control', version: 1, action: 'interrupt', session: { id: s['id'] as number, k: s['k'] } } : null;
+  return liveKeyOk(s) ? { v: 1, op: 'control', version: 1, action: 'interrupt', session: { id: s.id, k: s.k } } : null;
 }
 
 /** The selector both sides compute for a session row (sessions.id is reused after a purge; this pins the identity). */

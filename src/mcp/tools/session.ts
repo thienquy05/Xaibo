@@ -6,7 +6,7 @@
 // arguments or results; duration from the linked events as callDuration) and message-scope usage rows.
 import type { DatabaseSync } from 'node:sqlite';
 import { VISIBLE } from '../../service/history/visible.ts';
-import { clean, count, cursors, fail, int, OMITTED, only, page, shrink, stored, TEXT, type Json, type ToolResult } from '../envelope.ts';
+import { clean, count, cursors, DENIED, fail, int, keyset, OMITTED, only, page, refId, shrink, stored, TEXT, type Json, type ToolResult } from '../envelope.ts';
 import { GRANT_FROM, grantWhere, narrow, type Grant } from '../grants.ts';
 import { money, sessionMoney } from '../money.ts';
 import { liveHead, NOT_INCLUDED_HEAD, type Deferred } from '../live.ts';
@@ -14,7 +14,6 @@ import { item, keyOf, ROW_COLS, TEXT_FIELDS, type Row } from './sessions.ts';
 
 const VIEWS = ['summary', 'messages', 'turns', 'tools', 'usage'] as const;
 type View = (typeof VIEWS)[number];
-const REF = /^s[1-9][0-9]{0,15}$/;
 const num = (x: unknown) => (int(x) ? x : null);
 /** An event linked to a call counts when absent, or in this session, main thread, current revision. */
 const MAIN = (e: string) => `(${e}.id IS NULL OR (${e}.session_id = t.session_id AND ${e}.subagent_native_id IS NULL AND ${e}.revision_status = 'current'))`;
@@ -69,17 +68,17 @@ const SUMMARY_COLS = `${ROW_COLS},
 
 export function sessionTool(db: DatabaseSync, g: Grant, a: Json, now: number): ToolResult | Deferred {
   const bad = () => fail('Invalid arguments');
-  if (!only(a, ['ref', 'view', 'cursor']) || typeof a.ref !== 'string' || !REF.test(a.ref) || !int(Number(a.ref.slice(1)))) return bad();
+  const id = refId(a.ref);
+  if (!only(a, ['ref', 'view', 'cursor']) || id === null) return bad();
   const view = (a.view === undefined ? 'summary' : a.view) as View;
   if (!VIEWS.includes(view)) return bad();
   const c = cursors('session', a);
   const k = c.decode();
   const width = view === 'messages' ? 2 : 1;
-  const key = k === undefined ? null : view !== 'summary' && Array.isArray(k) && k.length === width && k.every(int) ? k as number[] : undefined;
+  const key = view === 'summary' && k !== undefined ? undefined : keyset(k, width); // the summary takes no cursor
   if (key === undefined) return bad();
   const scope = narrow(g, {});
-  if (scope === 'denied' || scope === 'outside') return fail('Xaibo access not granted');
-  const id = Number(a.ref.slice(1));
+  if (scope === 'denied' || scope === 'outside') return fail(DENIED);
   const w = grantWhere(db, scope);
   const G = `s.id = ? AND ${w.where.join(' AND ')}`;
   const row = db.prepare(`SELECT ${view === 'summary' ? SUMMARY_COLS : 's.id'} FROM ${GRANT_FROM} WHERE ${G}`).get(id, ...w.args) as Row | undefined;

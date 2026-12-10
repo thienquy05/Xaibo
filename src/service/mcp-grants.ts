@@ -1,17 +1,17 @@
 // V1C-T04 (XAIBO-PROD-752, run 391; setup record E, record B r3 sections 5-6): the service side of MCP grants. The writer
 // (registration, T09, and the grant editor) keeps <dataDir>/mcp-grants.json valid under the reader's own rules: it never
 // overwrites a file it cannot read as ours, checks the whole new file (<= 1 MiB, <= 64 records) before an atomic 0600 write,
-// and changes or removes a record only at the revision the caller read. verifyMcp authenticates the MCP channel (T06 hello and
-// every live request): only the registration's own credential, never report/OTLP tokens or the install token. Callers hold the
+// and changes or removes a record only at the revision the caller read. mcpVerifier (boot) authenticates the MCP channel (T06 hello
+// and every live or control op): only the registration's own credential, never report/OTLP tokens or the install token. Callers hold the
 // integrations operation lock. Widening consent (main's native confirmation) is decided by T09, not here.
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { lstatSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { fileKey, GRANT_FROM, grantWhere, GRANTS_FILE, MAX_BYTES, MAX_RECORDS, parseGrants, readGrants, validRecord, type Grant, type Pair, type Scope } from '../mcp/grants.ts';
+import { GRANT_FROM, grantWhere, GRANTS_FILE, MAX_BYTES, MAX_RECORDS, pairKey, parseGrants, projectKey, readGrants, validRecord, type Access, type Grant, type Pair } from '../mcp/grants.ts';
 import { liveKey, type LiveKey } from '../shared/hook-protocol.ts';
 import type { LiveStatus } from '../shared/ipc.ts';
-import { profileLabel } from './api.ts';
+import { labelOf, type Check } from './mcp-scopes.ts';
 import { atomicWrite, fsyncDir } from './fs-private.ts';
 
 export class GrantError extends Error {
@@ -42,9 +42,8 @@ const announce = (id: string) => { for (const fn of written) { try { fn(id); } c
 export function registrationLabel(db: DatabaseSync, displayName: (agent: string) => string | null, home: string): (c: Pair) => string {
   return (c) => {
     try {
-      const name = displayName(c.agent);
-      const p = db.prepare('SELECT origin, root FROM profiles WHERE id = ? AND agent = ?').get(c.profile, c.agent) as { origin: string; root: string } | undefined;
-      return name && p ? `${name} · ${profileLabel(p.origin, p.root, home)}` : 'Unlabeled registration';
+      const name = displayName(c.agent), p = labelOf(db, home, { kind: 'profile', agent: c.agent, profile: c.profile });
+      return name && p !== null ? `${name} · ${p}` : 'Unlabeled registration';
     } catch { return 'Unlabeled registration'; }
   };
 }
@@ -77,7 +76,7 @@ function at(regs: Grant[], id: string, expectedRevision: number): number {
   return i;
 }
 
-export function updateGrant(dataDir: string, id: string, expectedRevision: number, next: { sessions: Scope | null; usage: string[]; control: boolean }): { revision: number } {
+export function updateGrant(dataDir: string, id: string, expectedRevision: number, next: Access): { revision: number } {
   const regs = stored(dataDir);
   const i = at(regs, id, expectedRevision);
   const rec: Grant = { ...regs[i]!, sessions: next.sessions, usage: next.usage, control: next.control, revision: expectedRevision + 1 };
@@ -108,57 +107,38 @@ export function dropGrant(dataDir: string, id: string): boolean {
   return true;
 }
 
-type Access = { sessions: Scope | null; usage: string[]; control: boolean };
-const pairKey = (p: Pair) => `${p.agent}\u{0}${p.profile}`;
-const projectKey = (p: Scope['projects'][number]) => `${p.kind}\u{0}${p.kind === 'project' ? p.uid : p.kind === 'repo' ? p.key : p.path}`;
+/** The identities (profiles, projects, usage keys) in `next` that `old` does not hold; `old` null holds none. */
+export function added(old: Access | null, next: Access): Check[] {
+  const ps = new Set((old?.sessions?.profiles ?? []).map(pairKey)), js = new Set((old?.sessions?.projects ?? []).map(projectKey)), us = new Set(old?.usage ?? []);
+  return [...(next.sessions?.profiles ?? []).filter((p) => !ps.has(pairKey(p))).map((p): Check => ({ kind: 'profile', agent: p.agent, profile: p.profile })),
+    ...(next.sessions?.projects ?? []).filter((p) => !js.has(projectKey(p))).map((p): Check => ({ kind: 'project', project: p })),
+    ...next.usage.filter((k) => !us.has(k)).map((k): Check => ({ kind: 'usage', key: k }))];
+}
 /** V1C-T09a (record G r4 section 11 X4): anything that is not a subset of `old` is widening (control on, an added usage key, profile or
- *  project, a scope where there was none); a narrowing commits without main's confirmation, so this errs toward widening. */
+ *  project, a scope where there was none); a narrowing commits without main's confirmation, so this errs toward widening. The control
+ *  and null-to-scope lines stay explicit: they hold even for an invalid `next` (empty lists over null). */
 export function widens(old: Access, next: Access): boolean {
   if (next.control && !old.control) return true;
-  const usage = new Set(old.usage);
-  if (next.usage.some((k) => !usage.has(k))) return true;
-  if (!next.sessions) return false;
-  if (!old.sessions) return true;
-  const ps = new Set(old.sessions.profiles.map(pairKey)), js = new Set(old.sessions.projects.map(projectKey));
-  return next.sessions.profiles.some((p) => !ps.has(pairKey(p))) || next.sessions.projects.some((p) => !js.has(projectKey(p)));
+  if (old.sessions === null && next.sessions !== null) return true;
+  return added(old, next).length > 0;
 }
 
-/** V1C-T06 (record D r3 section 2): the MCP channel's verifier. The parsed file is cached on its identity: a cheap lstat per call;
- *  a different key re-reads with the reader's checks, the cached key taken from fstat of the very fd read. An invalid file is
- *  cached as deny-all (never "no grants"); an absent one denies and caches nothing. Memory only; nothing here is logged.
- *  verify: the registration's current record when `credential` is its own MCP credential, else null; a missing id is compared
- *  against a dummy digest so it takes the same path. The record returned holds the credential: callers never echo it. */
-export function mcpVerifier(dataDir: string): { verify(id: string, credential: string): Grant | null; readonly reads: number } {
-  const file = path.join(dataDir, GRANTS_FILE);
-  let cache: { key: string; regs: Map<string, { g: Grant; digest: Buffer }> | null } | null = null;
-  let reads = 0;
-  const load = (): Map<string, { g: Grant; digest: Buffer }> | null => {
-    let key: string;
-    try { key = fileKey(lstatSync(file, { bigint: true })); } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') { cache = null; return new Map(); }
-      return null;
-    }
-    if (cache?.key === key) return cache.regs;
-    reads++;
-    let readKey: string | null = null;
-    const regs = readGrants(dataDir, (k) => { readKey = k; });
-    const map = regs ? new Map(regs.map((g) => [g.id, { g, digest: sha256(g.credential) }])) : null;
-    if (readKey !== null) cache = { key: readKey, regs: map };
-    return map;
-  };
+/** V1C-T06 (record D r3 section 2): the MCP channel's verifier. V1C-CL P3 (departs from record D r3 section 2's identity cache, for
+ *  Codex): every verify re-reads the grant file with the reader's checks (<= 1 MiB; xaibo-mcp reads it per call too), never before
+ *  the 43-character credential check; an unreadable or invalid file denies every id (never "no grants"), an absent
+ *  one holds none. Memory only; nothing here is logged. verify: the registration's current record when `credential` is its own MCP
+ *  credential, else null; a missing id is compared against a dummy digest so it takes the same path. The record returned holds the
+ *  credential: callers never echo it. */
+export function mcpVerifier(dataDir: string): { verify(id: string, credential: string): Grant | null } {
   return {
     verify(id, credential) {
       if (typeof credential !== 'string' || credential.length !== 43) return null;
-      const r = load()?.get(id) ?? null;
-      const ok = timingSafeEqual(sha256(credential), r ? r.digest : DUMMY);
-      return ok && r ? r.g : null;
+      const r = readGrants(dataDir)?.find((g) => g.id === id) ?? null;
+      const ok = timingSafeEqual(sha256(credential), r ? sha256(r.credential) : DUMMY);
+      return ok && r ? r : null;
     },
-    get reads() { return reads; },
   };
 }
-
-/** One check without a cache (tests, one-off callers). */
-export const verifyMcp = (dataDir: string, id: string, credential: string): Grant | null => mcpVerifier(dataDir).verify(id, credential);
 
 /** V1C-T08a (record F r4 section 3): the control store's resolve: the row under the record-B predicate with the verified grant on the
  *  service connection whose liveKey is k (a row id reused after a purge never matches), with its session key and stored title. */
