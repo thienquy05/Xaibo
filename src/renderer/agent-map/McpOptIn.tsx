@@ -10,7 +10,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ConnectReply, McpCandidate, McpCandidatesReply, McpGrantReply, McpProjectWire, McpProposeReply, McpSaved } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
-import { accessKey, accessOf, allowReason, capability, CAUTION, DETAILS, fromSaved, MEASURED, overheadText, previewer, projectKey, projectOf, scopeLine } from './mcp-optin.ts';
+import { accessKey, accessOf, allowReason, canSave, capability, CAUTION, DETAILS, fromSaved, MEASURED, overheadText, previewer, projectKey, projectOf, scopeLine } from './mcp-optin.ts';
 
 export interface McpOptInApi {
   mcpCandidates(list: 'profiles' | 'projects' | 'usage', cursor: string | null, filter: string | null): Promise<McpCandidatesReply>;
@@ -101,7 +101,7 @@ export function McpOptIn({ open, edit: given, reload, agent, agentName, profileI
   const editFail = (code: string) => GRANT.get(code) ?? `Couldn't save grants (${code}). Your edits are kept.`;
   /** V1C-T09c: Save grants: narrowing saves at the revision read; widening goes to main's native confirmation. Edits stay on a refusal. */
   const save = async () => {
-    if (!access || busy || !current || mustReload) return;
+    if (!access || !current || !canSave({ access, busy, mustReload, estimates })) return;
     setBusy(true); setSaid('Applying changes');
     let r: McpProposeReply | McpGrantReply;
     try {
@@ -117,7 +117,7 @@ export function McpOptIn({ open, edit: given, reload, agent, agentName, profileI
   const refresh = async () => {
     if (!reload || busy) return;
     setBusy(true); setSaid('Loading grants');
-    const e = await reload().catch(() => null);
+    const e = await within(reload()).catch(() => null); // c1: a reload that never answers times out; the draft is kept
     setBusy(false);
     if (!e || e.profileId !== profileId) { setSaid("Still couldn't load grants. Your edits are kept."); return; }
     setFresh(e); setMustReload(false); setSaid(`Current grant loaded (revision ${e.revision}). Review your edits, then save.`);
@@ -165,9 +165,10 @@ export function McpOptIn({ open, edit: given, reload, agent, agentName, profileI
           {shown.length > 8 || projects.next !== null || filter ? <label className="x-field">Filter projects<input type="search" value={filter} maxLength={128} onChange={(e) => setFilter(e.target.value)} /></label> : null}
           {status(projects, 'No projects available', 'projects', filter || null)}
           {shown.map(({ c, p }, i) => (
-            <label key={projectKey(p)} className="x-radio"><input ref={i === 0 ? first : undefined} type="checkbox" checked={picked.some((x) => projectKey(x) === projectKey(p))} onChange={() => toggle(p)} />
-              {visible(c.label)}{twice.has(c.label) && 'why' in c ? <span className="x-hint"> — {visible(c.why)}</span> : null}
-              <details className="x-mcp-why"><summary>Why grouped</summary><span>{visible('why' in c ? c.why : '')}</span></details></label>
+            <div key={projectKey(p)} className="x-radio">{/* R-c-5: Why grouped beside the checkbox's label, never inside it */}
+              <label className="x-radio"><input ref={i === 0 ? first : undefined} type="checkbox" checked={picked.some((x) => projectKey(x) === projectKey(p))} onChange={() => toggle(p)} />
+                {visible(c.label)}{twice.has(c.label) && 'why' in c ? <span className="x-hint"> — {visible(c.why)}</span> : null}</label>
+              <details className="x-mcp-why"><summary>Why grouped</summary><span>{visible('why' in c ? c.why : '')}</span></details></div>
           ))}
           {more('projects', projects, filter || null)}
           {current ? current.items.filter((i) => !i.available && i.kind !== 'usage' && i.kind !== 'profile').map((i) => { const p = projectOf(i as never); return p ? ( /* S3: kept until removed */
@@ -216,7 +217,7 @@ export function McpOptIn({ open, edit: given, reload, agent, agentName, profileI
       <div className="x-dialog-actions">
         <button type="button" className="x-btn x-btn-secondary" aria-disabled={busy || undefined} onClick={() => { if (!busy) close(null, false); }}>Cancel</button>
         {edit && mustReload && reload ? <button type="button" className="x-btn x-btn-secondary" aria-disabled={busy || undefined} onClick={() => void refresh()}>Reload grants</button> : null}
-        {edit ? <button type="button" className="x-btn x-btn-primary" aria-disabled={!access || busy || mustReload || undefined} aria-busy={busy || undefined} onClick={() => void save()}>Save grants</button>
+        {edit ? <button type="button" className="x-btn x-btn-primary" aria-disabled={!canSave({ access, busy, mustReload, estimates }) || undefined} aria-busy={busy || undefined} onClick={() => void save()}>Save grants</button>
           : <button type="button" className="x-btn x-btn-primary" aria-disabled={!access || busy || !estimates || undefined} aria-busy={busy || undefined} onClick={() => void allow()}>Allow access</button>}
       </div>
     </dialog>

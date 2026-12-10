@@ -13,7 +13,7 @@ import { UNAVAILABLE, type Deferred, type LiveAnswer, type LiveSource } from './
 import type { Grant } from './grants.ts';
 import { CONTROL_DEF, CONTROL_TEXT, controlResult, controlTarget } from './tools/control.ts';
 import { searchTool } from './tools/search.ts';
-import { usageTool } from './tools/usage.ts';
+import { usageDenied, usageTool } from './tools/usage.ts';
 import { sessionTool } from './tools/session.ts';
 import { sessionsTool } from './tools/sessions.ts';
 
@@ -69,6 +69,7 @@ export function mcpTools(o: { db: ReadDb; grant: () => Grant | null; live?: Live
       const reader = READERS[name];
       if (reader) {
         if (Object.keys(args).some((x) => !KEYS[name]!.includes(x))) return error('Invalid arguments');
+        if (name === 'usage' && usageDenied(g, args)) return error(DENIED); // R-ab2-2: an ungranted usage kind, before the store is opened
         const r = o.db.read((db) => reader(db, g, args, Date.now()));
         if (!r.ok) return error(FAILED[r.error]);
         const v = r.value;

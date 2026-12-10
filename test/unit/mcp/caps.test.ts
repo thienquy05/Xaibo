@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, describe, test } from 'node:test';
 import { sanitize } from '../../../src/shared/sanitize.ts';
+import { capped, ok, page } from '../../../src/mcp/envelope.ts';
 import { closeAll, grantOf, mcpStore, R1, refsOf, scopeOf, toolsOn } from './helpers.ts';
 
 const CAP = 8192;
@@ -118,5 +119,24 @@ describe('sessions and summary: caps on escape-heavy fields [S5-7]', () => {
     const s = await mcpStore();
     const t = toolsOn(s.file, grant);
     for (const a of [{ ref: 's1' }, { ref: 'x'.repeat(5000) }, { nope: 'y'.repeat(5000) }]) assert.ok(t.call('session', a).bytes <= CAP);
+  });
+});
+
+describe('page(): the candidate is measured as the final result [R-ab2-1, EC-34]', () => {
+  test('a full page whose truncated:true candidate is exactly 8192 bytes is never replaced by "result too large" (truncated:false is one byte longer)', () => {
+    // 21 rows: all 20 taken items fit, one more exists, so the final result is truncated:false with a next cursor
+    const rows = Array.from({ length: 21 }, (_, i) => i);
+    const next = (r: number) => `c${r}`;
+    const lens = rows.map(() => 300);
+    const items = (n: number) => rows.slice(0, n).map((r) => ({ t: 'x'.repeat(lens[r]!) }));
+    const candidate = () => Buffer.byteLength(JSON.stringify(ok({ items: items(20), truncated: true, next: next(19) })));
+    lens[19]! += CAP - candidate(); // one ASCII character is one byte
+    assert.equal(candidate(), CAP, 'the 20-item candidate measured with truncated:true is exactly at the cap');
+    assert.equal(Buffer.byteLength(JSON.stringify(ok({ items: items(20), truncated: false, next: next(19) }))), CAP + 1, 'the same page with truncated:false is one byte over');
+    const r = capped(page({}, rows, { item: (x) => ({ t: 'x'.repeat(lens[x]!) }), minimal: () => ({ t: '' }), next }));
+    assert.equal(r.isError, undefined, r.content[0]!.text.slice(0, 80));
+    assert.ok(Buffer.byteLength(JSON.stringify(r)) <= CAP);
+    const j = JSON.parse(r.content[0]!.text) as { items: unknown[]; next?: string; truncated: boolean };
+    assert.ok(j.items.length >= 19 && typeof j.next === 'string', 'the page still carries its items and a cursor');
   });
 });

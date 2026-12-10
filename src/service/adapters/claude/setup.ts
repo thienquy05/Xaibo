@@ -752,12 +752,13 @@ export function mcpPluginRegistered(configDir: string, dataDir: string, profileK
 }
 
 // [N6]/M1: evidence snapshot. For settings.json and both registries a hash per top-level key (and per child of the containers that hold
-// plugin and marketplace refs); for .claude.json its hash and top-level key names; the backups/ file names. Never a value or a byte.
+// plugin and marketplace refs); for .claude.json its hash, top-level key names and (b13) a hash per top-level key; the backups/ file
+// names. Never a value or a byte.
 const SNAP_FILES = ['settings.json', 'plugins/known_marketplaces.json', 'plugins/installed_plugins.json'] as const;
 const EXPAND: Record<string, string[]> = { 'settings.json': ['enabledPlugins', 'extraKnownMarketplaces'], 'plugins/installed_plugins.json': ['plugins'], 'plugins/known_marketplaces.json': [] };
 const CONTAINER = 'container';
 const MAX_REPORT = 256;
-interface Snapshot { v: 1; files: Record<string, Record<string, string> | null>; claude: { hash: string; keys: string[] } | null; backups: string[] }
+interface Snapshot { v: 1; files: Record<string, Record<string, string> | null>; claude: { hash: string; keys: string[]; prints?: Record<string, string> } | null; backups: string[] }
 const seg = (k: string) => '/' + k.replaceAll('~', '~0').replaceAll('/', '~1');
 function prints(doc: JsonObj, expand: string[]): Record<string, string> {
   const out: Record<string, string> = {};
@@ -779,7 +780,7 @@ function snapshotOf(configDir: string): Snapshot {
     let v: unknown;
     try { v = JSON.parse(c.bytes.toString('utf8')); } catch { return fail('invalid-json'); }
     if (!isObj(v)) fail('layout');
-    claude = { hash: sha(c.bytes), keys: Object.keys(v as JsonObj).sort() };
+    claude = { hash: sha(c.bytes), keys: Object.keys(v as JsonObj).sort(), prints: prints(v as JsonObj, []) };
   }
   let backups: string[] = [];
   try { backups = readdirSync(path.join(configDir, 'backups')).sort().slice(0, 1000); } catch { /* none */ }
@@ -835,7 +836,12 @@ function evidence(o: PluginOptions, pre: Snapshot | null, claudeKey?: string): E
     const added = now.claude.keys.filter((k) => !pre.claude!.keys.includes(k)), gone = pre.claude.keys.filter((k) => !now.claude!.keys.includes(k));
     for (const k of added) (claudeKey === undefined || k === claudeKey ? residue : changes).push('.claude.json#' + seg(k));
     changes.push(...gone.map((k) => '.claude.json#' + seg(k)));
-    if (!added.length && !gone.length && pre.claude.hash !== now.claude.hash) changes.push('.claude.json'); // L3: reported, never blocking
+    // b13: an existing key whose value changed, by pointer (a snapshot without per-key hashes reports the file); the added key is residue
+    const p0 = pre.claude.prints, p1 = now.claude.prints;
+    const changed = p0 && p1 ? pre.claude.keys.filter((k) => now.claude!.keys.includes(k) && p0[seg(k)] !== p1[seg(k)]) : [];
+    changes.push(...changed.map((k) => '.claude.json#' + seg(k)));
+    // L3: reported, never blocking; GC-1 review 3: a snapshot without per-key hashes cannot attribute a change next to an added key: report the file
+    if (!changed.length && pre.claude.hash !== now.claude.hash && (!(p0 && p1) || (!added.length && !gone.length))) changes.push('.claude.json');
   }
   try { lstatSync(path.join(o.configDir, 'plugins', 'cache', MCP_MARKETPLACE)); residue.push('plugins/cache'); } catch { /* none */ }
   if (now.backups.some((n) => !pre.backups.includes(n))) residue.push('backups');
@@ -989,6 +995,12 @@ export async function uninstallMcpPlugin(o: PluginOptions): Promise<McpPluginRem
   if (entry.phase === 'prepare') {
     confine(o);
     if (mcpLeftovers(o.configDir).length) return { result: 'unchanged', residue: mcpLeftovers(o.configDir), conflicts: [{ pointer: MCP_OWNERSHIP }], kept: [], changes: [] };
+    const ev = capped(evidence(o, snap, entry.claudeKey));
+    return { result: 'removed', ...ev, conflicts: [], kept: mcpCleanup(o, entry, dir, ev) };
+  }
+  // R-b1-1: no Claude trace left (removed through Claude itself): no CLI step can run, so cleanup goes ahead without one, before the
+  // owned-file check (which guards CLI steps only); a missing plugin dir is fine and a changed or extra owned file is kept and reported
+  if (!mcpLeftovers(o.configDir).length) {
     const ev = capped(evidence(o, snap, entry.claudeKey));
     return { result: 'removed', ...ev, conflicts: [], kept: mcpCleanup(o, entry, dir, ev) };
   }

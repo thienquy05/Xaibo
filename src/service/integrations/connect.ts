@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isProfileKey } from '../../shared/hook-protocol.ts';
-import { APPLY_ITEMS, isObj, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type McpView, type RemovalItem, type NotifyView, type TelemetryView } from '../../shared/ipc.ts';
+import { APPLY_ITEMS, isObj, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type McpView, type RemovalItem, type RemovalSummary, type NotifyView, type TelemetryView } from '../../shared/ipc.ts';
 import { agyHooksFile, checkAgyInstall } from '../adapters/agy/setup.ts';
 import {
   deployShim, installMcpPlugin, installPlugin, MCP_PLUGIN_REF, PLUGIN_REF, pluginHooks, previewMcpPlugin, previewPlugin, teePlan, uninstallMcpPlugin, uninstallPlugin, type PluginOptions, type PluginPreview,
@@ -106,7 +106,7 @@ export type ConnectResult = { status: 'applied'; entries: string[]; trustSteps: 
   | Refused | (Outcome & { status: 'partial'; code: string });
 export interface Outcome {
   status: 'disconnected' | 'partial';
-  reverted: { entry: string; route: Route; result: string }[];
+  reverted: { entry: string; route: Route; result: string; summary?: RemovalSummary }[];
   conflicts: { entry: string; route: Route; pointer: string }[];
   /** reason: refused (outside the writable roots), blocked (a newer entry on that file stopped), plugin (part 2), or an error code */
   remaining: { entry: string; route: Route; reason: string }[];
@@ -486,7 +486,8 @@ export function createConnect(ctx: ConnectContext) {
 
   /** V1C-J-E2 [M6] (security review S4, S5): the grant is already revoked; removal through `claude plugin` with the auto-detected Claude
    *  only (never a renderer-chosen or the recorded executable), bound by the engine only when a CLI step will run, so a prepare or cleanup
-   *  entry, or one with nothing left, needs no Claude. The engine's residue and change labels stay out of the result (J-R surfaces them). */
+   *  entry, or one with nothing left, needs no Claude. The engine's residue and change labels stay out of the result; b12: the reverted
+   *  item carries their counts and the evidence status only. */
   async function removeMcpPlugin(e: ManifestEntry, dir: string, b: Bounds, out: Outcome, stop: (reason: string) => void, block: () => void) {
     const at = { entry: e.id, route: e.route };
     if (!e.profileKey || !e.phase) return stop('legacy');
@@ -499,7 +500,8 @@ export function createConnect(ctx: ConnectContext) {
       out.conflicts.push(...r.conflicts.map((c) => ({ ...at, pointer: MCP_OWNED_POINTERS.has(c.pointer) ? c.pointer : 'other' })));
       if (r.result === 'unchanged') return stop(r.residue.length && !r.conflicts.length ? 'residue' : 'conflict');
       if (readManifest(ctx.dataDir).some((x) => x.id === e.id)) return stop('partial');
-      out.reverted.push({ ...at, result: r.result });
+      const summary: RemovalSummary = { residue: r.residue.length, changes: r.changes.length, kept: r.kept.length, evidence: r.evidence ?? 'missing', ...(r.omitted ? { omitted: r.omitted } : {}) };
+      out.reverted.push({ ...at, result: r.result, summary });
       if (r.conflicts.length) block();
     } catch (err) { stop(err instanceof ConfigError ? err.code : 'failed'); }
   }
@@ -1213,7 +1215,8 @@ export function createConnect(ctx: ConnectContext) {
     try { return fn(); } finally { lock.release(); }
   }
 
-  /** The row's view: counts and enums only. Claude waits for C1 (T09d); Gemini CLI and agy are not verified. */
+  /** The row's view: counts and enums only. Codex, agy and Claude (its plugin route; a real Claude profile is pending-qualification while
+   *  MCP_PLUGIN_REAL is false); any other agent is not verified. */
   function mcpView(p: Profile): McpView {
     const estimates = mcpEstimate();
     if (!isMcpAgent(p.agent)) return { offer: { state: 'not-verified' }, entry: null, grant: null, estimates };

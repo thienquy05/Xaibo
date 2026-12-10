@@ -61,7 +61,8 @@ export function page<T>(head: Json, rows: T[], o: { item: (r: T) => Json; minima
   const items: Json[] = [];
   let last: T | undefined;
   for (const r of take) {
-    const fits = (it: Json) => size(ok({ ...head, items: [...items, it], truncated: true, next: o.next(r) })) <= CAP;
+    // R-ab2-1: measured with truncated: false, the longer final shape; the final result is checked again below
+    const fits = (it: Json) => size(ok({ ...head, items: [...items, it], truncated: false, next: o.next(r) })) <= CAP;
     const it = o.item(r);
     if (fits(it)) items.push(it);
     else if (items.length > 0) break;
@@ -73,9 +74,13 @@ export function page<T>(head: Json, rows: T[], o: { item: (r: T) => Json; minima
     last = r;
   }
   if (take.length > 0 && last === undefined) return fail('Xaibo result too large');
-  const truncated = items.length < take.length;
-  const next = last !== undefined && (truncated || more) ? o.next(last) : o.tail;
-  return ok({ ...head, items, truncated, ...(next ? { next } : {}) });
+  // the final shape (a tail cursor, the truncation flag) is measured too: the last item is dropped until it fits, so the page is never replaced by "too large"
+  for (let n = items.length; ; n--) {
+    const truncated = n < take.length;
+    const next = n > 0 && (truncated || more) ? o.next(take[n - 1]!) : o.tail;
+    const res = ok({ ...head, items: items.slice(0, n), truncated, ...(next ? { next } : {}) });
+    if (size(res) <= CAP || n <= 1) return res;
+  }
 }
 
 const canonical = (x: unknown): string => (Array.isArray(x) ? `[${x.map(canonical).join(',')}]`

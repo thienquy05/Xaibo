@@ -7,6 +7,7 @@ import { parseMcpView, parsePortMessage, parsePortRequest, type IntegrationDetai
 import { mcpRows } from '../../../src/renderer/agent-map/integration-panel.ts';
 import { accessOf, allowReason, capability, CAUTION, DETAILS, fromSaved, MEASURED, overheadText, previewer, scopeLine, TOO_MANY } from '../../../src/renderer/agent-map/mcp-optin.ts';
 import type { McpControlEntry } from '../../../src/shared/ipc.ts';
+import * as optinModel from '../../../src/renderer/agent-map/mcp-optin.ts'; // c3: canSave is an intended export; a namespace import keeps the other tests running
 import { answerIntegrations, type Connect } from '../../../src/service/integrations-ipc.ts';
 
 const P = '00000000-0000-4000-8000-0000000f9101', E = '00000000-0000-4000-8000-0000000f91e1', PV = '00000000-0000-4000-8000-0000000f91a1';
@@ -198,7 +199,9 @@ test('T09c editor: the saved grant rebuilds the selection exactly; unavailable i
   const items = [{ kind: 'profile' as const, agent: 'codex', profile: P, label: 'Default', available: true }, { kind: 'repo' as const, key: '/r/.git', label: 'r', why: 'Repository /r/.git', available: true },
     { kind: 'cwd' as const, path: '/gone', label: '/gone', why: 'Folder /gone', available: false }, { kind: 'usage' as const, key: 'k1', label: 'k1', available: false }];
   assert.deepEqual(fromSaved(items, true, 'codex', P), { agent: 'codex', profile: P, readable: [{ agent: 'codex', profile: P }], projects: [{ kind: 'repo', key: '/r/.git' }, { kind: 'cwd', path: '/gone' }], usageOn: true, usage: ['k1'], control: true });
-  assert.deepEqual(fromSaved([], false, 'codex', P), { agent: 'codex', profile: P, readable: [], projects: [], usageOn: false, usage: [], control: false });
+  // R-c-1: with no saved profile items, readable falls back to the requesting profile (as a fresh opt-in), never an empty list
+  assert.deepEqual(fromSaved([], false, 'codex', P), { agent: 'codex', profile: P, readable: [{ agent: 'codex', profile: P }], projects: [], usageOn: false, usage: [], control: false });
+  assert.deepEqual(fromSaved([items[3]!], false, 'codex', P).readable, [{ agent: 'codex', profile: P }], 'a usage-only grant');
 });
 
 test('T09c ports: mcpGrant pages and mcpPropose; replies carry no credential or registration id', () => {
@@ -262,3 +265,17 @@ test('V1C-T09f: allow() cancels the pending preview before anything else; the pr
   assert.equal((src.match(/if \(current\(\) && keyRef\.current === key\)/g) ?? []).length, 2); // both reply paths check the generation
 });
 
+type CanSave = (o: { access: ReturnType<typeof accessOf>; busy: boolean; mustReload: boolean; estimates: { read: number; control: number } | null }) => boolean;
+test('c3: Save grants needs the selected definition estimate (design §6.17.2): unavailable estimates disable Save as they disable Allow access', () => {
+  const canSave = (optinModel as unknown as { canSave?: CanSave }).canSave;
+  assert.equal(typeof canSave, 'function', 'mcp-optin.ts exports canSave({ access, busy, mustReload, estimates })');
+  for (const control of [false, true]) {
+    const access = accessOf({ agent: 'codex', profile: P, projects: [{ kind: 'repo', key: '/r/.git' }], usageOn: false, usage: [], control });
+    const ready = { access, busy: false, mustReload: false, estimates: EST };
+    assert.equal(canSave!(ready), true, 'control ' + control);
+    assert.equal(canSave!({ ...ready, estimates: null }), false, 'estimates unavailable, control ' + control);
+    assert.equal(canSave!({ ...ready, access: null }), false);
+    assert.equal(canSave!({ ...ready, busy: true }), false);
+    assert.equal(canSave!({ ...ready, mustReload: true }), false);
+  }
+});

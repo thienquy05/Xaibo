@@ -20,6 +20,17 @@ const KEYS: Record<string, string[]> = {
 const refId = (x: unknown, re: RegExp) => (typeof x === 'string' && re.test(x) && int(Number(x.slice(1))) ? Number(x.slice(1)) : null);
 const keyOf = (k: unknown, width: number) => (k === undefined ? null : Array.isArray(k) && k.length === width && k.every(int) ? k as number[] : undefined);
 const DENIED = () => fail('Xaibo access not granted');
+const time = (x: unknown) => x === undefined || (int(x) && x >= 0);
+
+/** R-ab2-2: a call the reader would answer access-denied (its arguments valid, its kind not granted), so mcpTools answers before the
+ *  store is opened; any other call reaches the read, whose own checks (kept) answer it as before. */
+export function usageDenied(g: Grant, a: Json): boolean {
+  const kind = a.kind;
+  if (typeof kind !== 'string' || !Object.hasOwn(KEYS, kind) || !only(a, KEYS[kind]!) || (kind === 'sessions' ? g.sessions !== null : g.usage.length > 0)) return false;
+  const key = keyOf(cursors('usage', a).decode(), kind === 'history' ? 2 : 1);
+  return key !== undefined && (kind === 'sessions' ? a.ref === undefined || refId(a.ref, REF) !== null
+    : kind === 'scopes' || (refId(a.scope, SCOPE) !== null && typeof a.stream === 'string' && a.stream.length > 0 && a.stream.length <= 128 && time(a.since) && time(a.until)));
+}
 
 export function usageTool(db: DatabaseSync, g: Grant, a: Json, now: number): ToolResult {
   const bad = () => fail('Invalid arguments');
@@ -94,7 +105,6 @@ function scopesKind(db: DatabaseSync, g: Grant, _a: Json, now: number, c: C): To
 function historyKind(db: DatabaseSync, g: Grant, a: Json, now: number, c: C): ToolResult {
   const key = keyOf(c.decode(), 2);
   const id = refId(a.scope, SCOPE);
-  const time = (x: unknown) => x === undefined || (int(x) && x >= 0);
   if (key === undefined || id === null || typeof a.stream !== 'string' || a.stream.length === 0 || a.stream.length > 128 || !time(a.since) || !time(a.until)) return fail('Invalid arguments');
   if (g.usage.length === 0) return DENIED();
   const keys = JSON.stringify(g.usage);

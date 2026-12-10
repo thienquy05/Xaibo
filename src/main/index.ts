@@ -2,7 +2,7 @@
 // Close hides the window and collection continues; Quit stops the service, then exits. The service is supervised
 // (P1-T06): restarted with backoff, a fresh port brokered to the renderer after every start and every page load.
 import { app, BrowserWindow, dialog, ipcMain, Menu, MessageChannelMain, Notification, powerMonitor, shell, utilityProcess } from 'electron';
-import type { MessageBoxOptions, MessagePortMain, Tray } from 'electron';
+import type { MessageBoxOptions, MessagePortMain, OpenDialogOptions, SaveDialogOptions, Tray } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -89,6 +89,9 @@ function start(dataDir: string) {
   // V1C-T08b (security review M1): native sheets open on our window, so an MCP interrupt dialog never queues behind another one
   let modals = 0;
   const box = async (w: BrowserWindow, o: MessageBoxOptions) => { modals++; try { return await dialog.showMessageBox(w, o); } finally { modals--; } };
+  // R-c-4: the window's file sheets count too
+  const openSheet = async (w: BrowserWindow, o: OpenDialogOptions) => { modals++; try { return await dialog.showOpenDialog(w, o); } finally { modals--; } };
+  const saveSheet = async (w: BrowserWindow, o: SaveDialogOptions) => { modals++; try { return await dialog.showSaveDialog(w, o); } finally { modals--; } };
   let pageReady = false; // a port sent to a loading page is lost; did-finish-load sends one
   const sendPort = () => {
     if (!win || !pageReady) return;
@@ -100,7 +103,7 @@ function start(dataDir: string) {
   const grants = grantFlow({
     pickExecutable: async () => {
       if (!win || win.isDestroyed()) return null;
-      const r = await dialog.showOpenDialog(win, { title: 'Choose the agent executable to grant', properties: ['openFile'] });
+      const r = await openSheet(win, { title: 'Choose the agent executable to grant', properties: ['openFile'] });
       return r.canceled ? null : r.filePaths[0] ?? null;
     },
     realpath: (p) => realpathSync.native(p),
@@ -209,7 +212,7 @@ function start(dataDir: string) {
     confirm: (d) => sheet(d, false),
     pickFolder: async () => {
       if (!win || win.isDestroyed()) return null;
-      const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+      const r = await openSheet(win, { properties: ['openDirectory', 'createDirectory'] });
       return r.canceled ? null : r.filePaths[0] ?? null;
     },
     // ponytail: protocol channels block removal only while main runs (live cwds, no durable reservation for protocol launches);
@@ -519,7 +522,7 @@ function start(dataDir: string) {
     saving = true;
     try {
       const opts = { title: 'Save diagnostics', defaultPath: 'xaibo-diagnostics.json' };
-      const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+      const r = win ? await saveSheet(win, opts) : await dialog.showSaveDialog(opts);
       if (r.canceled || !r.filePath) return 'canceled';
       writeBundle(r.filePath, buildBundle({
         app: { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
@@ -564,7 +567,7 @@ function start(dataDir: string) {
   // JSON file and the service reads and validates it (bounded). Importing grants nothing.
   ipcMain.on('import-catalog', (e) => {
     if (!win || !fromOurWindow(e, win)) return; // import review L2: our window's main frame only
-    void dialog.showOpenDialog(win, { title: 'Choose an agent catalog entry', properties: ['openFile'], filters: [{ name: 'Agent catalog entry', extensions: ['json'] }] }).then((r) => {
+    void openSheet(win, { title: 'Choose an agent catalog entry', properties: ['openFile'], filters: [{ name: 'Agent catalog entry', extensions: ['json'] }] }).then((r) => {
       const file = r.filePaths[0];
       if (!r.canceled && file) supervisor.send({ v: IPC_VERSION, type: 'importCatalog', path: file });
     });
@@ -623,7 +626,7 @@ function start(dataDir: string) {
     switch (ask.op) {
       case 'intakeOpen': {
         if (!win || win.isDestroyed()) return { status: 'refused', code: 'unavailable' };
-        const r = await dialog.showOpenDialog(win, { title: 'Choose the repository for this mission', properties: ['openDirectory'] });
+        const r = await openSheet(win, { title: 'Choose the repository for this mission', properties: ['openDirectory'] });
         const pick = r.filePaths[0];
         if (r.canceled || !pick) return { status: 'cancelled' };
         let worktree: string;
@@ -716,7 +719,7 @@ function start(dataDir: string) {
   });
   ipcMain.on('set-agent-path', (e, agent: unknown) => {
     if (!win || e.sender !== win.webContents || typeof agent !== 'string' || !AGENT_ID.test(agent)) return;
-    void dialog.showOpenDialog(win, { title: 'Choose the agent executable', properties: ['openFile'] }).then((r) => {
+    void openSheet(win, { title: 'Choose the agent executable', properties: ['openFile'] }).then((r) => {
       const file = r.filePaths[0];
       if (!r.canceled && file) supervisor.send({ v: IPC_VERSION, type: 'setPath', agent, path: file });
     });

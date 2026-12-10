@@ -48,6 +48,10 @@ export const allowReason = (s: Selection): string | null => {
 };
 /** A stable key for comparing the access a preview was made for with the current selection. */
 export const accessKey = (a: McpAccessWire | null) => JSON.stringify(a);
+/** c3 (design §6.17.2): Save grants, like Allow access, needs a valid selection and the selected definition estimate, nothing running
+ *  and, after a stale or unknown save, fresh evidence. */
+export const canSave = (o: { access: McpAccessWire | null; busy: boolean; mustReload: boolean; estimates: { read: number; control: number } | null }): boolean =>
+  !!o.access && !o.busy && !o.mustReload && !!o.estimates;
 
 /** V1C-T09f (XAIBO-PROD-766): the opt-in's debounced configuration preview. run() replaces any pending call; each call gets current(),
  *  false once a newer run() or cancel() happened, so a late reply never lands. Allow access cancels first: the service keeps one preview
@@ -63,9 +67,11 @@ export const projectOf = (c: { kind: string; uid?: string; key?: string; path?: 
 export const projectKey = (p: McpProjectWire) => `${p.kind}:${p.kind === 'project' ? p.uid : p.kind === 'repo' ? p.key : p.path}`;
 
 /** V1C-T09c (design §6.17.3): the editor's starting selection from the saved grant, exactly (unavailable identities stay selected until
- *  the owner removes them; an addition must be a current candidate, checked by the service). */
+ *  the owner removes them; an addition must be a current candidate, checked by the service). R-c-1: no saved profile (a usage-only
+ *  grant) starts from the requesting profile, as a fresh opt-in does. */
 export function fromSaved(items: readonly McpSaved[], control: boolean, agent: string, profile: string): Selection {
-  const readable = items.flatMap((i) => (i.kind === 'profile' ? [{ agent: i.agent, profile: i.profile }] : []));
+  const saved = items.flatMap((i) => (i.kind === 'profile' ? [{ agent: i.agent, profile: i.profile }] : []));
+  const readable = saved.length ? saved : [{ agent, profile }];
   const projects = items.flatMap((i) => { const p = i.kind === 'usage' || i.kind === 'profile' ? null : projectOf(i); return p ? [p] : []; });
   const usage = items.flatMap((i) => (i.kind === 'usage' ? [i.key] : []));
   return { agent, profile, readable, projects, usageOn: usage.length > 0, usage, control };

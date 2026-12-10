@@ -11,10 +11,12 @@
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { visibleWhere, type Grant, type Project } from '../mcp/grants.ts';
+import { MCP_ID } from '../shared/ipc.ts';
 import { profileLabel } from './api.ts';
 
 const PAGE = 50, REPLY = 64 * 1024, CURSOR = 2048, FILTER = 128;
-export const MAX_ID = 1024;
+/** In UTF-16 units, the IPC parser's own bound (SQL length() counts code points, so a page drops longer ids again: b21). */
+export const MAX_ID = MCP_ID;
 const OVERLAY = 'LEFT JOIN overlays o ON o.agent = s.agent AND o.profile_id = s.profile_id AND o.native_session_id = s.native_session_id';
 const CWD_OK = 'length(s.cwd) BETWEEN 1 AND 32768';
 
@@ -37,17 +39,24 @@ function cursorOf(c: string | null, n: number): string[] | null | false {
   try { const v: unknown = JSON.parse(c); return Array.isArray(v) && v.length === n && v.every((x) => typeof x === 'string') ? v as string[] : false; } catch { return false; }
 }
 
-/** Up to PAGE items while the whole reply (items, next cursor, revision fields) stays within REPLY; null when not even one fits. */
+/** Up to PAGE items while the whole reply (items, next cursor, revision fields) stays within REPLY; null when not even one fits.
+ *  b21: a row whose identity is over MAX_ID UTF-16 units is skipped, and the next cursor follows the last row scanned (null when no
+ *  scanned row has a usable cursor), so an all-skipped batch still moves on. */
 function take<T>(rows: T[], key: (t: T) => string[], more: boolean): { items: T[]; next: string | null } | null {
   const out: T[] = [];
   let bytes = 128; // the envelope and the other fields
+  let at: string | null = null;
   for (const it of rows.slice(0, PAGE)) {
-    const b = Buffer.byteLength(JSON.stringify(it)) + 1, next = JSON.stringify(key(it));
+    const k = key(it), next = JSON.stringify(k);
+    if (k.some((s) => s.length > MAX_ID)) { if (next.length <= CURSOR) at = next; continue; }
+    const b = Buffer.byteLength(JSON.stringify(it)) + 1;
     if (bytes + b + Buffer.byteLength(next) > REPLY || next.length > CURSOR) return out.length ? { items: out, next: JSON.stringify(key(out.at(-1)!)) } : null;
     out.push(it);
     bytes += b;
+    at = next;
   }
-  return { items: out, next: more || rows.length > PAGE ? JSON.stringify(key(out.at(-1)!)) : null };
+  if (!more && rows.length <= PAGE) return { items: out, next: null };
+  return at === null ? null : { items: out, next: at };
 }
 
 /** One page of candidates; null for a malformed cursor or filter. */

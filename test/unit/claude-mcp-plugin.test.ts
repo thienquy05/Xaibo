@@ -794,3 +794,49 @@ test('fix-check 2: more changes than the report holds are counted as omitted, ne
   const v = await uninstall(u) as Removal & { evidence?: string; omitted?: number };
   assert.deepEqual([v.evidence, (v.omitted ?? 0) > 0], ['truncated', true], 'without a crash too');
 });
+
+// --- Gate C round 1 (R-b1-1, b13) -------------------------------------------------------------------------------------------------
+
+/** The owner removed the plugin through Claude itself: no trace naming it is left in settings.json or either registry. */
+const forgetInClaude = (s: S) => {
+  const drop = (o: unknown) => { if (o && typeof o === 'object') for (const k of Object.keys(o)) if (k.includes('xaibo-mcp')) delete (o as Record<string, unknown>)[k]; };
+  const set = json(s.settings); drop(set['enabledPlugins']); drop(set['extraKnownMarketplaces']); writeFileSync(s.settings, JSON.stringify(set));
+  const known = json(s.known); drop(known); writeFileSync(s.known, JSON.stringify(known));
+  const inst = json(s.installed); drop(inst['plugins'] ?? inst); writeFileSync(s.installed, JSON.stringify(inst));
+};
+
+test('R-b1-1: with no Claude trace left, a missing plugin dir or a changed owned file never blocks removal: removed, no CLI call, changed files kept', async () => {
+  const cases: [string, (s: S) => void, string[]][] = [
+    ['plugin dir missing', (s) => rmSync(s.dir, { recursive: true }), []],
+    ...OWNED.map((rel) => ['changed ' + rel, (s: S) => mutate(join(s.dir, rel)), [rel]] as [string, (s: S) => void, string[]]),
+  ];
+  for (const [name, change, kept] of cases) {
+    const s = sandbox();
+    await install(s);
+    forgetInClaude(s);
+    change(s);
+    const n = s.log().length;
+    const r = await uninstall(s);
+    assert.equal(r.result, 'removed', name + ' ' + JSON.stringify(r));
+    assert.equal(s.log().length, n, name + ': no CLI call (nothing left for Claude to remove)');
+    assert.deepEqual(r.kept, kept, name + ': a changed owned file is kept and reported, never deleted');
+    assert.deepEqual(mine(s), [], name + ': the record is disposed of');
+  }
+});
+
+test('b13: an existing .claude.json key whose value changes beside the key the install adds is reported by pointer (install entry and removal)', async () => {
+  const s = sandbox();
+  const bump = (st: Step) => { if (st === 'install') { const d = json(s.claudeJson); d['numStartups'] = 2; writeFileSync(s.claudeJson, JSON.stringify(d)); } };
+  const entry = await install(s, { afterStep: bump });
+  const seen = field(entry, 'changes') as string[];
+  assert.ok(seen.includes('.claude.json#/numStartups'), JSON.stringify(seen));
+  assert.ok(!seen.some((c) => c.includes('fakeCliPluginState')), 'the one key the install added is residue, not a change');
+  const t = sandbox();
+  await install(t);
+  const d = json(t.claudeJson); d['numStartups'] = 3; writeFileSync(t.claudeJson, JSON.stringify(d));
+  const r = await uninstall(t);
+  assert.equal(r.result, 'removed');
+  assert.ok(r.changes.includes('.claude.json#/numStartups'), JSON.stringify(r.changes));
+  assert.ok(!r.changes.some((c) => c.includes('fakeCliPluginState')), JSON.stringify(r.changes));
+  assert.deepEqual(holding(t.dataDir, ACCOUNT_SENTINEL), [], 'names and hashes only, never .claude.json bytes');
+});

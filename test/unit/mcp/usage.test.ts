@@ -152,3 +152,16 @@ describe('usage: review cases [T05c]', () => {
     for (const id of [p3, moved, trash, sup, purging, r2]) assert.equal(t.call('usage', { kind: 'sessions', ref: `s${id}` }).text, 'Session not found', String(id));
   });
 });
+
+describe('usage: the grant kind is checked before the store is opened [R-ab2-2]', () => {
+  test('an ungranted kind answers access-denied, never data unavailable, even with a missing store', async () => {
+    const s = await mcpStore();
+    const missing = s.dir + '/absent/xaibo.db'; // nothing there: any store access answers "Xaibo data unavailable"
+    const usageOnly = toolsOn(missing, grantOf(null, ['k']));
+    assert.equal(usageOnly.call('usage', { kind: 'sessions' }).text, 'Xaibo access not granted', 'a usage grant calling kind sessions');
+    const sessionsOnly = toolsOn(missing, grantOf(scopeOf([{ kind: 'repo', key: R1 }]), []));
+    assert.equal(sessionsOnly.call('usage', { kind: 'scopes' }).text, 'Xaibo access not granted', 'a session grant calling kind scopes');
+    assert.equal(sessionsOnly.call('usage', { kind: 'history', scope: 'u1', stream: 'five_hour' }).text, 'Xaibo access not granted', 'a session grant calling kind history');
+    assert.equal(usageOnly.call('usage', { kind: 'scopes' }).text, 'Xaibo data unavailable', 'a granted kind still reaches the (missing) store');
+  });
+});

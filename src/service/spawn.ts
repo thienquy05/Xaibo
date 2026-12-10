@@ -118,7 +118,8 @@ export function run(file: string, args: readonly string[], o: RunOptions): Promi
       child!.stdout?.destroy();
       finish(null); // do not wait for 'close': a descendant that left the group could hold the pipe
     };
-    if (o.liveness && (!path.isAbsolute(file) || !o.env)) return finish(null, true); // security review J-E0 1: no PATH lookup, no inherited env
+    // security review J-E0 1: no PATH lookup, no inherited env; R-b1-2: env would read a file containing '=' as an assignment
+    if (o.liveness && (!path.isAbsolute(file) || file.includes('=') || !o.env)) return finish(null, true);
     try {
       child = o.liveness
         ? spawn('/bin/sh', ['-c', LIVENESS, 'sh', file, ...args], { shell: false, detached: true, stdio: ['ignore', 'pipe', 'ignore', 'pipe'], env: o.env, ...(o.cwd ? { cwd: o.cwd } : {}) })

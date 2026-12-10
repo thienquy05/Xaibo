@@ -518,3 +518,25 @@ test('review 3 (medium): detection switched to a hardlink of the same claude (sa
   assert.deepEqual([w.calls(), claudeGrants(w), entryOf(w)], [[], [], undefined]);
   assert.equal(readGrants(w.dataDir)?.length ?? 0, 0, 'no grant of any client left');
 });
+
+// --- Gate C round 1 (b12) -----------------------------------------------------------------------------------------------------------
+
+test('b12: the removal result carries a bounded summary of the engine evidence on the reverted item: counts and evidence status, never labels', { timeout: 60_000 }, async () => {
+  const w = await world();
+  w.setMode('mcp-unrelated'); // the install also changes the unrelated settings key theme
+  await connected(w);
+  w.setMode('');
+  const { out } = await removeMcp(w);
+  assert.equal(out.status, 'disconnected', JSON.stringify(out));
+  const item = out.reverted[0] as Outcome['reverted'][number] & { summary?: Record<string, unknown> };
+  assert.equal(item.result, 'removed');
+  const s = item.summary;
+  assert.ok(s && typeof s === 'object', 'a summary on the reverted item: ' + JSON.stringify(item));
+  assert.equal(s.evidence, 'complete');
+  assert.ok(Number.isSafeInteger(s.changes) && (s.changes as number) >= 1, 'the unrelated settings change is counted: ' + JSON.stringify(s));
+  assert.ok(Number.isSafeInteger(s.residue) && (s.residue as number) >= 1, 'residue is counted (cache, .claude.json key, backups): ' + JSON.stringify(s));
+  assert.equal(s.kept, 0);
+  for (const [k, v] of Object.entries(s)) assert.ok(k === 'evidence' ? ['complete', 'missing', 'truncated'].includes(v as string) : Number.isSafeInteger(v) && (v as number) >= 0, k);
+  const j = JSON.stringify(out);
+  for (const x of ['theme', 'fakeCliPluginState', 'plugins/cache', 'settings.json#']) assert.ok(!j.includes(x), x + ' in ' + j.slice(0, 300));
+});

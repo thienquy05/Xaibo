@@ -298,3 +298,24 @@ describe('cooldown', () => {
     f.admit(1, 1);
   });
 });
+
+describe('consent facts over the bound [c2]', () => {
+  test('a title over 8192 characters answers unavailable at admission: nothing sent to main, nothing held, the requester hears it', () => {
+    const f = fx();
+    f.rows.set(1, { k: K(1), key: keyOf(1), title: 'x'.repeat(8193) });
+    const p = f.peer();
+    assert.deepEqual(f.store.admit(f.grants.get(reg(1))!, { id: 1, k: K(1) }, p), { status: 'done', outcome: 'unavailable' });
+    assert.deepEqual([f.events.length, f.store.size], [0, 0]);
+    f.rows.set(2, { k: K(2), key: keyOf(2), title: 'x'.repeat(8192) });
+    f.admit(2, 2); // the bound itself is admitted
+    assert.equal(f.events.length, 1);
+  });
+
+  test('GC-1 review 5: a session renamed past 8192 characters after admission expires at the offer instead of reaching main', () => {
+    const f = fx();
+    const { req } = f.admit(1, 1);
+    f.rows.set(1, { k: K(1), key: keyOf(1), title: 'x'.repeat(8193) });
+    assert.equal(f.store.offer(req), null);
+    assert.equal(f.store.size, 0);
+  });
+});

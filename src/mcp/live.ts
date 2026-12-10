@@ -104,6 +104,8 @@ function controlExchange(sock: string, out: Buffer, budgetMs: number, signal: Ab
       c.destroy();
       resolve(r);
     };
+    // gate C r1 a1: a close or error before the first reply is "nothing interrupted": the service registers the request and answers
+    // pending in one step, expires it when this requester closes, and a commit needs this open requester and the owner's confirmation
     const after = (): ControlAnswer => (pending ? { kind: 'done', outcome: 'unavailable' } : { kind: 'fail' });
     const onAbort = () => end({ kind: 'fail' });
     signal?.addEventListener('abort', onAbort, { once: true });

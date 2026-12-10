@@ -10,6 +10,7 @@ import { q, type GrantDialog } from './grants.ts';
 
 const EDITS = "Xaibo will change this agent's own configuration files.";
 const CLEANUP = "Xaibo removes only its own records and backups; the agent's files are not changed.";
+const GRANT_ONLY = "Only Xaibo's own access record changes; the agent's files are not changed."; // R-c-2: a grant edit writes no agent file
 const LOCK = 'This affects all integrations in this Xaibo data folder. Xaibo will check for unfinished changes afterward. Agent configuration, records and backups are kept.'; // XAIBO-PROD-613
 const OFFER_MS = 10_000;
 const CONFIRM_MS = 60_000; // under the operation lock; the settings routes run no CLI
@@ -36,7 +37,7 @@ const TEXT: Record<ApplyKind, { title: string; question: string; button: string 
 
 /** The native confirmation for an offer; null when its escaped detail is over the budget (refused, never cut). */
 export function applyDialog(o: ApplyOffer): GrantDialog | null {
-  const t = TEXT[o.kind], last = o.kind === 'cleanup' ? CLEANUP : o.kind === 'lock-clear' ? LOCK : EDITS;
+  const t = TEXT[o.kind], last = o.kind === 'cleanup' ? CLEANUP : o.kind === 'lock-clear' ? LOCK : o.kind === 'mcp-grant' ? GRANT_ONLY : EDITS;
   const detail = [...o.items.map(([l, v]) => `${LABEL[l]}: ${q(v)}`), '', last].join('\n');
   if (detail.length > DETAIL_MAX) return null;
   return { type: 'warning', title: t.title, message: `${t.question}\n\n${last}`, detail, buttons: ['Cancel', t.button], defaultId: 0, cancelId: 0, noLink: true };

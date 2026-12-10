@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Grant, Pair } from '../mcp/grants.ts';
 import type { LiveKey } from '../shared/hook-protocol.ts';
-import type { McpControlChannel, McpControlOffer, McpControlResult, ServiceEvent } from '../shared/ipc.ts';
+import { MCP_TITLE_MAX, type McpControlChannel, type McpControlOffer, type McpControlResult, type ServiceEvent } from '../shared/ipc.ts';
 import type { Channel, SessionKey } from './status/control.ts';
 
 /** What the MCP peer finally hears (the tool maps each to a fixed text). */
@@ -79,6 +79,8 @@ export function createControlStore(d: ControlStoreDeps) {
       const row = d.resolve(g, s.id, s.k);
       const h = row ? d.holder(row.key) : null;
       if (!row || !h || h.channel === 'pty') return { status: 'done', outcome: 'not-controlled' };
+      // c2: a title main's parser would refuse is never sent (and never truncated): the requester hears unavailable
+      if (row.title !== null && row.title.length > MCP_TITLE_MAX) return { status: 'done', outcome: 'unavailable' };
       const r: Req = { req: randomUUID(), reg: { id: g.id, revision: g.revision, client: { ...g.client } }, row: s.id, k: s.k, key: { ...row.key }, gen: h.gen, channel: h.channel,
         state: 'pending', offered: false, peer };
       try { d.emit({ v: 1, type: 'mcpControl', req: r.req, agent: r.key.agent, profile: r.key.profile, session: r.key.sessionId, gen: r.gen, channel: r.channel, from: { ...r.reg.client }, title: row.title }); } catch {
@@ -92,8 +94,11 @@ export function createControlStore(d: ControlStoreDeps) {
       if (!r) return null;
       if (!valid(r)) { expire(r); return null; }
       const g = d.grant(r.reg.id)!;
+      const title = d.resolve(g, r.row, r.k)!.title;
+      // GC-1 review 5: a session renamed past the IPC bound after admission would make main refuse the offer: expire it here
+      if (title !== null && title.length > MCP_TITLE_MAX) { expire(r); return null; }
       r.offered = true;
-      return { req, title: d.resolve(g, r.row, r.k)!.title, agent: r.key.agent, profile: r.key.profile, session: r.key.sessionId, gen: r.gen, channel: r.channel,
+      return { req, title, agent: r.key.agent, profile: r.key.profile, session: r.key.sessionId, gen: r.gen, channel: r.channel,
         registration: { id: r.reg.id, agent: r.reg.client.agent, profile: r.reg.client.profile, label: d.label(r.reg.client) } };
     },
     /** The commit point: revalidated and committed in one synchronous step; true = go. */

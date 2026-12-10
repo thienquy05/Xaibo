@@ -103,7 +103,7 @@ export interface McpControlOffer {
   req: string; title: string | null; agent: string; profile: string; session: string; gen: string; channel: McpControlChannel;
   registration: { id: string; agent: string; profile: string; label: string };
 }
-const MCP_TITLE_MAX = 8192;
+export const MCP_TITLE_MAX = 8192;
 function parseMcpControlOffer(o: unknown): McpControlOffer | null {
   if (!exactKeys(o, ['req', 'title', 'agent', 'profile', 'session', 'gen', 'channel', 'registration'])) return null;
   const r = o.registration;
@@ -979,9 +979,14 @@ export type ConnectOffer = { offered: true; from: number; to: number; layer: 'us
   | { offered: false; reason: 'policy' | 'enough' | 'unknown' | 'connected' | 'unverified'; days: number | null };
 export type ConnectPreview = { status: 'preview'; previewId: string; profileId: string; ttlMs: number; steps: ConnectStep[]; retention: ConnectOffer | null; trustSteps: string[] };
 export type ConnectRefused = { status: 'refused'; code: string };
+/** b12: the Claude MCP plugin removal's engine evidence as numbers and a status only (never a label): residue, changes of unknown cause and
+ *  kept files counted, whether the pre-install snapshot backed them, and how many labels the engine cut. */
+export interface RemovalSummary { residue: number; changes: number; kept: number; evidence: 'complete' | 'missing' | 'truncated'; omitted?: number }
+const removalSummary = (s: unknown): boolean => exactKeys(s, isObj(s) && s.omitted !== undefined ? ['residue', 'changes', 'kept', 'evidence', 'omitted'] : ['residue', 'changes', 'kept', 'evidence'])
+  && count(s.residue) && count(s.changes) && count(s.kept) && oneOf(['complete', 'missing', 'truncated'] as const, s.evidence) && (s.omitted === undefined || count(s.omitted));
 export interface ConnectOutcome {
   status: 'disconnected' | 'partial';
-  reverted: { entry: string; route: ConnectRoute; result: 'restored' | 'removed' | 'structural' | 'unchanged' }[];
+  reverted: { entry: string; route: ConnectRoute; result: 'restored' | 'removed' | 'structural' | 'unchanged'; summary?: RemovalSummary }[];
   conflicts: { entry: string; route: ConnectRoute; pointer: string }[];
   remaining: { entry: string; route: ConnectRoute; reason: string }[];
   code?: string;
@@ -1623,7 +1628,7 @@ export function parseConnectReply(x: unknown): ConnectReply | null {
   if (!exactKeys(x, x.code === undefined ? ['status', 'reverted', 'conflicts', 'remaining'] : ['status', 'reverted', 'conflicts', 'remaining', 'code'])) return null;
   if (x.code !== undefined && !connectCode(x.code)) return null;
   const L = CONNECT_LIMITS.list;
-  const ok = bounded(x.reverted, L) && x.reverted.every((r) => exactKeys(r, ['entry', 'route', 'result']) && uuid(r.entry) && route(r.route) && oneOf(['restored', 'removed', 'structural', 'unchanged'] as const, r.result))
+  const ok = bounded(x.reverted, L) && x.reverted.every((r) => (exactKeys(r, ['entry', 'route', 'result']) || (exactKeys(r, ['entry', 'route', 'result', 'summary']) && removalSummary(r.summary))) && uuid(r.entry) && route(r.route) && oneOf(['restored', 'removed', 'structural', 'unchanged'] as const, r.result))
     && bounded(x.conflicts, L) && x.conflicts.every((c) => exactKeys(c, ['entry', 'route', 'pointer']) && uuid(c.entry) && route(c.route) && longText(c.pointer))
     && bounded(x.remaining, L) && x.remaining.every((r) => exactKeys(r, ['entry', 'route', 'reason']) && uuid(r.entry) && route(r.route) && connectCode(r.reason));
   return ok ? x as unknown as ConnectOutcome : null;
@@ -2246,7 +2251,8 @@ export type McpRevokeReply = { status: 'revoked' } | ConnectRefused;
 export type McpSaved = (McpCandidate | { kind: 'usage'; key: string; label: string }) & { available: boolean };
 export type McpGrantPageReply = { status: 'page'; revision: number; control: boolean; items: McpSaved[]; next: string | null } | ConnectRefused;
 export type McpProposeReply = { status: 'saved'; revision: number } | { status: 'confirm'; proposalId: string } | ConnectRefused;
-const MCP_ID = 1024, MCP_LABEL = 2048, MCP_CURSOR = 2048, MCP_FILTER = 128;
+export const MCP_ID = 1024;
+const MCP_LABEL = 2048, MCP_CURSOR = 2048, MCP_FILTER = 128;
 const mcpId = (x: unknown): x is string => typeof x === 'string' && x.length >= 1 && x.length <= MCP_ID;
 const mcpPair = (x: unknown): x is { agent: string; profile: string } => exactKeys(x, ['agent', 'profile']) && typeof x.agent === 'string' && AGENT_ID.test(x.agent) && typeof x.profile === 'string' && isProfileKey(x.profile);
 const mcpProject = (x: unknown): x is McpProjectWire => (exactKeys(x, ['kind', 'uid']) && x.kind === 'project' && typeof x.uid === 'string' && /^[0-9a-f]{32}$/.test(x.uid))

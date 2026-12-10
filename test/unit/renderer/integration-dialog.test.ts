@@ -188,6 +188,12 @@ test('code review L3: removed or restored counts only entries that changed; unch
   assert.equal(r.s.text, 'Disconnected: 0 entries removed or restored; 1 changed value kept.');
 });
 
+test('GC-1 review 1: a Disconnect that removed the Claude MCP plugin shows its removal summary (counts only)', () => {
+  const u = reply(openDialog({ kind: 'disconnect', profileId: P }).s, { status: 'preview', previewId: V1, profileId: P, ttlMs: 1, items: [{ entry: E1, route: 'claude-mcp-plugin', profileId: P, state: 'connected', reason: null }] });
+  const r = reply(dialogStep(u.s, { type: 'apply' }).s, { status: 'disconnected', reverted: [{ entry: E1, route: 'claude-mcp-plugin', result: 'removed', summary: { residue: 2, changes: 1, kept: 1, evidence: 'complete' } }], conflicts: [], remaining: [] });
+  assert.equal(r.s.text, 'Disconnected: 1 entry removed or restored. Left in the profile: 2 items; other changes seen: 1; files kept: 1.');
+});
+
 test('cleanup lists each leftover in words and reports what was removed', () => {
   const c = reply(openDialog({ kind: 'cleanup', profileId: P }).s, { status: 'preview', previewId: V1, ttlMs: 1, items: [{ entry: E1, cleanup: ['manifest-entry', 'backup'] }] });
   const [i] = previewItems(c.s, detail({ entries: [{ entry: E1, route: 'codex-hooks', state: 'disconnected-externally', reason: null }] }));

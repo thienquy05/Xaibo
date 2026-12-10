@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run } from '../../src/service/spawn.ts';
@@ -72,4 +72,17 @@ test('J-E0: with liveness, the timeout still kills the whole group', { timeout: 
 test('J-E0: the Claude plugin CLI is the caller that uses it', () => {
   const src = readFileSync(join(import.meta.dirname, '..', '..', 'src', 'service', 'adapters', 'claude', 'setup.ts'), 'utf8');
   assert.match(src, /return run\(exe, args, \{[^}]*liveness: true/);
+});
+
+test("R-b1-2: with liveness, an absolute file path containing '=' is refused (env would read it as an assignment and run the next argument)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'xlive-')), marker = join(dir, 'ran');
+  try {
+    const odd = join(dir, 'a=b');
+    mkdirSync(odd);
+    const prog = join(odd, 'prog');
+    writeFileSync(prog, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const r = await run(prog, ['/usr/bin/touch', marker], { timeoutMs: 5_000, maxBytes: 64, env: {}, liveness: true });
+    assert.equal(r.error, true, JSON.stringify({ code: r.code, error: r.error }));
+    assert.equal(existsSync(marker), false, 'nothing ran: the first argument was never executed as the program');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

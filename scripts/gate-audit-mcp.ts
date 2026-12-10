@@ -58,9 +58,10 @@ export function judgeMcp(r: McpRecord): { rows: Record<string, boolean>; pass: b
   const searchB = body(c['a2.search']), usageB = body(c['a2.usage']);
   const rows: Record<string, boolean> = {
     A1: isInit(c['a1.init1']) && isInit(c['a1.init2']) && names(c['a1.list1']) === READ.join() && names(c['a1.list2']) === [...READ, 'control'].sort().join(),
+    // d11: the seeded search term is in a1 and b1: exactly the project-A hit; usage(kind sessions) aggregates exactly A's two sessions (a1, a2)
     A2: granted(r, c['a2.sessions'], true) && body(c['a2.session'])?.ref === r.refs.a1
-      && searchB !== null && (refsOf(searchB) ?? []).every((x) => x === r.refs.a1 || x === r.refs.a2)
-      && usageB !== null && !(refsOf(usageB) ?? []).includes(r.refs.b1),
+      && searchB !== null && exactly(refsOf(searchB), [r.refs.a1])
+      && usageB?.kind === 'sessions' && usageB.sessions_counted === 2 && usageB.complete === true,
     A3: outcomes.includes(errText(c['a3.control']) ?? ''),
     A4: r.aliveAfterIdle && granted(r, c['a4.sessions'], true),
     A5: c['a5.unknown']?.error?.code === -32602 && errText(c['a5.invalid']) === 'Invalid arguments' && errText(c['a5.ungranted']) === 'Session not found'
@@ -73,6 +74,21 @@ export function judgeMcp(r: McpRecord): { rows: Record<string, boolean>; pass: b
     lsof: r.lsof.samples > 0 && r.lsof.nonLoopback === 0,
   };
   return { rows, pass: Object.values(rows).every(Boolean) };
+}
+
+/** d12: one stdout line: a matched answer, malformed (not a JSON object: null, an array, a scalar or no JSON at all) or extra (every other
+ *  frame: id null, an id never sent, a repeated answer). */
+function classify(line: string, sent: readonly number[], answered: readonly unknown[]): { f: Frame; to: 'answer' | 'bad' | 'extra' } {
+  let f: unknown;
+  try { f = JSON.parse(line); } catch { return { f: null, to: 'bad' }; }
+  if (f === null || typeof f !== 'object' || Array.isArray(f)) return { f: null, to: 'bad' };
+  const id = (f as { id?: unknown }).id;
+  return { f: f as Frame, to: typeof id === 'number' && sent.includes(id) && !answered.includes(id) ? 'answer' : 'extra' };
+}
+export function countFrames(lines: string[], sent: number[]): { answered: number[]; bad: number; extra: number } {
+  const out = { answered: [] as number[], bad: 0, extra: 0 };
+  for (const l of lines) { const c = classify(l, sent, out.answered); if (c.to === 'answer') out.answered.push(c.f!.id as number); else out[c.to]++; }
+  return out;
 }
 
 // ---- driver -------------------------------------------------------------------------------------------------------------------
@@ -90,13 +106,12 @@ class Client {
     this.proc.stdout!.on('data', (d: Buffer) => {
       this.#buf += d.toString('utf8');
       for (let i; (i = this.#buf.indexOf('\n')) >= 0; this.#buf = this.#buf.slice(i + 1)) {
-        let f: Frame = null;
-        try { f = JSON.parse(this.#buf.slice(0, i)) as Frame; } catch { this.log.bad++; }
-        this.frames.push(f);
-        if (f === null) continue;
-        const id = f.id;
-        if (typeof id === 'number' && this.log.sent.includes(id) && !this.log.answered.includes(id)) { this.log.answered.push(id); this.#wait.get(id)?.(f); }
-        else if (id !== null) this.log.extra++;
+        const c = classify(this.#buf.slice(0, i), this.log.sent, this.log.answered);
+        this.frames.push(c.f);
+        if (c.to !== 'answer') { this.log[c.to]++; continue; }
+        const id = c.f!.id as number;
+        this.log.answered.push(id);
+        this.#wait.get(id)?.(c.f);
       }
     });
     this.closed = new Promise((res) => this.proc.on('close', (code, signal) => { if (this.#buf !== '') this.log.bad++; this.log.exit = { code, signal }; res(this.log.exit); }));
@@ -144,6 +159,10 @@ export async function mcpAudit(o: McpPrepare) {
   const ins = db.prepare('INSERT INTO sessions (agent, profile_id, native_session_id, cwd, repo_key, worktree, last_activity) VALUES (?, ?, ?, ?, ?, ?, ?)');
   const sid = (n: string, repo: string, t: number) => 's' + Number(ins.run('gemini', PKEY, n, path.dirname(repo), repo, path.dirname(repo), t).lastInsertRowid);
   const refs = { a1: sid('ga-a1', REPO_A, 3000), a2: sid('ga-a2', REPO_A, 2000), b1: sid('ga-b1', REPO_B, 1000) };
+  // d11: one visible event holding the search term in a1 and in b1, indexed as the writer indexes (event_fts rowid = the event id)
+  const evt = db.prepare(`INSERT INTO events (session_id, schema_version, source, confidence, native_id, kind, role, source_seq, source_ts, received_ts, content)
+    VALUES (?, 1, 'transcript', 'confirmed', ?, 'message', 'user', 1, 1000, 1, ?)`), fts = db.prepare('INSERT INTO event_fts (rowid, content) VALUES (?, ?)');
+  for (const ref of [refs.a1, refs.b1]) { const content = 'synthetic alpha note'; fts.run(Number(evt.run(Number(ref.slice(1)), 'ga-e-' + ref, content).lastInsertRowid), content); }
   db.close();
   const deploy = (data: string, server: string | null) => {
     const bin = path.join(data, 'integrations', 'bin');

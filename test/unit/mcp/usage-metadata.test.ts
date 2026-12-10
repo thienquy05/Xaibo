@@ -104,3 +104,13 @@ describe('money metadata', () => {
     assert.ok((none.reasons as string[]).includes('no-priced-component'));
   });
 });
+
+describe('more than 64 price revisions [a2]', () => {
+  test('65 sessions on revisions 1..65: the usage page lists the newest four (65..62), not the newest of the first 64', async () => {
+    const s = await mcpStore();
+    for (let i = 1; i <= 65; i++) cost(s, s.session({}), { amount: 0.01, rev: rev(s, `rev-${i}`, 'bundled', i) });
+    const m = usageCost(s).cost as Record<string, unknown>;
+    assert.deepEqual((m.revisions as { revision: string }[]).map((r) => r.revision), ['rev-65', 'rev-64', 'rev-63', 'rev-62']);
+    assert.equal(m.revisions_more, true);
+  });
+});

@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { dismissible, MCP_STATE_TEXT, openRequests, requestLine } from '../../../src/renderer/overview/mcp-requests.ts';
+import * as requestsModel from '../../../src/renderer/overview/mcp-requests.ts'; // R-c-3: mcpAnnouncement is an intended export
 import { MCP_CONTROL_STATES, parseMcpControlAsk, parseMcpControlEntries } from '../../../src/shared/ipc.ts';
 
 const REQ = '00000000-0000-4000-8000-000000000301';
@@ -41,4 +42,17 @@ test('pending and unresolved entries count; only settled ones are dismissible', 
   const list = MCP_CONTROL_STATES.map((state) => entry({ state })) as never[];
   assert.equal(openRequests(list), 2, 'pending and confirming need the owner');
   assert.deepEqual(MCP_CONTROL_STATES.filter((s) => dismissible(s)), ['stopped', 'ended', 'cancelled', 'expired', 'failed']);
+});
+
+type Announce = (prev: ReadonlyMap<string, string> | null, list: readonly ReturnType<typeof entry>[], name: (agent: string) => string) => string | null;
+test('R-c-3: entries already present when Needs attention mounts are not announced; later arrivals and state changes are', () => {
+  const mcpAnnouncement = (requestsModel as unknown as { mcpAnnouncement?: Announce }).mcpAnnouncement;
+  assert.equal(typeof mcpAnnouncement, 'function', 'mcp-requests.ts exports mcpAnnouncement(prev, list, name); prev null = first render (mount)');
+  const name = (a: string) => (a === 'codex' ? 'Codex' : a);
+  const R2 = '00000000-0000-4000-8000-000000000302';
+  assert.equal(mcpAnnouncement!(null, [entry(), entry({ req: R2, state: 'expired' })], name), null, 'at mount: silent');
+  assert.equal(mcpAnnouncement!(null, [], name), null);
+  assert.equal(mcpAnnouncement!(new Map(), [entry()], name), 'Interrupt requested for Codex', 'an arrival after mount');
+  assert.equal(mcpAnnouncement!(new Map([[REQ, 'pending']]), [entry({ state: 'expired' })], name), MCP_STATE_TEXT.expired, 'a later state change');
+  assert.equal(mcpAnnouncement!(new Map([[REQ, 'pending']]), [entry()], name), null, 'nothing new');
 });

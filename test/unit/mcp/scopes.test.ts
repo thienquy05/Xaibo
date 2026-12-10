@@ -6,6 +6,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { closeAll, mcpStore, R1, R2, grantOf, scopeOf } from './helpers.ts';
 import { grantPage, isCandidate, MAX_ID, mcpCandidates } from '../../../src/service/mcp-scopes.ts';
+import { parseMcpCandidatesReply } from '../../../src/shared/ipc.ts';
 
 after(closeAll);
 const HOME = '/tmp/xaibo-home';
@@ -113,4 +114,22 @@ test('code reviews C2/S2: an identity over MAX_ID is not a candidate; every page
     assert.ok(Buffer.byteLength(JSON.stringify(r)) <= 64 * 1024 && (r.next === null || r.next.length <= 2048));
     cursor = r.next;
   } while (cursor !== null);
+});
+
+test('b21: a visible folder of 600 astral characters (605 code points, 1219 UTF-16 units) never breaks a page: not a candidate, every page parses, the other folders are listed', async () => {
+  const s = await mcpStore();
+  const astral = '/tmp/xaibo-fixture/' + String.fromCodePoint(0x1f600).repeat(600);
+  s.session({ repo: null, cwd: '/tmp/xaibo-fixture/a' });
+  s.session({ repo: null, cwd: astral });
+  s.session({ repo: null, cwd: '/tmp/xaibo-fixture/b' });
+  let cursor: string | null = null, pages = 0;
+  do {
+    const r: NonNullable<ReturnType<typeof mcpCandidates>> = mcpCandidates(s.db, { home: HOME, list: 'projects', cursor })!;
+    assert.ok(r, 'a page');
+    assert.ok(parseMcpCandidatesReply({ status: 'page', ...r }), `page ${pages} crosses IPC`);
+    cursor = r.next;
+    pages++;
+  } while (cursor !== null && pages < 10);
+  assert.deepEqual(all(s.db, 'projects').out.map(ident).sort(), ['cwd:/tmp/xaibo-fixture/a', 'cwd:/tmp/xaibo-fixture/b']);
+  assert.ok(!isCandidate(s.db, { kind: 'project', project: { kind: 'cwd', path: astral } }));
 });

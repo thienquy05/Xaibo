@@ -23,7 +23,7 @@ import { Icon, StatusLine } from '../status/StatusBadge.tsx';
 import { visible } from '../text.ts';
 import { blockName, consumptionLines, dayRange, historyBounds, shiftDay, usageBlocks, usageRefreshDue, usageView, usageWakeIn } from '../usage/presentation.ts';
 import { attentionQueue, attentionState, needsLabel, sinceText } from './queue.ts';
-import { dismissible, MCP_STATE_TEXT, openRequests, requestLine } from './mcp-requests.ts';
+import { dismissible, MCP_STATE_TEXT, mcpAnnouncement, openRequests, requestLine } from './mcp-requests.ts';
 import { askMcp, useMcpRequests } from './mcp-list.ts';
 import type { McpControlEntry } from '../../shared/ipc.ts';
 import { MissionAttention } from '../missions/Missions.tsx';
@@ -233,20 +233,12 @@ function LiveView({ live, lastKnown, focusId, onOpen }: { live: LiveSetState; la
  *  entry, else the Needs attention heading. The recorded session title is shown as text. */
 function McpRequests({ list, name }: { list: McpControlEntry[]; name: (id: string) => string }) {
   const [announce, setAnnounce] = useState('');
-  const states = useRef(new Map<string, McpControlEntry['state']>());
+  const states = useRef<Map<string, McpControlEntry['state']> | null>(null); // null until the first list: entries present at mount stay silent (R-c-3)
   const say = (text: string) => { setAnnounce(''); requestAnimationFrame(() => setAnnounce(text)); }; // a repeated text is spoken again
   useEffect(() => {
-    const arrived: McpControlEntry[] = [], changed: McpControlEntry[] = [];
-    for (const e of list) {
-      const was = states.current.get(e.req);
-      if (was === undefined) { if (e.state === 'pending') arrived.push(e); else changed.push(e); } else if (was !== e.state) changed.push(e);
-    }
+    const text = mcpAnnouncement(states.current, list, name);
     states.current = new Map(list.map((e) => [e.req, e.state])); // dismissed ones drop out silently
-    const parts = [
-      ...(arrived.length === 1 ? [`Interrupt requested for ${name(arrived[0]!.agent)}`] : arrived.length ? [`${arrived.length} interrupt requests`] : []),
-      ...(changed.length === 1 ? [MCP_STATE_TEXT[changed[0]!.state]] : changed.length ? [`${changed.length} interrupt requests changed`] : []),
-    ];
-    if (parts.length) say(parts.join('. '));
+    if (text) say(text);
   }, [list, name]);
   const review = async (e: McpControlEntry) => {
     const s = (await askMcp('review', e.req))?.status;

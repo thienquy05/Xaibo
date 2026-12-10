@@ -15,6 +15,8 @@ export interface MoneyPart {
   gaps: string[]; asOf: number | null; revisions: number[]; reasons: string[];
 }
 const distinct = <T>(xs: (T | null | undefined)[], max: number) => [...new Set(xs.filter((x): x is T => x !== null && x !== undefined && x !== ''))].slice(0, max);
+/** a2: distinct revision ids newest (highest) first, so every cap keeps the newest. */
+const newest = (ids: (number | null | undefined)[], max: number) => [...new Set(ids.filter((x): x is number => Number.isSafeInteger(x)))].sort((a, b) => b - a).slice(0, max);
 
 /** One session's part (callers pass only ids from a predicate-checked statement in the same read). */
 export function sessionMoney(db: DatabaseSync, sid: number, filter?: CostFilter): MoneyPart {
@@ -28,7 +30,7 @@ export function sessionMoney(db: DatabaseSync, sid: number, filter?: CostFilter)
   for (const r of used) if (Number.isSafeInteger(r.asOf) && (asOf === null || r.asOf! > asOf)) asOf = r.asOf!;
   return { amount: cost.amountUsd, coverage: cost.coverage, opaque: cost.opaqueExcluded, bases: distinct(used.map((r) => r.basis), 3),
     requests: requests.length, priced: requests.filter((r) => r.amountUsd !== null).length, gaps: distinct(used.flatMap((r) => r.gaps ?? []), GAPS + 1), asOf,
-    revisions: distinct(used.map((r) => (Number.isSafeInteger(r.revisionId) ? r.revisionId : null)), REVISION_IDS),
+    revisions: newest(used.map((r) => r.revisionId), REVISION_IDS),
     reasons: distinct(used.filter((r) => r.amountUsd === null).map((r) => r.reason), REASONS + 1) };
 }
 
@@ -47,7 +49,7 @@ export function money(db: DatabaseSync, parts: MoneyPart[]): Json {
   const requests = parts.reduce((n, p) => n + p.requests, 0), priced = parts.reduce((n, p) => n + p.priced, 0);
   let asOf: number | null = null;
   for (const p of parts) if (p.asOf !== null && (asOf === null || p.asOf > asOf)) asOf = p.asOf;
-  const ids = distinct(parts.flatMap((p) => p.revisions), REVISION_IDS);
+  const ids = newest(parts.flatMap((p) => p.revisions), REVISION_IDS);
   const revs = ids.length ? db.prepare('SELECT revision, prices_as_of, source FROM price_revisions WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT ?')
     .all(JSON.stringify(ids), REVISIONS + 1) as Json[] : [];
   const reasons = distinct(parts.flatMap((p) => p.reasons), Infinity);

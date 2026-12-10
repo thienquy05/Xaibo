@@ -107,7 +107,14 @@ export function dialogStep(s: DialogState, e: DialogEvent): { s: DialogState; se
 }
 
 const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
-const removed = (kind: ActionKind, o: ConnectOutcome) => (kind === 'tee' ? { done: true, text: `Status-line tee off${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.` } : { done: true, text: `${kind === 'uninstall' ? 'Uninstalled from all profiles' : 'Disconnected'}: ${n(o.reverted.filter((x) => x.result !== 'unchanged').length, 'entry', 'entries')} removed or restored${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.` });
+/** b12: one short line from a removal summary (counts and the evidence status, never labels); empty without one. */
+function summaryLine(o: ConnectOutcome): string {
+  const s = o.reverted.find((x) => x.summary)?.summary;
+  if (!s) return '';
+  const more = s.evidence === 'missing' ? ' (no pre-install record to compare)' : s.evidence === 'truncated' ? ` (${s.omitted ?? 0} more not counted)` : '';
+  return ` Left in the profile: ${n(s.residue, 'item')}; other changes seen: ${s.changes}; files kept: ${s.kept}${more}.`;
+}
+const removed = (kind: ActionKind, o: ConnectOutcome) => (kind === 'tee' ? { done: true, text: `Status-line tee off${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.` } : { done: true, text: `${kind === 'uninstall' ? 'Uninstalled from all profiles' : 'Disconnected'}: ${n(o.reverted.filter((x) => x.result !== 'unchanged').length, 'entry', 'entries')} removed or restored${o.conflicts.length ? `; ${n(o.conflicts.length, 'changed value')} kept` : ''}.${summaryLine(o)}` }); // GC-1 review 1: Disconnect/Uninstall show the b12 summary too
 function outcomeText(kind: ActionKind, r: Reply, enabled = true): { done: boolean; text: string } {
   // XAIBO-PROD-732 (review r1 #6), XAIBO-PROD-739 (design §6.16.4; T06c2 design review 4): a conflict keeps the modal; history
   // always stays. XAIBO-PROD-750 (V1B-CL #12): one block, the noun differs; telemetry also says its access was removed.
@@ -117,7 +124,7 @@ function outcomeText(kind: ActionKind, r: Reply, enabled = true): { done: boolea
     if (enabled && r.status === 'partial') return { done: false, text: `${noun} may be partly configured. Check the panel before trying again.` }; // diff review NIT-3
     if ((r.status === 'disconnected' || r.status === 'partial') && 'remaining' in r) {
       if (r.conflicts.length) return { done: false, text: `Configuration conflict — your changes were kept (${n(r.conflicts.length, 'changed value')}). ${kind === 'telemetry' ? 'Access was removed; the' : kind === 'mcp' ? 'Access was revoked; the' : 'The'} configuration needs review.` };
-      if (r.status === 'disconnected' || (!r.remaining.length && r.code === undefined)) return { done: true, text: `${noun} removed. Existing history remains available.` };
+      if (r.status === 'disconnected' || (!r.remaining.length && r.code === undefined)) return { done: true, text: `${noun} removed. Existing history remains available.${summaryLine(r)}` };
     }
     // diff review 1: after an apply, unknown means the result is unknown (it may have been applied): the shared words, never "Nothing was changed"
     if (kind === 'notify' && r.status === 'refused') return { done: false, text: r.code === 'unknown' ? refusalText(r.code) : refusalFor('notify', r.code) };
