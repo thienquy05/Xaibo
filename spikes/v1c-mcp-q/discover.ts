@@ -24,7 +24,7 @@ import { mcpCommand, type McpAccess } from '../../src/service/integrations/mcp.t
 import { openStore } from '../../src/service/store/db.ts';
 import { createGrant, dropGrant, updateGrant } from '../../src/service/mcp-grants.ts';
 import { readGrants } from '../../src/mcp/grants.ts';
-import { BlockError, LSTART, PROMPT_C, absPath, activePart, ctx, deploy, die, diffInv, guardRun, inventory, keyDiff, mk, noLinks, put, readJson, type Ctx, type Entry, type Inv } from './block.ts';
+import { BlockError, CREDENTIAL, LSTART, PROMPT_C, absPath, activePart, ctx, deploy, die, diffInv, guardRun, inventory, keyDiff, mk, noLinks, put, readJson, removeKeeping, type Ctx, type Entry, type Inv } from './block.ts';
 import { evaluateDiscover, fileShape, isBackup, parseDStream, type Ctl, type DAgent, type DCaptures, type DChange, type DOp, type DTree, type Hit, type LTrial, type Prompt, type RTrial } from './discover-criteria.ts';
 
 const REPO = join(import.meta.dirname, '..', '..');
@@ -38,7 +38,7 @@ export const TRIALS: Record<DAgent, string[]> = { gemini: ['dot-gemini', 'cli-ro
  *  <GEMINI_CLI_HOME>/settings.json; record K [L1]. */
 export const GEMINI_CANDS: Record<string, string> = { 'dot-gemini': '.gemini/settings.json', 'cli-root': 'settings.json' };
 const PROJECT_FILES = ['.mcp.json', '.gemini/settings.json', '.claude/settings.json', '.claude/settings.local.json'];
-export const DCRED = /credential|creds|oauth|auth\.json|token|keychain|\.key$/i; // block's CREDENTIAL plus Gemini's oauth_creds.json
+export const DCRED = CREDENTIAL; // block's one credential regex (Gemini's oauth_creds.json included)
 const MARKER = '.xaibo-v1cq-discover'; // in <agent>-b: created by in-profile after this part's init, so fresh
 const BIG = { entries: 200_000, bytes: 2 * 1024 ** 3 }; // signed-in homes: complete inventory, larger budget (as codex-a, owner 2026-12-09)
 const SMALL = 1 << 20;
@@ -682,23 +682,6 @@ export function dfinish(c: Ctx, recovering = false): boolean {
     process.stderr.write('discover: credential-named files were kept in the raw data dir (never deleted by the run): review, then delete them yourself\n');
   }
   rmSync(dp(c, 'active'), { force: true });
-  return true;
-}
-
-/** Deletes a tree except credential-named entries and their ancestors (bounded walk, links never followed; a credential-named link or
- *  special file stops). True when something was kept. */
-export function removeKeeping(base: string, root: string): boolean {
-  noLinks(base, root);
-  if (!existsSync(root)) return false;
-  const inv = inventory(root, () => true, BIG), keep = new Set<string>();
-  for (const [rel, e] of Object.entries(inv)) {
-    if (!DCRED.test(rel)) continue;
-    if (e.t !== 'f' && e.t !== 'd') die('a credential-named entry is not a regular file: stop and tell Claude', 5);
-    keep.add(rel);
-    for (let p = dirname(rel); p !== '.'; p = dirname(p)) keep.add(p);
-  }
-  if (keep.size === 0) { rmSync(root, { recursive: true, force: true }); return false; }
-  for (const rel of Object.keys(inv).sort().reverse()) if (!keep.has(rel)) rmSync(join(root, rel), { recursive: true, force: true });
   return true;
 }
 

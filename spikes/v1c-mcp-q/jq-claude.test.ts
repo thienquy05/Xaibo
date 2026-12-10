@@ -18,7 +18,7 @@ import { denyProfile } from '../shared/in-profile.ts';
 import { GATE, ctx, endOwned, type Ctx, type Launch } from './block.ts';
 import { dactive, done, lPrompt, step, version } from './discover.ts';
 import { EXACT_TOOL, TOOLS, evaluateCQ, isDc12 } from './jq-claude-criteria.ts';
-import { aRules, agroup, argvOf, cases, cfinish, cinit, cj, cleanup, cload, install, kcClean, optsOf, profiles, remove, restoreSeed, runIn, seed, watchWrites, type KcOps } from './jq-claude.ts';
+import { aRules, agroup, argvOf, cases, cevidence, cfinish, cinit, cj, cleanup, cload, install, kcClean, optsOf, profiles, remove, restoreSeed, runIn, seed, watchWrites, type KcOps } from './jq-claude.ts';
 import { jqCtx } from './jq.ts';
 
 const dirs: string[] = [];
@@ -410,4 +410,12 @@ test('aRules quotes paths safely; the live CLI refuses test overrides; one run a
   mkdirSync(join(w.raw, 'jq', 'discover'), { recursive: true });
   writeFileSync(join(w.raw, 'jq', 'discover', 'active'), 'agy'); // the agy part still active
   await assert.rejects(cinit(w, w.claude, '/usr/bin:/bin'), /did not finish/);
+});
+
+test('GC-2 e5: the exported jq-claude evidence is numberless (no prompt count); the committed file too', () => {
+  const nums: string[] = [];
+  const walk = (v: unknown, p: string) => { if (typeof v === 'number') nums.push(p); else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, p + '/' + k); };
+  walk(JSON.parse(JSON.stringify(cevidence('2.1.341', [{ agent: 'claude', group: 'jq', criterion: 'pass', result: 'verified', reason: 'all' }]))), '');
+  walk(JSON.parse(readFileSync(join(import.meta.dirname, 'evidence', 'v1c-mcp-q-jq-claude.json'), 'utf8')), '/committed');
+  assert.deepEqual(nums, []);
 });

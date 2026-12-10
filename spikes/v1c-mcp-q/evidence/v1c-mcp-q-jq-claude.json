@@ -5,7 +5,6 @@
   "versions": {
     "claude": "2.1.341"
   },
-  "prompts": 2,
   "groups": {
     "jq": "pass",
     "a": "pass-a"

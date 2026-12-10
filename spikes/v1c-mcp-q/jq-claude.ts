@@ -32,12 +32,12 @@ import { createGrant, dropGrant, updateGrant } from '../../src/service/mcp-grant
 import { readGrants } from '../../src/mcp/grants.ts';
 import { readRootEnv } from '../shared/guard.ts';
 import { resolveReal, withAuditNet } from '../shared/in-profile.ts';
-import { BlockError, absPath, activePart, ctx, die, diffInv, endOwned, gated, groupGone, inventory, release, signalGroup, mk, noLinks, put, readJson, type Ctx, type Inv } from './block.ts';
-import { DCRED, PROFILE, argvFor, callD, dactive, dataOf, dinit, djournal, done, dp, guardCompare, lBlocked, lPrompt, loadSnap, profile, promptOf, removeKeeping, scanD, scopeOf,
+import { BlockError, absPath, activePart, ctx, die, diffInv, endOwned, gated, groupGone, inventory, release, removeKeeping, signalGroup, mk, noLinks, put, readJson, type Ctx, type Inv } from './block.ts';
+import { DCRED, PROFILE, argvFor, callD, dactive, dataOf, dinit, djournal, done, dp, guardCompare, lBlocked, lPrompt, loadSnap, profile, promptOf, scanD, scopeOf,
   snapD, snapGuard, step, version, watch, type DJournal } from './discover.ts';
 import { PINNED } from './discover-criteria.ts';
 import { auditAgent, jqCtx, rekey } from './jq.ts';
-import { A_GUARD, A_TAG, CTL_TAG, evaluateCQ, type ACapture, type NrSide, type CQCaptures, type Cases, type Ctl, type Install, type Refusal, type Removal, type Verb } from './jq-claude-criteria.ts';
+import { A_GUARD, A_TAG, CTL_TAG, evaluateCQ, type ACapture, type NrSide, type CQCaptures, type CRow, type Cases, type Ctl, type Install, type Refusal, type Removal, type Verb } from './jq-claude-criteria.ts';
 
 const REPO = join(import.meta.dirname, '..', '..');
 const EVIDENCE = join(import.meta.dirname, 'evidence', 'v1c-mcp-q-jq-claude.json');
@@ -682,12 +682,14 @@ export function cload(c: Ctx): CQCaptures | null {
     a: a ? { ...a, log } : null,
   };
 }
+/** The published object: enums and strings only (GC-2 e5: no prompt count or any other number). */
+export const cevidence = (version: string | null, rows: CRow[]) => ({ block: 'v1c-mcp-q', part: 'jq-claude', record: 'M r2.1 section 5 (J-Q) and section 2 (P6-T12 item 2 (a))',
+  versions: { claude: version }, groups: { jq: 'pass', a: 'pass-a' }, rows });
 export function creduce(c: Ctx) {
   const cap = cload(c), rows = cap ? evaluateCQ(cap) : [];
   noLinks(REPO, EVIDENCE);
   mk(dirname(EVIDENCE));
-  writeFileSync(EVIDENCE, JSON.stringify({ block: 'v1c-mcp-q', part: 'jq-claude', record: 'M r2.1 section 5 (J-Q) and section 2 (P6-T12 item 2 (a))', versions: { claude: cap?.version ?? null },
-    prompts: PROMPTS, groups: { jq: 'pass', a: 'pass-a' }, rows }, null, 2) + '\n');
+  writeFileSync(EVIDENCE, JSON.stringify(cevidence(cap?.version ?? null, rows), null, 2) + '\n');
   for (const x of rows) console.log([x.group, x.criterion, x.result, x.reason, (x.paths ?? []).join(',') || '-'].join('\t'));
 }
 

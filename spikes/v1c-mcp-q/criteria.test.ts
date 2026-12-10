@@ -10,9 +10,9 @@ const call = (o: { refs?: string[]; status?: string; error?: unknown; text?: str
   result: { content: o.text === null ? [] : [{ type: 'text', text: o.text ?? env(o.refs ?? EXP) }] } } });
 const stream = (...lines: string[]) => [JSON.stringify({ type: 'thread.started', thread_id: 't' }), ...lines, JSON.stringify({ type: 'turn.completed' })].join('\n');
 const ctl = { tcp: true, dns: true };
-const goodQ = (): QCaptures => ({ version: '0.160.0', parse: { exit: 0, match: true }, stream: stream(call()), truncated: false, expected: EXP,
+const goodQ = (): QCaptures => ({ version: '0.160.0', parse: { exit: 0, match: true }, stream: stream(call()), truncated: false, pexit: 0, expected: EXP,
   removal: { bytesEqual: true, grantGone: true }, lsof: { samples: 40, nonLoopback: false },
-  audit: { before: ctl, after: ctl, quiet: true, list: true, refs: EXP, exit: { code: 0, signal: null } },
+  audit: { before: ctl, after: ctl, quiet: true, exchangeValid: true, list: true, refs: EXP, exit: { code: 0, signal: null } },
   guards: { 'q-codex-p': 'MATCH', 'q-codex-a': 'MATCH' }, recovered: false, emergency: false, projectChanged: false });
 const row = (rows: { criterion: string }[], c: string) => rows.find((r) => r.criterion === c) as unknown as { result: string; reason: string; paths?: string[]; file?: string };
 
@@ -136,4 +136,17 @@ test('Part C1 C1-A: exact answer through stream-json; errors and mismatches are 
   assert.equal(a(use).reason, 'call-failed');
   assert.equal(a(res(env(EXP))).reason, 'no-call');
   assert.equal(claudeStream('garbage', false).reason, 'stream-malformed');
+});
+
+test('GC-2 e3/e4 Part Q: start P evidence needs a recorded clean exit; C-Q4a needs the complete exchange valid', () => {
+  for (const pexit of [1, 137, 142, -1, null]) {
+    const rows = evaluateQ({ ...goodQ(), pexit });
+    for (const k of ['C-Q2', 'C-Q3']) assert.deepEqual([row(rows, k).result, row(rows, k).reason], ['invalid', 'prompt-exit'], k + ' ' + pexit);
+    assert.deepEqual([row(rows, 'pass').result, row(rows, 'pass').reason], ['negative', 'C-Q3']);
+  }
+  for (const exchangeValid of [false, undefined]) {
+    const rows = evaluateQ({ ...goodQ(), audit: { ...goodQ().audit!, exchangeValid } as QCaptures['audit'] });
+    assert.deepEqual([row(rows, 'C-Q4a').result, row(rows, 'C-Q4a').reason], ['invalid', 'malformed-exchange']);
+    assert.equal(row(rows, 'pass').result, 'negative');
+  }
 });

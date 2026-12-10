@@ -2,7 +2,7 @@
 //   init codex|claude                synthetic data dir + store + packaged helpers, project, journal (originals before any change)
 //   version <part> <label>           reads the in-profile versions.log line of the last agent call; before = after required
 //   snap-guard|guard-compare <label> journaled guard labels (spikes/shared/guard.ts snapshot / compare)
-//   q-install | q-parse <exit> | q-remove | q-audit | q-argv | lsof <seconds>    Part Q (Codex)
+//   q-install | q-parse <exit> | q-exit <exit> | q-remove | q-audit | q-argv | lsof <seconds>    Part Q (Codex)
 //   c1-argv add|remove|prompt <claude> | op <name> <exit> <before> | restore-s0 | seed foreign|change | control <phase> <kind> <exit> | quiet <exit>
 //   done <part> | finish | recover | reduce
 // Every collector path goes through noLinks() from a trusted ancestor (the repo for raw and the project, home for the profiles); only
@@ -22,7 +22,8 @@ import { readManifest, revert, type Bounds, type ManifestEntry } from '../../src
 import { createGrant, dropGrant, updateGrant } from '../../src/service/mcp-grants.ts';
 import { readGrants } from '../../src/mcp/grants.ts';
 import { withAuditNet } from '../shared/in-profile.ts';
-import { CLAUDE_VERSION, CODEX_VERSION, evaluateC1, evaluateQ, refsOf, type C1Captures, type Change, type Control, type KeyDiff, type QCaptures } from './criteria.ts';
+import { CLAUDE_VERSION, CODEX_VERSION, evaluateC1, evaluateQ, type C1Captures, type Change, type Control, type KeyDiff, type QCaptures } from './criteria.ts';
+import { judgeExchange } from './jq-criteria.ts';
 
 const REPO = join(import.meta.dirname, '..', '..');
 const AUDIT = join(REPO, 'spikes', 's10', 'audit.sb'), CONTROL = join(REPO, 'spikes', 's10', 'control.ts'), GUARD = join(REPO, 'spikes', 'shared', 'guard.ts');
@@ -32,7 +33,8 @@ export const PROMPT_C = 'Call the xaibo MCP tool named sessions once, then reply
 export const PROFILE_KEY = { codex: 'v1cq-codex', claude: 'v1cq-claude' } as const;
 const REPO_A = '/tmp/xaibo-fixture/v1cq-a/.git', REPO_B = '/tmp/xaibo-fixture/v1cq-b/.git';
 const ACCESS: McpAccess = { sessions: { profiles: [{ agent: 'codex', profile: PROFILE_KEY.codex }], projects: [{ kind: 'repo', key: REPO_A }] }, usage: [], control: false };
-const CREDENTIAL = /credential|auth\.json|token|keychain|\.key$/i; // never copied into raw; a change to one cannot be restored (stop)
+// never read, copied into raw or deleted; a change to one cannot be restored (stop). GC-2: one regex for block and discover (DCRED)
+export const CREDENTIAL = /credential|creds|oauth|auth\.json|token|keychain|\.key$/i;
 const CAP = 8 << 20;
 // Owner 2026-12-09: codex-a's CODEX_HOME holds earlier spikes' session data (> 64 MiB); its detection inventory keeps content hashes
 // with a larger budget (2 GiB); over it the block still stops.
@@ -114,6 +116,7 @@ export function inventory(root: string, descend: (rel: string) => boolean = () =
       if (st.isSymbolicLink()) out[r] = { t: 'l', mode, size: 0, h: sha(readlinkSync(f)) };
       else if (st.isDirectory()) { out[r] = { t: 'd', mode, size: 0 }; if (descend(r)) walk(r); }
       else if (st.isFile()) {
+        if (CREDENTIAL.test(r)) { out[r] = { t: 'f', mode, size: st.size, h: 'mtime:' + st.mtimeMs }; continue; } // GC-2 e1: metadata only, content never read
         bytes += st.size;
         if (bytes > cap.bytes) die('a checked tree is over its hashing budget: stop', 3);
         out[r] = { t: 'f', mode, size: st.size, h: sha(readFileSync(f)) };
@@ -173,10 +176,17 @@ const snapBytes = (c: Ctx, name: string, x: Change) => { const f = rawp(c, 'clau
 /** Puts every C1 tree back to its init inventory from raw/claude/backup; verifies; stops on anything it cannot restore. */
 export function restoreS0(c: Ctx): boolean {
   const p = profileOf(c, 'claude'), s0 = loadSnap(c, 's0');
-  let changed = false;
+  let changed = false, kept = false;
   for (const [tree, t] of Object.entries(trees(c, p)) as [Tree, ReturnType<typeof trees>[Tree]][]) {
-    const diffs = diffInv(tree, s0[tree], inventory(t.root, t.descend));
-    for (const d of diffs.filter((x) => x.kind === 'added').reverse()) { rmSync(noLinks(t.base, join(t.root, d.rel)), { recursive: true, force: true }); changed = true; }
+    const diffs = diffInv(tree, s0[tree], inventory(t.root, t.descend)), added = new Set(diffs.filter((x) => x.kind === 'added').map((x) => x.rel));
+    let k = false; // GC-2 e2: an added credential entry and every directory holding one are kept, never deleted (added dirs walked in full)
+    for (const rel of [...added].filter((r) => !added.has(dirname(r)))) {
+      const f = noLinks(t.base, join(t.root, rel));
+      if (CREDENTIAL.test(rel)) k = true;
+      else if (lstatSync(f).isDirectory()) k = removeKeeping(t.base, f) || k;
+      else rmSync(f, { force: true });
+      changed = true;
+    }
     for (const d of diffs.filter((x) => x.kind !== 'added')) {
       const e = s0[tree][d.rel]!, f = noLinks(t.base, join(t.root, d.rel));
       if (e.t === 'd') { mk(f); chmodSync(f, e.mode); }
@@ -184,9 +194,28 @@ export function restoreS0(c: Ctx): boolean {
       else die('a changed entry cannot be restored (link, special or credential file): stop and tell Claude', 5);
       changed = true;
     }
-    if (diffInv(tree, s0[tree], inventory(t.root, t.descend)).length) die('restore mismatch: a C1 tree differs from its init state', 5);
+    if (k) kept = true; // its tree cannot match S0: the stop below says why
+    else if (diffInv(tree, s0[tree], inventory(t.root, t.descend)).length) die('restore mismatch: a C1 tree differs from its init state', 5);
   }
+  if (kept) die('a credential-named entry was added after S0: kept, never deleted (everything else restored): stop and tell Claude', 5);
   return changed;
+}
+const KEEP_CAP = { entries: 200_000, bytes: 2 * 1024 ** 3 }; // as discover's signed-in homes
+/** Deletes a tree except credential-named entries and their ancestors (bounded walk, links never followed; a credential-named link or
+ *  special file stops). True when something was kept. Shared with discover, jq-claude (GC-2 e2). */
+export function removeKeeping(base: string, root: string): boolean {
+  noLinks(base, root);
+  if (!existsSync(root)) return false;
+  const inv = inventory(root, () => true, KEEP_CAP), keep = new Set<string>();
+  for (const [rel, e] of Object.entries(inv)) {
+    if (!CREDENTIAL.test(rel)) continue;
+    if (e.t !== 'f' && e.t !== 'd') die('a credential-named entry is not a regular file: stop and tell Claude', 5);
+    keep.add(rel);
+    for (let p = dirname(rel); p !== '.'; p = dirname(p)) keep.add(p);
+  }
+  if (keep.size === 0) { rmSync(root, { recursive: true, force: true }); return false; }
+  for (const rel of Object.keys(inv).sort().reverse()) if (!keep.has(rel)) rmSync(join(root, rel), { recursive: true, force: true });
+  return true;
 }
 
 // ---- init -----------------------------------------------------------------------------------------------------------------
@@ -299,6 +328,8 @@ export function qParse(c: Ctx, exit: number) {
   const seen = (x: unknown): boolean => typeof x === 'object' && x !== null && ((x as Record<string, unknown>).command === want.command && isDeepStrictEqual((x as Record<string, unknown>).args, want.args) || Object.values(x).some(seen));
   put(rawp(c, 'codex', 'parse.json'), JSON.stringify({ exit, match: seen(d) }));
 }
+/** GC-2 e3: start P's exit, recorded by run.sh before it is judged; only 0 lets the stream count. */
+export const qExit = (c: Ctx, exit: number) => put(rawp(c, 'codex', 'p-exit.json'), JSON.stringify({ exit }));
 export function qRemove(c: Ctx) {
   const j = journal(c, 'codex'), p = profileOf(c, 'codex');
   if (!j.entry) die('nothing installed', 4);
@@ -469,11 +500,11 @@ export async function qAudit(c: Ctx) {
   const after = controls(sb);
   dropGrant(dataDir, id);
   step(c, j, 'audit-done');
-  const byId = (n: number) => up.frames.find((f) => (f as { id?: unknown } | null)?.id === n) as { result?: { tools?: { name?: unknown }[]; isError?: boolean; content?: { text?: unknown }[] } } | undefined;
-  const call = byId(3)?.result, text = call && call.isError !== true && typeof call.content?.[0]?.text === 'string' ? call.content[0].text : null;
-  put(rawp(c, 'codex', 'audit.json'), JSON.stringify({ before, after, quiet: quiet.code === 1 && quiet.signal === null,
-    list: !!byId(2)?.result?.tools?.some((t) => t.name === 'sessions'), refs: refsOf(text), exit: { code: up.code, signal: up.signal } }));
+  put(rawp(c, 'codex', 'audit.json'), JSON.stringify({ before, after, quiet: quiet.code === 1 && quiet.signal === null, ...qAuditOf(up) }));
 }
+/** GC-2 e4: the complete exchange is judged before it is reduced (jq-criteria's judgeExchange: exactly one result for each id 1..3, no
+ *  duplicate, extra or malformed frame, no stdout tail); list and refs only from a valid one. */
+export const qAuditOf = (up: Exchange) => { const x = judgeExchange(up, []); return { exchangeValid: x.valid, list: x.list, refs: x.refs, exit: x.exit }; };
 const LOOP = /^(127\.\d+\.\d+\.\d+|\[::1\]|::1|localhost)$/;
 /** One lsof -i listing (header line first): any socket name with a non-loopback endpoint. Shared with t11.ts's sampler. */
 export const lsofNonLoopback = (out: string) => out.split('\n').slice(1).some((line) => {
@@ -580,7 +611,7 @@ export async function finish(c: Ctx, recovering = false): Promise<boolean> {
   after.recovered = j.recovered;
   save(c, after);
   if (!okay) return false; // review #6: the data dir and the active marker stay for recover and review
-  if (existsSync(dataDir)) rmSync(dataDir, { recursive: true, force: true });
+  if (removeKeeping(c.rawBase, dataDir)) process.stderr.write('block: credential-named files were kept in the raw data dir (never deleted by the run): review, then delete them yourself\n'); // GC-2 e2
   rmSync(rawp(c, 'active'), { force: true });
   return true;
 }
@@ -594,7 +625,7 @@ export function load(c: Ctx): { q: QCaptures | null; c1: C1Captures | null } {
   const ver = (part: Part) => { const a = rj<{ version: string }>(part, 'version-pre.json')?.version, b = rj<{ version: string }>(part, 'version-post.json')?.version; return a && a === b ? a : null; };
   const qj = j('codex'), cj = j('claude');
   const q: QCaptures | null = qj && {
-    version: ver('codex'), parse: rj('codex', 'parse.json'), stream: bounded(c, 'codex/p.jsonl').text, truncated: bounded(c, 'codex/p.jsonl').truncated,
+    version: ver('codex'), parse: rj('codex', 'parse.json'), pexit: rj<{ exit: number }>('codex', 'p-exit.json')?.exit ?? null, stream: bounded(c, 'codex/p.jsonl').text, truncated: bounded(c, 'codex/p.jsonl').truncated,
     expected: rj<string[]>('codex', 'expected.json') ?? [], removal: rj('codex', 'removal.json'), lsof: rj('codex', 'lsof.json'), audit: rj('codex', 'audit.json'),
     guards: qj.guardResults, recovered: !!qj.recovered || !qj.finished, emergency: !!qj.emergency,
     projectChanged: !isDeepStrictEqual(rj('codex', 'proj-s0.json'), rj('codex', 'proj-end.json')) };
@@ -631,6 +662,7 @@ if (import.meta.main) {
     else if (cmd === 'guard-compare') { if (!guardCompare(c, a)) process.exitCode = 1; }
     else if (cmd === 'q-install') qInstall(c);
     else if (cmd === 'q-parse') qParse(c, int(a));
+    else if (cmd === 'q-exit') qExit(c, int(a));
     else if (cmd === 'q-remove') qRemove(c);
     else if (cmd === 'q-audit') await qAudit(c);
     else if (cmd === 'q-argv') nul(qArgv(c));

@@ -4,11 +4,12 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readGrants } from '../../src/mcp/grants.ts';
-import { activePart, ctx, diffInv, endOwned, finish, gated, init, inventory, journal, keyDiff, noLinks, op, qInstall, qRemove, restoreS0, seedCase, snap, version, type Ctx, type Launch } from './block.ts';
+import { activePart, ctx, diffInv, endOwned, finish, gated, init, inventory, journal, keyDiff, noLinks, op, qAuditOf, qInstall, qRemove, restoreS0, seedCase, snap, version, type Ctx, type Launch } from './block.ts';
 
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -186,4 +187,47 @@ test('J-Q third fix-check 1: a group is signalled only while its leader is alive
   await endOwned(j, () => LS); // the leader identifiably ours: its group is ended and verified gone
   await exited;
   assert.throws(() => process.kill(-live.pid!, 0), /ESRCH/);
+});
+
+test('GC-2 e1: inventory never reads a credential-named file (metadata only: type, mode, size, a change marker)', () => {
+  const w = world(), root = join(w.base, 'creds');
+  mkdirSync(join(root, '.claude'), { recursive: true });
+  mkdirSync(join(root, 'tokens'));
+  const creds = ['auth.json', '.claude/.credentials.json', 'tokens/x', 'oauth_creds.json'];
+  for (const f of creds) { writeFileSync(join(root, f), 'secret'); chmodSync(join(root, f), 0o000); } // a content read would fail (EACCES)
+  writeFileSync(join(root, 'plain.json'), '{}');
+  const s0 = inventory(root);
+  const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+  for (const f of creds) assert.deepEqual([s0[f]!.t, s0[f]!.mode, s0[f]!.size, s0[f]!.h === sha('secret')], ['f', 0, 6, false], f);
+  assert.equal(s0['plain.json']!.h, sha('{}'));
+  utimesSync(join(root, 'auth.json'), new Date(1000), new Date(1000)); // same size, new mtime: still seen as a change
+  assert.deepEqual(diffInv('project', s0, inventory(root)).map((x) => x.rel + ':' + x.kind), ['auth.json:modified']);
+});
+
+test('GC-2 e2: restore-s0 and the final cleanup never delete a credential file or a directory holding one', async () => {
+  const w = world();
+  await init(w, 'claude');
+  const home = join(w.profiles, 'claude-a', 'home');
+  writeFileSync(join(home, '.claude', '.credentials.json'), '{}'); // added by a CLI call after S0
+  mkdirSync(join(home, 'extra'));
+  writeFileSync(join(home, 'extra', 'auth.json'), '{}');
+  writeFileSync(join(home, 'extra', 'junk.txt'), 'x');
+  writeFileSync(join(home, '.claude', 'stray.json'), '{}');
+  assert.throws(() => restoreS0(w), /credential/);
+  assert.deepEqual([existsSync(join(home, '.claude', '.credentials.json')), existsSync(join(home, 'extra', 'auth.json'))], [true, true]);
+  assert.deepEqual([existsSync(join(home, 'extra', 'junk.txt')), existsSync(join(home, '.claude', 'stray.json'))], [false, false]); // everything else restored
+  const w2 = world();
+  await init(w2, 'codex');
+  writeFileSync(join(w2.raw, 'codex', 'data', 'auth.json'), '{}');
+  writeFileSync(join(w2.raw, 'codex', 'data', 'junk.txt'), 'x');
+  assert.equal(await finish(w2), true);
+  assert.deepEqual([existsSync(join(w2.raw, 'codex', 'data', 'auth.json')), existsSync(join(w2.raw, 'codex', 'data', 'junk.txt')), activePart(w2)], [true, false, null]);
+});
+
+test('GC-2 e4: the start A audit judges the complete exchange: duplicate, extra or malformed frames and a tail are invalid', () => {
+  const text = JSON.stringify({ items: [{ ref: 's1' }, { ref: 's2' }] });
+  const ok = [{ jsonrpc: '2.0', id: 1, result: {} }, { jsonrpc: '2.0', id: 2, result: { tools: [{ name: 'sessions' }] } }, { jsonrpc: '2.0', id: 3, result: { content: [{ type: 'text', text }] } }];
+  const x = (frames: unknown[], tail = '') => qAuditOf({ frames, code: 0, signal: null, tail });
+  assert.deepEqual(x(ok), { exchangeValid: true, list: true, refs: ['s1', 's2'], exit: { code: 0, signal: null } });
+  for (const bad of [x([...ok, ok[2]]), x([...ok, null]), x([...ok, { jsonrpc: '2.0', id: 4, result: {} }]), x(ok, '{"jsonrpc"'), x(ok.slice(0, 2))]) assert.equal(bad.exchangeValid, false);
 });

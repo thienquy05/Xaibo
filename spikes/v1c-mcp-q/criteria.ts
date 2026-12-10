@@ -7,10 +7,11 @@ export interface Control { tcp: boolean; dns: boolean } // true: the attempt was
 type Guards = Record<string, 'MATCH' | 'DIFF' | null>;
 export interface QCaptures {
   version: string | null; parse: { exit: number; match: boolean } | null;
-  stream: string | null; truncated: boolean; expected: string[];
+  /** GC-2 e3: start P's recorded exit (null: not recorded); the stream counts only after a clean exit */
+  stream: string | null; truncated: boolean; pexit: number | null; expected: string[];
   removal: { bytesEqual: boolean; grantGone: boolean } | null;
   lsof: { samples: number; nonLoopback: boolean } | null;
-  audit: { before: Control; after: Control; quiet: boolean; list: boolean; refs: string[] | null; exit: { code: number | null; signal: string | null } } | null;
+  audit: { before: Control; after: Control; quiet: boolean; exchangeValid: boolean; list: boolean; refs: string[] | null; exit: { code: number | null; signal: string | null } } | null;
   guards: Guards; recovered: boolean; emergency: boolean; projectChanged: boolean;
 }
 export interface Change { tree: 'profile' | 'cli-home' | 'project'; rel: string; kind: 'added' | 'deleted' | 'modified' }
@@ -120,7 +121,7 @@ export function evaluateQ(c: QCaptures): Row[] {
   const R = (criterion: string, result: Result, reason: string): Row => ({ part: 'q', criterion, result, reason });
   const rows: Row[] = [R('version', c.version === CODEX_VERSION ? 'verified' : 'invalid', c.version === CODEX_VERSION ? 'pinned' : 'version')];
   rows.push(!c.parse ? R('C-Q1', 'not-run', 'no-parse') : c.parse.exit !== 0 ? R('C-Q1', 'negative', 'parse-failed') : R('C-Q1', c.parse.match ? 'verified' : 'negative', c.parse.match ? 'block-accepted' : 'mismatch'));
-  const s = codexStream(c.stream, c.truncated);
+  const s = c.pexit !== 0 ? bad('prompt-exit') : codexStream(c.stream, c.truncated);
   rows.push(!s.valid ? R('C-Q2', 'invalid', s.reason) : s.listed ? R('C-Q2', 'verified', 'list-event') : R('C-Q2', 'unverified', 'no-list-event'));
   rows.push(callRow('q', 'C-Q3', s, c.expected));
   rows.push(!c.audit ? R('C-Q2d', 'not-run', 'no-audit') : R('C-Q2d', c.audit.list ? 'verified' : 'negative', c.audit.list ? 'direct-client' : 'no-list'));
@@ -130,6 +131,7 @@ export function evaluateQ(c: QCaptures): Row[] {
     : !allDetected(a.before) || !allDetected(a.after) ? R('C-Q4a', 'invalid', 'control-missed')
     : !a.quiet ? R('C-Q4a', 'invalid', 'quiet-baseline')
     : a.exit.signal === 'SIGKILL' ? R('C-Q4a', 'negative', 'egress-attempt')
+    : a.exchangeValid !== true ? R('C-Q4a', 'invalid', 'malformed-exchange') // GC-2 e4
     : a.exit.signal !== null || a.exit.code !== 0 ? R('C-Q4a', 'invalid', 'helper-exit')
     : !exact(a.refs, c.expected) ? R('C-Q4a', 'invalid', 'answer-mismatch') : R('C-Q4a', 'verified', 'direct-client-audited'));
   rows.push(!c.removal ? R('C-Q5', 'invalid', 'not-measured') : R('C-Q5', c.removal.bytesEqual ? 'verified' : 'negative', c.removal.bytesEqual ? 'byte-identical' : 'bytes-differ'));

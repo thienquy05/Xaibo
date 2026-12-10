@@ -206,3 +206,11 @@ test('rows are numberless: no id, ref, path or count from the captures reaches a
   for (const s of [ID, 's4242', 'xaibo-fixture', 'someone']) assert.equal(text.includes(s), false, s);
   for (const r of evaluateJQ(good())) assert.deepEqual(Object.keys(r).sort(), ['agent', 'criterion', 'reason', 'result']);
 });
+
+test('GC-2 e3: prompt evidence needs a recorded clean exit (missing, nonzero or signalled: invalid)', () => {
+  for (const exit of [1, 137, -1]) {
+    assert.equal(row(mod((c) => { c.p2!.exit = exit; }), 'Q-P2'), 'invalid:prompt-exit', String(exit));
+    assert.equal(pass(mod((c) => { c.p2!.exit = exit; })), 'negative:Q-P2', String(exit));
+    assert.equal(row(mod((c) => { c.p1!.exit = exit; }), 'Q-P1'), 'invalid:prompt-exit', String(exit));
+  }
+});

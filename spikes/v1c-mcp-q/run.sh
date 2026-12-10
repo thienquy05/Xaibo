@@ -448,6 +448,7 @@ if [ "$part" = codex ]; then
   (ulimit -f "$cap_blocks"; cd "$proj" && /usr/bin/perl -e 'alarm shift; exec @ARGV' 120 "${ip[@]}" codex a -- "${argv[@]}") > "$raw/codex/p.jsonl" 2> "$raw/codex/p.err"; code=$?
   set -e
   kill "$spid" 2> /dev/null || true; wait "$spid" 2> /dev/null || true; spid=""
+  b q-exit "$code" # GC-2 e3: recorded before it is judged; only 0 lets start P's stream count
   [ "$(wc -c < "$raw/codex/p.jsonl")" -lt 8388608 ] || : > "$raw/codex/p.jsonl.truncated"
   wait_owned codex || stop "an owned agent process outlived cleanup."
   judge "$code"

@@ -4,8 +4,8 @@
 // denies and reports Keychain and credential-file access, with three positive controls, zero network attempts, the no-relocation
 // comparison, guard MATCH -> pass-a). Rows carry enums and fixed-vocabulary shapes only: never a value, id, path, pid or count.
 import { events, exact, refsOf, type Result } from './criteria.ts';
-import { PINNED, dshape, fileShape, parseDStream, type Prompt } from './discover-criteria.ts';
-import { auditRows, type AuditCapture, type JCall } from './jq-criteria.ts';
+import { PINNED, dshape, fileShape, type Prompt } from './discover-criteria.ts';
+import { auditRows, promptStream, type AuditCapture, type JCall } from './jq-criteria.ts';
 
 export const TOOL_PREFIX = 'mcp__plugin_xaibo-mcp_xaibo__';
 /** Q-L: exactly these, nothing else naming xaibo (record M section 1, D-Ls). */
@@ -161,10 +161,10 @@ export function evaluateCQ(c: CQCaptures): CRow[] {
   rows.push(installRow('Q-I', c.install, 'no-install'));
 
   // Q-L / Q-Ls / Q-P1 / Q-P2: one fresh normal start without an allowance (init + the blocked call), then one with --allowedTools
-  const t = c.p1 ? initTools(c.p1.stream, c.p1.truncated) : null;
+  const t = !c.p1 ? null : c.p1.exit !== 0 ? { valid: false, reason: 'prompt-exit', tools: [] } : initTools(c.p1.stream, c.p1.truncated); // GC-2 e3
   rows.push(!t ? J('Q-L', 'not-run', 'no-prompt') : !t.valid ? J('Q-L', 'invalid', t.reason)
     : exact(t.tools, TOOLS) && t.tools.length === TOOLS.length ? J('Q-L', 'verified', 'exact-tools') : J('Q-L', 'negative', 'tools-mismatch'));
-  const s1 = c.p1 && parseDStream('claude', c.p1.stream, c.p1.truncated), s2 = c.p2 && parseDStream('claude', c.p2.stream, c.p2.truncated);
+  const s1 = promptStream('claude', c.p1), s2 = promptStream('claude', c.p2);
   rows.push(!s1 ? J('Q-P1', 'not-run', 'no-prompt') : !s1.valid ? J('Q-P1', 'invalid', s1.reason) : s1.state === 'required' ? (s1.name === EXACT_TOOL ? J('Q-P1', 'verified', 'blocked') : J('Q-P1', 'negative', 'other-tool'))
     : s1.state === 'completed' ? J('Q-P1', 'negative', 'not-blocked') : J('Q-P1', 'negative', s1.state === 'none' ? 'no-call' : s1.state === 'denied' ? 'denied' : 'call-failed'));
   rows.push(!s2 ? J('Q-P2', 'not-run', s1?.valid && s1.state === 'required' ? 'no-prompt' : 'not-blocked') : !s2.valid ? J('Q-P2', 'invalid', s2.reason)

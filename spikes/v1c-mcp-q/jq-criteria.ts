@@ -103,6 +103,8 @@ export function auditRows<T extends { result: Result }>(a: AuditCapture | null, 
   return rows;
 }
 
+/** GC-2 e3: a prompt's stream counts only after a recorded clean exit (0: no signal); missing (-1), nonzero or signalled: invalid. */
+export const promptStream = (a: 'agy' | 'claude', p: Prompt | null) => p && (p.exit !== 0 ? { ...parseDStream(a, null, false), reason: 'prompt-exit' } : parseDStream(a, p.stream, p.truncated));
 export function evaluateJQ(c: JQCaptures): JRow[] {
   const R = (criterion: string, result: Result, reason: string): JRow => ({ agent: 'agy', criterion, result, reason });
   if (c.recovered) return [R('run', 'invalid', 'recovered')];
@@ -118,7 +120,7 @@ export function evaluateJQ(c: JQCaptures): JRow[] {
   const listRow = (k: string, l: { exit: number } | null, ok: boolean, yes: string, no: string) => (!l ? R(k, 'not-run', 'no-list')
     : l.exit === 137 ? R(k, 'negative', 'egress-attempt') : l.exit !== 0 ? R(k, 'negative', 'list-failed') : ok ? R(k, 'verified', yes) : R(k, 'negative', no));
   rows.push(listRow('Q-L', c.list, !!c.list?.shows, 'entry-listed', 'not-listed'));
-  const s1 = c.p1 && parseDStream('agy', c.p1.stream, c.p1.truncated), s2 = c.p2 && parseDStream('agy', c.p2.stream, c.p2.truncated);
+  const s1 = promptStream('agy', c.p1), s2 = promptStream('agy', c.p2);
   rows.push(!s1 ? R('Q-P1', 'not-run', 'no-prompt') : !s1.valid ? R('Q-P1', 'invalid', s1.reason) : R('Q-P1', 'verified', s1.state)); // the recorded native state
   rows.push(!s2 ? R('Q-P2', 'not-run', s1?.valid && s1.state === 'required' ? 'no-prompt' : 'not-blocked') : !s2.valid ? R('Q-P2', 'invalid', s2.reason)
     : s2.state === 'completed' ? (exact(refsOf(s2.text), c.expected) ? R('Q-P2', 'verified', 'exact-answer') : R('Q-P2', 'negative', 'answer-mismatch'))
