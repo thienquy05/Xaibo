@@ -381,7 +381,7 @@ Run 2 followed the pre-freeze review fixes (forwarder stats check, counted servi
 
 | ID | Criterion | Status | Evidence |
 |---|---|---|---|
-| S10M-A1 | Startup: initialize and `tools/list` (4 read tools; 5 with control) | pass | `gate-audit --mcp` on `cc4a61e` |
+| S10M-A1 | Startup: initialize and `tools/list` (4 read tools; 5 with control) | pass | `gate-audit --mcp` on `c3ff599` |
 | S10M-A2 | All four read tools live with the app up, grant-scoped | pass | same run |
 | S10M-A3 | `control` answers a fixed outcome without a dialog | pass | same run |
 | S10M-A4 | Idle with an MCP client open through the idle window | pass | same run (300 s) |
