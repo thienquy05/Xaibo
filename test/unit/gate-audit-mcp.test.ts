@@ -35,8 +35,8 @@ function good(): McpRecord {
     malformed: { frames: [{ jsonrpc: '2.0', id: null, error: { code: -32700 } }], exit: exit(1) },
     clients: { c1: { sent: [1, 2, 3], answered: [1, 2, 3], bad: 0, extra: 0, exit: exit(0) }, c6: { sent: [1], answered: [1], bad: 0, extra: 0, exit: exit(null, 'SIGTERM') } },
     closeExit: exit(0), termExit: exit(null, 'SIGTERM'),
-    controls: { before: { tcp: killed, dns: killed }, quit: { tcp: killed, dns: killed }, after: { tcp: killed, dns: killed } },
-    lsof: { samples: 5, nonLoopback: 0 },
+    controls: { before: { tcp: { exit: killed }, dns: { exit: killed } }, quit: { tcp: { exit: killed }, dns: { exit: killed } }, after: { tcp: { exit: killed }, dns: { exit: killed } } },
+    net: { kind: 'lsof', samples: 5, nonLoopback: 0 },
   };
 }
 
@@ -74,8 +74,9 @@ fails('A6', (r) => { r.calls['a6.after'] = r.calls['a6.outage']!; });
 fails('A7', (r) => { r.calls['a7.offline'] = okF(13, { as_of: 1, live: { available: false, reason: 'Live state unavailable' }, items: [{ ref: 's1' }, { ref: 's2' }] }); });
 fails('A7', (r) => { r.closeExit = exit(1); });
 fails('A7', (r) => { r.termExit = killed; });
-fails('A8', (r) => { r.controls.quit.dns = exit(0); });
-fails('A8', (r) => { r.controls.before.tcp = exit(1); });
+fails('A8', (r) => { r.controls.quit.dns = { exit: exit(0) }; });
+fails('A8', (r) => { r.controls.before.tcp = { exit: exit(1) }; });
+fails('A8', (r) => { r.controls.after.tcp = { exit: null }; }); // a deadline kill is never the profile's kill
 fails('A8', (r) => { r.malformed.exit = exit(0); });
 fails('whole', (r) => { r.clients.c1!.extra = 1; });
 fails('whole', (r) => { r.clients.c1!.bad = 1; });
@@ -83,8 +84,31 @@ fails('whole', (r) => { r.clients.c1!.answered = [1, 2]; });
 fails('whole', (r) => { r.clients.c1!.answered = [1, 2, 3, 3]; });
 fails('killed', (r) => { r.clients.c1!.exit = killed; });
 fails('killed', (r) => { r.clients.c1!.exit = null; });
-fails('lsof', (r) => { r.lsof.nonLoopback = 1; });
-fails('lsof', (r) => { r.lsof.samples = 0; });
+fails('net', (r) => { r.net.nonLoopback = 1; });
+fails('net', (r) => { r.net = { kind: 'lsof', samples: 0, nonLoopback: 0 }; });
+
+// V1D-T05b (review 1, 2, 6): the Linux shapes. A control is detected only from the findings of a clean trace (controlSeen: never the
+// canary's own 192.0.2.3:53); the client traces are the only detector there, one per launched client, each clean with zero findings.
+const dest = (addr: string, port: number) => ({ call: 'connect', family: 'AF_INET', addr, port, dns: port === 53 });
+const seen = (kind: 'tcp' | 'dns', evidence: string[] = []) => ({ trace: { evidence, findings: [kind === 'tcp' ? dest('192.0.2.1', 443) : dest('198.51.100.53', 53)] } });
+function linux(): McpRecord {
+  const r = good();
+  for (const p of ['before', 'quit', 'after'] as const) r.controls[p] = { tcp: seen('tcp'), dns: seen('dns') };
+  r.net = { kind: 'traces', launched: 7, read: 7, missing: 0, nonLoopback: 0 };
+  return r;
+}
+test('a complete synthetic Linux record passes every row', () => { assert.equal(judgeMcp(linux()).pass, true); });
+const failsLinux = (row: string, mut: (r: McpRecord) => void) => test(`Linux ${row} fails: ${mut.toString().slice(0, 90)}`, () => {
+  const r = linux(); mut(r); const j = judgeMcp(r);
+  assert.equal(j.rows[row], false); assert.equal(j.pass, false);
+});
+failsLinux('A8', (r) => { r.controls.quit.dns = { trace: { evidence: [], findings: [dest('192.0.2.3', 53)] } }; });
+failsLinux('A8', (r) => { r.controls.before.tcp = { trace: { evidence: [], findings: [dest('192.0.2.1', 9)] } }; });
+failsLinux('A8', (r) => { r.controls.after.tcp = seen('tcp', ['trace incomplete']); });
+failsLinux('net', (r) => { r.net = { kind: 'traces', launched: 7, read: 6, missing: 0, nonLoopback: 0 }; });
+failsLinux('net', (r) => { r.net = { kind: 'traces', launched: 0, read: 0, missing: 0, nonLoopback: 0 }; });
+failsLinux('net', (r) => { r.net = { kind: 'traces', launched: 7, read: 7, missing: 1, nonLoopback: 0 }; });
+failsLinux('net', (r) => { r.net = { kind: 'traces', launched: 7, read: 7, missing: 0, nonLoopback: 1 }; });
 
 // d11: A2 judges the usage aggregate exactly and needs the seeded search hits (an empty or ref-less answer never passes)
 fails('A2', (r) => { r.calls['a2.usage'] = okF(6, { kind: 'sessions', sessions_counted: 3, complete: true }); });

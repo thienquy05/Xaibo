@@ -11,6 +11,11 @@
 // hung (accepts, never acks), enospc (full volume on spool/), cap (spool at 50 MiB), malformed stdin, tee capture failure.
 // Binds a Unix socket and runs sandbox-exec and hdiutil: run outside the command sandbox (owner-approved, as P0-S10-T1).
 //   node scripts/helper-audit.ts   (needs npm run dist:mac; prints aggregates, exits 1 on any attempt or failed case)
+// V1D-T05b (decision E): on Linux there is no Seatbelt. Both layers run every command under test/e2e/trace-launch.sh (strace with its
+// TCP/UDP/DNS canary): attempts are the trace's findings, missing or incomplete trace evidence fails the case (the "trace" layer replaces
+// "seatbelt"; --network none replaces the log-only profile, so the recorder still sees an attempt that cannot leave). Nothing is killed on
+// Linux. enospc is not run on Linux (a full volume needs root; ENOSPC handling is covered there by unit and integration fault injection,
+// as L05a-F2). Linux: scripts/linux/run.sh audit helper-audit.
 import { spawn } from 'node:child_process';
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
@@ -23,10 +28,16 @@ import { createReportIntake } from '../src/service/receivers/report.ts';
 import { startSocketServer } from '../src/service/receivers/socket.ts';
 import { hookStore } from '../test/helpers/hook-store.ts';
 import { fault, full, overflowLines, ownSpool, spoolLines, type Undo } from '../test/perf/m16.ts';
+import { HELPERS } from '../test/e2e/release.ts';
+import { controlSeen, describeFindings, TRACE_LAUNCH, tracedExit, traceEnv, traceProblems, type Destination } from '../test/e2e/trace.ts';
 
 const REPO = path.resolve(import.meta.dirname, '..');
-const RESOURCES = path.join(REPO, 'release', 'mac-arm64', 'Xaibo.app', 'Contents', 'Resources', 'bin');
-const SEA_NODE = path.join(REPO, '.cache', 'node-official', 'node-v26.10.0-darwin-arm64', 'bin', 'node'); // the SEAs' runtime (build-forwarder.sh)
+const LINUX = process.platform === 'linux';
+const RESOURCES = HELPERS;
+// the SEAs' runtime (build-forwarder.sh; on Linux the image's official Node, XAIBO_SEA_NODE)
+const SEA_NODE = process.env['XAIBO_SEA_NODE'] ?? path.join(REPO, '.cache', 'node-official', 'node-v26.10.0-darwin-arm64', 'bin', 'node');
+type Layer = 'seatbelt' | 'trace' | 'channel';
+const OUTER: Layer = LINUX ? 'trace' : 'seatbelt';
 const PROFILE = path.join(REPO, 'test', 'e2e', 'audit.sb');
 const RECORDER = path.join(REPO, 'scripts', 'net-recorder.ts');
 const CONTROL = path.join(REPO, 'spikes', 's10', 'control.ts');
@@ -58,9 +69,23 @@ const CASES: [Helper, Mode][] = [
   ...(['up', 'down', 'hung', 'capture-fail'] as const).map((m) => ['tee', m] as [Helper, Mode]),
   ...(['up', 'down', 'hung', 'capture-fail'] as const).map((m) => ['notify', m] as [Helper, Mode]),
   ...(['up', 'malformed'] as const).map((m) => ['mcp', m] as [Helper, Mode]),
-];
+].filter(([, m]) => !(LINUX && m === 'enospc'));
 
-interface Out { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
+interface Out { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; trace?: { evidence: string[]; findings: Destination[] } }
+let traces = 0;
+/** One command under the audit: macOS sandbox-exec with `profile`; Linux trace-launch.sh, with the trace's evidence and findings. The
+ *  program's exit is its strace exit line (review 5); the root /bin/sh's status (128+n for signal n) only cross-checks it. */
+async function audited(profile: string, file: string, args: string[], input: string, env: Record<string, string>, scratch: string): Promise<Out> {
+  if (!LINUX) return exec('/usr/bin/sandbox-exec', ['-f', profile, file, ...args], input, env);
+  const trace = path.join(scratch, `trace-${traces++}.txt`);
+  const o = await exec(TRACE_LAUNCH, args, input, { ...env, ...traceEnv(trace, file) });
+  const t = traceProblems(trace, { stopped: o.signal !== null });
+  const e = tracedExit(trace, o.code, o.signal);
+  const evidence = [...t.evidence, ...(e ? [] : ['program exit unknown (no strace exit line, or it disagrees with the shell status)'])];
+  // implementation review 9: a clean trace is removed; one with a problem stays in the scratch folder for diagnosis
+  if (evidence.length === 0 && t.findings.length === 0) for (const f of [trace, `${trace}.root`, `${trace}.canary`, `${trace}.app`]) rmSync(f, { force: true });
+  return { ...o, code: e?.code ?? null, signal: (e?.signal ?? null) as NodeJS.Signals | null, trace: { evidence, findings: t.findings } };
+}
 function exec(file: string, args: string[], input: string, env: Record<string, string>): Promise<Out> {
   return new Promise((resolve, reject) => {
     const c = spawn(file, args, { env: { PATH: '/usr/bin:/bin', ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -82,7 +107,7 @@ function attempts(file: string): object[] {
     .filter((r) => r.ch !== 'net.client.socket' || (r.kind !== 'Pipe' && !/^(localhost|127\.\d+\.\d+\.\d+|::1)$/.test(r.host ?? '')));
 }
 
-async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel', logOnly: string) {
+async function runCase(helper: Helper, mode: Mode, layer: Layer, logOnly: string, scratch: string) {
   const h = await hookStore();
   const dir = h.dir;
   let envelopes = 0;
@@ -112,14 +137,14 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
     const args = helper === 'hook' ? ['hook', 'claude', 'p1'] : helper === 'report' ? [registration.id, tokenFile] : helper === 'notify' ? ['p1', note] : helper === 'mcp' ? ['--registration', mcpId] : [dir, 'p1'];
     // Commands of this case. Seatbelt: the shim as agents run it; for hooks also the forwarder directly, because the hook
     // shim runs it without exec and exits 0, so a kill of the forwarder would be invisible through the shim (review H1).
-    const commands: [string, string[], Record<string, string>][] = layer === 'seatbelt'
+    const commands: [string, string[], Record<string, string>][] = layer !== 'channel'
       ? [[path.join(bin, helper === 'hook' ? 'xaibo-hook' : helper === 'report' ? 'xaibo-report' : helper === 'notify' ? 'xaibo-notify' : helper === 'mcp' ? 'xaibo-mcp' : 'xaibo-statusline'), args, {}],
         ...(helper === 'hook' ? [[path.join(bin, 'xaibo-forwarder'), args, { XAIBO_DATA_DIR: dir }] as [string, string[], Record<string, string>]] : [])]
       : [[SEA_NODE, ['--import', RECORDER, helper === 'mcp' ? path.join(REPO, 'src', 'mcp', 'main.ts') : path.join(REPO, 'src', 'forwarder', helper === 'tee' ? 'statusline-tee.ts' : 'forwarder.ts'),
         ...(helper === 'report' ? ['report'] : helper === 'notify' ? ['notify'] : []), ...args], { XAIBO_DATA_DIR: dir, XAIBO_NET_RECORD: record }]];
     const runAll = async () => {
       const outs: Out[] = [];
-      for (const [file, a, env] of commands) outs.push(await exec('/usr/bin/sandbox-exec', ['-f', layer === 'seatbelt' ? PROFILE : logOnly, file, ...a], input, env));
+      for (const [file, a, env] of commands) outs.push(await audited(layer === 'channel' ? logOnly : PROFILE, file, a, input, env, scratch));
       await new Promise((r) => setTimeout(r, 200)); // a commit in flight lands
       return outs;
     };
@@ -164,11 +189,14 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
     };
     const codeCase = helper === 'report' && (mode === 'enospc' || mode === 'cap' || mode === 'malformed');
     const found = layer === 'channel' ? attempts(record) : [];
+    const traced = outs.flatMap((o) => o.trace?.findings ?? []);
     const fails = outs.flatMap((out, i) => [
+      ...(out.trace?.evidence ?? []).map((e) => `run ${i} trace: ${e}`),
       out.signal && `run ${i} killed (${out.signal})`, out.code !== (codeCase ? 2 : helper === 'mcp' && mode === 'malformed' ? 1 : 0) && `run ${i} exit ${out.code}`,
       (helper === 'mcp' ? false : helper === 'tee' ? out.stdout !== ORIGINAL_OUT : helper === 'notify' ? out.stdout !== `synthetic notify ${note}` : out.stdout !== '') && `run ${i} stdout`, !codeCase && out.stderr !== '' && `run ${i} stderr`,
-    ]).concat([!expected[helper][mode] && 'path not proven to run', found.length > 0 && `${found.length} recorded attempts`]).filter(Boolean) as string[];
-    return { helper, mode, layer, fails, attempts: outs.filter((o) => o.signal === 'SIGKILL').length + found.length };
+    ]).concat([!expected[helper][mode] && 'path not proven to run', found.length > 0 && `${found.length} recorded attempts`,
+      traced.length > 0 && `${traced.length} traced attempts (${describeFindings(traced)})`]).filter(Boolean) as string[];
+    return { helper, mode, layer, fails, attempts: outs.filter((o) => o.signal === 'SIGKILL').length + found.length + traced.length };
   } finally {
     try { await server?.close(); } finally {
       try { await undo(); } finally {
@@ -180,23 +208,24 @@ async function runCase(helper: Helper, mode: Mode, layer: 'seatbelt' | 'channel'
   }
 }
 
-/** Positive controls: an attempt by the SEA's Node runtime is killed by the profile, and recorded by the recorder. */
+/** Positive controls: an attempt by the SEA's Node runtime is killed by the profile (Linux: seen in the findings of a clean trace,
+ *  controlSeen), and recorded by the recorder. */
 async function controls(logOnly: string, scratch: string) {
   const res: Record<string, boolean> = {};
   for (const kind of ['tcp', 'dns']) {
-    const k = await exec('/usr/bin/sandbox-exec', ['-f', PROFILE, SEA_NODE, CONTROL, kind], '', {});
-    res[`seatbelt-${kind}`] = k.signal === 'SIGKILL';
+    const k = await audited(PROFILE, SEA_NODE, [CONTROL, kind], '', {}, scratch);
+    res[`${OUTER}-${kind}`] = !LINUX ? k.signal === 'SIGKILL' : k.trace!.evidence.length === 0 && controlSeen(k.trace!.findings, kind as 'tcp' | 'dns');
   }
   const record = path.join(scratch, 'control-net.jsonl');
   rmSync(record, { force: true }); // review M4: a stale line from an earlier run must not satisfy the control
-  await exec('/usr/bin/sandbox-exec', ['-f', logOnly, SEA_NODE, '--import', RECORDER, CONTROL, 'tcp'], '', { XAIBO_NET_RECORD: record });
+  await audited(logOnly, SEA_NODE, ['--import', RECORDER, CONTROL, 'tcp'], '', { XAIBO_NET_RECORD: record }, scratch);
   res['channel-tcp'] = attempts(record).length > 0;
   return res;
 }
 
 for (const f of [SEA_NODE, path.join(RESOURCES, 'xaibo-forwarder'), path.join(RESOURCES, 'xaibo-statusline'), path.join(RESOURCES, 'xaibo-notify'),
   path.join(RESOURCES, 'xaibo-mcp'), path.join(RESOURCES, 'xaibo-mcp-server')]) {
-  if (!existsSync(f)) throw new Error(`missing ${path.relative(REPO, f)} (npm run dist:mac; official Node in .cache)`);
+  if (!existsSync(f)) throw new Error(`missing ${path.relative(REPO, f)} (${LINUX ? 'npm run dist:linux; XAIBO_SEA_NODE' : 'npm run dist:mac; official Node in .cache'})`);
 }
 const scratch = path.join(REPO, '.cache', 'helper-audit');
 mkdirSync(scratch, { recursive: true });
@@ -204,10 +233,13 @@ const logOnly = path.join(scratch, 'audit-log-only.sb');
 writeFileSync(logOnly, readFileSync(PROFILE, 'utf8').replaceAll(' (with send-signal SIGKILL)', ''));
 const ctl = await controls(logOnly, scratch);
 const results = [];
-for (const [helper, mode] of CASES) for (const layer of ['seatbelt', 'channel'] as const) results.push(await runCase(helper, mode, layer, logOnly));
+for (const [helper, mode] of CASES) for (const layer of [OUTER, 'channel'] as const) results.push(await runCase(helper, mode, layer, logOnly, scratch));
 const failed = results.filter((r) => r.fails.length);
 const summary = {
-  audit: 'helper-attempts', cases: results.length, attempts: results.reduce((n, r) => n + r.attempts, 0), controls: ctl,
+  audit: 'helper-attempts', platform: process.platform, cases: results.length,
+  // review 11: never a full pass by its look: the cases not run on Linux by name, of the 44 planned
+  ...(LINUX ? { planned: results.length + 4, notRun: ['hook/enospc/trace', 'hook/enospc/channel', 'report/enospc/trace', 'report/enospc/channel'],
+    notRunReason: 'a full volume needs root on Linux; ENOSPC handling covered by unit and integration fault injection (L05a-F2)' } : {}), attempts: results.reduce((n, r) => n + r.attempts, 0), controls: ctl,
   failed: failed.map((r) => `${r.helper}/${r.mode}/${r.layer}: ${r.fails.join(', ')}`),
   pass: failed.length === 0 && Object.values(ctl).every(Boolean),
 };

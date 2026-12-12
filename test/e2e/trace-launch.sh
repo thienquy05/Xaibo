@@ -11,8 +11,11 @@
 # the <file>.app pid; --kill-on-exit ends every tracee if strace itself is killed. The program never sees the XAIBO_TRACE* variables.
 # A detached tracee gets ENOSYS on every traced call (--seccomp-bpf), so it fails closed; --network none stays the enforcement.
 set -eu
+# V1D-T05b (review 5): strace writes "+++ killed by SIGx +++" only for a signal in -e signal=, so the fatal ones are listed (their delivery
+# lines, "--- SIGx ---", are skipped by trace.ts). A death by any other signal leaves no exit line: programExit() is then null (unknown).
+SIGS=SIGTERM,SIGKILL,SIGINT,SIGHUP,SIGQUIT,SIGSEGV,SIGABRT,SIGBUS,SIGILL,SIGFPE
 canary=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/trace-canary.ts
-exec /usr/bin/strace -f --seccomp-bpf --kill-on-exit -q -v -s 0 -e trace=connect,sendto,sendmsg,sendmmsg,io_uring_setup -e signal=none -o "$XAIBO_TRACE" -- \
+exec /usr/bin/strace -f --seccomp-bpf --kill-on-exit -q -v -s 0 -e trace=connect,sendto,sendmsg,sendmmsg,io_uring_setup -e "signal=$SIGS" -o "$XAIBO_TRACE" -- \
   /bin/sh -c 'echo $$ > "$XAIBO_TRACE.root" && "$XAIBO_TRACE_NODE" "$0" "$XAIBO_TRACE.canary" || exit 96
 exec 3<&0
 /usr/bin/env -u XAIBO_TRACE -u XAIBO_TRACE_NODE -- "$XAIBO_AUDIT_BIN" "$@" <&3 3<&- &

@@ -3,7 +3,7 @@
 // TEST-NET (RFC 5737, RFC 3849) values; the unknown-family and split-sendmmsg lines follow strace's documented shapes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTrace } from '../e2e/trace.ts';
+import { controlSeen, parseTrace, programExit } from '../e2e/trace.ts';
 
 const IDS = { root: 100, canary: 101 };
 const CANARY = [
@@ -28,7 +28,7 @@ test('loopback, Unix, netlink and a connect with AF_UNSPEC are clean; the canary
     '104   sendto(14, ""..., 1, MSG_NOSIGNAL, NULL, 0) = 1',
     '105   connect(4, {sa_family=AF_UNSPEC, sa_data="\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0"}, 16) = 0',
     '102   +++ exited with 0 +++', '103   +++ exited with 0 +++', '104   +++ exited with 0 +++', '105   +++ exited with 0 +++',
-  ), IDS), { parsed: true, complete: true, findings: [], controls: all, rings: 0 });
+  ), IDS), { parsed: true, complete: true, findings: [], controls: all, rings: 0, unreturnedUndecoded: 0 });
 });
 
 test('each non-loopback destination is a finding, failed calls included', () => {
@@ -116,4 +116,34 @@ test('a successful io_uring_setup is a ring; EPERM is not', () => {
     '104   io_uring_setup(256, {flags=0, sq_thread_cpu=0, sq_thread_idle=0 <unfinished ...>',
     '104   <... io_uring_setup resumed>, sq_entries=256, cq_entries=512, features=IORING_FEAT_SINGLE_MMAP}) = 7', '104   +++ exited with 0 +++',
   ), IDS).rings, 1);
+});
+
+// V1D-T05b: the program's exit from strace's exit line, the control check on findings only, and the thread of each finding
+test('programExit reads the exit line of that pid; a missing line is null and a longer pid never matches', () => {
+  const t = ['300   +++ exited with 143 +++', '30   +++ killed by SIGTERM +++', '3000  +++ killed by SIGKILL (core dumped) +++'].join('\n');
+  assert.deepEqual([programExit(t, 300), programExit(t, 30), programExit(t, 3000), programExit(t, 3)],
+    [{ code: 143, signal: null }, { code: null, signal: 'SIGTERM' }, { code: null, signal: 'SIGKILL' }, null]);
+});
+
+test('controlSeen uses findings only: the canary never counts, a canary-like destination from another thread is not the control', () => {
+  const r = parseTrace(trace('102   connect(9, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.0.2.3")}, 16) = -1 ENETUNREACH (Network is unreachable)',
+    '102   connect(9, {sa_family=AF_INET, sin_port=htons(9), sin_addr=inet_addr("192.0.2.1")}, 16) = -1 ENETUNREACH (Network is unreachable)', '102   +++ exited with 0 +++'), IDS);
+  assert.deepEqual([controlSeen(r.findings, 'tcp'), controlSeen(r.findings, 'dns'), r.findings.map((f) => f.tid)], [false, false, [102, 102]]);
+  const c = parseTrace(trace('103   connect(9, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("192.0.2.1")}, 16) = -1 ENETUNREACH (Network is unreachable)',
+    '104   connect(9, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("198.51.100.53")}, 16) = -1 ENETUNREACH (Network is unreachable)', '103   +++ exited with 0 +++', '104   +++ exited with 0 +++'), IDS);
+  assert.deepEqual([controlSeen(c.findings, 'tcp'), controlSeen(c.findings, 'dns'), controlSeen(parseTrace(trace(), IDS).findings, 'dns')], [true, true, false]);
+});
+
+test('an undecoded address counts when the call returned; in a call its thread ended before it returned it is ignored (and counted), a decoded one still counts', () => {
+  const ended = parseTrace(trace('120   sendmsg(10, 0xfffb1d6151d0, MSG_NOSIGNAL <unfinished ...>', '120   +++ exited with 0 +++'), IDS);
+  assert.deepEqual([ended.findings, ended.unreturnedUndecoded], [[], 1]);
+  // implementation review 1: sendmmsg's vector prints only on exit, so its entry half is never exempt; nor is a call cut off only by the
+  // end of the trace (no exit line for its thread); an unfinished sendto with an unreadable address is undecoded too
+  assert.deepEqual(found(trace('123   sendmmsg(9,  <unfinished ...>', '123   +++ killed by SIGKILL +++')), ['sendmmsg undecoded -:-']);
+  assert.deepEqual(found(trace('124   sendmsg(10, 0xfffb1d6151d0, MSG_NOSIGNAL <unfinished ...>')), ['sendmsg undecoded -:-']);
+  assert.deepEqual(found(trace('125   sendto(7, ""..., 1, MSG_NOSIGNAL, 0xfffb1d6151d0, 16 <unfinished ...>')), ['sendto undecoded -:-']);
+  assert.deepEqual(found(trace('126   connect(9, NULL, 16 <unfinished ...>', '126   +++ exited with 0 +++')), ['connect undecoded -:-']);
+  assert.deepEqual(found(trace('121   sendmsg(10, 0xfffb1d6151d0, MSG_NOSIGNAL) = -1 EFAULT (Bad address)', '121   +++ exited with 0 +++')), ['sendmsg undecoded -:-']);
+  assert.deepEqual(found(trace('122   connect(9, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("203.0.113.9")}, 16 <unfinished ...>', '122   +++ killed by SIGKILL +++')),
+    ['connect AF_INET 203.0.113.9:443']);
 });

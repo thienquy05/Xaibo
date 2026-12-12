@@ -23,7 +23,7 @@ const traces: string[] = [];
 /** `e` for a traced launch of `program` (trace-launch.sh), its trace in a folder of its own. */
 const traced = (e: Record<string, string>, program: string) => { const t = path.join(home(), 'trace.txt'); traces.push(t); return { ...e, ...traceEnv(t, program) }; };
 // review M2: a signal on strace (spawnSync timeout, Playwright's kill) means it was killed and its tail may be lost
-const noAttempts = (stopped = false) => { for (const t of traces.splice(0)) expect(traceProblems(t, { stopped })).toEqual({ evidence: [], findings: [] }); };
+const noAttempts = (stopped = false) => { for (const t of traces.splice(0)) { const { evidence, findings } = traceProblems(t, { stopped }); expect({ evidence, findings }).toEqual({ evidence: [], findings: [] }); } };
 function env(h: string, extra: Record<string, string> = {}): Record<string, string> {
   const e: Record<string, string> = { HOME: h, PATH: '/usr/bin:/bin', ...extra };
   for (const k of ['DISPLAY', 'XAUTHORITY'] as const) { const v = process.env[k]; if (v) e[k] = v; } // xvfb-run's display

@@ -3547,6 +3547,49 @@ Windows; Linux Missions containment; a configured-terminal setting; deb/rpm/snap
 - **[L05a-F3] -> merge with Windows.** Electron on Windows uses Hunspell too: the Windows half checks that the same `quietSpellcheck` stops its download.
 - **[L05a-F4] -> gate checklist.** Trace limits: DNS through an nss module over a Unix socket (nscd, systemd-resolved) is not counted (neither runs in the image, where glibc falls back to UDP :53); another thread can rewrite an address after strace reads it, so `--network none` stays the enforcement and the trace is the detection.
 
+##### V1D-T05b result (2026-12-12) and carried findings
+- Done (progress §3 "V1D-T05b"). No `src/` change, so no harness unit (P1-T05 precedent). Design `.handoff/v1d-t05b-design.md`; fresh opus design review approve with fixes (14 findings, all adopted); fresh opus implementation review approve with fixes (H1 and L2-L5, N6, N8, N9 adopted; N7 in part: one shared exit check, the pid helpers stay per script).
+- **As built.** `scripts/linux/run.sh audit gate-audit|helper-audit [args]` (dist:linux, xvfb, `--network none`; SYS_ADMIN only for gate-audit, which starts Chromium). Every launch, helper and MCP client runs under `trace-launch.sh`. Nothing is killed on Linux, so the trace is the attempt detector, and missing or incomplete evidence fails the run. Signals go to the program's pid. A program's exit comes from its strace exit line (`tracedExit`, cross-checked with the root shell's 128+n status); `trace-launch.sh` now lists the fatal signals in `-e signal=`, because strace writes "killed by" only for a listed signal (with `signal=none` every death by signal had no exit line, measured).
+  - **gate-audit.** The measured run is unchanged in shape (no Playwright, no test hook). On Linux it also needs zero findings and coverage: syscall lines from main, service, network-service and renderer threads, sampled from `/proc/<pid>/task`.
+  - **gate-audit control launch.** It replaces the child-kill control launch; it uses Playwright and is traced. Positive controls:
+    - service: a child of the service, the fake agent's version probe, to 192.0.2.1:443;
+    - main: 192.0.2.11:443 from main's thread, plus a resolver query to 192.0.2.14:53 and a getaddrinfo lookup, both from main's threads;
+    - renderer: an img in an unfiltered partition, to 192.0.2.12:443 from the network service, with renderer threads in the trace.
+
+    Negative control: a fetch from the app window stays blocked before any socket. The control trace is strict: only those destinations, bounded, plus Chromium's IPv6 probe and the WebRTC diagnostic below.
+  - **gate-audit shutdown.** Main's own exit within 20 s, then 10 s for the traced tree to drain; the kinds still running are reported.
+  - **gate-audit `--pty`.** The control is node `control.ts` typed into the PTY (no nc in the image), attributed by its own pid. Only that destination from that pid is an agent-child finding.
+  - **gate-audit `--mcp`.** One trace per client. Controls are detected from findings (`controlSeen`, never the canary). The `net` row is lsof on macOS; on Linux it is the client traces, one per launched client, all clean. `--missions` is unchanged.
+  - **helper-audit.** A trace layer replaces seatbelt. The channel layer is traced too: `--network none` replaces the log-only profile. enospc is not run on Linux: 4 of 44 cases, named in the output.
+  - **trace.ts.**
+    - Each finding carries its thread id; new helpers `programExit`, `controlSeen` and `tracedExit`.
+    - An address strace printed as a raw pointer is not counted when the thread's own exit line ended the call before it returned (`unreturnedUndecoded`). Never for sendmmsg, and never for a call cut off only by the end of the trace. This was seen once at quit in the Linux E2E.
+    - An unfinished sendto with an unreadable address is now a finding; before, it was not.
+- **Results.** Linux arm64, `--network none`:
+  - helper-audit pass: 40 cases, 0 attempts, controls trace-tcp, trace-dns and channel-tcp.
+  - gate-audit with 300 s idle pass in every mode: default; `--pty`; `--mcp` (A1-A8, 6/6 client traces clean); `--missions` (the seeded running run paused at boot).
+  - In every mode: 0 trace findings, coverage of all four thread classes, the in-app controls fired, the control trace strict-clean, NetLog 0 non-loopback, one restart, main exit 0, repo and fixture stores unchanged.
+  - Full `test:e2e` 129 / 0 / 10 skipped.
+
+  macOS:
+  - helper-audit 44 cases, 0 attempts;
+  - gate-audit default, `--pty` and `--mcp` pass (`--idle-s 30`).
+
+  The Seatbelt paths are unchanged. Result keys: the MCP row `lsof` is now `net` with a `kind`, MCP `exits` is added, helper-audit has `platform`.
+- **[L05b-F1] -> owner.** WebRTC is outside onBeforeRequest and CSP.
+  - An RTCPeerConnection created in the app window (only a compromised renderer would create one) makes the network service UDP-connect to WebRTC's default-route probes, 8.8.8.8:53 and 2001:4860:4860::8888:53. These are connects only; under `--network none` no data is sent.
+  - The container has no interface, so whether a STUN request would be sent is not shown.
+  - Measured as a diagnostic in the control launch (`rtc.attempts`).
+  - Options: (a) force the WebRTC IP handling policy `disable_non_proxied_udp` on every webContents; (b) take WebRTC out of the renderer (the means to be checked at design); (c) accept it as a compromised-renderer residual.
+  - It applies to macOS too (the Seatbelt audit never tried it).
+- **[L05b-F2] -> gate ledger.** helper-audit enospc (hook and report, both layers) is not run on Linux: a full volume needs root (as L05a-F2).
+- **[L05b-F3] -> gate checklist.** Limits:
+  - listening sockets (bind/listen) are not traced, as on macOS, which checks outbound only;
+  - processes started outside the tree (D-Bus activation) are out of scope; there is no session bus in the image;
+  - the IPv6-probe and WebRTC exceptions are sound only under `--network none`;
+  - `--pty` and `--mcp` cannot share one gate-audit run on either OS: the MCP store seeding moves the PTY's fixture row, so they run separately, as the gates already do.
+- Not ported: `scripts/mission-audit.ts` (decision D).
+
 ---
 
 ## Public release (optional)

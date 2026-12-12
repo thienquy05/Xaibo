@@ -6,6 +6,7 @@
 #   scripts/linux/run.sh root-test <test files>  the same, as root with XB_UIDS=1001,1002 (V1D-T04a)
 #   scripts/linux/run.sh e2e <spec files>       V1D-T04c: dist:linux, then those Playwright specs under xvfb
 #   scripts/linux/run.sh s2                     V1D-T04c: the S2 PTY checklist on Linux (headless)
+#   scripts/linux/run.sh audit <script> [args]  V1D-T05b: dist:linux, then node scripts/<script>.ts (gate-audit, helper-audit) under xvfb
 # The source goes in as a tar of the tracked and untracked-but-not-ignored files (never .git, node_modules, .cache, .handoff
 # or anything git-ignored), extracted into a fresh --rm container; no host folder is mounted, so no real agent store is
 # reachable. HOME is uid 1001's empty home from /etc/passwd (useradd's default; no home path is written here, privacy-scan flags them). Only node_modules persists, in the named volume.
@@ -55,6 +56,10 @@ case $1 in
   # V1D-T04c: Electron needs a display: xvfb-run; Playwright launches pass chromiumSandbox: true (the app refuses --no-sandbox)
   # V1D-T05a (L04a-F3): a private 0700 TMPDIR (dev/E2E builds refuse the shared /tmp as a disposable root); no spec files = the full suite
   e2e) shift; CAPS="--cap-add SYS_ADMIN"; in_box "--network none" sh -c 'TMPDIR=$(mktemp -d) && export TMPDIR && npm run dist:linux && xvfb-run -a npx playwright test -c test/e2e/playwright.config.ts "$@"' sh "$@" ;;
+  # V1D-T05b: the S10-style audits on the packaged app through the T05a tracer (Chromium needs SYS_ADMIN, as e2e); aggregates on stdout
+  # (review 12): a fixed list of scripts; SYS_ADMIN only for gate-audit, which starts Chromium
+  audit) shift; case ${1:-} in gate-audit) CAPS="--cap-add SYS_ADMIN" ;; helper-audit) ;; *) echo "usage: scripts/linux/run.sh audit gate-audit|helper-audit [args]" >&2; exit 2 ;; esac
+    in_box "--network none" sh -c 'TMPDIR=$(mktemp -d) && export TMPDIR && npm run dist:linux && s=$1 && shift && xvfb-run -a node "scripts/$s.ts" "$@"' sh "$@" ;;
   # V1D-T04c: the S2 checklist (spikes/s2-pty) on Linux, headless, with the Chromium sandbox on
   s2) CAPS="--cap-add SYS_ADMIN"; in_box "--network none" sh -c 'sh spikes/s2-pty/build.sh && xvfb-run -a node --test spikes/s2-pty/s2.unsandboxed-test.ts' ;;
   *) in_box "--network none" npm run "$@" ;;
