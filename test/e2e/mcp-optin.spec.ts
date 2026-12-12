@@ -16,6 +16,7 @@ import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { parse as parseToml } from 'smol-toml';
 import { treeHashes } from './audit.ts';
 import { expect, REPO, shot, test } from './fixtures.ts';
+import type { Xaibo } from './fixtures.ts';
 import { loadScenario, writeFakeCodex } from '../fixtures/fake-codex-appserver.ts';
 import { loadGrant } from '../../src/mcp/grants.ts';
 import { liveClient, type ControlAnswer } from '../../src/mcp/live.ts';
@@ -88,12 +89,13 @@ const tree = (dir: string) => JSON.stringify([readdirSync(dir, { recursive: true
 
 /** The exact registered command (config.toml's command and args), under the E2E audit profile, as an MCP client would start it:
  *  initialize, initialized, tools/list, tools/call sessions; stdin closes after the call's answer. */
-function exchange(command: string, args: string[], cwd: string, home: string): Promise<{ frames: { id?: number; result?: { tools?: { name: string }[]; content?: { text: string }[]; isError?: boolean }; error?: unknown }[]; code: number | null; signal: string | null }> {
+function exchange(audited: Xaibo['audited'], command: string, args: string[], cwd: string, home: string): Promise<{ frames: { id?: number; result?: { tools?: { name: string }[]; content?: { text: string }[]; isError?: boolean }; error?: unknown }[]; code: number | null; signal: string | null }> {
   return new Promise((resolve) => {
-    const child = spawn('/usr/bin/sandbox-exec', ['-f', path.join(import.meta.dirname, 'audit.sb'), command, ...args], { cwd, env: { PATH: '/usr/bin:/bin', HOME: home }, stdio: ['pipe', 'pipe', 'ignore'] });
+    const a = audited(command, args); // XAIBO-PROD-793: macOS sandbox-exec, Linux trace-launch.sh
+    const child = spawn(a.file, a.args, { cwd, env: { PATH: '/usr/bin:/bin', HOME: home, ...a.env }, stdio: ['pipe', 'pipe', 'ignore'] });
     const frames: { id?: number }[] = [];
     let buf = '';
-    const timer = setTimeout(() => child.kill('SIGTERM'), 30_000);
+    const timer = setTimeout(() => a.kill(child, 'SIGTERM'), 30_000);
     child.stdout.on('data', (d: Buffer) => {
       buf += d.toString('utf8');
       for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) {
@@ -196,7 +198,7 @@ test('Xaibo MCP: opt-in, no project write, the registered command answers within
 
   // 2. the exact registered command answers within the grant
   const call = async () => {
-    const r = await exchange(reg!.command, reg!.args, alpha, xaibo.home);
+    const r = await exchange(xaibo.audited, reg!.command, reg!.args, alpha, xaibo.home);
     expect([r.code, r.signal]).toEqual([0, null]);
     expect(r.frames.find((f) => f.id === 2)?.result?.tools?.some((t) => t.name === 'sessions')).toBe(true);
     return r.frames.find((f) => f.id === 3)!;

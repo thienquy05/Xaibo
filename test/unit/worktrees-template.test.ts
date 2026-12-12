@@ -21,11 +21,15 @@ test('worktree names: the first 8 of the run id and the task id', () => {
 
 test('git environment inherits nothing: no system/global config, empty home, no prompts, no transports, no lazy fetch', () => {
   const env = gitEnv('/data');
-  assert.deepEqual(Object.keys(env).sort(), ['GIT_ALLOW_PROTOCOL', 'GIT_ASKPASS', 'GIT_ATTR_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_NO_LAZY_FETCH',
+  assert.deepEqual(Object.keys(env).sort(), ['GIT_ALLOW_PROTOCOL', 'GIT_ASKPASS', 'GIT_ATTR_NOSYSTEM', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME', 'GIT_COMMITTER_EMAIL',
+    'GIT_COMMITTER_NAME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_NO_LAZY_FETCH',
     'GIT_NO_REPLACE_OBJECTS', 'GIT_OPTIONAL_LOCKS', 'GIT_PROTOCOL_FROM_USER', 'GIT_TERMINAL_PROMPT', 'HOME', 'LC_ALL', 'PATH', 'SSH_ASKPASS'].sort());
   assert.equal(env.HOME, '/data/missions/git-home');
   assert.deepEqual([env.GIT_CONFIG_NOSYSTEM, env.GIT_CONFIG_GLOBAL, env.GIT_ALLOW_PROTOCOL, env.GIT_TERMINAL_PROMPT, env.GIT_NO_LAZY_FETCH], ['1', '/dev/null', '', '0', '1']);
   assert.equal(env.PATH, '/usr/bin:/bin');
+  // XAIBO-PROD-793 (V1D-T05a, found by the traced Linux E2E): with no configured identity git guesses one and resolves the host name for its
+  // email domain (DNS: 6 attempts for a worktree add, measured); a fixed identity stops that and keeps user and host names out of reflogs
+  assert.deepEqual([env.GIT_AUTHOR_NAME, env.GIT_AUTHOR_EMAIL, env.GIT_COMMITTER_NAME, env.GIT_COMMITTER_EMAIL], ['Xaibo', 'xaibo@example.invalid', 'Xaibo', 'xaibo@example.invalid']);
 });
 
 test('argument prefix: hooks to an empty Xaibo dir, fsmonitor, submodules, protocols, credentials, gc and maintenance off', () => {

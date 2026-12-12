@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { CSP, devOrigin, isAllowedRequest, resolveAppFile } from '../../src/main/policy.ts';
+import { CSP, devOrigin, isAllowedRequest, quietSpellcheck, resolveAppFile } from '../../src/main/policy.ts';
 
 const root = '/tmp/xaibo-fixture/renderer';
 const port = 5173; // joined at runtime: the privacy scan bars loopback host:port literals
@@ -53,4 +53,12 @@ test('resolveAppFile serves files under the root and refuses traversal', () => {
 
 test('CSP is self-only for scripts and connections; styles add inline for xterm only (D-A-02, XAIBO-PROD-689)', () => {
   assert.equal(CSP, "default-src 'self'; connect-src 'self'; style-src 'self'; style-src-elem 'self' 'unsafe-inline'");
+});
+
+// XAIBO-PROD-793 (V1D-T05a; PRD P2 "spellcheck dictionary download disabled"): on Linux and Windows Chromium downloads a Hunspell dictionary for
+// the app locale even with the spellchecker off; an empty language list stops it (measured in the Linux container).
+test('quietSpellcheck turns the spellchecker off and clears its languages', () => {
+  const calls: unknown[] = [];
+  quietSpellcheck({ setSpellCheckerEnabled: (v: boolean) => { calls.push(['enabled', v]); }, setSpellCheckerLanguages: (l: string[]) => { calls.push(['languages', l]); } });
+  assert.deepEqual(calls, [['enabled', false], ['languages', []]]);
 });

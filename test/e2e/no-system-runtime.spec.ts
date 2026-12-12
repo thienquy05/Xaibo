@@ -30,7 +30,6 @@ function loose(root: string): string[] {
 }
 
 test('packaged app: no system Node or Docker on PATH, the hook helper runs, app data is 0700/0600', async ({ xaibo }) => {
-  test.skip(process.platform === 'linux', 'the audited launch (audit-launch.sh) is Seatbelt; on Linux it is V1D-T05 (traced launch)');
   for (const d of ['/usr/bin', '/bin', path.join(xaibo.home, 'bin')]) for (const exe of ['node', 'docker']) expect(existsSync(path.join(d, exe)), `${d}/${exe}`).toBe(false);
   const run = await xaibo.launch();
   const page = await xaibo.window(run);
@@ -54,7 +53,9 @@ test('packaged xaibo-mcp: runs through its shim without system Node; frames only
   const input = [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } } },
     { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' }].map((m) => JSON.stringify(m)).join('\n');
   // V1C-T04: the registered argv
-  const r = spawnSync(path.join(bin, 'xaibo-mcp'), ['--registration', '00000000-0000-4000-8000-000000000041'], { env: { PATH: `${path.join(xaibo.home, 'bin')}:/usr/bin:/bin`, HOME: xaibo.home }, input: `${input}\n`, encoding: 'utf8', timeout: 20_000 });
+  // XAIBO-PROD-793 (review r1 9): both helper runs under the audit (macOS sandbox-exec, Linux trace-launch.sh)
+  const mcp = xaibo.audited(path.join(bin, 'xaibo-mcp'), ['--registration', '00000000-0000-4000-8000-000000000041']);
+  const r = spawnSync(mcp.file, mcp.args, { env: { PATH: `${path.join(xaibo.home, 'bin')}:/usr/bin:/bin`, HOME: xaibo.home, ...mcp.env }, input: `${input}\n`, encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL' }); // review M3: strace blocks SIGTERM
   expect(r.stderr).toBe('');
   expect(r.status).toBe(0);
   const f = r.stdout.trim().split('\n').map((l) => JSON.parse(l) as { id: number; result: { protocolVersion?: string; tools?: unknown[] } });
@@ -62,6 +63,7 @@ test('packaged xaibo-mcp: runs through its shim without system Node; frames only
   expect(f[0]!.result.protocolVersion).toBe('2025-11-25');
   expect(f[1]!.result.tools).toHaveLength(4);
   // the SEA's fatal startup path (no data dir from a shim): one fixed stderr line, nothing on stdout
-  const fatal = spawnSync(path.join(bin, 'xaibo-mcp-server'), [], { env: { PATH: '/usr/bin:/bin', HOME: xaibo.home }, input: '', encoding: 'utf8', timeout: 20_000 });
+  const server = xaibo.audited(path.join(bin, 'xaibo-mcp-server'), []);
+  const fatal = spawnSync(server.file, server.args, { env: { PATH: '/usr/bin:/bin', HOME: xaibo.home, ...server.env }, input: '', encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL' });
   expect([fatal.status, fatal.stdout, fatal.stderr]).toEqual([2, '', 'xaibo-mcp: data-dir\n']);
 });

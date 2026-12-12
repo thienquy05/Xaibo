@@ -5,11 +5,17 @@
 import { app, protocol, session } from 'electron';
 import type { WebPreferences } from 'electron';
 import { readFile } from 'node:fs/promises';
-import { contentType, CSP, isAllowedRequest, resolveAppFile } from './policy.ts';
+import { contentType, CSP, isAllowedRequest, quietSpellcheck, resolveAppFile } from './policy.ts';
 
 /** Must run before `ready`. */
 export function registerAppScheme(): void {
   protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true } }]);
+}
+
+/** Before `ready` (XAIBO-PROD-793): every session, the default one included, gets the spellchecker off with no languages as it is
+ *  created, before its dictionary download can start. */
+export function quietSessions(): void {
+  app.on('session-created', (ses) => quietSpellcheck(ses));
 }
 
 export const webPreferences = (preload: string): WebPreferences => ({
@@ -28,7 +34,7 @@ export function lockDown(rendererRoot: string, dev: string | undefined, onBlocke
   });
 
   const ses = session.defaultSession;
-  ses.setSpellCheckerEnabled(false);
+  quietSpellcheck(ses); // also set by quietSessions() at creation; again here so it does not rest on session-created alone (review L7)
   let blocked = 0;
   ses.webRequest.onBeforeRequest((d, cb) => {
     const ok = isAllowedRequest(d.url, dev);

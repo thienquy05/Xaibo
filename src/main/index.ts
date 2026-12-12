@@ -27,7 +27,7 @@ import { forwardPower } from './power.ts';
 import { fromOurWindow, revealOverride } from './reveal.ts';
 import { answerStartup, stubLoginItems, type LoginItems } from './startup.ts';
 import { APP_ORIGIN, devOrigin } from './policy.ts';
-import { lockDown, registerAppScheme, webPreferences } from './security.ts';
+import { lockDown, quietSessions, registerAppScheme, webPreferences } from './security.ts';
 import { Supervisor } from './service-supervisor.ts';
 import { createTray } from './tray.ts';
 import { hideWindow, showWindow } from './window.ts';
@@ -75,6 +75,7 @@ else {
   app.setPath('sessionData', dataDir);
   app.setPath('logs', path.join(dataDir, 'logs'));
   registerAppScheme();
+  quietSessions();
   if (!app.requestSingleInstanceLock()) app.exit(0); // second instance; the first gets 'second-instance'
   else start(dataDir);
 }

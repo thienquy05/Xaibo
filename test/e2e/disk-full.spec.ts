@@ -13,6 +13,9 @@ const SID = '00000000-0000-4000-8000-0000000fd001';
 const CWD = '/tmp/xaibo-fixture/disk-full';
 
 test('disk full: the band reads Paused (disk full) on every area, live labels say Last known; freed, it reads Running', async ({ xaibo }) => {
+  // V1D-T05a: the full volume is a sparse HFS+ image (hdiutil); a Linux tmpfs or loop mount needs root, which the E2E user (uid 1001,
+  // no capabilities) does not have. ENOSPC handling itself is covered off macOS by the unit and integration fault injection.
+  test.skip(process.platform !== 'darwin', 'the full disk is an hdiutil sparse image (macOS only)');
   test.setTimeout(120_000);
   const vol = volume(path.dirname(xaibo.home), 1);
   const fill = path.join(vol.mount, 'fill.bin');

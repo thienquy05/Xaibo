@@ -1,6 +1,7 @@
 // Pure parts of the P2/SEC1 policy (P1-T04); src/main/security.ts wires them into Electron. No Electron import here,
 // so node:test covers them directly.
 import path from 'node:path';
+import type { Session } from 'electron';
 
 // XAIBO-PROD-689 (D-A-02; T03b design review L8): xterm 6's DOM renderer injects <style> elements; inline style attributes stay blocked.
 export const CSP = "default-src 'self'; connect-src 'self'; style-src 'self'; style-src-elem 'self' 'unsafe-inline'";
@@ -43,3 +44,11 @@ const TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
 };
 export const contentType = (file: string) => TYPES[path.extname(file)] ?? 'application/octet-stream';
+
+/** XAIBO-PROD-793 (PRD P2 "spellcheck dictionary download disabled"): on Linux and Windows Chromium fetches a Hunspell dictionary for
+ *  the app locale even with the spellchecker off (measured on Linux: redirector.gvt1.com, DNS and an IPv6 probe); an empty language list
+ *  stops it. On macOS (native spellchecker) the list call is a no-op. */
+export function quietSpellcheck(ses: Pick<Session, 'setSpellCheckerEnabled' | 'setSpellCheckerLanguages'>): void {
+  ses.setSpellCheckerEnabled(false);
+  ses.setSpellCheckerLanguages([]);
+}

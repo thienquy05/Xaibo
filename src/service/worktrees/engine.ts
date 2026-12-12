@@ -44,6 +44,10 @@ export const gitEnv = (data: string): Record<string, string> => ({
   GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false',
   SSH_ASKPASS: '/usr/bin/false', GIT_ALLOW_PROTOCOL: '', GIT_PROTOCOL_FROM_USER: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0',
   GIT_NO_LAZY_FETCH: '1',
+  // XAIBO-PROD-793 (V1D-T05a): with no configured identity git guesses one and resolves the host name for its email domain (DNS; found by the
+  // traced Linux E2E); a fixed identity stops that and keeps user and host names out of reflogs. It also overrides a repo's own user.* (reflog
+  // only: these runs make no commits); integration.ts sets its own for its commit-tree.
+  GIT_AUTHOR_NAME: 'Xaibo', GIT_AUTHOR_EMAIL: 'xaibo@example.invalid', GIT_COMMITTER_NAME: 'Xaibo', GIT_COMMITTER_EMAIL: 'xaibo@example.invalid',
 });
 export const gitArgsPrefix = (cwd: string, data: string): string[] => ['-C', cwd,
   ...['core.hooksPath=' + path.join(missionsDir(data), 'no-hooks'), 'core.fsmonitor=false', 'submodule.recurse=false', 'protocol.allow=never',

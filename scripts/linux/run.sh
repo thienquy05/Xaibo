@@ -53,7 +53,8 @@ case $1 in
   # V1D-T04c: also electron-builder's AppImage toolset (its own download, sha256 pinned in app-builder-lib) into the volume's cache
   deps) in_box "" sh -c 'npm ci && (cd node_modules/node-pty && node /opt/node/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild) && node node_modules/electron/install.js && node -e "const { Arch } = require(\"builder-util\"); require(\"app-builder-lib/out/toolsets/linux.js\").getAppImageTools(require(\"./electron-builder.json\").toolsets.appimage, Arch[process.arch]).then(() => {}, (e) => { console.error(e.message); process.exit(1); })"' ;;
   # V1D-T04c: Electron needs a display: xvfb-run; Playwright launches pass chromiumSandbox: true (the app refuses --no-sandbox)
-  e2e) shift; CAPS="--cap-add SYS_ADMIN"; in_box "--network none" sh -c 'npm run dist:linux && xvfb-run -a npx playwright test -c test/e2e/playwright.config.ts "$@"' sh "$@" ;;
+  # V1D-T05a (L04a-F3): a private 0700 TMPDIR (dev/E2E builds refuse the shared /tmp as a disposable root); no spec files = the full suite
+  e2e) shift; CAPS="--cap-add SYS_ADMIN"; in_box "--network none" sh -c 'TMPDIR=$(mktemp -d) && export TMPDIR && npm run dist:linux && xvfb-run -a npx playwright test -c test/e2e/playwright.config.ts "$@"' sh "$@" ;;
   # V1D-T04c: the S2 checklist (spikes/s2-pty) on Linux, headless, with the Chromium sandbox on
   s2) CAPS="--cap-add SYS_ADMIN"; in_box "--network none" sh -c 'sh spikes/s2-pty/build.sh && xvfb-run -a node --test spikes/s2-pty/s2.unsandboxed-test.ts' ;;
   *) in_box "--network none" npm run "$@" ;;

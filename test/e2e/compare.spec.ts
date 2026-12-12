@@ -52,10 +52,14 @@ test('Compare: keyboard view, filters on Apply, metric switch, completeness, mod
   await expect(compare).toBeFocused();
   const body = page.locator('#view-compare');
   await expect(body).toContainText('observed workload, not a quality benchmark');
+  // V1D-T05a: one comparison runs at a time and an overlapping one is refused (busy -> Retry): wait for each answer's scope line before the
+  // next Apply (the container was slow enough to overlap the view's first query with the first Apply)
+  await expect(body).toContainText(/All agents · All models · All projects · .* · Calculated/, { timeout: 20_000 }); // the success form (delta review L3)
   const filters = page.getByRole('group', { name: 'Compare filters' });
   await filters.getByLabel('Agent').selectOption('claude');
   await pickProject(page);
   await filters.getByRole('button', { name: 'Apply' }).click();
+  await expect(body).toContainText(/Claude Code · All models · Folder: xaibo-fixture\/compare-view · .* · Calculated/, { timeout: 20_000 });
   const metric = body.getByLabel('Metric');
   await metric.selectOption('input');
   const table = body.getByRole('table', { name: 'Selected metric by agent' });
@@ -75,7 +79,9 @@ test('Compare: keyboard view, filters on Apply, metric switch, completeness, mod
   await filters.getByLabel('Model').focus();
   await expect(filters.getByLabel('Model').locator('option[value="claude-sonnet-5-5"]')).toHaveCount(1);
   await filters.getByLabel('Model').selectOption('claude-sonnet-5-5');
+  await expect(filters.getByLabel('Model')).toHaveValue('claude-sonnet-5-5');
   await filters.getByRole('button', { name: 'Apply' }).click();
+  await expect(body).toContainText(/Claude Code · claude-sonnet-5-5 · Folder: xaibo-fixture\/compare-view · .* · Calculated/, { timeout: 20_000 });
   await metric.selectOption('sessions');
   await expect(claude).toContainText('1');
   await metric.selectOption('turns');
@@ -96,6 +102,7 @@ test('Compare: keyboard view, filters on Apply, metric switch, completeness, mod
   await expect(reset).toBeFocused();
   await expect(filters.getByLabel('Time range')).toHaveValue('month');
   await expect(filters.getByLabel('Model')).toHaveValue('');
+  await expect(body).toContainText(/All agents · All models · All projects · .* · Calculated/, { timeout: 20_000 }); // Reset's answer, before the remount queries
 
   // state survives a view switch
   await metric.selectOption('output');

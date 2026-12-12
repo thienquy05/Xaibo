@@ -94,9 +94,11 @@ async function start(xaibo: Xaibo, state: State, layout: keyof typeof LAYOUTS) {
 /** Kills the service until the supervisor's backoff leaves a gap of several seconds; returns when it is down. */
 async function disconnect(run: Run, page: Page) {
   // review M: 7 kills leave a 16-32 s backoff gap, room for every gap check on a slow machine
+  let stale = 0;
   for (let i = 0; i < 7; i++) {
     const pid = await servicePid(run.app!);
-    process.kill(pid, 'SIGKILL');
+    // the metrics can still list a service that just died (seen on Linux): read again
+    try { process.kill(pid, 'SIGKILL'); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH' || ++stale > 20) throw e; i--; await page.waitForTimeout(200); continue; }
     if (i < 6) await expect(page.getByRole('status')).toContainText('Collection: Running', { timeout: 30_000 });
   }
   await expect(page.getByRole('status')).toContainText('Collection: Restarting');

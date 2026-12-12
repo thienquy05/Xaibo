@@ -100,10 +100,13 @@ export async function focusProblems(page: Page, where: string, max = 60): Promis
       // and 8 px scroll margin above, 8 px below): no scroll position shows its whole ring (a 466 px row at 200 % text
       // under a wrapped navigation band). The leading rail (>= 1200 px) is not a top band.
       const band = document.querySelector('.x-frame')!.getBoundingClientRect();
-      const under = band.width >= innerWidth - 1 ? innerHeight - band.bottom - 16 : innerHeight;
+      // V1D-T05a: a top band is wider than half the window (the rail is narrow); not innerWidth - 1, since Linux Chromium's classic scrollbars
+      // make the full-width band narrower than the window there (measured 930 of 960 px)
+      const topBand = band.width > innerWidth / 2;
+      const under = topBand ? innerHeight - band.bottom - 16 : innerHeight;
       const tooWide = clips.some((c) => need.right - need.left > c.width), tooTall = need.bottom - need.top > under || clips.some((c) => need.bottom - need.top > c.height);
       const win = { left: tooWide ? need.left : 0, top: tooTall ? need.top : 0, right: tooWide ? need.right : innerWidth, bottom: tooTall ? need.bottom : innerHeight };
-      if (outside(win)) return { key, problem: `${key}: focus ring within 4 px of the window edge` };
+      if (outside(win)) return { key, problem: `${key}: focus ring within 4 px of the window edge (ring ${[need.left, need.top, need.right, need.bottom].map(Math.round).join(',')} in ${innerWidth}x${innerHeight})` };
       // review M1: in a skipped dimension the control must still be in view (overlap the window and every clipping box)
       const vis = clips.reduce((v, c) => ({ left: Math.max(v.left, c.left), top: Math.max(v.top, c.top), right: Math.min(v.right, c.right), bottom: Math.min(v.bottom, c.bottom) }),
         { left: 0, top: 0, right: innerWidth, bottom: innerHeight });
@@ -116,7 +119,7 @@ export async function focusProblems(page: Page, where: string, max = 60): Promis
         // a skipped dimension is skipped for a clipping box only when the ring cannot fit in its part visible below the top
         // band either (re-review LOW-1: a box with room still catches a cut ring, e.g. lost scroll padding)
         const c = a.getBoundingClientRect();
-        const room = Math.min(c.bottom, innerHeight) - Math.max(c.top, band.width >= innerWidth - 1 ? band.bottom + 8 : 0);
+        const room = Math.min(c.bottom, innerHeight) - Math.max(c.top, topBand ? band.bottom + 8 : 0);
         const skipY = tooTall && need.bottom - need.top > room;
         if (outside({ left: tooWide ? need.left : c.left, right: tooWide ? need.right : c.right, top: skipY ? need.top : c.top, bottom: skipY ? need.bottom : c.bottom })) {
           return { key, problem: `${key}: focus ring clipped by ${desc(a)}` };

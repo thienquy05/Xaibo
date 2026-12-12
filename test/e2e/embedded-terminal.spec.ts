@@ -335,7 +335,8 @@ for (const theme of ['light', 'dark'] as Theme[]) {
       await page.waitForTimeout(400); // refit settles
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await panel(page).scrollIntoViewIfNeeded();
-      await expect(panel(page)).toHaveScreenshot(`terminal-${theme}-${w}x${h}.png`, { animations: 'disabled', scale: 'css' });
+      // baselines are darwin-only (Q-4.1; V1D-T05a Q2: no Linux baselines in v1-D); the layout and focus checks run on every OS
+      if (process.platform === 'darwin') await expect(panel(page)).toHaveScreenshot(`terminal-${theme}-${w}x${h}.png`, { animations: 'disabled', scale: 'css' });
       await check(`${w}x${h}`);
     }
     await panel(page).getByRole('button', { name: 'Accessible output' }).click();

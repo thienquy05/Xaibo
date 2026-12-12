@@ -4,6 +4,9 @@
 // gone unexpectedly, NetLog without non-loopback hosts, `git status` unchanged, fixture agent stores byte-identical.
 // The renderer interception count (`request_blocked` in the app log) is supporting evidence only. P3-T16c: hooks sent through
 // the packaged forwarder (`hook()`) run under the same profile, and teardown audits each one.
+// XAIBO-PROD-793 (V1D-T05a; decision E, [R1-2]): on Linux there is no Seatbelt: every launch (unaudited and raw ones too), hook and
+// audited() helper runs under trace-launch.sh (strace with a TCP/UDP/DNS canary), and teardown fails on missing trace evidence or any
+// non-loopback or DNS destination in it (trace.ts); the NetLog, process-death, repo and agent-store audits stay as on macOS.
 import { _electron, expect, test as base } from '@playwright/test';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { spawn } from 'node:child_process';
@@ -17,6 +20,8 @@ import { deployShim } from '../../src/service/adapters/claude/setup.ts';
 import { gitStatus, parseNetLog, treeHashes, unexpectedDeaths } from './audit.ts';
 import type { Gone, NetLogResult } from './audit.ts';
 import { HELPERS, PACKAGED } from './release.ts'; // XAIBO-PROD-792: per OS
+import { describeFindings, TRACE_LAUNCH, traceEnv, traceProblems } from './trace.ts';
+import type { Destination } from './trace.ts';
 
 export const REPO = path.resolve(import.meta.dirname, '..', '..');
 const ELECTRON = createRequire(import.meta.url)('electron') as string;
@@ -26,15 +31,26 @@ const FIXTURE = path.join(REPO, 'test', 'fixtures', 'synthetic', 'claude', '2.1.
 const STORES = ['.claude', '.codex', '.gemini'];
 const MARK = 'xaibo-audit ';
 const QUIT_MS = 10_000;
+const LINUX = process.platform === 'linux';
+/** Linux: xvfb-run's display for the app (linux-sandbox.spec.ts does the same). */
+const display = (): Record<string, string> => Object.fromEntries(['DISPLAY', 'XAUTHORITY'].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : [])));
+/** Linux: the traced program's pid (trace-launch.sh writes it; strace itself ignores fatal signals). */
+const appPid = (trace: string) => { try { return Number(readFileSync(`${trace}.app`, 'utf8').trim()) || 0; } catch { return 0; } };
+/** Signals the traced program; its pid appears once the canary is done (up to 3 s), so wait for it a little (review L5). */
+async function signal(proc: ChildProcess, trace: string | undefined, sig: NodeJS.Signals) {
+  let pid = trace ? appPid(trace) : 0;
+  for (let i = 0; trace && !pid && i < 35 && running(proc); i++) { await sleep(100); pid = appPid(trace); }
+  if (pid) { try { process.kill(pid, sig); } catch { /* gone */ } } else proc.kill(sig);
+}
 
 export interface LaunchOptions {
   dataDir?: string;
   unpackaged?: boolean;
-  /** Denied attempts are not killed (the NetLog control needs the process to survive). */
+  /** macOS: denied attempts are not killed (the NetLog control needs the process to survive). Linux kills nothing anyway. */
   logOnly?: boolean;
   /** XAIBO-PROD-709 (V1A-T05b; owner 2026-12-03): no sandbox-exec around the app, because any Seatbelt profile blocks the setuid /bin/ps
    *  main needs to record an owned channel's identity (the start fails closed there). NetLog, process-death, repo and agent-store
-   *  audits still apply; every other spec keeps the kill-on-attempt profile. */
+   *  audits still apply; every other spec keeps the kill-on-attempt profile. Linux has no such limit: the launch is traced like any other. */
   unaudited?: boolean;
   /** The test makes an attempt on purpose: teardown then requires that a detector fired. */
   expectAttempt?: boolean;
@@ -43,10 +59,15 @@ export interface LaunchOptions {
   env?: Record<string, string>;
 }
 export interface Exit { code: number | null; signal: NodeJS.Signals | null }
-export interface Run { proc: ChildProcess; app?: ElectronApplication; dataDir: string; netlog: string; gone: Gone[]; exit: Promise<Exit>; opts: LaunchOptions; helpers: Helper[] }
+export interface Run { proc: ChildProcess; app?: ElectronApplication; dataDir: string; netlog: string; gone: Gone[]; exit: Promise<Exit>; opts: LaunchOptions; helpers: Helper[];
+  /** Linux: the strace file of this launch; stopped: teardown had to SIGKILL it (the trace may be cut). */
+  trace?: string; stopped?: boolean }
 /** One packaged helper run (P3-T16c): its exit and output bytes, audited in teardown. */
-export interface Helper { exit: Exit; bytes: number }
-export interface Audit { exit: Exit; deaths: number; netlog: NetLogResult }
+export interface Helper { exit: Exit; bytes: number; trace?: string }
+export interface Audit { exit: Exit; deaths: number; netlog: NetLogResult; trace: { evidence: string[]; findings: Destination[] } | null }
+/** A helper command as the audit runs it: macOS under sandbox-exec with the kill-on-attempt profile, Linux under trace-launch.sh. Merge `env`
+ *  into the spawn's environment; `kill` signals the traced program (strace itself ignores fatal signals). */
+export interface Audited { file: string; args: string[]; env: Record<string, string>; kill(c: ChildProcess, sig: NodeJS.Signals): void }
 export interface Xaibo {
   home: string;
   launch(o?: LaunchOptions): Promise<Run>;
@@ -58,6 +79,8 @@ export interface Xaibo {
   /** P3-T16c: dispatches one hook through the packaged forwarder, installed into the run's data dir as Connect does,
    *  under the same kill-on-attempt profile; teardown fails on a killed or non-zero helper or any output. */
   hook(run: Run, profileKey: string, payload: object): Promise<Helper>;
+  /** XAIBO-PROD-793: `command args` under the audit (see Audited); on Linux teardown checks its trace. */
+  audited(command: string, args: string[]): Audited;
   /** The test's own write to a fixture agent store (e.g. a transcript append): the stores must be unchanged before
    *  it, and the post-write state becomes the expected one. */
   touchStore(write: () => void): void;
@@ -104,19 +127,30 @@ export const test = base.extend<{ xaibo: Xaibo }>({
     const problems: string[] = [];
     const gitBefore = gitStatus(REPO);
     const runs: Run[] = [];
+    const extraTraces: string[] = []; // audited() runs (Linux)
+    let hooks = 0; // trace names of hook() runs, taken before any await (review L4)
+    const found = (who: string, f: Destination[]) => { if (f.length) problems.push(`${who}: ${f.length} non-loopback attempts in the trace (${describeFindings(f)})`); };
+    const traced = (who: string, trace: string, stopped = false) => {
+      const t = traceProblems(trace, { stopped });
+      problems.push(...t.evidence.map((e) => `${who}: ${e}`));
+      found(who, t.findings);
+    };
 
     const prepare = (o: LaunchOptions) => {
       const dataDir = o.dataDir ?? mkdtempSync(path.join(root, 'data-'));
       const netlog = path.join(root, `netlog-${runs.length}.json`);
+      const trace = LINUX ? path.join(root, `trace-${runs.length}.txt`) : undefined;
+      const exe = o.unpackaged ? ELECTRON : PACKAGED;
       const env: Record<string, string> = {
         HOME: home, PATH: `${bin}:/usr/bin:/bin`, SHELL: shell, TMPDIR: path.join(root, 'tmp'), LANG: 'en_US.UTF-8',
         CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'), GEMINI_CLI_HOME: home,
         XAIBO_LOGIN_ITEM_STUB: '1', // P6-T10 unit 1: E2E never touches the machine's login items
         XAIBO_E2E: '1', // XAIBO-PROD-611: the packaged build honours XAIBO_* variables only with this marker
-        XAIBO_DATA_DIR: dataDir, XAIBO_AUDIT_PROFILE: o.logOnly ? logOnlyProfile : PROFILE, XAIBO_AUDIT_BIN: o.unpackaged ? ELECTRON : PACKAGED,
+        XAIBO_DATA_DIR: dataDir, XAIBO_AUDIT_PROFILE: o.logOnly ? logOnlyProfile : PROFILE, XAIBO_AUDIT_BIN: exe,
+        ...(trace ? { ...display(), ...traceEnv(trace, exe) } : {}),
         ...o.env,
       };
-      return { dataDir, netlog, env, args: [...(o.unpackaged ? [REPO] : []), `--log-net-log=${netlog}`] };
+      return { dataDir, netlog, env, trace, args: [...(o.unpackaged ? [REPO] : []), `--log-net-log=${netlog}`] };
     };
     const track = (proc: ChildProcess, run: Omit<Run, 'proc' | 'gone' | 'exit' | 'helpers'>): Run => {
       const r: Run = { ...run, proc, gone: [], exit: closed(proc), helpers: [] };
@@ -136,10 +170,12 @@ export const test = base.extend<{ xaibo: Xaibo }>({
     const x: Xaibo = {
       home,
       async launch(o = {}) {
-        const { dataDir, netlog, env, args } = prepare(o);
-        const direct = o.unaudited ? { executablePath: o.unpackaged ? ELECTRON : PACKAGED, args: [...args, '-ApplePersistenceIgnoreState', 'YES', '-NSQuitAlwaysKeepsWindows', 'NO'] } : null;
-        const app = await _electron.launch({ executablePath: direct?.executablePath ?? WRAPPER, args: direct?.args ?? args, env, cwd: REPO, timeout: 30_000 });
-        const r = track(app.process(), { app, dataDir, netlog, opts: o });
+        const { dataDir, netlog, env, args, trace } = prepare(o);
+        const direct = o.unaudited && !LINUX ? { executablePath: o.unpackaged ? ELECTRON : PACKAGED, args: [...args, '-ApplePersistenceIgnoreState', 'YES', '-NSQuitAlwaysKeepsWindows', 'NO'] } : null;
+        // Linux: Playwright adds --no-sandbox unless chromiumSandbox is set, and the app refuses to start with it (XAIBO-PROD-792)
+        const app = await _electron.launch({ executablePath: direct?.executablePath ?? (LINUX ? TRACE_LAUNCH : WRAPPER), args: direct?.args ?? args, env, cwd: REPO, timeout: 30_000,
+          ...(LINUX ? { chromiumSandbox: true } : {}) });
+        const r = track(app.process(), { app, dataDir, netlog, opts: o, trace });
         await app.evaluate(({ app: a }, mark) => {
           const say = (type: string, reason: string, name: string) => process.stdout.write(`${mark}${JSON.stringify({ type, reason, name })}\n`);
           a.on('child-process-gone', (_e, d) => say(d.type, d.reason, d.name ?? d.serviceName ?? ''));
@@ -148,8 +184,8 @@ export const test = base.extend<{ xaibo: Xaibo }>({
         return r;
       },
       launchRaw(o = {}) {
-        const { dataDir, netlog, env, args } = prepare(o);
-        return track(spawn(WRAPPER, args, { env, cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] }), { dataDir, netlog, opts: o });
+        const { dataDir, netlog, env, args, trace } = prepare(o);
+        return track(spawn(LINUX ? TRACE_LAUNCH : WRAPPER, args, { env, cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] }), { dataDir, netlog, opts: o, trace });
       },
       async window(run) {
         const page = await run.app!.firstWindow();
@@ -159,9 +195,14 @@ export const test = base.extend<{ xaibo: Xaibo }>({
       async quit(run) {
         if (running(run.proc)) {
           if (run.app) await run.app.evaluate(({ app: a }) => a.quit()).catch(() => {});
-          else run.proc.kill('SIGTERM');
+          else await signal(run.proc, run.trace, 'SIGTERM');
           const done = await Promise.race([run.exit, sleep(QUIT_MS).then(() => null)]);
-          if (!done) { run.proc.kill('SIGKILL'); throw new Error(`did not quit within ${QUIT_MS} ms`); }
+          if (!done) {
+            await signal(run.proc, run.trace, 'SIGKILL');
+            run.proc.kill('SIGKILL'); // Linux: strace (--kill-on-exit ends the rest)
+            run.stopped = true;
+            throw new Error(`did not quit within ${QUIT_MS} ms`);
+          }
         }
         return run.exit;
       },
@@ -169,7 +210,9 @@ export const test = base.extend<{ xaibo: Xaibo }>({
         const exit = await run.exit;
         let netlog: NetLogResult;
         try { netlog = parseNetLog(readFileSync(run.netlog, 'utf8')); } catch { netlog = { parsed: false, events: 0, nonLocal: 0, types: [] }; }
-        return { exit, deaths: unexpectedDeaths(run.gone, { serviceKills: run.opts.serviceKills ?? 0 }), netlog };
+        return { exit, deaths: unexpectedDeaths(run.gone, { serviceKills: run.opts.serviceKills ?? 0 }), netlog,
+          // review M2: the traced root (/bin/sh) always exits normally, so any signal on strace means it was killed and its tail may be lost
+          trace: run.trace ? traceProblems(run.trace, { stopped: run.stopped || exit.signal !== null }) : null };
       },
       async hook(run, profileKey, payload) {
         // The installed forwarder is run directly, as the shim would with XAIBO_DATA_DIR: the shim does not exec it and
@@ -177,16 +220,24 @@ export const test = base.extend<{ xaibo: Xaibo }>({
         // covered by scripts/helper-audit.ts).
         const forwarder = path.join(run.dataDir, 'integrations', 'bin', 'xaibo-forwarder');
         if (!existsSync(forwarder)) deployShim(run.dataDir, { hook: path.join(HELPERS, 'xaibo-hook'), forwarder: path.join(HELPERS, 'xaibo-forwarder') });
-        const c = spawn('/usr/bin/sandbox-exec', ['-f', run.opts.logOnly ? logOnlyProfile : PROFILE, forwarder, 'hook', 'claude', profileKey],
-          { env: { PATH: '/usr/bin:/bin', XAIBO_DATA_DIR: run.dataDir }, stdio: ['pipe', 'pipe', 'pipe'] });
+        const trace = LINUX ? path.join(root, `trace-hook-${hooks++}.txt`) : undefined;
+        const [file, args, extra] = trace ? [TRACE_LAUNCH, ['hook', 'claude', profileKey], traceEnv(trace, forwarder)]
+          : ['/usr/bin/sandbox-exec', ['-f', run.opts.logOnly ? logOnlyProfile : PROFILE, forwarder, 'hook', 'claude', profileKey], {}];
+        const c = spawn(file, args, { env: { PATH: '/usr/bin:/bin', XAIBO_DATA_DIR: run.dataDir, ...extra }, stdio: ['pipe', 'pipe', 'pipe'] });
         let bytes = 0;
         c.stdout.on('data', (d: Buffer) => { bytes += d.length; });
         c.stderr.on('data', (d: Buffer) => { bytes += d.length; });
         c.stdin.on('error', () => {});
         c.stdin.end(JSON.stringify(payload));
         const h: Helper = { exit: await closed(c), bytes };
-        run.helpers.push(h);
+        run.helpers.push({ ...h, ...(trace ? { trace } : {}) }); // the caller's copy stays { exit, bytes } (specs compare it whole)
         return h;
+      },
+      audited(command, args) {
+        if (!LINUX) return { file: '/usr/bin/sandbox-exec', args: ['-f', PROFILE, command, ...args], env: {}, kill: (c, sig) => { c.kill(sig); } };
+        const trace = path.join(root, `trace-x-${extraTraces.length}.txt`);
+        extraTraces.push(trace);
+        return { file: TRACE_LAUNCH, args, env: traceEnv(trace, command), kill: (c, sig) => { void signal(c, trace, sig); } };
       },
       touchStore(write) {
         if (storesOf() !== storesBefore) problems.push('fixture agent stores changed before the test wrote to them');
@@ -200,8 +251,11 @@ export const test = base.extend<{ xaibo: Xaibo }>({
     for (const [i, r] of runs.entries()) await x.quit(r).catch((e: Error) => problems.push(`run ${i}: ${e.message}`));
     for (const [i, r] of runs.entries()) {
       const a = await x.audit(r);
-      const fired = a.exit.signal === 'SIGKILL' || a.deaths > 0 || a.netlog.nonLocal > 0;
+      for (const e of a.trace?.evidence ?? []) problems.push(`run ${i}: ${e}`); // before expectAttempt: a broken tracer never passes (review r1 6)
+      for (const [j, h] of r.helpers.entries()) if (h.trace) traced(`run ${i} helper ${j}`, h.trace, h.exit.signal !== null); // review L6
+      const fired = a.exit.signal === 'SIGKILL' || a.deaths > 0 || a.netlog.nonLocal > 0 || (a.trace?.findings.length ?? 0) > 0;
       if (r.opts.expectAttempt) { if (!fired) problems.push(`run ${i}: the deliberate attempt was not detected`); continue; }
+      found(`run ${i}`, a.trace?.findings ?? []);
       if (a.exit.signal || a.exit.code !== 0) problems.push(`run ${i}: exit code ${a.exit.code} signal ${a.exit.signal}`);
       if (a.deaths) problems.push(`run ${i}: ${a.deaths} unexpected process deaths ${JSON.stringify(r.gone)}`);
       if (r.app && !a.netlog.parsed) problems.push(`run ${i}: NetLog unreadable`);
@@ -210,6 +264,7 @@ export const test = base.extend<{ xaibo: Xaibo }>({
         if (h.exit.signal || h.exit.code !== 0 || h.bytes) problems.push(`run ${i} helper ${j}: exit ${h.exit.code} signal ${h.exit.signal}, ${h.bytes} output bytes`);
       }
     }
+    for (const [j, t] of extraTraces.entries()) traced(`audited ${j}`, t);
     if (gitStatus(REPO) !== gitBefore) problems.push('repo working tree changed during the test');
     if (storesOf() !== storesBefore) problems.push('fixture agent stores changed during the test');
     rmSync(root, { recursive: true, force: true });

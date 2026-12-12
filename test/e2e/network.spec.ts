@@ -5,6 +5,11 @@ import { readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { gitStatus } from './audit.ts';
 import { expect, REPO, test } from './fixtures.ts';
+import type { Audit } from './fixtures.ts';
+
+// XAIBO-PROD-793 (V1D-T05a): Linux has no kill-on-attempt profile; its detector is the traced launch (trace.ts findings)
+const LINUX = process.platform === 'linux';
+const destinations = (a: Audit) => (a.trace?.findings ?? []).map((f) => `${f.addr}:${f.port}`);
 
 test('a renderer fetch to a non-loopback host fails without an attempt', async ({ xaibo }) => {
   const run = await xaibo.launch();
@@ -22,18 +27,23 @@ test('a main-side load of a non-loopback URL is cancelled by the request filter 
   expect(readFileSync(path.join(run.dataDir, 'logs', 'xaibo.log'), 'utf8')).toContain('"event":"request_blocked"');
 });
 
-test('detector: a main-process TCP attempt is killed by the audit profile', async ({ xaibo }) => {
+test('detector: a main-process TCP attempt is killed by the audit profile (Linux: recorded in the trace)', async ({ xaibo }) => {
   const run = await xaibo.launch({ expectAttempt: true });
   await run.app!.evaluate(() => { process.getBuiltinModule('node:net').connect(443, '192.0.2.1').on('error', () => {}); }).catch(() => {});
-  expect((await run.exit).signal).toBe('SIGKILL');
+  if (!LINUX) { expect((await run.exit).signal).toBe('SIGKILL'); return; }
+  await xaibo.quit(run); // the connect fails under --network none; the process survives
+  expect(destinations(await xaibo.audit(run))).toContain('192.0.2.1:443');
 });
 
 test('detector: NetLog records a Chromium-stack request that bypasses the request filter', async ({ xaibo }) => {
   const run = await xaibo.launch({ logOnly: true, expectAttempt: true });
   await xaibo.window(run); // after the first paint: a denied lookup during startup stalls it (S10)
-  await run.app!.evaluate(({ session }) => session.fromPartition('audit-control').fetch('https://example.invalid/').then(() => 0, () => 0));
+  // Linux (review r1 6): an IP literal, so the sandboxed network service's own connect shows in the trace too (an in-suite control)
+  await run.app!.evaluate(({ session }, url) => session.fromPartition('audit-control').fetch(url).then(() => 0, () => 0), LINUX ? 'https://192.0.2.4/' : 'https://example.invalid/');
   await xaibo.quit(run);
-  expect((await xaibo.audit(run)).netlog.nonLocal).toBeGreaterThan(0);
+  const a = await xaibo.audit(run);
+  expect(a.netlog.nonLocal).toBeGreaterThan(0);
+  if (LINUX) expect(destinations(a)).toContain('192.0.2.4:443');
 });
 
 test('repo-write guard: a file the app writes into the repo shows in git status', async ({ xaibo }) => {
