@@ -19,7 +19,7 @@ import { linuxTerminalSpawner } from './launch/terminal-linux.ts';
 import { grantFlow } from './grants.ts';
 import { applyFlow } from './apply-confirm.ts';
 import { appendQuiet, createLogger, loadInstallSecret } from '../shared/log.ts';
-import { initDataDir, serviceEnv, trustedEnv } from './app-paths.ts';
+import { initDataDir, sandboxRefusal, serviceEnv, trustedEnv } from './app-paths.ts';
 import { answerMetrics, buildBundle, foldMetrics, readLogTail, writeBundle } from './diagnostics.ts';
 import { PAGE_MAX, readMetrics } from '../shared/metrics.ts';
 import { notificationText, showNotification } from './notifications.ts';
@@ -65,7 +65,10 @@ const SERVICE_QUIT_MS = 2_000;
 const here = import.meta.dirname;
 
 const trusted = trustedEnv(process.env, app.isPackaged); // XAIBO-PROD-611: every env read below goes through it
-const dataDir = initDataDir({ env: trusted, packaged: app.isPackaged, appData: app.getPath('appData') }, (s) => process.stderr.write(s));
+// XAIBO-PROD-792 (decision F): on Linux, no sandbox = no start, before anything is written
+const refused = sandboxRefusal(process.platform, (s) => (app.commandLine.hasSwitch(s) ? app.commandLine.getSwitchValue(s) : null), trusted);
+if (refused !== null) process.stderr.write(refused);
+const dataDir = refused === null ? initDataDir({ env: trusted, packaged: app.isPackaged, appData: app.getPath('appData') }, (s) => process.stderr.write(s)) : null;
 if (dataDir === null) app.exit(1);
 else {
   app.setPath('userData', dataDir);

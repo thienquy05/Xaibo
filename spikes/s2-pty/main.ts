@@ -46,7 +46,9 @@ function spawnShell(cols: number, rows: number): number {
     send('s2:data', { id, seq: l.seq, data: d });
   });
   p.onExit(({ exitCode, signal }) => { live.delete(id); say({ ptyExit: id, exitCode, signal }); send('s2:exit', { id, exitCode, signal }); });
-  say({ ptySpawn: id, pid: p.pid, tty: l.tty });
+  const s = { ptySpawn: id, pid: p.pid, tty: l.tty };
+  g.s2.spawns.push(s); // V1D-T04c: also for the checklist via app.evaluate (the first spawn's stdout line can precede Playwright's reader)
+  say(s);
   return id;
 }
 
@@ -116,8 +118,8 @@ async function teardown() {
 let quitting = false;
 let done = false;
 let warnings = 0;
-const g = globalThis as unknown as { s2: { open(): void; confirm: null | ((n: number) => Promise<boolean>) } };
-g.s2 = { open, confirm: null };
+const g = globalThis as unknown as { s2: { open(): void; confirm: null | ((n: number) => Promise<boolean>); spawns: object[] } };
+g.s2 = { open, confirm: null, spawns: [] };
 const ask = async (n: number) => (await dialog.showMessageBox({ type: 'warning', message: `${n} terminal session(s) still running`, detail: 'Quitting ends them.', buttons: ['Quit', 'Cancel'], defaultId: 1, cancelId: 1 })).response === 0;
 app.on('before-quit', (e) => {
   if (done) return;

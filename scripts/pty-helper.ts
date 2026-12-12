@@ -1,6 +1,8 @@
 // XAIBO-PROD-688 (V1A-T03a; S2 finding, D-A-02; review L3): node-pty 1.1.0 publishes its macOS spawn-helper with mode 0644, and every
-// spawn then fails with "posix_spawnp failed". `fix` (postinstall) sets 0755 on the darwin helpers; `--check <node-pty dir>` (dist:mac,
-// on the packaged app.asar.unpacked copy) fails unless every darwin helper is a regular file with mode exactly 0755. No-op off macOS.
+// spawn then fails with "posix_spawnp failed". `fix` (postinstall) sets 0755 on the darwin helpers; `--check <node-pty dir>...` (dist:mac,
+// on the packaged app.asar.unpacked copy) fails unless every darwin helper is a regular file with mode exactly 0755.
+// XAIBO-PROD-792 (V1D-T04c): on Linux node-pty has no prebuild and no helper; `--check` (dist:linux) fails unless the source-built
+// build/Release/pty.node (the path node-pty loads first) is unpacked as a regular file of this uid nobody else can write. Every other OS: no-op.
 import { chmodSync, existsSync, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -31,13 +33,22 @@ export function checkHelpers(root: string): { ok: boolean; problems: string[] } 
   return { ok: problems.length === 0, problems };
 }
 
+export function checkLinux(root: string): { ok: boolean; problems: string[] } {
+  const p = join(root, 'build', 'Release', 'pty.node');
+  const st = existsSync(p) ? lstatSync(p) : null;
+  const problems = !st ? ['linux: pty.node missing'] : !st.isFile() ? ['linux: pty.node not a regular file']
+    : (st.mode & 0o022) !== 0 ? [`linux: pty.node mode ${(st.mode & 0o777).toString(8)}`] : st.uid !== process.getuid!() ? ['linux: pty.node owned by another uid'] : [];
+  return { ok: problems.length === 0, problems };
+}
+
 if (import.meta.main) {
-  if (process.platform !== 'darwin') process.exit(0);
   const i = process.argv.indexOf('--check');
-  if (i > 0) {
-    const r = checkHelpers(process.argv[i + 1] ?? '');
-    if (!r.ok) { console.error(`pty-helper: ${r.problems.join('; ')}`); process.exit(1); }
-  } else {
+  const check = process.platform === 'darwin' ? checkHelpers : process.platform === 'linux' ? checkLinux : null;
+  if (i > 0 && check) {
+    const dirs = process.argv.slice(i + 1); // a shell glob that matched nothing arrives literally and fails as missing
+    const problems = dirs.length ? dirs.flatMap((d) => check(d).problems) : ['no node-pty dir given'];
+    if (problems.length) { console.error(`pty-helper: ${problems.join('; ')}`); process.exit(1); }
+  } else if (i < 0 && process.platform === 'darwin') {
     fixHelpers(join(process.cwd(), 'node_modules', 'node-pty'));
   }
 }

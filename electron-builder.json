@@ -3,8 +3,15 @@
   "productName": "Xaibo",
   "electronVersion": "45.2.3",
   "electronDist": "node_modules/electron/dist",
-  "directories": { "output": "release" },
-  "files": ["package.json", "out/**", "dist/renderer/**", "integrations/**"],
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "package.json",
+    "out/**",
+    "dist/renderer/**",
+    "integrations/**"
+  ],
   "extraResources": [
     { "from": ".cache/sea/xaibo-forwarder", "to": "bin/xaibo-forwarder" },
     { "from": ".cache/sea/xaibo-statusline", "to": "bin/xaibo-statusline" },
@@ -12,12 +19,35 @@
     { "from": "src/forwarder/xaibo-report", "to": "bin/xaibo-report" },
     { "from": "src/forwarder/xaibo-notify", "to": "bin/xaibo-notify" },
     { "from": ".cache/sea/xaibo-mcp-server", "to": "bin/xaibo-mcp-server" },
-    { "from": "src/forwarder/xaibo-mcp", "to": "bin/xaibo-mcp" },
-    { "from": ".cache/mission-exec/mission-exec", "to": "bin/mission-exec" },
-    { "from": ".cache/mission-exec/mission-probe", "to": "bin/mission-probe" }
+    { "from": "src/forwarder/xaibo-mcp", "to": "bin/xaibo-mcp" }
   ],
-  "asarUnpack": ["node_modules/node-pty/prebuilds/darwin-*/**"],
+  "asarUnpack": [
+    "node_modules/node-pty/prebuilds/darwin-*/**",
+    "node_modules/node-pty/build/Release/*.node"
+  ],
   "npmRebuild": false,
-  "electronFuses": { "runAsNode": false, "enableNodeOptionsEnvironmentVariable": false },
-  "mac": { "target": "dir", "identity": "-", "hardenedRuntime": false }
+  "electronFuses": {
+    "runAsNode": false,
+    "enableNodeOptionsEnvironmentVariable": false
+  },
+  "mac": {
+    "target": "dir",
+    "identity": "-",
+    "hardenedRuntime": false,
+    "extraResources": [
+      { "from": ".cache/mission-exec/mission-exec", "to": "bin/mission-exec" },
+      { "from": ".cache/mission-exec/mission-probe", "to": "bin/mission-probe" }
+    ]
+  },
+  "toolsets": {
+    "appimage": "1.0.3"
+  },
+  "linux": {
+    "target": "AppImage",
+    "executableName": "xaibo",
+    "executableArgs": [
+      "--"
+    ],
+    "category": "Development"
+  }
 }

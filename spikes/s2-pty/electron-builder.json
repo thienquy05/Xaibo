@@ -19,9 +19,14 @@
     "spikes/s2-pty/renderer.js"
   ],
   "asarUnpack": [
-    "node_modules/node-pty/prebuilds/**"
+    "node_modules/node-pty/prebuilds/**",
+    "node_modules/node-pty/build/Release/*.node"
   ],
   "npmRebuild": false,
+  "linux": {
+    "target": "dir",
+    "executableName": "xaibos2"
+  },
   "mac": {
     "target": "dir",
     "identity": null

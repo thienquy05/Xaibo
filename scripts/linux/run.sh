@@ -4,6 +4,8 @@
 #   scripts/linux/run.sh deps           npm ci into the node_modules volume (network: npm registry, Electron download)
 #   scripts/linux/run.sh <npm script>.. e.g. typecheck, lint, test, test:electron: run under --network none
 #   scripts/linux/run.sh root-test <test files>  the same, as root with XB_UIDS=1001,1002 (V1D-T04a)
+#   scripts/linux/run.sh e2e <spec files>       V1D-T04c: dist:linux, then those Playwright specs under xvfb
+#   scripts/linux/run.sh s2                     V1D-T04c: the S2 PTY checklist on Linux (headless)
 # The source goes in as a tar of the tracked and untracked-but-not-ignored files (never .git, node_modules, .cache, .handoff
 # or anything git-ignored), extracted into a fresh --rm container; no host folder is mounted, so no real agent store is
 # reachable. HOME is uid 1001's empty home from /etc/passwd (useradd's default; no home path is written here, privacy-scan flags them). Only node_modules persists, in the named volume.
@@ -17,7 +19,11 @@ cd "$(dirname "$0")/../.."
 [ $# -ge 1 ] || { echo "usage: scripts/linux/run.sh image|deps|<npm script>..." >&2; exit 2; }
 
 BUNDLE=.cache/linux-src.bundle
-DROP="setpriv --reuid=1001 --regid=1001 --init-groups" # every step runs as uid 1001, except root-test
+# every step runs as uid 1001, except root-test. V1D-T04c (decision F): Docker's default seccomp profile refuses unprivileged user
+# namespaces, which Chromium's sandbox needs; with SYS_ADMIN added to the container that profile allows them, and the drop clears
+# every capability set of uid 1001 (bounding and inheritable too), so the tests hold no capability at all (measured: all sets 0).
+DROP="setpriv --reuid=1001 --regid=1001 --init-groups --bounding-set=-all --inh-caps=-all --no-new-privs"
+CAPS="" # design review R3: SYS_ADMIN only for the steps that start Chromium (e2e, s2); each dropped step checks it holds nothing
 rnd() { od -An -N4 -tx1 /dev/urandom | tr -d ' \n'; }
 files() { git ls-files -co --exclude-standard | while IFS= read -r f; do [ -e "$f" ] && printf '%s\n' "$f"; done; echo "$BUNDLE"; }
 in_box() { # $1: docker network flag; the rest: the command run in /w after extraction
@@ -25,9 +31,11 @@ in_box() { # $1: docker network flag; the rest: the command run in /w after extr
   mkdir -p .cache && git bundle create -q "$BUNDLE" --all
   head=$(git rev-parse HEAD); branch=$(git symbolic-ref -q --short HEAD || true)
   files | COPYFILE_DISABLE=1 tar -c --no-mac-metadata -f - -T - \
-    | docker run --rm -i --init --user root --hostname "h$(rnd)" $net -e XB_HEAD="$head" -e XB_BRANCH="$branch" \
+    | docker run --rm -i --init --user root --hostname "h$(rnd)" $net $CAPS -e XB_HEAD="$head" -e XB_BRANCH="$branch" \
+        -e ELECTRON_BUILDER_CACHE=/w/node_modules/.cache/electron-builder -e XAIBO_SEA_NODE=/opt/node/bin/node \
         -e XB_UIDS="${XB_UIDS:-}" -v "$NM:/w/node_modules" "$IMAGE" $DROP sh -c '
       set -e; HOME=$(getent passwd "$(id -u)" | cut -d: -f6); export HOME
+      [ "$(id -u)" = 0 ] || { grep -q "^CapBnd:[[:space:]]*0*$" /proc/self/status && grep -q "^NoNewPrivs:[[:space:]]*1$" /proc/self/status; } || { echo "run.sh: capabilities left" >&2; exit 97; }
       tar -x -C /w --warning=no-unknown-keyword -f -; cd /w
       git init -q; git fetch -q --update-head-ok '"$BUNDLE"' "+refs/*:refs/*"; rm '"$BUNDLE"'
       if [ -n "$XB_BRANCH" ]; then git symbolic-ref HEAD "refs/heads/$XB_BRANCH"; else git update-ref --no-deref HEAD "$XB_HEAD"; fi
@@ -41,7 +49,12 @@ case $1 in
   # node-pty has no linux prebuild: node-gyp builds it from the official headers (npm_config_nodedir, offline).
   sh) in_box "--network none" sh -c "$2" ;; # ad hoc probe: run.sh sh '<command>'
   # V1D-T04a: tests that need root to act as two uids (second-uid socket, root-owned git); everything else stays uid 1001
-  root-test) shift; DROP="env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/w" XB_UIDS=1001,1002 in_box "--network none" node --import ./test/helpers/tmp-root.ts --test "$@" ;;
-  deps) in_box "" sh -c 'npm ci && (cd node_modules/node-pty && node /opt/node/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild) && node node_modules/electron/install.js' ;;
+  root-test) shift; CAPS=""; DROP="env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/w" XB_UIDS=1001,1002 in_box "--network none" node --import ./test/helpers/tmp-root.ts --test "$@" ;;
+  # V1D-T04c: also electron-builder's AppImage toolset (its own download, sha256 pinned in app-builder-lib) into the volume's cache
+  deps) in_box "" sh -c 'npm ci && (cd node_modules/node-pty && node /opt/node/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild) && node node_modules/electron/install.js && node -e "const { Arch } = require(\"builder-util\"); require(\"app-builder-lib/out/toolsets/linux.js\").getAppImageTools(require(\"./electron-builder.json\").toolsets.appimage, Arch[process.arch]).then(() => {}, (e) => { console.error(e.message); process.exit(1); })"' ;;
+  # V1D-T04c: Electron needs a display: xvfb-run; Playwright launches pass chromiumSandbox: true (the app refuses --no-sandbox)
+  e2e) shift; CAPS="--cap-add SYS_ADMIN"; in_box "--network none" sh -c 'npm run dist:linux && xvfb-run -a npx playwright test -c test/e2e/playwright.config.ts "$@"' sh "$@" ;;
+  # V1D-T04c: the S2 checklist (spikes/s2-pty) on Linux, headless, with the Chromium sandbox on
+  s2) CAPS="--cap-add SYS_ADMIN"; in_box "--network none" sh -c 'sh spikes/s2-pty/build.sh && xvfb-run -a node --test spikes/s2-pty/s2.unsandboxed-test.ts' ;;
   *) in_box "--network none" npm run "$@" ;;
 esac

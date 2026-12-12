@@ -6,10 +6,10 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { claudeProfile } from '../helpers/hook-socket.ts';
-import { expect, REPO, test } from './fixtures.ts';
+import { expect, test } from './fixtures.ts';
+import { HELPERS } from './release.ts'; // XAIBO-PROD-792: per OS
 
 const SID = '00000000-0000-4000-8000-0000000f7201';
-const HELPERS = path.join(REPO, 'release', 'mac-arm64', 'Xaibo.app', 'Contents', 'Resources', 'bin');
 
 function loose(root: string): string[] {
   const out: string[] = [];
@@ -30,6 +30,7 @@ function loose(root: string): string[] {
 }
 
 test('packaged app: no system Node or Docker on PATH, the hook helper runs, app data is 0700/0600', async ({ xaibo }) => {
+  test.skip(process.platform === 'linux', 'the audited launch (audit-launch.sh) is Seatbelt; on Linux it is V1D-T05 (traced launch)');
   for (const d of ['/usr/bin', '/bin', path.join(xaibo.home, 'bin')]) for (const exe of ['node', 'docker']) expect(existsSync(path.join(d, exe)), `${d}/${exe}`).toBe(false);
   const run = await xaibo.launch();
   const page = await xaibo.window(run);

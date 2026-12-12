@@ -3,16 +3,14 @@
 // arguments fuse stays on: Playwright's _electron attaches to main through --inspect (ponytail: turn it off once the E2E suite
 // no longer needs it). Reads the fuse wire in the packaged Electron Framework (sentinel, version byte, length byte, '0'/'1').
 import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { expect, test } from '@playwright/test';
+import { FUSE_BINARY } from './release.ts'; // XAIBO-PROD-792: the Electron Framework on macOS, the app binary on Linux
 
-const FRAMEWORK = path.join(import.meta.dirname, '..', '..', 'release', 'mac-arm64', 'Xaibo.app', 'Contents', 'Frameworks',
-  'Electron Framework.framework', 'Electron Framework');
 const SENTINEL = Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX'); // privacy-scan:allow Electron's public fuse-wire sentinel (@electron/fuses)
 const RUN_AS_NODE = 0, NODE_OPTIONS = 2, INSPECT = 3; // @electron/fuses FuseV1Options
 
 test('packaged build: RunAsNode and NODE_OPTIONS fuses are off', () => {
-  const bin = readFileSync(FRAMEWORK);
+  const bin = readFileSync(FUSE_BINARY);
   const at = bin.indexOf(SENTINEL);
   expect(at, 'fuse sentinel').toBeGreaterThan(-1);
   expect(bin.indexOf(SENTINEL, at + 1), 'one fuse wire').toBe(-1);

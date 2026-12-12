@@ -6,6 +6,8 @@
 # NODE_OPTIONS from the agent's environment never reaches it).
 # V1C-T03 (XAIBO-PROD-751; plan v1-C setup record B2): also the MCP server, .cache/sea/xaibo-mcp-server, from the rolldown bundle
 # out/mcp/xaibo-mcp.mjs (scripts/build-mcp.ts refuses any import outside its node: built-in allowlist).
+# V1D-T04c (XAIBO-PROD-792): on Linux XAIBO_SEA_NODE names the official Node (scripts/linux/run.sh: the image's checksum-verified
+# build); without it the darwin default is missing there and the build fails. codesign only on macOS (no signing off macOS, decision A).
 set -eu
 SEA_NODE="${XAIBO_SEA_NODE:-.cache/node-official/node-v26.10.0-darwin-arm64/bin/node}"
 [ -x "$SEA_NODE" ] || { echo "build-forwarder: official Node not found ($SEA_NODE)" >&2; exit 1; }
@@ -14,6 +16,8 @@ node scripts/build-mcp.ts
 mkdir -p .cache/sea
 for name in forwarder statusline mcp-server; do
   "$SEA_NODE" --build-sea "scripts/$name-sea.json"
-  codesign --remove-signature ".cache/sea/xaibo-$name"
-  codesign --sign - ".cache/sea/xaibo-$name"
+  if [ "$(uname)" = Darwin ]; then
+    codesign --remove-signature ".cache/sea/xaibo-$name"
+    codesign --sign - ".cache/sea/xaibo-$name"
+  fi
 done

@@ -22,7 +22,11 @@ declare global {
 }
 
 const ROOT = join(import.meta.dirname, '..', '..');
-const BIN = join(ROOT, 'dist/spike-s2/mac-arm64/XaiboS2.app/Contents/MacOS/XaiboS2');
+// V1D-T04c: S2 on Linux runs the unpacked dir under xvfb with the Chromium sandbox on (Playwright adds --no-sandbox on Linux otherwise)
+const LINUX = process.platform === 'linux';
+const BIN = LINUX ? join(ROOT, 'dist/spike-s2', process.arch === 'x64' ? 'linux-unpacked' : `linux-${process.arch}-unpacked`, 'xaibos2')
+  : join(ROOT, 'dist/spike-s2/mac-arm64/XaiboS2.app/Contents/MacOS/XaiboS2');
+const NAME = LINUX ? 'xaibos2' : 'XaiboS2';
 const STEP_MS = 15_000;
 const lines: Record<string, unknown>[] = [];
 let app: ElectronApplication;
@@ -35,10 +39,11 @@ const consoleLines: string[] = [];
 function env(html?: string): Record<string, string> {
   const e: Record<string, string> = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: dataDir, TMPDIR: dataDir, XAIBO_DATA_DIR: dataDir };
   if (html) e.S2_HTML = html;
+  if (LINUX) for (const k of ['DISPLAY', 'XAUTHORITY'] as const) { const v = process.env[k]; if (v) e[k] = v; }
   return e;
 }
 async function launch(html?: string) {
-  const a = await _electron.launch({ executablePath: BIN, env: env(html), timeout: 30_000 });
+  const a = await _electron.launch({ executablePath: BIN, env: env(html), timeout: 30_000, chromiumSandbox: true });
   apps.push(a);
   let buf = '';
   a.process().stdout?.on('data', (d: Buffer) => {
@@ -65,6 +70,8 @@ const waitText = (re: RegExp, what: string, ms?: number) =>
   until(text, (t) => re.test(t), what, ms).catch(async (e: Error) => { throw new Error(`${e.message}; screen tail: ${JSON.stringify((await text()).trimEnd().slice(-400))}`); });
 async function run(cmd: string) { await page.keyboard.type(cmd); await page.keyboard.press('Enter'); }
 const line = (k: string) => lines.filter((l) => k in l);
+// V1D-T04c: from main's own record: on Linux the first spawn (at page load) can write its stdout line before Playwright hands stdout over
+const spawns = () => app.evaluate(() => (globalThis as unknown as { s2: { spawns: { ptySpawn: number; pid: number; tty: string }[] } }).s2.spawns);
 function alive(pid: number): boolean { try { execFileSync('/bin/ps', ['-p', String(pid)], { stdio: 'ignore' }); return true; } catch { return false; } }
 function onTty(tty: string): number[] {
   const out = execFileSync('/bin/ps', ['-A', '-o', 'pid=,tty='], { encoding: 'utf8' });
@@ -86,7 +93,7 @@ after(async () => {
 });
 
 test('S2-1 native module loads in the packaged app and the PTY spawns /bin/sh', async () => {
-  const s = await until(() => line('ptySpawn'), (l) => l.length > 0, 'ptySpawn');
+  const s = await until(spawns, (l) => l.length > 0, 'ptySpawn');
   assert.ok(Number(s[0]!.pid) > 0);
   await waitText(/\$ $/m, 'prompt');
 });
@@ -116,7 +123,13 @@ test('S2-4 resize: the PTY size follows the window', async () => {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(640, 400));
   const [cols, rows] = await until(() => page.evaluate(() => [window.s2.cols, window.s2.rows]), (v) => v[0] !== before[0] && v[1] !== before[1], 'resize');
   await run('stty size');
-  await waitText(new RegExp(`^${rows} ${cols}$`, 'm'), `stty size ${rows} ${cols}`);
+  await waitText(new RegExp(`^${rows} ${cols}$`, 'm'), `stty size ${rows} ${cols}`).catch(async (e: Error) => {
+    await sleep(1_000); // diagnostic only: does the size arrive late?
+    await run('stty size');
+    await sleep(500);
+    console.log('S2-4 diagnostic: after 1.5 s', JSON.stringify((await text()).trimEnd().slice(-60)), 'window', JSON.stringify([cols, rows]));
+    throw e;
+  });
 });
 
 test('S2-5 Ctrl-C interrupts the foreground program', async () => {
@@ -138,7 +151,7 @@ test('S2-6 child exit is reported with its code', async () => {
 });
 
 test('S2-7 window close and reopen: the PTY survives and output continues', async () => {
-  const pid = Number(line('ptySpawn')[0]!.pid);
+  const pid = Number((await spawns())[0]!.pid);
   await run('i=0; while [ $i -lt 60 ]; do i=$((i+1)); echo tick-$i; sleep 0.1; done; echo loop-done');
   await waitText(/^tick-5$/m, 'ticks before close');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
@@ -152,7 +165,7 @@ test('S2-7 window close and reopen: the PTY survives and output continues', asyn
   const t = await waitText(/^loop-done$/m, 'loop finished after reopen');
   assert.match(t, /^tick-5$/m, 'replay shows output from before the close');
   assert.match(t, /^tick-60$/m, 'output produced while closed is shown');
-  assert.equal(line('ptySpawn').length, 2, 'reopen attached, it did not spawn a new shell (2 = S2-1 + S2-6)');
+  assert.equal((await spawns()).length, 2, 'reopen attached, it did not spawn a new shell (2 = S2-1 + S2-6)');
   await page.click('#t');
   await page.evaluate(() => window.pty.input(window.s2.active, 'echo ipc-after-reopen\r'));
   await waitText(/^ipc-after-reopen$/m, 'IPC input after reopen');
@@ -178,7 +191,7 @@ test('S2-8 Quit warns while a PTY is live; Cancel keeps everything running', asy
 test('S2-9 confirmed Quit ends every PTY process, background and HUP-ignoring jobs included: no orphans', async () => {
   const t = await text();
   const bg = [/^bg1=(\d+)$/m, /^bg2=(\d+)$/m].map((re) => Number(re.exec(t)![1]));
-  const spawn = line('ptySpawn')[0]!;
+  const spawn = (await spawns())[0]!;
   const shell = Number(spawn.pid);
   const tty = String(spawn.tty);
   assert.ok([shell, ...bg].every(alive), 'targets alive before Quit');
@@ -190,7 +203,7 @@ test('S2-9 confirmed Quit ends every PTY process, background and HUP-ignoring jo
   for (const p of [shell, ...bg]) assert.ok(!alive(p), `pid ${p} gone`);
   assert.deepEqual(onTty(tty), [], 'nothing left on the PTY');
   let left = '';
-  try { left = execFileSync('/usr/bin/pgrep', ['-f', 'XaiboS2'], { encoding: 'utf8' }); } catch { /* none */ }
+  try { left = execFileSync('/usr/bin/pgrep', ['-f', NAME], { encoding: 'utf8' }); } catch { /* none */ }
   assert.equal(left.trim(), '', 'no app processes left');
   const td = line('teardown')[0];
   console.log('teardown', JSON.stringify(td));

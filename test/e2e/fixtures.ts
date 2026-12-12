@@ -16,13 +16,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { deployShim } from '../../src/service/adapters/claude/setup.ts';
 import { gitStatus, parseNetLog, treeHashes, unexpectedDeaths } from './audit.ts';
 import type { Gone, NetLogResult } from './audit.ts';
+import { HELPERS, PACKAGED } from './release.ts'; // XAIBO-PROD-792: per OS
 
 export const REPO = path.resolve(import.meta.dirname, '..', '..');
-const PACKAGED = path.join(REPO, 'release', 'mac-arm64', 'Xaibo.app', 'Contents', 'MacOS', 'Xaibo');
 const ELECTRON = createRequire(import.meta.url)('electron') as string;
 const WRAPPER = path.join(import.meta.dirname, 'audit-launch.sh');
 const PROFILE = path.join(import.meta.dirname, 'audit.sb');
-const HELPERS = path.join(REPO, 'release', 'mac-arm64', 'Xaibo.app', 'Contents', 'Resources', 'bin');
 const FIXTURE = path.join(REPO, 'test', 'fixtures', 'synthetic', 'claude', '2.1.319', 'usage-basic');
 const STORES = ['.claude', '.codex', '.gemini'];
 const MARK = 'xaibo-audit ';

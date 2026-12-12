@@ -7,7 +7,7 @@
 // while the shell is anchored; an exited PTY with processes left stays listed so Quit still covers it. Exit is a process fact reported
 // after the final data. No Electron import (index.ts wires it).
 import pty from 'node-pty';
-import { run } from '../../service/spawn.ts';
+import { childArgv, run } from '../../service/spawn.ts';
 import { isPtyEnv } from './env.ts';
 import { PROBE_REPLY } from './osc7501.ts';
 import { parsePs, rounds, teardown, type Anchor, type Snapshot, type TeardownResult } from './teardown.ts';
@@ -232,7 +232,13 @@ export function createPtyHost(d: HostDeps) {
 }
 export type PtyHost = ReturnType<typeof createPtyHost>;
 
-export const nodePtySpawn: HostDeps['spawn'] = (file, args, o) => pty.spawn(file, args, { name: 'xterm-256color', cols: o.cols, rows: o.rows, cwd: o.cwd, env: o.env });
+/** XAIBO-PROD-792 (L01-F2): on Linux the PTY child runs behind the descriptor-closing wrapper (same pid: the program is exec'd);
+ *  a refused wrapper throws, which start() reports as spawn-failed. */
+export const nodePtySpawn: HostDeps['spawn'] = (file, args, o) => {
+  const argv = childArgv(file, args);
+  if (!argv) throw new Error('spawn-failed');
+  return pty.spawn(argv[0], argv[1], { name: 'xterm-256color', cols: o.cols, rows: o.rows, cwd: o.cwd, env: o.env });
+};
 
 /** One process snapshot (asynchronous: never blocks main), or null when ps is unavailable (teardown then fails and signals nothing). */
 export async function psSnapshot(): Promise<Snapshot | null> {

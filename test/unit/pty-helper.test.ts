@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkHelpers, fixHelpers } from '../../scripts/pty-helper.ts';
+import { checkHelpers, checkLinux, fixHelpers } from '../../scripts/pty-helper.ts';
 import { tempDir } from '../helpers/tmp.ts';
 
 function tree() {
@@ -36,4 +36,18 @@ test('check fails on 0644, on a missing helper and on a symlink; passes on 0755 
   rmSync(p); symlinkSync(target, p); // replace the helper with a symlink
   assert.equal(checkHelpers(link).ok, false);
   assert.equal(checkHelpers(tempDir('xaibo-ptyhelper-empty-')).ok, false);
+});
+
+test('XAIBO-PROD-792: the Linux check needs build/Release/pty.node as a regular file nobody else can write', () => {
+  const root = tempDir('xaibo-ptyhelper-linux-');
+  assert.equal(checkLinux(root).ok, false);
+  mkdirSync(join(root, 'build', 'Release'), { recursive: true });
+  const p = join(root, 'build', 'Release', 'pty.node');
+  writeFileSync(p, 'bin'); chmodSync(p, 0o644);
+  assert.equal(checkLinux(root).ok, true);
+  chmodSync(p, 0o664);
+  assert.equal(checkLinux(root).ok, false);
+  chmodSync(p, 0o644);
+  rmSync(p); writeFileSync(join(root, 'real'), 'bin'); symlinkSync(join(root, 'real'), p);
+  assert.equal(checkLinux(root).ok, false);
 });
