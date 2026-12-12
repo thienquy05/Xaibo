@@ -11,7 +11,8 @@ import { PROFILE, CONTROLS } from '../../src/service/missions/containment.ts';
 import { tempDir } from '../helpers/tmp.ts';
 
 const nests = spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true']).status === 0;
-const skip = nests ? false : 'sandbox-exec cannot nest here (sandbox_apply EPERM): not a denial; run this file outside the command sandbox';
+const skip = nests ? false : process.platform !== 'darwin' ? 'macOS-only: Seatbelt (sandbox-exec); Missions checks stay Unavailable off macOS (v1-D Linux setup decision D)'
+  : 'sandbox-exec cannot nest here (sandbox_apply EPERM): not a denial; run this file outside the command sandbox';
 const root = realpathSync(tempDir('cnt-')); // removed by the test temp root
 const snap = path.join(root, 'snapshot'), scratch = path.join(root, 'scratch'), bin = path.join(root, 'bin'), outside = path.join(root, 'outside');
 for (const d of [snap, scratch, bin, outside]) mkdirSync(d, { recursive: true });

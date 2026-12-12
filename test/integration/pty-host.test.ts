@@ -10,7 +10,6 @@ import { ptyEnv } from '../../src/main/pty/env.ts';
 import { tempDir } from '../helpers/tmp.ts';
 
 function available(): string | false {
-  if (process.platform !== 'darwin') return 'node-pty 1.1.0 ships no Linux prebuild';
   try { const p = pty.spawn('/usr/bin/true', [], { cols: 20, rows: 5, env: { PATH: '/usr/bin:/bin' } }); p.kill(); } catch { return 'PTY spawn denied here (command sandbox)'; }
   try { execFileSync('/bin/ps', ['-p', String(process.pid)], { stdio: 'ignore' }); } catch { return '/bin/ps denied here (command sandbox)'; }
   return false;

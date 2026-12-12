@@ -46,7 +46,7 @@ test('EC-27: helpers bundle deleted, no service, no Disconnect -> every written 
   writeFileSync(join(codexDir, 'hooks.json'), `${JSON.stringify({ hooks: {} }, null, 2)}\n`);
   // the bundled helpers as the packaged app ships them: the real shims, a forwarder that runs the real forwarder
   for (const h of ['xaibo-hook', 'xaibo-report']) copyFileSync(join(REPO, 'src', 'forwarder', h), join(bundle, h));
-  writeFileSync(join(bundle, 'xaibo-forwarder'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FWD)} "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bundle, 'xaibo-forwarder'), `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${JSON.stringify(process.execPath)} ${JSON.stringify(FWD)} "$@"\n`, { mode: 0o755 });
   writeFileSync(join(bundle, 'xaibo-statusline'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const ctx: ConnectContext = { ...await claudeContext(), dataDir, denied: [join(base, 'real')], allowed: [base], claudeManagedDir: managed,
     helpers: { hook: join(bundle, 'xaibo-hook'), forwarder: join(bundle, 'xaibo-forwarder'), statusline: join(bundle, 'xaibo-statusline') } };
