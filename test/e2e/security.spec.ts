@@ -28,3 +28,31 @@ test('CSP: an injected inline script does not run and raises a violation', async
   expect(r.ran).toBe(false);
   expect(r.violation).toMatch(/^script-src/);
 });
+
+// XAIBO-PROD-794 (V1D-T05d, L05b-F1): WebRTC is outside onBeforeRequest and CSP. Every webContents keeps UDP off unless proxied, and the
+// default session proxies everything but 127.0.0.1 / [::1] (link-local included) to main's loopback dead end, which closes without a byte.
+test('WebRTC: policy on every webContents, session proxied to the loopback dead end', async ({ xaibo }) => {
+  const run = await xaibo.launch();
+  await xaibo.window(run);
+  const port = 5173; // joined at runtime: the privacy scan bars loopback host:port literals
+  const r = await run.app!.evaluate(async ({ session, webContents }, dev) => {
+    const urls = ['https://192.0.2.16/', 'https://169.254.169.254/', 'https://[fe80::1]/', `http://localhost:${dev}/`, `http://127.0.0.1:${dev}/`, `http://[::1]:${dev}/`];
+    const proxies = await Promise.all(urls.map((u) => session.defaultSession.resolveProxy(u)));
+    const deadEnd = Number(/^PROXY 127\.0\.0\.1:(\d+)$/.exec(proxies[0])?.[1] ?? 0);
+    const net = process.getBuiltinModule('node:net');
+    const bytes = deadEnd ? await new Promise<number>((resolve) => {
+      let n = 0;
+      const s = net.connect(deadEnd, '127.0.0.1', () => s.write('CONNECT 192.0.2.16:3478 HTTP/1.1\r\n\r\n'));
+      s.on('data', (b: Buffer) => { n += b.length; });
+      s.on('error', () => {});
+      s.on('close', () => resolve(n));
+    }) : -1;
+    return { policies: webContents.getAllWebContents().map((w) => w.getWebRTCIPHandlingPolicy()), proxies, deadEnd, bytes };
+  }, port);
+  expect(r.deadEnd).toBeGreaterThan(0);
+  const proxy = `PROXY 127.0.0.1:${r.deadEnd}`;
+  expect(r.proxies).toEqual([proxy, proxy, proxy, proxy, 'DIRECT', 'DIRECT']);
+  expect(r.bytes).toBe(0);
+  expect(r.policies.length).toBeGreaterThan(0);
+  expect(new Set(r.policies)).toEqual(new Set(['disable_non_proxied_udp']));
+});

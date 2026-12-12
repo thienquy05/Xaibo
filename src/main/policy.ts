@@ -1,7 +1,7 @@
 // Pure parts of the P2/SEC1 policy (P1-T04); src/main/security.ts wires them into Electron. No Electron import here,
 // so node:test covers them directly.
 import path from 'node:path';
-import type { Session } from 'electron';
+import type { Session, WebContents } from 'electron';
 
 // XAIBO-PROD-689 (D-A-02; T03b design review L8): xterm 6's DOM renderer injects <style> elements; inline style attributes stay blocked.
 export const CSP = "default-src 'self'; connect-src 'self'; style-src 'self'; style-src-elem 'self' 'unsafe-inline'";
@@ -51,4 +51,31 @@ export const contentType = (file: string) => TYPES[path.extname(file)] ?? 'appli
 export function quietSpellcheck(ses: Pick<Session, 'setSpellCheckerEnabled' | 'setSpellCheckerLanguages'>): void {
   ses.setSpellCheckerEnabled(false);
   ses.setSpellCheckerLanguages([]);
+}
+
+/** XAIBO-PROD-794 (V1D-T05d, L05b-F1 owner option a): WebRTC is outside onBeforeRequest and CSP. Measured on Linux with a dummy interface:
+ *  this policy stops STUN/TURN-UDP data, but TURN-TCP still connects directly unless the session has a proxy (proxyConfig). Enforced in the
+ *  renderer: a renderer running native code is not covered (residual). */
+export function quietRtc(wc: Pick<WebContents, 'setWebRTCIPHandlingPolicy'>): void {
+  wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+}
+
+/** Everything but 127.0.0.1 and [::1] (the only dev origins devOrigin accepts) goes to the dead end. '<-loopback>' drops Chromium's implicit
+ *  bypass, which also covers link-local (measured: TURN-TCP to 169.254.169.254 went direct; review H1). One server, no DIRECT fallback. */
+export const proxyConfig = (port: number) => ({ mode: 'fixed_servers' as const, proxyRules: `http://127.0.0.1:${port}`, proxyBypassRules: '<-loopback>,127.0.0.1,[::1]' });
+
+/** Probe URLs for proxyInEffect, only ever passed to resolveProxy (never fetched): a TEST-NET-1 and a link-local address (FR-44 scan
+ *  allows exactly these two here). */
+export const PROXY_PROBES = ['https://192.0.2.16/', 'https://169.254.0.1/'] as const;
+
+/** setProxy resolves before the network service applies it (measured: resolveProxy still said DIRECT; review M3): true once every probe URL
+ *  resolves to exactly the dead end, false after `tries`. */
+export async function proxyInEffect(resolveProxy: (url: string) => Promise<string>, port: number, tries = 100, ms = 20): Promise<boolean> {
+  const want = `PROXY 127.0.0.1:${port}`;
+  for (let i = 0; i < tries; i++) {
+    const got = await Promise.all([...PROXY_PROBES].map((u) => resolveProxy(u))).catch(() => []);
+    if (got.length === 2 && got.every((g) => g === want)) return true;
+    await new Promise((r) => setTimeout(r, ms));
+  }
+  return false;
 }

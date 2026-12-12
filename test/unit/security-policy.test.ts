@@ -2,9 +2,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { CSP, devOrigin, isAllowedRequest, quietSpellcheck, resolveAppFile } from '../../src/main/policy.ts';
+import { connect } from 'node:net';
+import { deadEndProxy } from '../../src/main/dead-end.ts';
+import { CSP, devOrigin, isAllowedRequest, proxyConfig, proxyInEffect, quietRtc, quietSpellcheck, resolveAppFile } from '../../src/main/policy.ts';
 
 const root = '/tmp/xaibo-fixture/renderer';
+const dead = 4321; // the dead end's port in the pure tests, joined at runtime too
 const port = 5173; // joined at runtime: the privacy scan bars loopback host:port literals
 
 test('only app: and devtools: pass without a dev origin', () => {
@@ -61,4 +64,57 @@ test('quietSpellcheck turns the spellchecker off and clears its languages', () =
   const calls: unknown[] = [];
   quietSpellcheck({ setSpellCheckerEnabled: (v: boolean) => { calls.push(['enabled', v]); }, setSpellCheckerLanguages: (l: string[]) => { calls.push(['languages', l]); } });
   assert.deepEqual(calls, [['enabled', false], ['languages', []]]);
+});
+
+// XAIBO-PROD-794 (V1D-T05d, L05b-F1 owner option a): WebRTC is outside onBeforeRequest and CSP. Measured on Linux with a dummy interface:
+// disable_non_proxied_udp stops STUN/TURN-UDP data but TURN-TCP still connects directly; proxied to a loopback dead end it goes nowhere.
+test('quietRtc sets the WebRTC IP handling policy disable_non_proxied_udp', () => {
+  const calls: string[] = [];
+  quietRtc({ setWebRTCIPHandlingPolicy: (p: string) => { calls.push(p); } });
+  assert.deepEqual(calls, ['disable_non_proxied_udp']);
+});
+
+test('proxyConfig sends everything but 127.0.0.1 and [::1] to the dead end, with no DIRECT fallback (link-local too: review H1)', () => {
+  assert.deepEqual(proxyConfig(dead), { mode: 'fixed_servers', proxyRules: `http://127.0.0.1:${dead}`, proxyBypassRules: '<-loopback>,127.0.0.1,[::1]' });
+});
+
+test('deadEndProxy listens on 127.0.0.1 only and closes every connection without a byte', async () => {
+  const { port, address } = await deadEndProxy();
+  assert.equal(address, '127.0.0.1'); // the bound address itself, not the peer's (implementation review M1)
+  assert.ok(Number.isInteger(port) && port > 0);
+  const bytes = await new Promise<number>((resolve, reject) => {
+    let n = 0;
+    const s = connect(port, '127.0.0.1', () => s.write('CONNECT 192.0.2.16:3478 HTTP/1.1\r\n\r\n'));
+    s.on('data', (b) => { n += b.length; });
+    s.on('error', (e: NodeJS.ErrnoException) => (e.code === 'ECONNRESET' || e.code === 'EPIPE' ? undefined : reject(e)));
+    s.on('close', () => resolve(n));
+  });
+  assert.equal(bytes, 0);
+});
+
+test('deadEndProxy rejects when it cannot listen, so lockDown fails closed (implementation review M1)', async () => {
+  const { port } = await deadEndProxy();
+  await assert.rejects(deadEndProxy(port), { code: 'EADDRINUSE' });
+});
+
+test('proxyInEffect waits until every probe URL resolves to exactly the dead end, and gives up (review M3)', async () => {
+  const want = `PROXY 127.0.0.1:${dead}`;
+  let n = 0;
+  assert.equal(await proxyInEffect(async () => (++n > 6 ? want : 'DIRECT'), dead, 10, 1), true);
+  const seen: string[] = [];
+  assert.equal(await proxyInEffect(async (u) => { seen.push(u); return want; }, dead, 10, 1), true);
+  assert.ok(seen.includes('https://192.0.2.16/') && seen.includes('https://169.254.0.1/'), seen.join());
+  for (const answer of ['DIRECT', `PROXY 127.0.0.1:${dead + 1}`, `${want};DIRECT`, `${want} `]) {
+    assert.equal(await proxyInEffect(async () => answer, dead, 5, 1), false, answer);
+  }
+  assert.equal(await proxyInEffect(async () => { throw new Error('x'); }, dead, 5, 1), false);
+});
+
+// XAIBO-PROD-794 (implementation review L2 reverted): app.setProxy on the system network context made the window's first app:// load fail
+// with ERR_UNEXPECTED (measured on Linux: 4 of ~165 packaged launches; 0 of 90 without it, 0 of 120 before T05d). WebRTC runs in the
+// renderer's session, which keeps the verified dead-end proxy.
+test('lockDown proxies the default session only, never app.setProxy', async () => {
+  const src = await import('node:fs').then((fs) => fs.readFileSync(join(import.meta.dirname, '..', '..', 'src', 'main', 'security.ts'), 'utf8'));
+  assert.match(src, /ses\.setProxy\(config\)/);
+  assert.doesNotMatch(src, /app\.(setProxy|resolveProxy)\(/);
 });

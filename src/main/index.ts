@@ -757,9 +757,16 @@ function start(dataDir: string) {
   ipcMain.handle('acp', (e, request: unknown) => (win && fromOurWindow(e, win) ? acp.handle(request, e.sender.id) : { ok: false, code: 'invalid' })); // XAIBO-PROD-701: current window only
   ipcMain.handle('startup', (e, request: unknown): StartupReply => (fromOurWindow(e, win) ? answerStartup(request, loginItems) : { status: 'failed', code: 'invalid', enabled: null }));
 
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
     sweepLaunchScripts(dataDir!); // XAIBO-PROD-623: scripts Terminal never ran
-    lockDown(path.join(here, '..', '..', 'dist', 'renderer'), dev, (count) => { blocked = count; log.log('request_blocked', { count }); });
+    // XAIBO-PROD-794: no window without the WebRTC dead-end proxy in effect (fail closed)
+    // a lockDown that never settles exits too (implementation review L2)
+    const locked = lockDown(path.join(here, '..', '..', 'dist', 'renderer'), dev, (count) => { blocked = count; log.log('request_blocked', { count }); });
+    let timer: NodeJS.Timeout | undefined;
+    try { await Promise.race([locked, new Promise((_, no) => { timer = setTimeout(() => no(new Error('timeout')), 5_000); })]); } catch (e) {
+      log.log('lockdown_failed', { error: (e as Error).message }); app.exit(1); return;
+    } finally { clearTimeout(timer); }
+    if (quitting || stopped) return; // a quit that arrived while lockDown waited: start nothing (implementation review L1)
     const save = () => void saveDiagnostics().catch(() => log.log('diagnostics_failed'));
     tray = createTray({ show, saveDiagnostics: save, quit: () => app.quit() });
     Menu.setApplicationMenu(Menu.buildFromTemplate([ // no View menu: no reload or devtools items

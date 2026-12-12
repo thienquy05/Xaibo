@@ -1,11 +1,13 @@
 // P2/SEC1 policy wired into Electron (P1-T04): the app: scheme serves dist/renderer with the CSP header, every other
 // request is cancelled and counted, permissions always denied, navigation, window.open and webviews blocked, spellcheck
 // off. No crash reporter, auto-updater or shell.openExternal anywhere; the only shell call is shell.showItemInFolder for
-// Reveal override file (P6-T11, reveal.ts: select only, fixed path). S10: no Chromium switches needed.
+// Reveal override file (P6-T11, reveal.ts: select only, fixed path). S10: no Chromium switches needed. XAIBO-PROD-794: WebRTC gets
+// disable_non_proxied_udp on every webContents and the default session proxies all but loopback to main's dead-end listener.
 import { app, protocol, session } from 'electron';
 import type { WebPreferences } from 'electron';
 import { readFile } from 'node:fs/promises';
-import { contentType, CSP, isAllowedRequest, quietSpellcheck, resolveAppFile } from './policy.ts';
+import { deadEndProxy } from './dead-end.ts';
+import { contentType, CSP, isAllowedRequest, proxyConfig, proxyInEffect, quietRtc, quietSpellcheck, resolveAppFile } from './policy.ts';
 
 /** Must run before `ready`. */
 export function registerAppScheme(): void {
@@ -22,8 +24,9 @@ export const webPreferences = (preload: string): WebPreferences => ({
   preload, contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, spellcheck: false,
 });
 
-/** After `ready`. `onBlocked` gets the running count of cancelled requests. */
-export function lockDown(rendererRoot: string, dev: string | undefined, onBlocked: (count: number) => void): void {
+/** After `ready`, before any window. `onBlocked` gets the running count of cancelled requests. Rejects (the caller exits) when the WebRTC
+ *  dead-end proxy cannot be set up or is not in effect (XAIBO-PROD-794). */
+export async function lockDown(rendererRoot: string, dev: string | undefined, onBlocked: (count: number) => void): Promise<void> {
   protocol.handle('app', async (req) => {
     const file = resolveAppFile(rendererRoot, req.url);
     if (!file) return new Response(null, { status: 404 });
@@ -48,5 +51,14 @@ export function lockDown(rendererRoot: string, dev: string | undefined, onBlocke
     wc.on('will-navigate', (e) => e.preventDefault());
     wc.on('will-attach-webview', (e) => e.preventDefault());
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    quietRtc(wc);
   });
+
+  // the error message is the code main logs as lockdown_failed's error (implementation review N)
+  const { port } = await deadEndProxy().catch(() => { throw new Error('listen'); });
+  const config = proxyConfig(port);
+  // the default session only: app.setProxy (system network context) made the first app:// load fail with ERR_UNEXPECTED in ~1 of 40
+  // Linux launches (measured); WebRTC runs in the renderer's session
+  await ses.setProxy(config).catch(() => { throw new Error('set_proxy'); });
+  if (!await proxyInEffect((u) => ses.resolveProxy(u), port)) throw new Error('not_in_effect');
 }

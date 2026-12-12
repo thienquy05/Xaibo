@@ -20,10 +20,13 @@ const FORBIDDEN: [string, RegExp][] = [
   ['non-loopback URL', /\b(?:https?|wss?):\/\/(?!(?:127\.0\.0\.1|localhost|\[::1\])[:/])/],
 ];
 
+// XAIBO-PROD-794 (V1D-T05d): exact probe URLs that are only passed to session.resolveProxy, never fetched (policy.ts PROXY_PROBES).
+const ALLOWED_URLS: Record<string, string[]> = { 'src/main/policy.ts': ['https://192.0.2.16/', 'https://169.254.0.1/'] };
+
 test('FR-44: no active usage, context or token-count call in src/', () => {
   assert.ok(sources.length > 50, 'the scan sees the source tree');
   const hits = sources.flatMap((f) => {
-    const text = readFileSync(f, 'utf8');
+    const text = (ALLOWED_URLS[relative(ROOT, f)] ?? []).reduce((t, u) => t.replaceAll(`'${u}'`, "''"), readFileSync(f, 'utf8'));
     return FORBIDDEN.filter(([, re]) => re.test(text)).map(([name]) => `${relative(ROOT, f)}: ${name}`);
   });
   assert.deepEqual(hits, []);

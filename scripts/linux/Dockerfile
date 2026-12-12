@@ -2,9 +2,11 @@
 # image, never on the host. Node is the official build (same version as the SEA runtime, D-P0-21), checksum-verified
 # against nodejs.org SHASUMS256. Built and run by scripts/linux/run.sh; the build context is this folder only.
 FROM ubuntu:24.04
+# iproute2 (owner 2026-12-12, V1D-T05d WebRTC probe): a dummy interface inside the --network none namespace, so WebRTC gathers candidates
+# while nothing can leave (the dummy device drops every packet; the namespace has no other link).
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl xz-utils git build-essential python3 procps strace xvfb xauth dbus \
+      ca-certificates curl xz-utils git build-essential python3 procps strace iproute2 xvfb xauth dbus \
       libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 libxtst6 libnotify4 libsecret-1-0 libatk-bridge2.0-0t64 \
       libdrm2 libxkbcommon0 libcups2t64 libxrandr2 libxcomposite1 libxdamage1 \
  && rm -rf /var/lib/apt/lists/*

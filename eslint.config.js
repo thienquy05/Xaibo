@@ -18,6 +18,8 @@ const TEE_MODULE = 'src/forwarder/statusline-tee.ts';
 // V1B-T03 (v1-B setup record "Listener / P2 lint"; D-B-08): the loopback OTLP receiver may import only node:http's server
 // API, by name; HTTP client use (request, get, Agent, fetch) and every other network module stay forbidden there.
 const OTLP_MODULE = 'src/service/receivers/otlp.ts';
+// XAIBO-PROD-794 (V1D-T05d): main's loopback dead-end listener for the WebRTC proxy may import only node:net's server API, by name.
+const DEAD_END_MODULE = 'src/main/dead-end.ts';
 const netMsg = 'No network modules in src/ (PRD P2: zero non-loopback connections).';
 const spawnMsg = `child_process only in ${SPAWN_MODULE}.`;
 
@@ -84,6 +86,16 @@ export default defineConfig([
       'no-restricted-imports': ['error', { paths: [
         ...netPaths.filter((p) => p.name !== 'node:http'),
         { name: 'node:http', allowImportNames: ['createServer', 'IncomingMessage', 'ServerResponse', 'Server'], message: 'OTLP receiver: only the node:http server API (P2).' },
+        ...spawnPaths,
+      ], patterns: [spikePattern] }],
+    },
+  },
+  {
+    files: [DEAD_END_MODULE],
+    rules: {
+      'no-restricted-imports': ['error', { paths: [
+        ...netPaths.filter((p) => p.name !== 'node:net'),
+        { name: 'node:net', allowImportNames: ['createServer', 'AddressInfo'], message: 'Dead end: only the node:net server API (P2).' },
         ...spawnPaths,
       ], patterns: [spikePattern] }],
     },
