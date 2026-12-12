@@ -236,7 +236,7 @@ function leftovers(configDir: string): string[] {
 // item; P6-T12 re-examines it for real roots. The three traffic switches are not S4-verified for the plugin verbs.
 
 interface Bound { path: string; id: FileId }
-type SettingsId = { hash: string; dev: number; ino: number; mode: number } | null;
+type SettingsId = { hash: string; dev: number; ino: number; mode: number; birth: number } | null;
 export interface PluginPreview {
   target: string; settings: SettingsId; exe: Bound; interp: Bound | null;
   /** marketplace add, install, and the compensation (marketplace remove); the real plugin dir, never on the wire. */
@@ -271,8 +271,11 @@ function interpreter(exe: string, PATH: string): Bound | null {
   }
   return fail('unverified');
 }
-const settingsId = (cur: ReturnType<typeof readFile>): SettingsId =>
-  (cur ? { hash: createHash('sha256').update(cur.bytes).digest('hex'), dev: cur.dev, ino: cur.ino, mode: cur.mode } : null);
+export const settingsId = (cur: ReturnType<typeof readFile>): SettingsId =>
+  (cur ? { hash: createHash('sha256').update(cur.bytes).digest('hex'), dev: cur.dev, ino: cur.ino, mode: cur.mode, birth: cur.birth } : null);
+/** XAIBO-PROD-790 (V1D-T04a, S-23; D-P6-25): ext4/overlayfs reuse the inode for a same-path replace, so the birth time is part of the
+ *  identity; an unknown (0) birth time is never the same (fail toward "changed"); the hash still binds the bytes. */
+export const sameSettings = (a: SettingsId, b: SettingsId) => isDeepStrictEqual(a, b) && (a === null || a.birth !== 0);
 /** The executable unchanged, and its interpreter resolved again as the spawn's `env` will (code review M2: a new one earlier on
  *  the PATH is a change) and unchanged too. */
 const sameExe = (p: Pick<PluginPreview, 'exe' | 'interp'>, PATH: string) => {
@@ -345,7 +348,7 @@ export async function installPlugin(o: PluginOptions, confirmed: PluginPreview):
   const shim = path.join(o.dataDir, 'integrations', 'bin', 'xaibo-hook');
   if (!ownRegular(shim)) fail('shim-missing');
   const cur = readFile(target); // review M4a: one read gives the identity, the hash and the backup bytes
-  if (!isDeepStrictEqual(settingsId(cur), confirmed.settings) || !sameExe(confirmed, o.path)) fail('changed');
+  if (!sameSettings(settingsId(cur), confirmed.settings) || !sameExe(confirmed, o.path)) fail('changed');
   const backup = cur ? `${randomUUID()}.bak` : null;
   let dir = '', backupFile: string | null = null;
   const entry: ManifestEntry = {
@@ -884,7 +887,7 @@ export async function installMcpPlugin(o: PluginOptions, confirmed: PluginPrevie
   freeMcp(o, target, dir);
   if (!ownRegular(mcpCommand(o.dataDir))) fail('shim-missing');
   const cur = readFile(target);
-  if (!isDeepStrictEqual(settingsId(cur), confirmed.settings) || !sameExe(confirmed, o.path)) fail('changed');
+  if (!sameSettings(settingsId(cur), confirmed.settings) || !sameExe(confirmed, o.path)) fail('changed');
   const contents = mcpContents(o.dataDir, registration);
   const snap = snapshotOf(o.configDir);
   const snapId = randomUUID() + '.bak';

@@ -3509,6 +3509,14 @@ Windows; Linux Missions containment; a configured-terminal setting; deb/rpm/snap
 - **[L01-F1] -> V1D-T04a.** `resolveGit()` (`src/service/worktrees/engine.ts`) finds git only through `/usr/bin/xcode-select`: on Linux it returns null, so interactive worktree launch (S-39/S-40) and the git parts of Missions are unavailable, and 228 tests skip "no (usable) git on this machine". Linux: a root-owned system git by absolute path with the same minimum-version check.
 - **[L01-F2] -> V1D-T04c (S2 on Linux, security-change).** Under Electron on Linux a PTY child inherits main's descriptors beyond 0-2 (`test/integration/pty-host.test.ts:65` sees 13, 14, 15, 26); node-pty's Linux fork does not close them as the macOS spawn helper path does. The test stays failing (not skipped) until the fix.
 
+##### V1D-T04a result (2026-12-11) and carried findings
+- Done as XAIBO-PROD-790 (progress §3 "V1D-T04a", D-DL-02): system git on Linux (`/usr/bin/git`, root-owned chain, no link, >= 2.36); Claude managed settings `/etc/claude-code`; the integration lock stamp on Linux from `/proc` (boot id + start ticks); PTY teardown fails closed on a shifted start; Missions refused on Linux (decision D); birth time in the watcher and Claude plugin identities; the four S-23 skips removed; `scripts/linux/run.sh root-test` for the second-uid socket and root git cases (part of the Linux gate checks).
+- **[L04a-F1] -> V1D-T05.** The agy history reader resets its offset on an inode change only (`src/service/adapters/agy/index.ts`): a same-path replace on ext4/overlayfs reads from the old offset.
+- **[L04a-F2] -> V1D-T04c.** The real-Electron data dir check (`app.getPath('appData')` with and without `XDG_CONFIG_HOME`, data dir 0700) needs the Chromium sandbox setup of decision F.
+- **[L04a-F3] -> V1D-T05.** Dev and E2E builds allow `os.tmpdir()` as the disposable-profile root; the shared `/tmp` is refused there, so the Linux E2E runs with a private TMPDIR.
+- **[L04a-F4] -> V1D-T05.** Visual check of "Unavailable on Linux: no check containment" (renders only on Linux).
+- **[L04a-F5] -> merge with Windows.** `claudeManagedDir('win32')` returns the macOS path; the Windows value comes with the Windows half.
+
 ---
 
 ## Public release (optional)

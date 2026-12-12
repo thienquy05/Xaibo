@@ -39,7 +39,9 @@ export type Plan = { ok: true; principals: Principals; ownerPaths: string[]; lau
 /** rootOwned: a regular file (lstat, never through a link) owned by root and not group- or world-writable (re-review 1). */
 export type Inspect = (p: string) => { sha: string; macho: boolean; rootOwned: boolean } | null;
 export function setupPlan(o: { home: string; dataDir: string; resources: string; owner: string; claude: { executable: string | null; version: string | null } | null;
-  read: (p: string) => Buffer | null; inspect: Inspect; realpath: (p: string) => string }): Plan {
+  read: (p: string) => Buffer | null; inspect: Inspect; realpath: (p: string) => string; platform?: NodeJS.Platform }): Plan {
+  // XAIBO-PROD-790 (V1D-T04a, decision D): the check containment is Seatbelt plus a Mach-only launcher; Linux has none, so no setup
+  if ((o.platform ?? process.platform) === 'linux') return { ok: false, code: 'linux-unsupported' };
   try {
     const launcher = o.read(path.join(o.resources, 'bin', 'mission-exec'));
     if (!launcher) return { ok: false, code: 'no-launcher' };

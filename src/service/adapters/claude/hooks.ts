@@ -10,8 +10,10 @@ export const CLAUDE_HOOK_EVENTS = [
   'PostCompact', 'CwdChanged', 'SessionEnd',
 ] as const;
 
-/** macOS system managed-settings location (managed-settings.json plus managed-settings.d/*.json). */
-export const CLAUDE_MANAGED_DIR = '/Library/Application Support/ClaudeCode';
+/** The system managed-settings location (managed-settings.json plus managed-settings.d/*.json). XAIBO-PROD-790 (V1D-T04a): Linux and
+ *  WSL use /etc/claude-code (Claude Code docs, managed-settings, 2026-12-11); macOS /Library/Application Support/ClaudeCode. */
+export const claudeManagedDir = (platform: NodeJS.Platform) => (platform === 'linux' ? '/etc/claude-code' : '/Library/Application Support/ClaudeCode');
+export const CLAUDE_MANAGED_DIR = claudeManagedDir(process.platform);
 export type PolicyReason = 'disable-all-hooks-managed' | 'disable-all-hooks-user' | 'managed-hooks-only' | 'marketplaces-restricted' | 'policy-unreadable';
 export interface HookPolicy {
   state: 'ok' | 'blocked' | 'unknown'; reasons: PolicyReason[]; notes: 'http-hook-allowlist'[];

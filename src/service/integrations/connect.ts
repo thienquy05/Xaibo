@@ -21,7 +21,7 @@ import { isProfileKey } from '../../shared/hook-protocol.ts';
 import { APPLY_ITEMS, isObj, REMOVAL_LIMIT, type ApplyKind, type ApplyLabel, type ApplyOffer, type McpView, type RemovalItem, type RemovalSummary, type NotifyView, type TelemetryView } from '../../shared/ipc.ts';
 import { agyHooksFile, checkAgyInstall } from '../adapters/agy/setup.ts';
 import {
-  deployShim, installMcpPlugin, installPlugin, MCP_OWNERSHIP, MCP_PLUGIN_REF, PLUGIN_REF, pluginHooks, previewMcpPlugin, previewPlugin, teePlan, uninstallMcpPlugin, uninstallPlugin, type PluginOptions, type PluginPreview,
+  deployShim, installMcpPlugin, installPlugin, MCP_OWNERSHIP, MCP_PLUGIN_REF, PLUGIN_REF, pluginHooks, previewMcpPlugin, previewPlugin, sameSettings, settingsId, teePlan, uninstallMcpPlugin, uninstallPlugin, type PluginOptions, type PluginPreview,
 } from '../adapters/claude/setup.ts';
 import { codexHookOps, codexTrustSteps, shimPath } from '../adapters/codex/setup.ts';
 import type { Detection, Profile } from '../catalog/detect.ts';
@@ -394,9 +394,11 @@ export function createConnect(ctx: ConnectContext) {
     if (!t || !bounds) return refusal();
     if (!confirmed && !permitted(t)) return refused('needs-confirmation'); // review H1: decided again under the lock
     // checked before any helper is deployed: bytes, file identity and mode, as apply() / installPlugin will (review L2)
-    const first = h.plugin ? h.plugin.pp.settings : h.steps[0]!.plan.preHash === null ? null : { hash: h.steps[0]!.plan.preHash, dev: h.steps[0]!.plan.dev, ino: h.steps[0]!.plan.ino, mode: h.steps[0]!.plan.mode };
-    const cur = readFile(h.plugin ? h.plugin.pp.target : h.steps[0]!.plan.target);
-    if (!isDeepStrictEqual(cur ? { hash: sha256(cur.bytes), dev: cur.dev, ino: cur.ino, mode: cur.mode } : null, first)) return again();
+    // XAIBO-PROD-790 (V1D-T04a): the plugin step's identity is installPlugin's own (birth time included, unknown = changed)
+    const s0 = h.plugin ? null : h.steps[0]!.plan, cur = readFile(h.plugin ? h.plugin.pp.target : s0!.target);
+    const changed = h.plugin ? !sameSettings(settingsId(cur), h.plugin.pp.settings)
+      : !isDeepStrictEqual(cur ? { hash: sha256(cur.bytes), dev: cur.dev, ino: cur.ino, mode: cur.mode } : null, s0!.preHash === null ? null : { hash: s0!.preHash, dev: s0!.dev, ino: s0!.ino, mode: s0!.mode });
+    if (changed) return again();
     deployShim(ctx.dataDir, { hook: ctx.helpers.hook, forwarder: ctx.helpers.forwarder, ...(h.steps.some((s) => s.route === 'claude-tee') ? { statusline: ctx.helpers.statusline } : {}) });
     const done: ManifestEntry[] = [];
     const undo = async (code: string | null, extra: ManifestEntry[] = []): Promise<ConnectResult> => {

@@ -2,6 +2,7 @@
 // process group only while the shell (pid + start) still holds that tty; otherwise only identities recorded earlier.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { anchored, collect, parsePs, teardown, type Snapshot } from '../../src/main/pty/teardown.ts';
 
 const S = (rows: [number, number, string, string][]): Snapshot => new Map(rows.map(([pid, ppid, tty, start]) => [pid, { ppid, tty, start }]));
@@ -99,4 +100,20 @@ test('code review M-d: ps may be asynchronous', async () => {
 test('GA-1 a2: a target still there with the same pid and start after an accepted SIGKILL makes the teardown failed', async () => {
   const r = await teardown({ anchor, known: new Map(), ps: () => S([[100, 1, 'ttys007', 'T1'], [102, 100, 'ttys007', 'T3']]), kill: () => true, sleep: async () => {}, graceMs: 50, tickMs: 50 });
   assert.equal(r.failed, true, 'a signal accepted is not a process stopped');
+});
+
+// XAIBO-PROD-790 (V1D-T04a; design review L5): procps (Linux) derives lstart from the boot time, which moves when the clock is stepped.
+// The shell pid still on its tty with another start is then unprovable either way: no signal, and a failure (never "stopped").
+test('the shell pid on its recorded tty with a shifted start: zero signals, reported failed', async () => {
+  const sent: [number, string][] = [];
+  const r = await teardown({ anchor, known: new Map(), ps: () => S([[100, 1, 'ttys007', 'T1+1s'], [101, 100, 'ttys007', 'T2']]), kill: (p, s) => { sent.push([p, s]); return true; }, sleep: async () => {} });
+  assert.deepEqual(sent, []);
+  assert.equal(r.failed, true);
+});
+
+const realPs = spawnSync('/bin/ps', ['-A', '-o', 'pid=,ppid=,tty=,lstart='], { env: { LC_ALL: 'C' }, encoding: 'utf8' });
+test('parsePs reads this machine\'s real ps (procps on Linux, BSD ps on macOS): this process and its parent', { skip: realPs.status !== 0 && '/bin/ps is denied here (Claude sandbox)' }, () => {
+  const s = parsePs(realPs.stdout);
+  assert.equal(s.get(process.pid)?.ppid, process.ppid);
+  assert.match(s.get(process.pid)!.start, /^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d\d:\d\d:\d\d \d{4}$/);
 });

@@ -36,7 +36,7 @@ function files() {
   const installed = { bytes: null as Buffer | null, rootOwned: true };
   const inspect = (p: string) => { const b = p === CLAUDE_BIN ? installed.bytes : read(p); return b ? { sha: sha(b), macho: [0xcffaedfe, 0xcafebabe, 0xfeedfacf, 0xbebafeca].includes(b.readUInt32BE(0)), rootOwned: p === CLAUDE_BIN ? installed.rootOwned : SYSTEM_TOOLS.includes(p) } : null; };
   const plan = (claudeInfo: { executable: string; version: string | null } | null = { executable: claude, version: CLAUDE_VERSION }) =>
-    setupPlan({ home, dataDir: data, resources, owner: 'fixture', claude: claudeInfo, read, inspect, realpath: realpathSync });
+    setupPlan({ home, dataDir: data, resources, owner: 'fixture', claude: claudeInfo, read, inspect, realpath: realpathSync, platform: 'darwin' });
   return { dir, home, data, resources, claude, plan, installed, inspect, read };
 }
 
@@ -64,8 +64,10 @@ test('setupPlan: refuses without the bundled launcher or the pinned Claude; othe
   const all = p.commands.setup.join('\n');
   assert.ok(all.includes("'" + f.claude + "' '" + CLAUDE_BIN + "'"), 'the pinned Claude is installed root-owned');
   assert.ok(all.includes("'" + p.draftPath + "' '" + CONFIG_PATH + "'"));
-  assert.deepEqual(setupPlan({ home: f.home, dataDir: f.data, resources: join(f.dir, 'nowhere'), owner: 'fixture', claude: { executable: f.claude, version: CLAUDE_VERSION }, read: () => null, inspect: f.inspect, realpath: realpathSync }), { ok: false, code: 'no-launcher' });
-  assert.deepEqual(setupPlan({ home: f.home, dataDir: f.data, resources: f.resources, owner: 'Bad Owner', claude: { executable: f.claude, version: CLAUDE_VERSION }, read: f.read, inspect: f.inspect, realpath: realpathSync }), { ok: false, code: 'setup-invalid' });
+  assert.deepEqual(setupPlan({ home: f.home, dataDir: f.data, resources: join(f.dir, 'nowhere'), owner: 'fixture', claude: { executable: f.claude, version: CLAUDE_VERSION }, read: () => null, inspect: f.inspect, realpath: realpathSync, platform: 'darwin' }), { ok: false, code: 'no-launcher' });
+  assert.deepEqual(setupPlan({ home: f.home, dataDir: f.data, resources: f.resources, owner: 'Bad Owner', claude: { executable: f.claude, version: CLAUDE_VERSION }, read: f.read, inspect: f.inspect, realpath: realpathSync, platform: 'darwin' }), { ok: false, code: 'setup-invalid' });
+  // XAIBO-PROD-790 (V1D-T04a, decision D): no check containment on Linux: refused first, whatever else is in place
+  assert.deepEqual(setupPlan({ home: f.home, dataDir: f.data, resources: f.resources, owner: 'fixture', claude: { executable: f.claude, version: CLAUDE_VERSION }, read: f.read, inspect: f.inspect, realpath: realpathSync, platform: 'linux' }), { ok: false, code: 'linux-unsupported' });
   writeFileSync(f.claude, '#!/usr/bin/env node\n');
   assert.deepEqual(f.plan(), { ok: false, code: 'claude-unsupported' }, 'code review 4: an npm shim cannot run under the launcher');
 });
@@ -282,7 +284,7 @@ test('XAIBO-PROD-651 (V1M-T15f): setupPlan pins sandbox-exec, the check profile 
   assert.equal(statSync(p.profileDraft).mode & 0o777, 0o600);
   assert.ok(p.commands.setup.some((c) => c.includes(p.profileDraft) && c.includes(XAIBO_SUPPORT + '/check.sb')));
   const g = files();
-  const r = setupPlan({ home: g.home, dataDir: g.data, resources: g.resources, owner: 'fixture', claude: { executable: g.claude, version: CLAUDE_VERSION }, read: g.read, realpath: realpathSync,
+  const r = setupPlan({ home: g.home, dataDir: g.data, resources: g.resources, owner: 'fixture', claude: { executable: g.claude, version: CLAUDE_VERSION }, read: g.read, realpath: realpathSync, platform: 'darwin',
     inspect: (x) => (x === '/usr/bin/mktemp' ? { sha: 'a'.repeat(64), macho: true, rootOwned: false } : g.inspect(x)) });
   assert.deepEqual(r, { ok: false, code: 'check-tools' });
 });

@@ -29,7 +29,8 @@ const PROBLEM: Record<string, string> = { 'config-changed': 'The installed missi
   'baseline-invalid': 'The baseline record is unreadable', unavailable: 'Status unavailable',
   // the setup plan's refusals (setup.ts setupPlan)
   'no-launcher': 'This app has no mission launcher', 'claude-missing': 'Claude Code was not found', 'claude-version': 'Claude Code is not the qualified version',
-  'claude-unsupported': 'This Claude Code file is not a native binary', 'check-tools': 'The system check tools could not be verified', 'setup-invalid': 'The setup plan could not be built' };
+  'claude-unsupported': 'This Claude Code file is not a native binary', 'check-tools': 'The system check tools could not be verified', 'setup-invalid': 'The setup plan could not be built',
+  'linux-unsupported': 'Unavailable on Linux: no check containment' }; // XAIBO-PROD-790 (V1D-T04a, decision D)
 /** Words for a known problem; an unknown code stays visible as data. */
 export const problemText = (code: string) => (Object.hasOwn(PROBLEM, code) ? PROBLEM[code]! : code);
 export const containmentText = (c: Setup['containment'], at: number | null) =>

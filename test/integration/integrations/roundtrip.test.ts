@@ -664,7 +664,8 @@ test('lock-clear: a lock that changed, was replaced or came alive after the prev
   const live = acquireLock(w.dataDir, 'service');
   const rec = readFileSync(lockAt(w), 'utf8');
   live.release();
-  writeFileSync(lockAt(w), JSON.stringify({ ...JSON.parse(rec), start: 'Thu Jan 1 00:00:00 1970' }), { mode: 0o600 }); // our pid, an older holder: stale
+  const earlier = process.platform === 'linux' ? 'linux 00000000-0000-4000-8000-000000000000 1' : 'Thu Jan 1 00:00:00 1970'; // XAIBO-PROD-790: this OS's stamp shape
+  writeFileSync(lockAt(w), JSON.stringify({ ...JSON.parse(rec), start: earlier }), { mode: 0o600 }); // our pid, an older holder: stale
   p = w.c.previewLockClear();
   assert.equal(p.status, 'preview');
   writeFileSync(lockAt(w), rec); // now the record matches us again: busy

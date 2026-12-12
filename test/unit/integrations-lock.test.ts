@@ -4,11 +4,11 @@
 // is never taken over; release removes only our own lock; an unreadable or linked lock file counts as held.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { acquireLock, judge, lockState, tryLock } from '../../src/service/config/lock.ts';
+import { acquireLock, judge, lockState, procStamp, tryLock } from '../../src/service/config/lock.ts';
 import { ConfigError } from '../../src/service/config/transaction.ts';
 
 const dirs: string[] = [];
@@ -19,6 +19,9 @@ function dataDir() {
   return d;
 }
 const lockFile = (d: string) => join(d, 'integrations', 'operation.lock');
+// XAIBO-PROD-790 (V1D-T04a): a well-formed start stamp of this OS that no live process has (macOS: ps lstart; Linux: boot id + start ticks)
+const EARLIER = process.platform === 'linux' ? 'linux 00000000-0000-4000-8000-000000000000 1' : 'Thu Jan 1 00:00:00 1970';
+const FOREIGN = process.platform === 'linux' ? 'Thu Jan 1 00:00:00 1970' : 'linux 00000000-0000-4000-8000-000000000000 1';
 const code = (f: () => unknown) => { try { f(); return 'ok'; } catch (e) { return e instanceof ConfigError ? e.code : String(e); } };
 
 test('one holder: a second acquire is busy; release frees it; the file is private', () => {
@@ -32,7 +35,7 @@ test('one holder: a second acquire is busy; release frees it; the file is privat
   // XAIBO-PROD-612: record v2 carries the holder's process-start stamp (ps lstart, C locale, UTC) and the writer class
   assert.equal(rec['v'], 2);
   assert.equal(rec['writer'], 'service');
-  assert.match(String(rec['start']), /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2} \d\d:\d\d:\d\d \d{4}$/);
+  assert.match(String(rec['start']), process.platform === 'linux' ? /^linux [0-9a-f-]{36} \d+$/ : /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2} \d\d:\d\d:\d\d \d{4}$/); // XAIBO-PROD-790
   l.release();
   assert.equal(lockState(d), 'free');
   acquireLock(d).release();
@@ -90,7 +93,7 @@ test('a live pid with a different start stamp is stale (pid reused); the same st
   assert.equal(rec['writer'], 'external');
   writeFileSync(lockFile(d), JSON.stringify({ ...rec, token: 'other' }));
   assert.equal(lockState(d), 'busy', 'same pid, same stamp');
-  writeFileSync(lockFile(d), JSON.stringify({ ...rec, token: 'other', start: 'Thu Jan 1 00:00:00 1970' }));
+  writeFileSync(lockFile(d), JSON.stringify({ ...rec, token: 'other', start: EARLIER }));
   assert.equal(lockState(d), 'stale-lock', 'same pid, different stamp: the pid was reused');
   assert.equal(code(() => acquireLock(d)), 'stale-lock', 'never taken over');
   l.release();
@@ -99,7 +102,8 @@ test('a live pid with a different start stamp is stale (pid reused); the same st
   assert.equal(judge({ ...rec, pid: process.ppid }, () => null), 'lock-unknown', 'our probe of the holder failed');
   // review LOW: our own pid is compared with our cached stamp, never probed (no ps per refresh while we hold it)
   assert.equal(judge(rec, () => { throw new Error('probed'); }), 'busy', 'our own lock, no probe');
-  assert.equal(judge({ ...rec, start: 'Thu Jan 1 00:00:00 1970' }, () => { throw new Error('probed'); }), 'stale-lock', 'our pid, an earlier holder');
+  assert.equal(judge({ ...rec, start: EARLIER }, () => { throw new Error('probed'); }), 'stale-lock', 'our pid, an earlier holder');
+  assert.equal(judge({ ...rec, start: FOREIGN }, () => { throw new Error('probed'); }), 'lock-unknown', 'XAIBO-PROD-790: another OS\'s stamp shape is never compared');
   assert.equal(judge({ ...rec, start: null }), 'lock-unknown', 'the holder could not stamp itself: only ESRCH proves staleness');
   assert.equal(judge({ ...rec, pid: 0 }), 'lock-unknown', 'malformed pid');
   assert.equal(judge('x'), 'lock-unknown');
@@ -111,4 +115,32 @@ test('lockState: only a missing lock file is free; any other fs error is unknown
   assert.equal(lockState(d), 'free');
   chmodSync(join(d, 'integrations'), 0o000);
   try { assert.equal(lockState(d), 'lock-unknown'); } finally { chmodSync(join(d, 'integrations'), 0o700); }
+});
+
+// XAIBO-PROD-790 (V1D-T04a; lock.ts header; design review M3): procps derives lstart from the boot time, which moves when the clock
+// is stepped, so a live holder could read as stale and its lock be offered for clearing. On Linux the stamp is the boot id plus
+// field 22 of /proc/<pid>/stat (start time in clock ticks since boot, fixed at fork), read after the last ')' of the comm.
+test('procStamp: field 22 after the last ")" (a comm with spaces and parens cannot shift it); malformed is null', () => {
+  const rest = ['S', ...Array.from({ length: 49 }, (_, i) => String(i + 4))]; // fields 3..52
+  rest[19] = '98765'; // field 22
+  const boot = '00000000-0000-4000-8000-0000000b0071';
+  assert.equal(procStamp('4242 (a) b (c) ' + rest.join(' ') + '\n', boot + '\n'), 'linux ' + boot + ' 98765');
+  assert.equal(procStamp('4242 (a) ' + rest.slice(0, 10).join(' '), boot), null, 'too few fields');
+  assert.equal(procStamp('4242 a S 1 2', boot), null, 'no comm');
+  assert.equal(procStamp('4242 (a) ' + rest.join(' '), 'not-a-boot-id'), null);
+  rest[19] = '12x';
+  assert.equal(procStamp('4242 (a) ' + rest.join(' '), boot), null);
+});
+
+test('Linux: a holder stamps itself from /proc (boot id + start ticks), the same on every read', { skip: process.platform !== 'linux' && 'Linux /proc stamp only' }, () => {
+  const d = dataDir();
+  const l = acquireLock(d);
+  const rec = JSON.parse(readFileSync(lockFile(d), 'utf8')) as Record<string, unknown>;
+  assert.match(String(rec['start']), /^linux [0-9a-f-]{36} \d+$/);
+  l.release();
+  const c = spawn('/bin/sleep', ['5']);
+  try {
+    const start = procStamp(readFileSync(`/proc/${c.pid}/stat`, 'utf8'), readFileSync('/proc/sys/kernel/random/boot_id', 'utf8'));
+    assert.equal(judge({ v: 2, pid: c.pid, token: 't', at: 0, start, writer: 'external' }), 'busy', 'the default probe reads the same stamp');
+  } finally { c.kill(); }
 });

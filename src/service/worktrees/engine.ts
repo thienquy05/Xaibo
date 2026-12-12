@@ -72,15 +72,36 @@ export function preflightProblem(out: string): string | null {
   return null;
 }
 
-/** The real git behind xcode-select (the /usr/bin/git stub can open an install dialog), at least MIN_GIT; null when unusable. */
-export function resolveGit(): string | null {
+/** The trusted git, at least MIN_GIT; null when unusable. macOS: the real git behind xcode-select (the /usr/bin/git stub can open an
+ *  install dialog). XAIBO-PROD-790 (V1D-T04a, [L01-F1]): Linux: the system git at a fixed path, only as a regular file owned by root
+ *  and not group- or world-writable, under root-owned directories nobody else can write, with no link on the way. `o` is for tests. */
+export function resolveGit(o: { platform?: NodeJS.Platform; git?: string } = {}): string | null {
   const env = { PATH: '/usr/bin:/bin', LC_ALL: 'C' };
-  const dir = runSync('/usr/bin/xcode-select', ['-p'], { timeoutMs: 5000, maxBytes: 4096, env })?.toString('utf8').trim();
-  if (!dir || !path.isAbsolute(dir)) return null;
-  const git = path.join(dir, 'usr', 'bin', 'git');
+  const platform = o.platform ?? process.platform;
+  let git: string;
+  if (platform === 'darwin') {
+    const dir = runSync('/usr/bin/xcode-select', ['-p'], { timeoutMs: 5000, maxBytes: 4096, env })?.toString('utf8').trim();
+    if (!dir || !path.isAbsolute(dir)) return null;
+    git = path.join(dir, 'usr', 'bin', 'git');
+  } else if (platform === 'linux') {
+    git = o.git ?? '/usr/bin/git';
+    if (!path.isAbsolute(git) || !rootOnly(git)) return null;
+  } else return null;
   try { accessSync(git, constants.X_OK); } catch { return null; }
   const m = /git version (\d+)\.(\d+)/.exec(runSync(git, ['--version'], { timeoutMs: 5000, maxBytes: 4096, env })?.toString('utf8') ?? '');
   return m && (+m[1]! > MIN_GIT[0] || (+m[1]! === MIN_GIT[0] && +m[2]! >= MIN_GIT[1])) ? git : null;
+}
+
+/** `p` and every directory above it: owned by root, not group- or world-writable, never a link (lstat); `p` a regular file. */
+function rootOnly(p: string): boolean {
+  for (let cur = p, leaf = true; ; leaf = false) {
+    let st;
+    try { st = lstatSync(cur); } catch { return false; }
+    if (!(leaf ? st.isFile() : st.isDirectory()) || st.uid !== 0 || (st.mode & 0o022) !== 0) return false;
+    const up = path.dirname(cur);
+    if (up === cur) return true;
+    cur = up;
+  }
 }
 
 /** A grant-bound template, revalidated at every use: explicit creation permission, pinned base, mission branch prefix and a private

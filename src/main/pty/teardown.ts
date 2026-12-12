@@ -85,7 +85,12 @@ export async function teardown(d: TeardownDeps): Promise<TeardownResult> {
   const first = await d.ps();
   if (!first) return { targets: 0, hupSurvivors: 0, killed: 0, failed: true };
   let targets = collect(first, d.anchor, d.known);
-  if (!targets.size) return { targets: 0, hupSurvivors: 0, killed: 0, failed: false };
+  if (!targets.size) {
+    // XAIBO-PROD-790 (V1D-T04a; design review L5): the shell pid still on its tty with another start (procps lstart moved with a clock
+    // step, or a reused pid on a reused tty name) is unprovable: no signal, and a failure, never "stopped"
+    const me = first.get(d.anchor.pid);
+    return { targets: 0, hupSurvivors: 0, killed: 0, failed: d.anchor.start !== null && me?.tty === d.anchor.tty && me.start !== d.anchor.start };
+  }
   const total = new Set(targets.keys());
   if (anchored(first, d.anchor)) d.kill(-d.anchor.pid, 'SIGHUP');
   for (const pid of targets.keys()) d.kill(pid, 'SIGHUP');

@@ -30,7 +30,7 @@ function draft() {
   writeFileSync(claude, CLAUDE_BYTES);
   const read = (p: string) => { try { return readFileSync(p); } catch { return null; } };
   const inspect = (p: string) => { const b = p === CLAUDE_BIN ? null : read(p); return b ? { sha: sha(b), macho: b.readUInt32BE(0) === 0xcffaedfe || SYSTEM_TOOLS.includes(p), rootOwned: SYSTEM_TOOLS.includes(p) } : null; };
-  const p = setupPlan({ home, dataDir: data, resources, owner: 'fixture', claude: { executable: claude, version: CLAUDE_VERSION }, read, inspect, realpath: realpathSync });
+  const p = setupPlan({ home, dataDir: data, resources, owner: 'fixture', claude: { executable: claude, version: CLAUDE_VERSION }, read, inspect, realpath: realpathSync, platform: 'darwin' });
   assert.ok(p.ok, JSON.stringify(p));
   return { home, data, lines: p.configDraft.trimEnd().split('\n').map((l) => l.split('\t')) };
 }

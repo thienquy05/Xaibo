@@ -18,12 +18,18 @@ export interface WatcherOptions<E extends { path: string }> {
   now?: () => number;
 }
 
-interface Seen { size: number; mtime: number; ino: number }
+interface Seen { size: number; mtime: number; ino: number; birth: number }
+/** XAIBO-PROD-790 (V1D-T04a, S-23): the same file only when inode and birth time both match. APFS gives a replaced file a new inode;
+ *  ext4 and overlayfs (Linux) reuse it at once. A birth time of 0 (statx without btime on that filesystem) is unknown and never the
+ *  same; without statx libuv reports ctime, which moves on every write: both fail toward "changed". ponytail: there, an active file's
+ *  watch is reopened at every scan (drop it on its 'rename' event if that churn shows in the counters); a replacement made within
+ *  one coarse clock tick (1-10 ms) of the original can keep its birth time on ext4/overlayfs (size and mtime still report it). */
+export const sameFile = (a: { ino: number; birth: number }, b: { ino: number; birth: number }) => a.ino === b.ino && a.birth === b.birth && a.birth !== 0;
 
 export class Watcher<E extends { path: string }> {
   readonly #o: Required<WatcherOptions<E>>;
   readonly #seen = new Map<string, Seen>();
-  readonly #watchers = new Map<string, { w: Closable; mtime: number; ino: number }>();
+  readonly #watchers = new Map<string, { w: Closable; mtime: number; ino: number; birth: number }>();
   #timer: NodeJS.Timeout | undefined;
   #scan: Promise<void> | undefined;
   #stopped = false; // one-way: an adapter is never restarted after stop
@@ -72,19 +78,20 @@ export class Watcher<E extends { path: string }> {
       let st;
       try { st = await stat(e.path); } catch { this.#seen.delete(e.path); this.#unwatch(e.path); continue; } // gone since listing, or unreadable (EC-71; any errno: the next good scan re-reports it from its checkpoint)
       const prev = this.#seen.get(e.path);
-      this.#seen.set(e.path, { size: st.size, mtime: st.mtimeMs, ino: st.ino });
-      if (!initial && (!prev || prev.size !== st.size || prev.mtime !== st.mtimeMs || prev.ino !== st.ino)) { counters.scanChanges++; this.#o.onChange(e); }
-      this.#manageWatch(e, this.#o.now() - st.mtimeMs < this.#o.activeMs, st.mtimeMs, st.ino);
+      const id = { ino: st.ino, birth: st.birthtimeMs };
+      this.#seen.set(e.path, { size: st.size, mtime: st.mtimeMs, ...id });
+      if (!initial && (!prev || prev.size !== st.size || prev.mtime !== st.mtimeMs || prev.ino !== id.ino || prev.birth !== id.birth)) { counters.scanChanges++; this.#o.onChange(e); }
+      this.#manageWatch(e, this.#o.now() - st.mtimeMs < this.#o.activeMs, st.mtimeMs, id);
     }
     // EC-71: a forgotten path (failed sync) has no seen entry but may still hold a watch, so both maps are swept
     for (const path of new Set([...this.#seen.keys(), ...this.#watchers.keys()])) if (!present.has(path)) { this.#seen.delete(path); this.#unwatch(path); }
   }
 
-  #manageWatch(e: E, active: boolean, mtime: number, ino: number): void {
+  #manageWatch(e: E, active: boolean, mtime: number, id: { ino: number; birth: number }): void {
     if (!active || this.#stopped) return this.#unwatch(e.path); // inactive handles close
     const held = this.#watchers.get(e.path);
     // EC-71: a watch follows the inode, so a file replaced at the same path drops the handle on the dead file
-    if (held && held.ino !== ino) this.#unwatch(e.path);
+    if (held && !sameFile(held, id)) this.#unwatch(e.path);
     else if (held) { held.mtime = Math.max(held.mtime, mtime); return; } // activity only moves forward (a watch event may be newer)
     // P4-T10a (S12): at the FD cap the least recently active watched file gives way to a more recent one; an older or
     // equally recent file stays to the scan (no churn). ponytail: an O(cap) scan for the oldest per new active file;
@@ -98,7 +105,7 @@ export class Watcher<E extends { path: string }> {
     // ponytail: the victim is closed before the new watch opens (never above the cap); if that open fails, both files
     // are left to the scan until the next one.
     try {
-      const held = { w: undefined as unknown as Closable, mtime, ino };
+      const held = { w: undefined as unknown as Closable, mtime, ...id };
       held.w = this.#o.watch(e.path, () => {
         held.mtime = Math.max(held.mtime, this.#o.now()); // review M2: a change through the watch is fresh activity
         counters.watchChanges++; // XAIBO-PROD-552 (perf trace only)

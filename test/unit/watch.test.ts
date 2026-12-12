@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Watcher, type Closable } from '../../src/service/watch.ts';
+import { Watcher, sameFile, type Closable } from '../../src/service/watch.ts';
 
 function files(n: number, ageMs: (i: number) => number, now: number) {
   const dir = mkdtempSync(join(tmpdir(), 'xwatch-'));
@@ -103,19 +103,18 @@ test('EC-71: a forgotten (failed-sync) path that vanishes, or a listed path that
   watcher.stop();
 });
 
-// ponytail: Watcher detects a replacement by inode number only. APFS (the shipped target) gives the new file a new inode;
-// ext4/tmpfs (the Linux CI runner) reuse it at once. Before S-23 (Linux) also compare birthtimeMs or drop the watch on its
-// delete event, then remove this skip.
-const replaceSkip = process.platform !== 'darwin' && 'inode numbers are reused at once off macOS (S-23)';
-test('EC-71 review: a file replaced at the same path (new inode) gets a fresh watch; the old handle is closed', { skip: replaceSkip }, async () => {
+// XAIBO-PROD-790 (V1D-T04a, S-23): APFS gives a replaced file a new inode; ext4 and overlayfs (Linux) reuse it at once, so the
+// identity is inode + birth time
+test('EC-71 review: a file replaced at the same path (new inode, or the same inode with a new birth time) gets a fresh watch; the old handle is closed', async () => {
   const now = Date.now();
   const [a] = files(1, () => 1000, now);
   let opens = 0, closes = 0; // counted per handle (re-review LOW-1: a path-keyed set cannot see a leaked handle)
   const watch = (): Closable => { opens++; return { close: () => { closes++; }, on: () => undefined }; };
   const watcher = new Watcher({ list: async () => [a!], onChange: () => undefined, watch, now: () => now });
   await watcher.start();
+  await new Promise((r) => setTimeout(r, 20)); // past one coarse clock tick: ext4/overlayfs take the birth time from it
   unlinkSync(a!.path);
-  writeFileSync(a!.path, 'y\n'); // APFS gives the new file a new inode number
+  writeFileSync(a!.path, 'y\n'); // a new inode (APFS) or the same inode with a new birth time (ext4, overlayfs)
   await watcher.scan();
   assert.equal(opens, 2, 'reopened on the new inode');
   assert.equal(closes, 1, 'the old handle is closed');
@@ -150,3 +149,36 @@ test('an unwatched file is still reported by the scan when it changes', async ()
   assert.deepEqual(changed, [f[0]!.path]);
   watcher.stop();
 });
+
+// XAIBO-PROD-790 (V1D-T04a): the same file only when inode and birth time both match; a birth time of 0 (statx without btime on
+// that filesystem) is unknown and counts as a different file (fail toward "changed": the watch is reopened)
+test('sameFile: inode and birth time; an unknown (0) birth time is never the same', () => {
+  assert.equal(sameFile({ ino: 7, birth: 5 }, { ino: 7, birth: 5 }), true);
+  assert.equal(sameFile({ ino: 7, birth: 5 }, { ino: 8, birth: 5 }), false);
+  assert.equal(sameFile({ ino: 7, birth: 5 }, { ino: 7, birth: 6 }), false);
+  assert.equal(sameFile({ ino: 7, birth: 0 }, { ino: 7, birth: 0 }), false);
+});
+
+// XAIBO-PROD-790 (V1D-T04a; plan V1D-T04 test first; EC-18/EC-19 regression): when the OS refuses a watch (inotify limit ENOSPC,
+// descriptor limit EMFILE) or a held watch fails, the change is still reported by the scan within the interval + 1 s
+for (const [name, watch] of [
+  ['watch() throws ENOSPC (inotify watch limit)', (): Closable => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); }],
+  ['watch() throws EMFILE (descriptor limit)', (): Closable => { throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' }); }],
+  ['a held watch emits EMFILE', (): Closable => ({ close: () => undefined, on: (_e: 'error', fn: () => void) => { setImmediate(fn); } })],
+] as const) {
+  test('watch fault: ' + name + ': a change is reported within the interval + 1 s, and again later', { timeout: 10_000 }, async () => {
+    const [f] = files(1, () => 0, Date.now());
+    const seen: number[] = [];
+    const watcher = new Watcher({ list: async () => [f!], onChange: () => seen.push(Date.now()), intervalMs: 200, watch });
+    await watcher.start();
+    try {
+      for (const round of [1, 2]) {
+        const t0 = Date.now();
+        writeFileSync(f!.path, 'x\n'.repeat(round + 1));
+        while (seen.length < round && Date.now() - t0 < 1_200) await new Promise((r) => setTimeout(r, 20));
+        assert.equal(seen.length >= round, true, 'round ' + round + ' reported');
+        assert.ok(seen[round - 1]! - t0 <= 1_200, 'within the interval + 1 s');
+      }
+    } finally { watcher.stop(); }
+  });
+}

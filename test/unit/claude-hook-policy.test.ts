@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claudeHookPolicy } from '../../src/service/adapters/claude/hooks.ts';
+import { CLAUDE_MANAGED_DIR, claudeHookPolicy, claudeManagedDir } from '../../src/service/adapters/claude/hooks.ts';
 
 function setup(o: { managed?: object | string; dropIns?: Record<string, object | string>; user?: object | string } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'xpol-'));
@@ -84,4 +84,12 @@ test('R3: policy that cannot be read (permission denied) is unknown, never ok', 
       assert.deepEqual(p.reasons, ['policy-unreadable']);
     } finally { chmodSync(locked, 0o700); }
   }
+});
+
+// XAIBO-PROD-790 (V1D-T04a): Claude Code's file-based managed settings live in /etc/claude-code on Linux (code.claude.com docs,
+// managed-settings, 2026-12-11) and in /Library/Application Support/ClaudeCode on macOS; the default reads this platform's
+test('the managed-settings folder per OS; the default is this platform\'s', () => {
+  assert.equal(claudeManagedDir('linux'), '/etc/claude-code');
+  assert.equal(claudeManagedDir('darwin'), '/Library/Application Support/ClaudeCode');
+  assert.equal(CLAUDE_MANAGED_DIR, claudeManagedDir(process.platform));
 });

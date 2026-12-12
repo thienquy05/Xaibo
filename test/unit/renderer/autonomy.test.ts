@@ -133,6 +133,7 @@ test('parseSetup and the setup words: states, problems as data when unknown, con
   assert.equal(setup.stateText('admitted'), 'Ready');
   assert.equal(setup.stateText('needs-baseline'), 'Users created; record the baseline');
   assert.equal(setup.problemText('zzz-code'), 'zzz-code');
+  assert.equal(setup.problemText('linux-unsupported'), 'Unavailable on Linux: no check containment'); // XAIBO-PROD-790 (decision D)
   assert.equal(setup.containmentText('none', null), 'Not run');
   assert.match(setup.containmentText('stale', 1), /Out of date/);
   assert.deepEqual(['unavailable', 'needs-setup', 'needs-baseline', 'problems', 'admitted'].map(setup.needsNotice), [false, true, true, true, false]);

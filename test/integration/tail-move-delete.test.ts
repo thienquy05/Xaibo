@@ -100,8 +100,8 @@ test('EC-71: tailed files renamed out, moved within and unlinked under load: han
   assert.equal(w.total(), 0, 'stop closes every handle');
 });
 
-const replaceSkip = process.platform !== 'darwin' && 'inode numbers are reused at once off macOS (S-23)'; // see the header
-test('EC-71: a tailed file replaced at the same path gets a fresh watch; the handle on the dead file is closed', { skip: replaceSkip }, async () => {
+// XAIBO-PROD-790 (V1D-T04a, S-23): on ext4/overlayfs the replacement reuses the inode; the birth time tells them apart
+test('EC-71: a tailed file replaced at the same path gets a fresh watch; the handle on the dead file is closed', async () => {
   const p = await claudeProfile([]);
   const dir = join(p.root, 'projects', '-tmp-xaibo-fixture-ec71r');
   mkdirSync(dir, { recursive: true });
@@ -114,8 +114,9 @@ test('EC-71: a tailed file replaced at the same path gets a fresh watch; the han
     try {
       assert.equal(w.total(), 1);
       assert.equal(stored(p.db, 50), 1);
+      await new Promise((r) => setTimeout(r, 20)); // past one coarse clock tick: ext4/overlayfs take the birth time from it
       unlinkSync(f);
-      writeFileSync(f, rec(50, 2)); // a new file (new inode) at the same path
+      writeFileSync(f, rec(50, 2)); // a new file at the same path (a new inode, or a reused one with a new birth time)
       await a.wake();
       assert.equal(w.opens(), 2, 'the replaced file got a fresh watch');
       assert.equal(w.total(), 1, 'the handle on the dead file is closed');

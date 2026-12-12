@@ -10,7 +10,7 @@
 // probe, a legacy or unstamped record of a live pid, an empty, malformed, linked, non-regular, foreign or unreadable file, an fs
 // error other than ENOENT) is lock-unknown. No age threshold. busy, stale-lock and lock-unknown all refuse an acquire.
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, lstatSync, openSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, lstatSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { runSync } from '../spawn.ts';
 import { ConfigError, privateDirs, readFile } from './transaction.ts';
@@ -21,11 +21,28 @@ export type Held = 'busy' | 'stale-lock' | 'lock-unknown';
 const lockFile = (dataDir: string) => path.join(dataDir, 'integrations', 'operation.lock');
 const contentOf = (f: string): Record<string, unknown> | null => { const cur = readFile(f); return cur ? (JSON.parse(cur.bytes.toString('utf8')) as Record<string, unknown>) : null; };
 
-// ponytail: trusted because macOS keeps a process's start time fixed at fork; procps (Linux) derives lstart from boot time and
-// can shift a second across clock steps, so re-check before any non-macOS build.
-const STAMP = /^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2} \d\d:\d\d:\d\d \d{4}$/;
-/** The process-start stamp of `pid` (fixed argv, LC_ALL=C TZ=UTC0, 500 ms, 256 bytes), whitespace collapsed; null on any failure. */
+// macOS keeps a process's start time fixed at fork, so ps lstart is the stamp there. XAIBO-PROD-790 (V1D-T04a; design review M3):
+// procps (Linux) derives lstart from the boot time, which moves when the clock is stepped, so a live holder could read as stale and
+// its lock be offered for clearing; on Linux the stamp is the boot id plus field 22 of /proc/<pid>/stat (start ticks since boot,
+// fixed at fork). One shape per OS: a record of the other shape fails STAMP and is lock-unknown.
+const LINUX = process.platform === 'linux';
+const BOOT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const STAMP = LINUX ? /^linux [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} \d{1,20}$/
+  : /^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2} \d\d:\d\d:\d\d \d{4}$/;
+/** The Linux stamp from a /proc/<pid>/stat line and the boot id (exported for tests): fields after the last ')' of the comm (which
+ *  may hold spaces and parens) start at field 3, so field 22 is the 20th; null when malformed. */
+export function procStamp(stat: string, bootId: string): string | null {
+  const boot = bootId.trim(), close = stat.lastIndexOf(')');
+  if (!BOOT.test(boot) || close < 0) return null;
+  const t = stat.slice(close + 1).trim().split(/\s+/)[19];
+  return t !== undefined && /^\d{1,20}$/.test(t) ? `linux ${boot} ${t}` : null;
+}
+/** The process-start stamp of `pid`: Linux from /proc (above); macOS `ps -o lstart=` (fixed argv, LC_ALL=C TZ=UTC0, 500 ms, 256
+ *  bytes), whitespace collapsed; null on any failure. */
 function startStamp(pid: number): string | null {
+  if (LINUX) {
+    try { return procStamp(readFileSync(`/proc/${pid}/stat`, 'utf8'), readFileSync('/proc/sys/kernel/random/boot_id', 'utf8')); } catch { return null; }
+  }
   const out = runSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { timeoutMs: 500, maxBytes: 256, env: { LC_ALL: 'C', TZ: 'UTC0', PATH: '/usr/bin:/bin' } });
   const s = out?.toString('utf8').trim().replace(/\s+/g, ' ') ?? '';
   return STAMP.test(s) ? s : null;

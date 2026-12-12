@@ -337,15 +337,13 @@ test('2b changed since the preview (bytes, absence, inode, mode, executable, col
   const cases: [string, (s: ReturnType<typeof sandbox>) => void, string][] = [
     ['bytes', (s) => writeFileSync(s.settings, '{"theme":"light"}'), 'changed'],
     ['absent', (s) => spawnSync('/bin/rm', [s.settings]), 'changed'],
-    ['inode', (s) => { const b = readFileSync(s.settings); spawnSync('/bin/rm', [s.settings]); writeFileSync(s.settings, b); }, 'changed'],
+    ['inode', (s) => { const b = readFileSync(s.settings); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); /* past one coarse clock tick (birth time) */ spawnSync('/bin/rm', [s.settings]); writeFileSync(s.settings, b); }, 'changed'],
     ['mode', (s) => chmodSync(s.settings, 0o640), 'changed'],
     ['executable', (s) => writeFileSync(s.claude, `${readFileSync(s.claude, 'utf8')}// v2\n`), 'changed'],
     ['collision', (s) => { mkdirSync(join(s.configDir, 'plugins')); writeFileSync(join(s.configDir, 'plugins', 'known_marketplaces.json'), '{"xaibo":{}}'); }, 'duplicate'],
   ];
   for (const [name, change, code] of cases) {
-    // ponytail (D-P6-25, as D-P6-02): ext4 reuses an inode number at once, so a same-path replace keeps its identity off
-    // macOS (APFS, the MVP target, gives a new one); compare birthtime too before S-23 (Linux)
-    if (name === 'inode' && process.platform !== 'darwin') continue;
+    // XAIBO-PROD-790 (V1D-T04a, S-23): ext4/overlayfs reuse the inode for 'inode'; the birth time in the identity catches it
     const s = sandbox();
     const pv = previewPlugin(s.o);
     change(s);

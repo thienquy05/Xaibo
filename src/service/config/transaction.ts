@@ -160,7 +160,8 @@ function exists(p: string): boolean {
   try { lstatSync(p); return true; } catch { return false; }
 }
 
-interface FileState { bytes: Buffer; dev: number; ino: number; mode: number }
+/** birth: the birth time (ms; 0 where statx has no btime, ctime without statx), for identities a reused inode must not fool (XAIBO-PROD-790). */
+interface FileState { bytes: Buffer; dev: number; ino: number; mode: number; birth: number }
 
 /** null = absent. Never follows a symlink, never blocks on a FIFO, bounded, own uid only. */
 export function readFile(file: string): FileState | null {
@@ -181,7 +182,7 @@ export function readFile(file: string): FileState | null {
     let n = 0;
     for (let r = 1; r > 0 && n < buf.length; n += r) r = readSync(fd, buf, n, buf.length - n, null);
     if (n > MAX_BYTES) fail('too-large');
-    return { bytes: buf.subarray(0, n), dev: st.dev, ino: st.ino, mode: st.mode & 0o7777 };
+    return { bytes: buf.subarray(0, n), dev: st.dev, ino: st.ino, mode: st.mode & 0o7777, birth: st.birthtimeMs };
   } finally {
     closeSync(fd);
   }
