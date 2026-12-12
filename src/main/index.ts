@@ -15,6 +15,7 @@ import { worktreeFlow } from './launch/worktree.ts';
 import { launchEmbedded } from './launch/embed.ts';
 import { exactVersion } from './launch/version.ts';
 import { sweepLaunchScripts, terminalSpawner } from './launch/terminal.ts';
+import { linuxTerminalSpawner } from './launch/terminal-linux.ts';
 import { grantFlow } from './grants.ts';
 import { applyFlow } from './apply-confirm.ts';
 import { appendQuiet, createLogger, loadInstallSecret } from '../shared/log.ts';
@@ -160,7 +161,10 @@ function start(dataDir: string) {
     info: launchInfo,
     uuid: randomUUID, now: Date.now, mono: () => performance.now(),
     confirm: (d) => sheet(d, false),
-    spawner: launchStub ? { open: async (file) => { appendQuiet(launchStub, `${JSON.stringify({ script: readFileSync(file, 'utf8') })}\n`); unlinkSync(file); return true; } } : terminalSpawner,
+    // XAIBO-PROD-791 (V1D-T04b): Linux opens x-terminal-emulator; XAIBO_LAUNCH_STUB=no-terminal shows the Unavailable state (visual check)
+    spawner: trusted.XAIBO_LAUNCH_STUB === 'no-terminal' ? { open: async () => false, available: () => false }
+      : launchStub ? { open: async (file) => { appendQuiet(launchStub, `${JSON.stringify({ script: readFileSync(file, 'utf8') })}\n`); unlinkSync(file); return true; } }
+      : process.platform === 'linux' ? linuxTerminalSpawner({ trusted, dataDir: dataDir! }) : terminalSpawner,
     register: (row) => new Promise((resolve) => {
       const timer = setTimeout(() => { ackWaits.delete(row.key); resolve(false); }, 5_000);
       ackWaits.set(row.key, (ok) => { clearTimeout(timer); ackWaits.delete(row.key); resolve(ok); });

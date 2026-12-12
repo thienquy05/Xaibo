@@ -3517,6 +3517,13 @@ Windows; Linux Missions containment; a configured-terminal setting; deb/rpm/snap
 - **[L04a-F4] -> V1D-T05.** Visual check of "Unavailable on Linux: no check containment" (renders only on Linux).
 - **[L04a-F5] -> merge with Windows.** `claudeManagedDir('win32')` returns the macOS path; the Windows value comes with the Windows half.
 
+##### V1D-T04b result (2026-12-12) and carried findings
+- Done as XAIBO-PROD-791 (progress §3 "V1D-T04b"): decision C with the design-review changes: `x-terminal-emulator -e <script>` (one token), the terminal a root-only realpath resolved at every check, a terminal environment built fresh (PATH `/usr/bin:/bin`; BASE_ENV, desktop-session keys, granted names through ptyEnv's filter; the profile root main resolved), the agent PATH written into the script from its login PATH, and `detach()` closing every descriptor above 2 before the terminal starts (Electron on Linux otherwise passes main's descriptors on). Without a usable terminal, a root-only `/bin/bash` or a plain data folder path, external launches show "Unavailable: no terminal found" before the dialog.
+- Limits: Debian-style `x-terminal-emulator` only (Fedora/Arch: Unavailable); a data folder path with a space or shell metacharacter is Unavailable; the agent gets no DISPLAY/DBUS (as embedded), so a browser sign-in from an external Linux launch may fail; same-user script rewrite and D-Bus name takeover stay in the threat model.
+- **[L04b-F1] -> V1D-T05.** Visual check of the no-terminal text (`XAIBO_LAUNCH_STUB=no-terminal`, renders on any OS) with L04a-F4.
+- **[L04b-F2] -> V1D-T04c.** The L01-F2 PTY descriptor fix may reuse the `CLOSE_FDS` wrapper (`src/service/spawn.ts`).
+- **[L04b-F3] -> gate checklist.** No live launch into a real GUI terminal (headless container, owner choice); `xterm` is not in the decision A package list.
+
 ---
 
 ## Public release (optional)

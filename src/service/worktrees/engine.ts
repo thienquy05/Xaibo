@@ -10,7 +10,7 @@
 // must keep agent principals from writing the common config, info/, hooks and config.worktree.
 import { accessSync, constants, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { privateDir } from '../fs-private.ts';
+import { privateDir, rootOnly } from '../fs-private.ts';
 import { resolveRepository } from '../history/repository.ts';
 import type { Approval, MissionStore, WorktreeRow } from '../missions/journal.ts';
 import { fold, inside } from '../missions/tasks.ts';
@@ -90,18 +90,6 @@ export function resolveGit(o: { platform?: NodeJS.Platform; git?: string } = {})
   try { accessSync(git, constants.X_OK); } catch { return null; }
   const m = /git version (\d+)\.(\d+)/.exec(runSync(git, ['--version'], { timeoutMs: 5000, maxBytes: 4096, env })?.toString('utf8') ?? '');
   return m && (+m[1]! > MIN_GIT[0] || (+m[1]! === MIN_GIT[0] && +m[2]! >= MIN_GIT[1])) ? git : null;
-}
-
-/** `p` and every directory above it: owned by root, not group- or world-writable, never a link (lstat); `p` a regular file. */
-function rootOnly(p: string): boolean {
-  for (let cur = p, leaf = true; ; leaf = false) {
-    let st;
-    try { st = lstatSync(cur); } catch { return false; }
-    if (!(leaf ? st.isFile() : st.isDirectory()) || st.uid !== 0 || (st.mode & 0o022) !== 0) return false;
-    const up = path.dirname(cur);
-    if (up === cur) return true;
-    cur = up;
-  }
 }
 
 /** A grant-bound template, revalidated at every use: explicit creation permission, pinned base, mission branch prefix and a private

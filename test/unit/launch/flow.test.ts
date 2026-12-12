@@ -17,7 +17,8 @@ type AcpAsk = { agent: string; profileId: string; cwd: string; op: 'start' | 'lo
 function world(over: Partial<{ open: boolean; confirm: boolean; clickMs: number; ack: boolean; ackFailed: boolean; onConfirm: () => void; onAck: () => void;
   embed: Awaited<ReturnType<NonNullable<Parameters<typeof launchFlow>[0]['embed']>>>; controlled: number;
   /** XAIBO-PROD-708 (D-A-15 Part B): the registry's protocol reason, its start result and the worktree check */
-  protocol: (agent: string, op: 'start' | 'load' | 'resume') => string | null; acp: { ok: true; handle: string } | { ok: false; reason: string }; worktree: boolean }> = {}) {
+  protocol: (agent: string, op: 'start' | 'load' | 'resume') => string | null; acp: { ok: true; handle: string } | { ok: false; reason: string }; worktree: boolean;
+  /** XAIBO-PROD-791 (V1D-T04b): the Linux spawner's terminal check; absent: a spawner without one (macOS) */ available: boolean }> = {}) {
   const embeds: Parameters<NonNullable<Parameters<typeof launchFlow>[0]['embed']>>[0][] = [];
   const acps: AcpAsk[] = [];
   let controlledNow = over.controlled, worktree = over.worktree ?? false;
@@ -45,7 +46,7 @@ function world(over: Partial<{ open: boolean; confirm: boolean; clickMs: number;
   const flow = launchFlow({
     dataDir, info: async () => info, uuid: () => (ids++ === 0 ? UUID : `00000000-0000-4000-8000-${(0xd0001 + ids).toString(16).padStart(12, '0')}`), now: () => 5_000, mono: () => mono,
     confirm: async (d) => { dialogs.push(d); mono += over.clickMs ?? 1_000; over.onConfirm?.(); return over.confirm ?? true; },
-    spawner: { open: async (f) => { opened.push(f); log.push('open'); return over.open ?? true; } },
+    spawner: { open: async (f) => { opened.push(f); log.push('open'); return over.open ?? true; }, ...(over.available !== undefined ? { available: () => over.available! } : {}) },
     register: async (r) => { rows.push(r); log.push(`register ${r.state}`); if (over.ack === false || (r.state === 'failed' && over.ackFailed === false)) return false; reg.set(r.key, r); if (r.state === 'starting') over.onAck?.(); return true; },
     remove: (key) => { log.push('remove'); reg.delete(key); },
     target: async (session) => { if (broken) throw new Error('channel closed'); return session !== 7 || !target ? null
@@ -576,4 +577,19 @@ test('GA-6 R-m6: the embedded terminal End sheet text names agent, profile and c
   assert.match(sheet, /Claude Code/);
   assert.match(sheet, /\\u\{?202E\}?/i, 'the override shown as an escape');
   assert.ok(sheet.includes(path.join(w.cwd, '..')), `the cwd, not only its folder name: ${JSON.stringify(sheet)}`);
+});
+
+
+// XAIBO-PROD-791 (V1D-T04b, decision C): with no usable terminal, external previews are Unavailable before any dialog or grant;
+// embedded previews and a spawner without the check (macOS) are unaffected
+test('no terminal: external preview and resume preview refuse no-terminal before the dialog; embedded still previews', async () => {
+  const w = world({ available: false });
+  assert.deepEqual(await w.flow.preview({ agent: 'claude', profileId: 'p1', cwd: w.cwd }), { status: 'refused', code: 'no-terminal' });
+  assert.deepEqual(await w.flow.preview({ agent: 'claude', profileId: 'p1', cwd: w.cwd, destination: 'external' }), { status: 'refused', code: 'no-terminal' });
+  assert.deepEqual(await w.flow.resumePreview(7, 'resume', true), { status: 'refused', code: 'no-terminal' });
+  assert.deepEqual(await w.flow.resumePreview(7, 'fork'), { status: 'refused', code: 'no-terminal' });
+  assert.equal((await w.flow.preview({ agent: 'claude', profileId: 'p1', cwd: w.cwd, destination: 'embedded' })).status, 'ok');
+  assert.notDeepEqual(await w.flow.resumePreview(7, 'resume', true, 'embedded'), { status: 'refused', code: 'no-terminal' }, 'review L6: embedded resume unaffected');
+  assert.deepEqual([w.dialogs, w.opened], [[], []]);
+  for (const x of [world({ available: true }), world()]) assert.equal((await x.flow.preview({ agent: 'claude', profileId: 'p1', cwd: x.cwd })).status, 'ok');
 });

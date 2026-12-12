@@ -37,6 +37,8 @@ export function launchApi(invoke: ((request: unknown) => Promise<unknown>) | und
 export const REFUSAL_TEXT: Record<LaunchRefusal, string> = {
   invalid: 'Xaibo could not read this launch request.',
   unavailable: 'Launch is unavailable right now. Try again in a moment.',
+  // XAIBO-PROD-791 (V1D-T04b, decision C): Linux without a usable x-terminal-emulator
+  'no-terminal': 'Unavailable: no terminal found. Xaibo opens external launches with x-terminal-emulator; install a terminal that provides it, or use the embedded terminal.',
   busy: 'Another launch just ran. Wait a moment, then try again.',
   disabled: 'This agent cannot be launched from Xaibo.',
   'not-detected': 'This agent was not detected.',

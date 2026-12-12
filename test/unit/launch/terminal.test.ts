@@ -70,6 +70,28 @@ test('a spawner that fails leaves no script behind; stale scripts are swept on t
 });
 
 
+// XAIBO-PROD-791 (V1D-T04b, review M2/M3): a spawner may name the agent's PATH, written as a literal right after the rm line (the Linux
+// terminal runs with a fixed PATH); open gets the granted names; a spawner without a path writes the script as before
+test('a spawner agentPath becomes a literal PATH line; open receives the granted names and the resolved profile root', async () => {
+  const w = await world();
+  const seen: [string, { envKeys: readonly string[]; profileRoot: string | null }][] = [], asked: (string | null)[] = [];
+  const p = "/a b/bin:/it's/bin:/usr/bin:/bin";
+  const r = await launchInTerminal({ ...w.req, loginPath: '/login/bin:/usr/bin', profileRoot: '/resolved/root' },
+    { agentPath: (lp) => { asked.push(lp); return p; }, open: async (f, l) => { seen.push([f, l]); return true; } });
+  assert.equal(r.status, 'started');
+  const f = seen[0]![0];
+  assert.deepEqual(seen[0]![1], { envKeys: w.req.envKeys, profileRoot: '/resolved/root' });
+  assert.deepEqual(asked, ['/login/bin:/usr/bin'], 'review L2: the login PATH main resolved for the agent');
+  assert.equal(readFileSync(f, 'utf8').startsWith(`#!/bin/sh\nrm -f -- ${quote(f)}\nPATH=${quote(p)}; export PATH\ncd -- `), true);
+  writeFileSync(w.req.executable, "#!/bin/sh\nprintf '%s' \"$PATH\"\n", { mode: 0o755 });
+  const out = spawnSync('/bin/sh', [f], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
+  assert.equal(out.stdout, p);
+  const plain = await world(); // no agentPath (macOS): no PATH line
+  const files: string[] = [];
+  assert.equal((await launchInTerminal(plain.req, { open: async (g) => { files.push(g); return true; } })).status, 'started');
+  assert.equal(readFileSync(files[0]!, 'utf8').startsWith(`#!/bin/sh\nrm -f -- ${quote(files[0]!)}\ncd -- `), true);
+});
+
 // XAIBO-PROD-616 reviews: I/O errors are a result, never a rejection; the startup sweep; the run folder must be ours
 test('a linked run folder or a relative data folder is a failed write; the startup sweep removes only stale scripts', async () => {
   const w = await world();

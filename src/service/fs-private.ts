@@ -6,6 +6,19 @@ import path from 'node:path';
 
 const uid = () => process.getuid?.();
 
+/** `p` and every directory above it: owned by root, not group- or world-writable, never a link (lstat); `p` a regular file. */
+// XAIBO-PROD-790; moved here by XAIBO-PROD-791 (resolveGit and the Linux terminal share it)
+export function rootOnly(p: string): boolean {
+  for (let cur = p, leaf = true; ; leaf = false) {
+    let st;
+    try { st = lstatSync(cur); } catch { return false; }
+    if (!(leaf ? st.isFile() : st.isDirectory()) || st.uid !== 0 || (st.mode & 0o022) !== 0) return false;
+    const up = path.dirname(cur);
+    if (up === cur) return true;
+    cur = up;
+  }
+}
+
 /** Non-recursive 0700 mkdir (an existing dir is fine); a symlink, a non-directory or another uid's dir goes to
  * `onFail`; group/other bits are cleared. Other mkdir errors are rethrown. Path-based checks: same-uid races only. */
 export function privateDir(dir: string, onFail: () => never = () => { throw new Error('not a private directory'); }): void {

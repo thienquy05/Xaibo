@@ -235,6 +235,7 @@ export function launchFlow(d: LaunchFlowDeps) {
         if (ask.agent === 'codex' && d.appserver) return appserverHold(info, ask.profileId, ask.cwd); // XAIBO-PROD-709: main's own app-server route
         return protocolHold(info, ask.agent, ask.profileId, ask.cwd, 'start', null);
       }
+      if ((ask.destination ?? 'external') === 'external' && d.spawner.available?.() === false) return refused('no-terminal'); // XAIBO-PROD-791: before any dialog
       const a0 = info.find((x) => x.agent === ask.agent);
       if (a0 && !('args' in a0.launch)) return refused('disabled');
       const f = agentFor(info, ask.agent, ask.profileId);
@@ -274,6 +275,7 @@ export function launchFlow(d: LaunchFlowDeps) {
     /** Resume runs in the session's original folder with the catalog's resume template; Fork with the fork template (FR-21). */
     async resumePreview(session: number, mode: 'resume' | 'fork', confirmed = false, destination: LaunchDestination = 'external'): Promise<LaunchPreviewReply> {
       if (destination === 'protocol') return refused('invalid'); // code review L1: Agent protocol has its own protocolPreview
+      if (destination === 'external' && d.spawner.available?.() === false) return refused('no-terminal'); // XAIBO-PROD-791: before any dialog
       const [t, info] = await Promise.all([d.target(session), d.info()]);
       if (!t || !info) return refused('unavailable');
       if (mode === 'resume' && d.controlled?.(session, native(t))) return refused('controlled'); // XAIBO-PROD-699 (EC-20): the warning cannot override it
@@ -421,7 +423,8 @@ export function launchFlow(d: LaunchFlowDeps) {
           return { status: 'failed', key, reason: 'spawn' };
         }
         let r: Awaited<ReturnType<typeof launchInTerminal>>;
-        try { r = await launchInTerminal({ agent: p.agent, grantKey: p.grantKey, executable: p.exe, args: p.args, ...(p.nativeId ? { nativeId: p.nativeId } : {}), cwd: p.cwd, names: p.names, envKeys: p.envKeys, dataDir: d.dataDir }, d.spawner, d.now()); }
+        try { r = await launchInTerminal({ agent: p.agent, grantKey: p.grantKey, executable: p.exe, args: p.args, ...(p.nativeId ? { nativeId: p.nativeId } : {}), cwd: p.cwd, names: p.names, envKeys: p.envKeys, dataDir: d.dataDir,
+          profileRoot: a.profiles.find((x) => x.id === p.profileId)?.root ?? null, loginPath: a.loginPath ?? null }, d.spawner, d.now()); } // XAIBO-PROD-791 review M1, L2
         catch (e) { d.remove(key); throw e; }
         if (r.status === 'blocked') { d.remove(key, false); return refused('grant'); }
         if (r.status === 'refused') { d.remove(key, false); return refused(r.reason); }

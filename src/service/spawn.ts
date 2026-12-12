@@ -137,3 +137,27 @@ export function run(file: string, args: readonly string[], o: RunOptions): Promi
     child.on('close', (code, signal) => finish(code, false, signal));
   });
 }
+
+/** XAIBO-PROD-791 (V1D-T04b): every descriptor above 2 closed, then the program exec'd. Constant: the file and its args are
+ *  positional parameters only; names that are not plain numbers are skipped. Review H1, measured: under Electron on Linux a child
+ *  inherits main's descriptors (13, 19, 20 in test:electron), and libuv closes none beyond stdio. Run by bash -p: dash redirects
+ *  only descriptors 0-9, and -p ignores BASH_ENV, ENV, SHELLOPTS and inherited functions (bash is Essential on Debian/Ubuntu,
+ *  which x-terminal-emulator already requires; no bash = a failed start). */
+const CLOSE_FDS = '[ -e /dev/fd/0 ] || exit 126; for f in /dev/fd/*; do n=${f##*/}; case $n in ""|*[!0-9]*) continue ;; esac; [ "$n" -gt 2 ] || continue; eval "exec $n>&-" || exit 126; done; exec "$@"'; // review L3: no fd listing or a failed close = no start
+/** XAIBO-PROD-791 (V1D-T04b, review L5): starts a program meant to outlive this call and Xaibo (a terminal window): an absolute file,
+ *  fixed argv, no stdio and no descriptor beyond it (CLOSE_FDS, the one constant shell), an explicit env (required: never this
+ *  process's), its own session (detached), so neither our timeouts nor a group kill reach it. false on a spawn error, a non-zero exit or a signal before settleMs; true on exit 0 (a
+ *  client/server terminal hands off and exits) or when still running at settleMs (a foreground terminal). Never kills the child;
+ *  libuv still reaps it after unref. ponytail: a program that fails after settleMs reads as started (callers say so). */
+export function detach(file: string, args: readonly string[], o: { env: NodeJS.ProcessEnv; settleMs: number }): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (!path.isAbsolute(file) || !o.env) return resolve(false);
+    let child: ChildProcess;
+    try { child = spawn('/bin/bash', ['-p', '-c', CLOSE_FDS, 'bash', file, ...args], { shell: false, detached: true, stdio: 'ignore', env: o.env }); } catch { return resolve(false); }
+    const onError = () => done(false), onExit = (code: number | null, signal: NodeJS.Signals | null) => done(code === 0 && signal === null);
+    const done = (ok: boolean) => { clearTimeout(timer); child.off('error', onError).off('exit', onExit); child.on('error', () => { /* settled */ }); child.unref(); resolve(ok); };
+    const timer = setTimeout(() => done(true), o.settleMs);
+    child.once('error', onError);
+    child.once('exit', onExit);
+  });
+}

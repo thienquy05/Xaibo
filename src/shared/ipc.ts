@@ -362,7 +362,7 @@ export function parseVsCodeReply(x: unknown): VsCodeReply | null {
 }
 export const LAUNCH_REFUSALS = ['invalid', 'unavailable', 'busy', 'disabled', 'not-detected', 'profile', 'executable', 'interpreter', 'name', 'cwd', 'id',
   'placeholder', 'text', 'env', 'expired', 'changed', 'grant', 'concurrent', 'capacity', 'controlled', 'closed', 'embedded', 'worktree',
-  'appserver', 'protocol-capacity'] as const; // XAIBO-PROD-709 (T05b review L2): Codex app-server start refusals
+  'appserver', 'protocol-capacity', 'no-terminal'] as const; // XAIBO-PROD-709 (T05b review L2): Codex app-server start refusals; XAIBO-PROD-791: no external terminal (Linux)
 export type LaunchRefusal = (typeof LAUNCH_REFUSALS)[number];
 export interface LaunchOption {
   agent: string; name: string; version: string | null; disabled: string | null; preallocatedId: boolean;

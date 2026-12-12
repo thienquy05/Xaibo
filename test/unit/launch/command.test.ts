@@ -6,7 +6,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildCommand, quote } from '../../../src/main/launch/command.ts';
@@ -40,6 +40,28 @@ test('each fuzz token round-trips through sh as exactly one argument; cwd with m
   assert.deepEqual(run(b.script), [cwd, ...FUZZ, ID, '--cwd', cwd]);
   assert.match(b.script, /^#!\/bin\/sh\ncd -- '.*' \|\| exit 1\nexec \/usr\/bin\/env -i (\$\{[A-Z]+\+"[A-Z]+=\$[A-Z]+"\} )+'/s);
   for (const t of FUZZ) assert.equal(run(`#!/bin/sh\nexec ${quote(exe)} ${quote(t)}\n`)[1], t, t);
+});
+
+// XAIBO-PROD-791 (V1D-T04b, Linux EC-76 fuzz table): Ubuntu's /bin/sh is dash; the built script must mean the same in every POSIX shell
+// present (macOS ships /bin/dash and /bin/bash too), with tokens one dialect expands and another does not
+const DIALECT = ["$'\\x41'", '$((1+1))', '\\n', '%s', '%b', '-e', '-n', '-E', '--', '=x', '!x', '^x', '$0', '\\$HOME', '$\'x\'', '$"x"', 'a\rb', '\u{7f}'];
+test('Linux EC-76 table: every fuzz and dialect token round-trips as one argument through sh, dash and bash where present', () => {
+  const shells = ['/bin/sh', '/bin/dash', '/bin/bash'].filter((s) => existsSync(s));
+  assert.ok(shells.includes('/bin/sh'));
+  for (const t of ['{a,b}', 'a{1..3}', '${#}', '${PATH}']) // brace tokens never reach a shell: refused as unknown placeholders
+    assert.deepEqual(buildCommand({ agent: 'claude', executable: exe, names: NAMES, envKeys: [], args: [t], cwd: base }), { ok: false, reason: 'placeholder' }, t);
+  const cwd = join(base, 'dialect $(x) {a,b} ~');
+  mkdirSync(cwd);
+  const b = buildCommand({ agent: 'claude', executable: exe, names: NAMES, envKeys: [], args: [...FUZZ, ...DIALECT, '{id}'], nativeId: ID, cwd });
+  assert.equal(b.ok, true, JSON.stringify(b));
+  if (!b.ok) return;
+  const f = join(base, 'dialect.command');
+  writeFileSync(f, b.script, { mode: 0o700 });
+  for (const sh of shells) {
+    const r = spawnSync(sh, [f], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
+    assert.equal(r.status, 0, `${sh}: ${r.stderr}`);
+    assert.deepEqual(r.stdout.split('\0').slice(0, -1), [cwd, ...FUZZ, ...DIALECT, ID], sh);
+  }
 });
 
 test('a placeholder only as a whole token; unknown placeholders, NUL and a missing id are refused', () => {

@@ -17,9 +17,17 @@ import { run, succeeded } from '../../service/spawn.ts';
 import { buildCommand, quote, type LaunchCommand, type Refusal } from './command.ts';
 import { revalidate, type Field } from './grants.ts';
 
-export interface Spawner { open(file: string): Promise<boolean> }
+/** XAIBO-PROD-791 (V1D-T04b): open gets the granted names and the profile root main resolved (the Linux terminal builds its
+ *  environment from them; macOS reads both in Terminal); available: the Linux terminal check (absent: always available); agentPath:
+ *  the agent's PATH for this launch, written into the script (the Linux terminal runs with a fixed PATH; absent or null: no line). */
+export interface Spawner {
+  open(file: string, launch: { envKeys: readonly string[]; profileRoot: string | null }): Promise<boolean>;
+  available?(): boolean;
+  agentPath?(loginPath: string | null): string | null;
+}
 /** grantKey (XAIBO-PROD-626): the grant this launch kind binds (the agent for Launch; <agent>-resume / <agent>-fork). */
-export interface LaunchRequest extends LaunchCommand { dataDir: string; grantKey?: string }
+/** profileRoot/loginPath (XAIBO-PROD-791 implementation review M1, L2): what main resolved for this profile and agent, as for embedded. */
+export interface LaunchRequest extends LaunchCommand { dataDir: string; grantKey?: string; profileRoot?: string | null; loginPath?: string | null }
 export type LaunchResult = { status: 'started'; argv: string[] } | { status: 'blocked'; blocked: 'grant required' }
   | { status: 'blocked'; blocked: 'renewal required'; field: Field } | { status: 'refused'; reason: Refusal } | { status: 'failed'; reason: 'write' | 'open' };
 
@@ -58,13 +66,15 @@ export async function launchInTerminal(r: LaunchRequest, spawner: Spawner, now =
     privateDir(runDir(r.dataDir)); // a link or a foreign folder throws
     sweepLaunchScripts(r.dataDir, now);
     created = true; // from here a partial file may exist
-    writeExclusive(file, `${SHEBANG}rm -f -- ${quote(file)}\n${b.script.slice(SHEBANG.length)}`, 0o700);
+    const agentPath = spawner.agentPath?.(r.loginPath ?? null);
+    const pathLine = agentPath ? `PATH=${quote(agentPath)}; export PATH\n` : ''; // XAIBO-PROD-791: a literal, never read from the terminal
+    writeExclusive(file, `${SHEBANG}rm -f -- ${quote(file)}\n${pathLine}${b.script.slice(SHEBANG.length)}`, 0o700);
   } catch {
     if (created) try { unlinkSync(file); } catch { /* never created */ }
     return { status: 'failed', reason: 'write' };
   }
   let opened = false;
-  try { opened = await spawner.open(file); } catch { /* not opened */ }
+  try { opened = await spawner.open(file, { envKeys: r.envKeys, profileRoot: r.profileRoot ?? null }); } catch { /* not opened */ }
   if (!opened) {
     try { unlinkSync(file); } catch { /* already gone */ }
     return { status: 'failed', reason: 'open' };
