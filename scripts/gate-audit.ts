@@ -30,7 +30,9 @@
 // without Playwright or a test hook; the child-kill control launch is replaced by an in-app control launch (Playwright, traced) whose
 // attempts must each be found in its trace: service (a child of the service: the fake agent's version probe -> 192.0.2.1:443), main
 // (from main's own thread -> 192.0.2.11:443, a resolver query to 192.0.2.14:53 and a getaddrinfo lookup, both from main's threads), a
-// renderer (a request a renderer starts in an unfiltered partition -> 192.0.2.12:443 through the network service; renderers have no
+// renderer (a request a renderer starts in an unfiltered partition; renderers have no sockets. XAIBO-PROD-797: host-resolver-rules map IP
+// literals too, so the request to 192.0.2.12 never connects (its absence is checked) and the network service's attempt the trace must
+// show is the resolver's connect-only IPv6 reachability probe the request starts, 2001:4860:4860::8888:443; renderers have no
 // sockets), service and renderer threads in the trace, and a fetch from the app window that must stay blocked before any socket
 // (192.0.2.13 absent). The control trace is strict: anything but these, Chromium's IPv6 probe and the WebRTC diagnostic's default-route
 // probes (rtc, reported) fails it. The measured run also needs traced calls from main, service and renderer threads (coverage). Main's
@@ -192,7 +194,7 @@ if (!LINUX) {
   const mainDns = (d: Destination) => d.dns && inMain(d) && (is(d, '192.0.2.14', 53) || resolvers.has(d.addr));
   const serviceCtl = (d: Destination) => is(d, '192.0.2.1', 443) && !inMain(d) && !inNetwork(d);
   const allowed = (d: Destination) => serviceCtl(d) || (is(d, '192.0.2.11', 443) && d.tid === pid) || (mainDns(d) && dnsLeft-- > 0)
-    || (is(d, '192.0.2.12', 443) && fromNetwork(d)) || (d.addr === '2001:4860:4860::8888' && d.port === 443 && fromNetwork(d) && ++probes <= 1) || rtcProbe(d);
+    || (d.addr === '2001:4860:4860::8888' && d.port === 443 && fromNetwork(d) && ++probes <= 1) || rtcProbe(d);
   const unexpected = f.filter((d) => !allowed(d));
   const cls = (d: Destination) => (Object.entries(tids).find(([, s]) => d.tid !== undefined && s.has(d.tid))?.[0] ?? 'other');
   controlUnexpected = unexpected.map((d) => `${cls(d)}: ${describeFindings([d])}`).join('; ');
@@ -202,7 +204,7 @@ if (!LINUX) {
     service: f.some(serviceCtl), serviceTraced: [...tids.service].some((x) => has.has(x)),
     main: f.some((d) => is(d, '192.0.2.11', 443) && d.tid === pid), mainDns: f.some((d) => is(d, '192.0.2.14', 53) && inMain(d)),
     mainLookup: f.some((d) => d.dns && inMain(d) && resolvers.has(d.addr)),
-    renderer: ids.control > 0 && f.some((d) => is(d, '192.0.2.12', 443) && fromNetwork(d)), rendererTraced: [...tids.renderer].some((x) => has.has(x)),
+    renderer: ids.control > 0 && f.some((d) => d.addr === '2001:4860:4860::8888' && d.port === 443 && fromNetwork(d)) && !f.some((d) => d.addr === '192.0.2.12'), rendererTraced: [...tids.renderer].some((x) => has.has(x)),
     blockedFetch: blocked && !f.some((d) => d.addr === '192.0.2.13'), blockedRtc: !f.some((d) => d.addr === '192.0.2.15'),
     strict: unexpected.length === 0,
   };

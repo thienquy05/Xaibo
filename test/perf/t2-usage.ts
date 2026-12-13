@@ -5,7 +5,7 @@
 // sparse disk image that the run fills to ENOSPC and frees again (disk-full fault, EC-44 under load). Binds sockets and
 // mounts an image: run outside the command sandbox.
 import { execFileSync, spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { teeCommand } from '../../src/forwarder/statusline-tee.ts';
 import { now } from './emitter.ts';
@@ -79,12 +79,25 @@ export function codexTokenCount(total: number, k: number, bad: boolean): string 
 /** A sparse HFS+ image of `gib` GiB mounted at `<root>/vol`; the undo detaches it, then removes the image (G4f-1: a
  *  failed detach throws and leaves the image, so the printed `hdiutil detach -force` recovery still has its file). */
 export function volume(root: string, gib: number): { mount: string; detach: () => void } {
+  if (process.platform === 'linux') return poolVolume();
   const img = path.join(root, 'vol.sparseimage');
   const mount = path.join(root, 'vol');
   execFileSync('/usr/bin/hdiutil', ['create', '-size', `${gib}g`, '-type', 'SPARSE', '-fs', 'HFS+', '-volname', 'xaibo-perf', img], { stdio: 'ignore' });
   mkdirSync(mount);
   execFileSync('/usr/bin/hdiutil', ['attach', '-nobrowse', '-mountpoint', mount, img], { stdio: 'ignore' });
   return { mount, detach: () => { execFileSync('/usr/bin/hdiutil', ['detach', mount, '-force'], { stdio: 'ignore' }); rmSync(img, { force: true }); } };
+}
+
+/** V1D-T05e (L05a-F2): the Linux E2E user (uid 1001, no capabilities) cannot mount, so scripts/linux/run.sh gives the container two
+ *  32 MiB tmpfs volumes of its own under /xb-vol (Docker --tmpfs). One is claimed per call (an exclusive marker directory); the undo empties it. */
+export const VOLUMES = '/xb-vol';
+function poolVolume(): { mount: string; detach: () => void } {
+  for (const n of existsSync(VOLUMES) ? readdirSync(VOLUMES) : []) {
+    const mount = path.join(VOLUMES, n);
+    try { mkdirSync(path.join(mount, '.claim')); } catch { continue; }
+    return { mount, detach: () => { for (const f of readdirSync(mount)) rmSync(path.join(mount, f), { recursive: true, force: true }); } };
+  }
+  throw new Error(`no free volume under ${VOLUMES} (scripts/linux/run.sh e2e mounts them)`);
 }
 
 /** Fills the volume holding `file` to the byte in shrinking chunks (as m16.ts `full`, large chunks first); true when full. */

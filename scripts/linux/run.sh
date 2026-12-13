@@ -5,6 +5,8 @@
 #   scripts/linux/run.sh <npm script>.. e.g. typecheck, lint, test, test:electron: run under --network none
 #   scripts/linux/run.sh root-test <test files>  the same, as root with XB_UIDS=1001,1002 (V1D-T04a)
 #   scripts/linux/run.sh e2e <spec files>       V1D-T04c: dist:linux, then those Playwright specs under xvfb
+#   scripts/linux/run.sh e2e-net <spec files>   V1D-T05e: as e2e, with a dummy interface (no default route) inside --network none, so WebRTC gathers
+#                                         candidates while nothing can leave (rtc-names.spec); NET_ADMIN only as root, before the drop
 #   scripts/linux/run.sh s2                     V1D-T04c: the S2 PTY checklist on Linux (headless)
 #   scripts/linux/run.sh audit <script> [args]  V1D-T05b: dist:linux, then node scripts/<script>.ts (gate-audit, helper-audit) under xvfb
 #   scripts/linux/run.sh perf <corpora|-> '<perf args>'..  V1D-T05c: dist:linux, the seed-1 corpora (comma list: t1,t1mix,ec15,tp), then each
@@ -28,6 +30,9 @@ BUNDLE=.cache/linux-src.bundle
 # namespaces, which Chromium's sandbox needs; with SYS_ADMIN added to the container that profile allows them, and the drop clears
 # every capability set of uid 1001 (bounding and inheritable too), so the tests hold no capability at all (measured: all sets 0).
 DROP="setpriv --reuid=1001 --regid=1001 --init-groups --bounding-set=-all --inh-caps=-all --no-new-privs"
+# V1D-T05e (L05a-F2): the E2E steps get two 32 MiB tmpfs volumes of uid 1001's own (Docker --tmpfs: no capability), for disk-full.spec
+VOLS=""
+E2E_VOLS="--tmpfs /xb-vol/0:rw,exec,size=32m,uid=1001,gid=1001,mode=0700 --tmpfs /xb-vol/1:rw,exec,size=32m,uid=1001,gid=1001,mode=0700"
 CAPS="" # design review R3: SYS_ADMIN only for the steps that start Chromium (e2e, s2); each dropped step checks it holds nothing
 rnd() { od -An -N4 -tx1 /dev/urandom | tr -d ' \n'; }
 files() { git ls-files -co --exclude-standard | while IFS= read -r f; do [ -e "$f" ] && printf '%s\n' "$f"; done; echo "$BUNDLE"; }
@@ -38,7 +43,7 @@ in_box() { # $1: docker network flag; the rest: the command run in /w after extr
   files | COPYFILE_DISABLE=1 tar -c --no-mac-metadata -f - -T - \
     | docker run --rm -i --init $PLAT --user root --hostname "h$(rnd)" $net $CAPS -e XB_HEAD="$head" -e XB_BRANCH="$branch" \
         -e ELECTRON_BUILDER_CACHE=/w/node_modules/.cache/electron-builder -e XAIBO_SEA_NODE=/opt/node/bin/node \
-        -e XB_UIDS="${XB_UIDS:-}" -v "$NM:/w/node_modules" "$IMAGE" $DROP sh -c '
+        -e XB_UIDS="${XB_UIDS:-}" -e XB_DUMMY="${XB_DUMMY:-}" $VOLS -v "$NM:/w/node_modules" "$IMAGE" sh -c '[ -z "$XB_DUMMY" ] || { ip link add d0 type dummy && ip addr add 10.99.0.2/24 dev d0 && ip -6 addr add fd00:99::2/64 dev d0 nodad && ip link set d0 up; } && exec "$@"' sh $DROP sh -c '
       set -e; HOME=$(getent passwd "$(id -u)" | cut -d: -f6); export HOME
       [ "$(id -u)" = 0 ] || { grep -q "^CapBnd:[[:space:]]*0*$" /proc/self/status && grep -q "^NoNewPrivs:[[:space:]]*1$" /proc/self/status; } || { echo "run.sh: capabilities left" >&2; exit 97; }
       tar -x -C /w --warning=no-unknown-keyword -f -; cd /w
@@ -59,7 +64,8 @@ case $1 in
   deps) in_box "" sh -c 'npm ci && (cd node_modules/node-pty && node /opt/node/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild) && node node_modules/electron/install.js && node -e "const { Arch } = require(\"builder-util\"); require(\"app-builder-lib/out/toolsets/linux.js\").getAppImageTools(require(\"./electron-builder.json\").toolsets.appimage, Arch[process.arch]).then(() => {}, (e) => { console.error(e.message); process.exit(1); })"' ;;
   # V1D-T04c: Electron needs a display: xvfb-run; Playwright launches pass chromiumSandbox: true (the app refuses --no-sandbox)
   # V1D-T05a (L04a-F3): a private 0700 TMPDIR (dev/E2E builds refuse the shared /tmp as a disposable root); no spec files = the full suite
-  e2e) shift; CAPS="--cap-add SYS_ADMIN"; in_box "--network none" sh -c 'TMPDIR=$(mktemp -d) && export TMPDIR && npm run dist:linux && xvfb-run -a npx playwright test -c test/e2e/playwright.config.ts "$@"' sh "$@" ;;
+  e2e) shift; CAPS="--cap-add SYS_ADMIN"; VOLS="$E2E_VOLS"; in_box "--network none" sh -c 'TMPDIR=$(mktemp -d) && export TMPDIR && npm run dist:linux && xvfb-run -a npx playwright test -c test/e2e/playwright.config.ts "$@"' sh "$@" ;;
+  e2e-net) shift; CAPS="--cap-add SYS_ADMIN --cap-add NET_ADMIN"; XB_DUMMY=1; VOLS="$E2E_VOLS"; in_box "--network none" sh -c 'TMPDIR=$(mktemp -d) && export TMPDIR && npm run dist:linux && xvfb-run -a npx playwright test -c test/e2e/playwright.config.ts "$@"' sh "$@" ;;
   # V1D-T05b: the S10-style audits on the packaged app through the T05a tracer (Chromium needs SYS_ADMIN, as e2e); aggregates on stdout
   # (review 12): a fixed list of scripts; SYS_ADMIN only for gate-audit, which starts Chromium
   audit) shift; case ${1:-} in gate-audit) CAPS="--cap-add SYS_ADMIN" ;; helper-audit) ;; *) echo "usage: scripts/linux/run.sh audit gate-audit|helper-audit [args]" >&2; exit 2 ;; esac

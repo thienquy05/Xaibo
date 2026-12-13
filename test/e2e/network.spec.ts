@@ -38,12 +38,17 @@ test('detector: a main-process TCP attempt is killed by the audit profile (Linux
 test('detector: NetLog records a Chromium-stack request that bypasses the request filter', async ({ xaibo }) => {
   const run = await xaibo.launch({ logOnly: true, expectAttempt: true });
   await xaibo.window(run); // after the first paint: a denied lookup during startup stalls it (S10)
-  // Linux (review r1 6): an IP literal, so the sandboxed network service's own connect shows in the trace too (an in-suite control)
+  // Linux (review r1 6): the trace must see the sandboxed network service too (an in-suite control). XAIBO-PROD-797: host-resolver-rules
+  // map IP literals too, so the fetch never connects to 192.0.2.4; the resolver's connect-only IPv6 reachability probe that the fetch
+  // starts is the network service's attempt the trace records
   await run.app!.evaluate(({ session }, url) => session.fromPartition('audit-control').fetch(url).then(() => 0, () => 0), LINUX ? 'https://192.0.2.4/' : 'https://example.invalid/');
   await xaibo.quit(run);
   const a = await xaibo.audit(run);
   expect(a.netlog.nonLocal).toBeGreaterThan(0);
-  if (LINUX) expect(destinations(a)).toContain('192.0.2.4:443');
+  if (LINUX) {
+    expect(destinations(a)).toContain('2001:4860:4860::8888:443');
+    expect(destinations(a)).not.toContain('192.0.2.4:443');
+  }
 });
 
 test('repo-write guard: a file the app writes into the repo shows in git status', async ({ xaibo }) => {

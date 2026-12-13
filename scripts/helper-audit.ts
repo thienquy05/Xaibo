@@ -239,7 +239,7 @@ const summary = {
   audit: 'helper-attempts', platform: process.platform, cases: results.length,
   // review 11: never a full pass by its look: the cases not run on Linux by name, of the 44 planned
   ...(LINUX ? { planned: results.length + 4, notRun: ['hook/enospc/trace', 'hook/enospc/channel', 'report/enospc/trace', 'report/enospc/channel'],
-    notRunReason: 'a full volume needs root on Linux; ENOSPC handling covered by unit and integration fault injection (L05a-F2)' } : {}), attempts: results.reduce((n, r) => n + r.attempts, 0), controls: ctl,
+    notRunReason: 'a full volume needs root on Linux; ENOSPC handling covered by unit and integration fault injection (L05b-F2)' } : {}), attempts: results.reduce((n, r) => n + r.attempts, 0), controls: ctl,
   failed: failed.map((r) => `${r.helper}/${r.mode}/${r.layer}: ${r.fails.join(', ')}`),
   pass: failed.length === 0 && Object.values(ctl).every(Boolean),
 };
