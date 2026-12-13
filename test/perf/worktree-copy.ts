@@ -76,6 +76,8 @@ function allocated(dir: string, srcInodes: Set<bigint>): number {
 function volumeType(p: string): string {
   try {
     const real = realpathSync(p);
+    // V1D-T05c: Linux mount lines read 'X on / type overlay (rw,...)'; findmnt names the filesystem of the path itself
+    if (process.platform === 'linux') return execFileSync('findmnt', ['-no', 'FSTYPE', '-T', real], { encoding: 'utf8' }).trim() || 'unavailable';
     let best = { at: '', type: 'unavailable' };
     for (const line of execFileSync('mount', { encoding: 'utf8' }).split('\n')) {
       const m = / on (.+) \(([^,)]+)/.exec(line);

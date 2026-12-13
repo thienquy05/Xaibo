@@ -11,7 +11,7 @@ import path from 'node:path';
 import { LineSplitter, type Line } from '../../lines.ts';
 import { cwdKey } from '../../paths.ts';
 import { noteCwd, type Batch, type EventRow, type QuarantineRow, type SessionUpsert, type SourceFileCheckpoint } from '../../store/writer.ts';
-import { readRange } from '../../tail.ts';
+import { headHash, readRange, startOffset, type Checkpoint } from '../../tail.ts';
 import { TailAdapter, type OversizedSink } from '../tail-adapter.ts';
 import { scan, transcriptOf, type AgyFile } from './discover.ts';
 import { parseLine, type AgyRecord } from './parse.ts';
@@ -21,7 +21,8 @@ type Known = { path: string; dev: number; ino: number; size: number; mtime: numb
 
 export class AgyAdapter extends TailAdapter<AgyFile, AgyRecord> {
   readonly #cwd = new Map<string, string>();
-  #history = { ino: -1, offset: 0 };
+  // XAIBO-PROD-795 (L04a-F1): the tail checkpoint, so an in-place rewrite or a same-path replace (ext4 reuses the inode) reads from 0
+  #history: Checkpoint | undefined;
 
   protected async discover(): Promise<AgyFile[]> {
     const s = await scan(this.o.root);
@@ -66,10 +67,11 @@ export class AgyAdapter extends TailAdapter<AgyFile, AgyRecord> {
     let st;
     try { st = await lstat(file); } catch { return; }
     if (!st.isFile()) return;
-    if (st.ino !== this.#history.ino || st.size < this.#history.offset) this.#history = { ino: st.ino, offset: 0 };
-    if (st.size === this.#history.offset) return;
-    const splitter = new LineSplitter(this.#history.offset, { maxLine: HISTORY_LINE_MAX });
-    for await (const chunk of readRange(file, this.#history.offset, st.size, this.o.chunkBytes)) {
+    let offset: number;
+    try { ({ offset } = await startOffset(file, st, this.#history)); } catch { return; } // review M1: unreadable or gone since lstat
+    if (st.size === offset) return;
+    const splitter = new LineSplitter(offset, { maxLine: HISTORY_LINE_MAX });
+    for await (const chunk of readRange(file, offset, st.size, this.o.chunkBytes)) {
       for (const p of splitter.pushPieces(chunk as Buffer)) {
         if ('big' in p) continue;
         try {
@@ -78,7 +80,10 @@ export class AgyAdapter extends TailAdapter<AgyFile, AgyRecord> {
         } catch { /* not a history entry */ }
       }
     }
-    this.#history.offset = splitter.committedOffset;
+    const end = splitter.committedOffset;
+    // ponytail: the head hash comes from a second open after the read, so a replace in between pairs the new head with the old
+    // offset (the shared tail checkpoint has the same window); hash during the read if that ever shows up. No hash: reread from 0.
+    try { this.#history = { dev: st.dev, ino: st.ino, size: st.size, mtime: st.mtimeMs, offset: end, headHash: await headHash(file, end) }; } catch { this.#history = undefined; }
   }
 
   protected parse(line: Line, _file: AgyFile, fileMtime: number, receivedTs: number) {

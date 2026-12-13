@@ -110,7 +110,7 @@ export async function m16Probe(runs: number, o: { missions?: boolean } = {}) {
   let missionLoad: Awaited<ReturnType<typeof seedMissions>> | null = null;
   let missionAfter: { running: number; journalRows: number } | null = null;
   let rowsAtLaunch = 0;
-  for (const mode of MODES) {
+  for (const mode of MODES.filter((m) => !(LINUX && m === 'enospc'))) { // V1D-T05c: enospc mounts an hdiutil volume (macOS)
     const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'xm16-')));
     let dataDir = path.join(root, 'data');
     let undo = async () => undefined as void;
@@ -173,7 +173,7 @@ export async function m16Probe(runs: number, o: { missions?: boolean } = {}) {
       }
     }
   }
-  return { metric: 'm16', boundMs: BOUND_MS, runs, modes,
+  return { metric: 'm16', boundMs: BOUND_MS, runs, modes, ...(LINUX ? { notRun: { enospc: 'needs a mounted volume (hdiutil, macOS); none without capabilities in the Linux container' } } : {}),
     ...(missionLoad ? { missionLoad: { declared: MISSION_LOAD, notes: MISSION_LOAD_NOTES, seeded: missionLoad, rowsAtLaunch, afterUp: missionAfter, processedAtBoot: missionAfter?.running === 0 && missionAfter.journalRows > rowsAtLaunch } } : {}),
     notes: 'Added wait = p95(shim via /bin/sh -c) - p95(true via /bin/sh -c), interleaved per mode, serial; the 50-way burst miss is accepted (D-P0-22). '
       + 'Forwarder own time is the direct-spawn wall (exec + SEA startup + run), an upper bound; the in-process deadline is 60 ms after entry. '
@@ -198,6 +198,7 @@ export function psTree(roots: number[], exclude: number[] = []) {
 /** Sum over pids of the first `Footprint:` figure `footprint <pid>` prints, in MiB (one pid per call: no total line
  *  to double-count); null if any cannot be read. */
 export function footprintMiB(pids: number[]): number | null {
+  if (LINUX) return pssMiB(pids);
   const unit = { KB: 1 / 1024, MB: 1, GB: 1024 } as Record<string, number>;
   let sum = 0;
   for (const pid of pids) {
@@ -211,8 +212,24 @@ export function footprintMiB(pids: number[]): number | null {
   return sum;
 }
 
+const LINUX = process.platform === 'linux';
+/** V1D-T05c: Linux has no phys_footprint; the closest is PSS (private pages plus a proportional share of shared ones), summed from
+ *  /proc/<pid>/smaps_rollup; null if any pid cannot be read (sandboxed Chromium children may refuse it): never a partial sum. */
+function pssMiB(pids: number[]): number | null {
+  let kib = 0;
+  for (const pid of pids) {
+    try {
+      const m = /^Pss:\s+(\d+) kB$/m.exec(readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8'));
+      if (!m) return null;
+      kib += Number(m[1]);
+    } catch { return null; }
+  }
+  return kib / 1024;
+}
+
 export const mib = (mb: number) => mb * 1e6 / 2 ** 20; // targets are MB = 10^6 bytes
-export const TREE_NOTES = 'Memory checked as the max of the summed macOS phys_footprint of the app tree every 10 s (owner 2026-11-13; MB = 10^6 bytes); summed RSS '
+export const TREE_NOTES = (LINUX ? 'Memory checked as the max of the summed Linux PSS (/proc/<pid>/smaps_rollup; macOS uses phys_footprint) of the app tree every 10 s (MB = 10^6 bytes); summed RSS '
+  : 'Memory checked as the max of the summed macOS phys_footprint of the app tree every 10 s (owner 2026-11-13; MB = 10^6 bytes); summed RSS ')
   + 'is reported only (it counts shared framework pages once per process). CPU = mean of the summed getAppMetrics percentCPUUsage (percent of '
   + 'one core); it includes the probe\'s own 1 s app.evaluate polling in main, so it slightly overstates idle CPU.';
 

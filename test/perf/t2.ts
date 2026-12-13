@@ -94,6 +94,8 @@ export function seedSessions(home: string, count: number, codexShare: number) {
 export async function liveLoad(tier: 'TP' | 'T2', corpus: string, seed: number, seconds?: number, usage = false, withDiskFull = true, withRetention = false, imageOnly = false, otlp = false) {
   const p = { ...PROFILES[tier], ...(seconds ? { seconds } : {}) };
   // review M7: the fault (FAULT_AT_MS or the quarter mark, fill, 20 s hold, <= 15 s clear, 5 s settle) must end before the kill at half
+  // V1D-T05c: the disk-full fault mounts an hdiutil image (macOS); the Linux container has no mount without capabilities
+  if (usage && withDiskFull && process.platform !== 'darwin') throw new Error('--usage with the disk-full fault needs macOS (hdiutil); pass --no-disk-full on Linux');
   if (usage && withDiskFull && p.seconds < 240) throw new Error('--usage with the disk-full fault needs --seconds >= 240 (or --no-disk-full)');
   if (usage && withRetention) throw new Error('--retention runs on its own (without --usage)');
   const summary = JSON.parse(readFileSync(path.join(corpus, 'summary.json'), 'utf8')) as { case: string };

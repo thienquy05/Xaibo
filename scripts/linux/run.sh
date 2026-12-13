@@ -7,6 +7,8 @@
 #   scripts/linux/run.sh e2e <spec files>       V1D-T04c: dist:linux, then those Playwright specs under xvfb
 #   scripts/linux/run.sh s2                     V1D-T04c: the S2 PTY checklist on Linux (headless)
 #   scripts/linux/run.sh audit <script> [args]  V1D-T05b: dist:linux, then node scripts/<script>.ts (gate-audit, helper-audit) under xvfb
+#   scripts/linux/run.sh perf <corpora|-> '<perf args>'..  V1D-T05c: dist:linux, the seed-1 corpora (comma list: t1,t1mix,ec15,tp), then each
+#                                         argument string as npm run perf -- <args> under xvfb (untraced, non-binding)
 # The source goes in as a tar of the tracked and untracked-but-not-ignored files (never .git, node_modules, .cache, .handoff
 # or anything git-ignored), extracted into a fresh --rm container; no host folder is mounted, so no real agent store is
 # reachable. HOME is uid 1001's empty home from /etc/passwd (useradd's default; no home path is written here, privacy-scan flags them). Only node_modules persists, in the named volume.
@@ -14,8 +16,10 @@
 # tar and becomes a fresh .git with HEAD on the host's commit, so git-based checks (privacy-scan) see real objects.
 # Docker needs the host daemon: run outside the command sandbox.
 set -eu
-IMAGE=xaibo-linux:26.10.0
-NM=xaibo-linux-nm
+# V1D-T05c (decision B): XB_ARCH=amd64 builds and runs the x64 image under Docker's emulation, with its own image and node_modules volume
+case ${XB_ARCH:-} in '') PLAT= ;; amd64) PLAT="--platform linux/amd64" ;; *) echo "run.sh: XB_ARCH is empty or amd64" >&2; exit 2 ;; esac
+IMAGE=xaibo-linux${XB_ARCH:+-$XB_ARCH}:26.10.0
+NM=xaibo-linux-nm${XB_ARCH:+-$XB_ARCH}
 cd "$(dirname "$0")/../.."
 [ $# -ge 1 ] || { echo "usage: scripts/linux/run.sh image|deps|<npm script>..." >&2; exit 2; }
 
@@ -32,7 +36,7 @@ in_box() { # $1: docker network flag; the rest: the command run in /w after extr
   mkdir -p .cache && git bundle create -q "$BUNDLE" --all
   head=$(git rev-parse HEAD); branch=$(git symbolic-ref -q --short HEAD || true)
   files | COPYFILE_DISABLE=1 tar -c --no-mac-metadata -f - -T - \
-    | docker run --rm -i --init --user root --hostname "h$(rnd)" $net $CAPS -e XB_HEAD="$head" -e XB_BRANCH="$branch" \
+    | docker run --rm -i --init $PLAT --user root --hostname "h$(rnd)" $net $CAPS -e XB_HEAD="$head" -e XB_BRANCH="$branch" \
         -e ELECTRON_BUILDER_CACHE=/w/node_modules/.cache/electron-builder -e XAIBO_SEA_NODE=/opt/node/bin/node \
         -e XB_UIDS="${XB_UIDS:-}" -v "$NM:/w/node_modules" "$IMAGE" $DROP sh -c '
       set -e; HOME=$(getent passwd "$(id -u)" | cut -d: -f6); export HOME
@@ -45,7 +49,7 @@ in_box() { # $1: docker network flag; the rest: the command run in /w after extr
 }
 
 case $1 in
-  image) docker build -t "$IMAGE" scripts/linux ;;
+  image) docker build $PLAT -t "$IMAGE" scripts/linux ;;
   # npm 11 skips install scripts that allowScripts does not cover (node-pty, electron): run the two this repo needs explicitly.
   # node-pty has no linux prebuild: node-gyp builds it from the official headers (npm_config_nodedir, offline).
   sh) in_box "--network none" sh -c "$2" ;; # ad hoc probe: run.sh sh '<command>'
@@ -60,6 +64,12 @@ case $1 in
   # (review 12): a fixed list of scripts; SYS_ADMIN only for gate-audit, which starts Chromium
   audit) shift; case ${1:-} in gate-audit) CAPS="--cap-add SYS_ADMIN" ;; helper-audit) ;; *) echo "usage: scripts/linux/run.sh audit gate-audit|helper-audit [args]" >&2; exit 2 ;; esac
     in_box "--network none" sh -c 'TMPDIR=$(mktemp -d) && export TMPDIR && npm run dist:linux && s=$1 && shift && xvfb-run -a node "scripts/$s.ts" "$@"' sh "$@" ;;
+  # V1D-T05c: perf on the packaged app, untraced (strace would distort the timings; M6 is the traced E2E and audits), Chromium needs
+  # SYS_ADMIN (as e2e); a fixed 1280x800x24 screen; a miss or failure in one argument string does not stop the next; aggregates on stdout
+  perf) shift; [ $# -ge 2 ] || { echo "usage: scripts/linux/run.sh perf <corpora|-> '<perf args>'..." >&2; exit 2; }; CAPS="--cap-add SYS_ADMIN"
+    in_box "--network none" sh -c 'TMPDIR=$(mktemp -d) && export TMPDIR && npm run dist:linux > "$TMPDIR/dist.log" 2>&1 || { tail -40 "$TMPDIR/dist.log"; exit 1; }
+      c=$1; shift; for k in $(echo "$c" | tr , " "); do [ "$k" = - ] || node scripts/gen-perf-corpus.ts --seed 1 --case "$k" > /dev/null || exit 1; done
+      for a in "$@"; do echo "=== perf $a"; xvfb-run -a -s "-screen 0 1280x800x24" npm run -s perf -- $a; echo "=== exit $? ($a)"; done' sh "$@" ;;
   # V1D-T04c: the S2 checklist (spikes/s2-pty) on Linux, headless, with the Chromium sandbox on
   s2) CAPS="--cap-add SYS_ADMIN"; in_box "--network none" sh -c 'sh spikes/s2-pty/build.sh && xvfb-run -a node --test spikes/s2-pty/s2.unsandboxed-test.ts' ;;
   *) in_box "--network none" npm run "$@" ;;

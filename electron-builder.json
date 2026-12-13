@@ -43,6 +43,9 @@
     "appimage": "1.0.3"
   },
   "linux": {
+    "files": [
+      "!node_modules/node-pty/prebuilds/**"
+    ],
     "target": "AppImage",
     "executableName": "xaibo",
     "executableArgs": [

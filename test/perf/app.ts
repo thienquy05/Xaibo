@@ -9,9 +9,9 @@ import { cpus, release, totalmem, tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { FIRST_PAGE_MARK, LONG_FRAME } from '../../src/renderer/perf-marks.ts';
+import { display, PACKAGED } from '../e2e/release.ts'; // V1D-T05c: per OS
 
 export const REPO = path.resolve(import.meta.dirname, '..', '..');
-const PACKAGED = path.join(REPO, 'release', 'mac-arm64', 'Xaibo.app', 'Contents', 'MacOS', 'Xaibo');
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Polls `f` every `every` ms until it returns a truthy value; throws after `ms`. */
 export async function until<T>(f: () => T | null | false | undefined, ms: number, every = 50): Promise<T> {
@@ -48,9 +48,11 @@ export async function launch(claudeDir: string, more: { codex?: string; agy?: st
     HOME: home, PATH: `${bin}:/usr/bin:/bin`, SHELL: shell, TMPDIR: path.join(root, 'tmp'), LANG: 'en_US.UTF-8',
     CLAUDE_CONFIG_DIR: claudeDir, CODEX_HOME: more.codex ?? path.join(home, '.codex'), GEMINI_CLI_HOME: home, XAIBO_DATA_DIR: dataDir,
     XAIBO_E2E: '1', // XAIBO-PROD-611: the packaged build honours XAIBO_* variables only with this marker
+    ...display(), // V1D-T05c: Linux, xvfb-run's display
     ...more.env,
   };
-  const app = await _electron.launch({ executablePath: PACKAGED, args: [], env, timeout: 60_000 });
+  // V1D-T05c: on Linux Playwright adds --no-sandbox unless chromiumSandbox is set, and the app refuses it (XAIBO-PROD-792); untraced
+  const app = await _electron.launch({ executablePath: PACKAGED, args: [], env, timeout: 60_000, ...(process.platform === 'linux' ? { chromiumSandbox: true } : {}) });
   const page = await app.firstWindow();
   const created = (await app.evaluate(() => process.getCreationTime())) ?? Number.NaN;
   // P4-T04c: the app opens on the Dashboard; the perf scripts read the full list in the Session area (the M3 mark is
@@ -72,7 +74,7 @@ export async function close(l: Launched): Promise<{ timedOut: boolean }> {
     try { children = execFileSync('/usr/bin/pgrep', ['-P', String(proc.pid)], { encoding: 'utf8' }); } catch { /* none (exit 1) */ }
     const pids = [proc.pid, ...children.split('\n').filter(Boolean).map(Number)];
     mkdirSync(path.join(REPO, '.cache', 'perf'), { recursive: true });
-    for (const pid of pids) {
+    for (const pid of process.platform === 'darwin' ? pids : []) { // /usr/bin/sample is macOS only: on Linux the evidence is unavailable
       try { writeFileSync(path.join(REPO, '.cache', 'perf', `quit-hang-${Date.now()}-${pid}.txt`), execFileSync('/usr/bin/sample', [String(pid), '2', '-mayDie'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })); } catch { /* gone */ }
     }
     proc.kill('SIGKILL');
@@ -152,7 +154,7 @@ export { stats } from './stats.ts'; // P4-T11: in its own module, so the pure t2
 export async function environment(app: ElectronApplication) {
   const v = await app.evaluate(() => ({ electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node }));
   return { hardware: process.arch === 'arm64' ? 'Apple Silicon' : process.arch, cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30),
-    darwin: release(), ...v };
+    ...(process.platform === 'linux' ? { hardware: `linux/${process.arch}`, linux: release() } : { darwin: release() }), ...v };
 }
 
 /** One cold run: time from process creation to the first-usable-page mark (null if it never comes), then the long

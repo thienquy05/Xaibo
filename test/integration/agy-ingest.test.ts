@@ -5,9 +5,9 @@
 // usage per step is replaced, never added; a replay changes nothing; FTS integrity holds. Boot wires the catalog root.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { AgyAdapter } from '../../src/service/adapters/agy/index.ts';
 import { boot } from '../../src/service/boot.ts';
@@ -31,7 +31,7 @@ async function profile() {
   const writer = new Writer(store.db);
   const transcript = join(root, 'brain', SID, '.system_generated', 'logs', 'transcript_full.jsonl');
   const run = async () => { const a = new AgyAdapter({ db: store.db, writer, profileId: 'pa', root, intervalMs: 60_000 }); await a.start(); a.stop(); };
-  return { tmp, root, db: store.db, transcript, run };
+  return { tmp, root, db: store.db, writer, transcript, run };
 }
 const events = (db: DatabaseSync) => db.prepare('SELECT source_seq AS step, kind, content, revision_status AS status FROM events ORDER BY source_seq, id')
   .all().map((r) => ({ ...r }) as { step: number; kind: string; content: string | null; status: string });
@@ -118,4 +118,49 @@ test('boot: the catalog agy profile root is ingested', async () => {
   assert.equal(count(svc.store.db, "SELECT count(*) FROM sessions WHERE agent = 'agy'"), 1);
   assert.equal(svc.agents()?.find((a) => a.agent === 'agy')?.state, 'not-detected', 'no agy binary in the temp home');
   svc.stop();
+});
+
+// XAIBO-PROD-795 (V1D-T05c, L04a-F1): history.jsonl resumes from its offset only when it is the same file (the tail checkpoint: dev,
+// inode, size, 4 KiB head hash). An in-place rewrite keeps inode and birth time on every OS; ext4/overlayfs also reuse the inode of an
+// unlinked file at once, so either replace, longer than the old offset, was read from the old offset and lost its first lines.
+// The unlink case reproduces only where the inode is reused (Linux; APFS gives a new one, so on macOS it passes before the fix too).
+for (const how of ['rewritten in place', 'unlinked and recreated'] as const) {
+  test(`L04a-F1: history.jsonl ${how}, longer than the read offset, is read again from 0: a new conversation gets its cwd`, async (t) => {
+    const p = await profile();
+    const a = new AgyAdapter({ db: p.db, writer: p.writer, profileId: 'pa', root: p.root, intervalMs: 60_000 });
+    await a.start();
+    try {
+      const hist = join(p.root, 'history.jsonl');
+      const before = statSync(hist);
+      const sid2 = '00000000-0000-4000-8000-0000000a0002';
+      let body = `${JSON.stringify({ timestamp: 1767225700000, workspace: '/tmp/xaibo-fixture/agy-two', conversationId: sid2 })}\n`;
+      while (body.length <= before.size + 64) body += `${JSON.stringify({ timestamp: 1767225700001, workspace: '/tmp/xaibo-fixture/agy-pad' })}\n`;
+      if (how === 'unlinked and recreated') { await new Promise((r) => setTimeout(r, 20)); unlinkSync(hist); }
+      writeFileSync(hist, body);
+      if (how === 'unlinked and recreated') t.diagnostic(`inode reused: ${statSync(hist).ino === before.ino}`);
+      const t2 = join(p.root, 'brain', sid2, '.system_generated', 'logs', 'transcript_full.jsonl');
+      mkdirSync(dirname(t2), { recursive: true });
+      writeFileSync(t2, `${line(0, 'USER_INPUT', 'delta asked')}\n`);
+      await a.backfill();
+      assert.deepEqual(p.db.prepare('SELECT cwd FROM sessions WHERE native_session_id = ?').all(sid2).map((r) => ({ ...r })), [{ cwd: '/tmp/xaibo-fixture/agy-two' }]);
+    } finally { a.stop(); }
+  });
+}
+
+// XAIBO-PROD-795 code review M1: the checkpoint check opens history.jsonl (head hash), which the inode check never did; a file
+// unreadable after the first read leaves the cwd map as it was and the transcripts still ingest (as an lstat failure always did)
+test('L04a-F1 review: history.jsonl unreadable after the first read: the next pass still ingests, no throw', async () => {
+  const p = await profile();
+  const a = new AgyAdapter({ db: p.db, writer: p.writer, profileId: 'pa', root: p.root, intervalMs: 60_000 });
+  await a.start();
+  const hist = join(p.root, 'history.jsonl');
+  try {
+    chmodSync(hist, 0o000);
+    const sid3 = '00000000-0000-4000-8000-0000000a0003';
+    const t3 = join(p.root, 'brain', sid3, '.system_generated', 'logs', 'transcript_full.jsonl');
+    mkdirSync(dirname(t3), { recursive: true });
+    writeFileSync(t3, `${line(0, 'USER_INPUT', 'echo asked')}\n`);
+    await a.backfill();
+    assert.equal(count(p.db, 'SELECT count(*) FROM sessions WHERE native_session_id = ?', sid3), 1);
+  } finally { chmodSync(hist, 0o600); a.stop(); }
 });

@@ -19,7 +19,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { deployShim } from '../../src/service/adapters/claude/setup.ts';
 import { gitStatus, parseNetLog, treeHashes, unexpectedDeaths } from './audit.ts';
 import type { Gone, NetLogResult } from './audit.ts';
-import { HELPERS, PACKAGED } from './release.ts'; // XAIBO-PROD-792: per OS
+import { display, HELPERS, PACKAGED } from './release.ts'; // XAIBO-PROD-792: per OS
 import { describeFindings, TRACE_LAUNCH, traceEnv, traceProblems } from './trace.ts';
 import type { Destination } from './trace.ts';
 
@@ -33,7 +33,6 @@ const MARK = 'xaibo-audit ';
 const QUIT_MS = 10_000;
 const LINUX = process.platform === 'linux';
 /** Linux: xvfb-run's display for the app (linux-sandbox.spec.ts does the same). */
-const display = (): Record<string, string> => Object.fromEntries(['DISPLAY', 'XAUTHORITY'].flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : [])));
 /** Linux: the traced program's pid (trace-launch.sh writes it; strace itself ignores fatal signals). */
 const appPid = (trace: string) => { try { return Number(readFileSync(`${trace}.app`, 'utf8').trim()) || 0; } catch { return 0; } };
 /** Signals the traced program; its pid appears once the canary is done (up to 3 s), so wait for it a little (review L5). */

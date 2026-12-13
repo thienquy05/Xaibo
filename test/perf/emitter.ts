@@ -5,9 +5,10 @@ import { spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import path from 'node:path';
 import { deployShim } from '../../src/service/adapters/claude/setup.ts';
+import { HELPERS } from '../e2e/release.ts';
 import { REPO, sleep } from './app.ts';
 
-export const RESOURCES = path.join(REPO, 'release', 'mac-arm64', 'Xaibo.app', 'Contents', 'Resources', 'bin');
+export const RESOURCES = HELPERS; // V1D-T05c: per OS (test/e2e/release.ts)
 /** The packaged helpers installed as Connect would (<data>/integrations/bin); returns the hook shim. */
 export const installHelpers = (dataDir: string) => deployShim(dataDir, {
   hook: path.join(RESOURCES, 'xaibo-hook'), forwarder: path.join(RESOURCES, 'xaibo-forwarder'), statusline: path.join(RESOURCES, 'xaibo-statusline'),
