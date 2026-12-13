@@ -116,6 +116,18 @@ function world(o: { planFail?: { v: boolean }; confirmMs?: number; holdFirstAdmi
   return { f, p, pv, calls, sent, sups, leases, runtime, dialogs, cfg, advance: (ms: number) => { t += ms; } };
 }
 
+test('XAIBO-PROD-796 (L05c-F4): on Linux the first status read names the Linux reason, before ready() has planned', async () => {
+  const pv = createProvision({ dataDir: '/srv/xb-none', ownerUid: 1, platform: 'linux' } as never);
+  const st = await pv.status();
+  assert.equal(st.state, 'unavailable');
+  assert.deepEqual(st.problems, ['linux-unsupported']);
+  assert.deepEqual((await createProvision({ dataDir: '/srv/xb-none', ownerUid: 1, platform: 'darwin' } as never).status()).problems, []);
+  // review 2: a failed plan read on Linux keeps the Linux reason (so no containment button comes back)
+  const failing = createProvision({ dataDir: '/srv/xb-none', ownerUid: 1, platform: 'linux', send: () => {}, plan: async () => { throw new Error('x'); } } as never);
+  await failing.ready();
+  assert.deepEqual((await failing.status()).problems, ['linux-unsupported']);
+});
+
 test('ready: no launcher -> needs-setup, no record -> needs-baseline, a changed config or Claude binary -> problems; each still sends NO_ADMISSION and builds no supervisor (review 3, 6, 14)', { skip: macSkip }, async () => {
   for (const [o, state, problem] of [[{ launcher: false }, 'needs-setup', null], [{}, 'needs-baseline', null], [{ record: true, config: 'other' }, 'problems', 'config-changed'],
     [{ record: true, config: 'none' }, 'problems', 'config-changed'], [{ record: true, exe: 'missing' }, 'problems', 'claude-changed']] as const) {

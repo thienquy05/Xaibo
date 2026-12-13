@@ -158,6 +158,9 @@ test('SetupView: state, containment line, commands in read-only scrollable block
   assert.ok(text(v({ state: 'needs-baseline' })).includes('Record baseline'));
   const busy = v({}, { busy: true });
   assert.ok((busy.match(/disabled=""/g) ?? []).length >= 2, 'actions disabled while one runs');
+  // XAIBO-PROD-796 (L05c-F4): Linux has no check containment, so no Run containment check
+  const linux = text(v({ state: 'unavailable', problems: ['linux-unsupported'], commands: null }));
+  assert.ok(linux.includes('Unavailable on Linux: no check containment') && !linux.includes('Run containment check'));
 });
 
 test('MissionList: Setup incomplete with Open setup when the setup needs the owner; nothing for unavailable or unknown', () => {

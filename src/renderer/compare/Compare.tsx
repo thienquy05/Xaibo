@@ -13,7 +13,7 @@ import { COMPARE_METRICS, type CompareFilter, type CompareMetricId, type Compare
 import { Icon } from '../status/StatusBadge.tsx';
 import { utcOffset } from '../model.ts';
 import { visible } from '../text.ts';
-import { barsOf, COMPARE_LABEL, completeness, rangeOf, rangeText, summaryText, valueText, type RangeDraft } from './compare-view.ts';
+import { barsOf, COMPARE_LABEL, completeness, oneInFlight, rangeOf, rangeText, summaryText, valueText, type RangeDraft } from './compare-view.ts';
 
 export interface CompareApi {
   compare(filter: CompareFilter): Promise<{ asOf: number; rows: CompareRow[]; failed?: true }>;
@@ -44,6 +44,9 @@ export function CompareView({ api, name, agents, snap, onSnap, onQuota }: {
   const [projects, setProjects] = useState<{ key: string; label: string; group: MapGroup }[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const seq = useRef(0);
+  // XAIBO-PROD-796 (L05a-F1): never two queries at once (the service refuses the overlap). ponytail: a superseded query already in flight
+  // still runs to its end (the service cannot cancel), so the newer one waits for it, at most the service timeout
+  const [queue] = useState(oneInFlight);
   const projectRef = useRef(projects);
   projectRef.current = projects;
   const appliedRef = useRef(applied);
@@ -58,8 +61,8 @@ export function CompareView({ api, name, agents, snap, onSnap, onQuota }: {
     setStatus('loading');
     const fail = () => { if (mine === seq.current) setStatus('failed'); };
     const sc = scopeOf(d);
-    api.compare({ agent: d.agent || null, model: d.model || null, group, from: r.from, to: r.to })
-      .then((x) => { if (mine !== seq.current) return; if (x.failed) fail(); else { setData({ asOf: x.asOf, rows: x.rows, scope: sc }); setStatus('ok'); } }, fail);
+    void queue(() => (mine !== seq.current ? undefined : api.compare({ agent: d.agent || null, model: d.model || null, group, from: r.from, to: r.to })
+      .then((x) => { if (mine !== seq.current) return; if (x.failed) fail(); else { setData({ asOf: x.asOf, rows: x.rows, scope: sc }); setStatus('ok'); } }, fail)));
   };
   const alive = useRef(true);
   function scopeOf(d: Draft): string { // the options as last fetched (projectRef), so a request's own scope can be kept with its result

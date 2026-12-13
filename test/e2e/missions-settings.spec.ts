@@ -57,6 +57,12 @@ test('Settings -> Mission setup: state and containment in words, Recheck; a canc
   const section = page.locator('section', { has: page.getByRole('heading', { name: 'Mission setup' }) });
   await expect(section.getByText('Containment check', { exact: true })).toBeVisible();
   await expect(section.getByText('Out of date: run it again')).toBeVisible();
+  if (process.platform === 'linux') { // XAIBO-PROD-796 (L05c-F4): the Linux reason from the first read, before any Recheck; no containment check
+    await expect(section.getByText('Unavailable on Linux: no check containment')).toBeVisible();
+    await expect(section.getByRole('button', { name: 'Run containment check' })).toHaveCount(0);
+    expect(await call({ op: 'missionContainment' })).toEqual({ status: 'refused', code: 'unavailable' }); // review 2: main refuses too
+    return;
+  }
   // the commands exist only when the plan could be drafted (the E2E Mac has no pinned Claude copy); never their text
   await expect(section.getByText(/^Setup commands$|^Commands unavailable\.$/)).toHaveCount(1);
   if (process.env.XAIBO_SHOT) await section.screenshot({ path: path.join(process.env.XAIBO_SHOT, 'settings-mission-setup.png') }); // disclosures closed

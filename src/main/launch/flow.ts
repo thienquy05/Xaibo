@@ -24,6 +24,7 @@ import type { LaunchAgentInfo, LaunchOptionsReply, LaunchPreviewReply, LaunchRef
 import { buildCommand, quote } from './command.ts';
 import { fingerprint, grantLaunch, revalidate, type Check, type Field, type Fingerprint } from './grants.ts';
 import { launchInTerminal, type Spawner } from './terminal.ts';
+import { terminalWords } from '../../shared/terminal-words.ts';
 import { openInVsCode } from './vscode.ts';
 import { esc, GRANT_KEY, TEMPLATE } from '../appserver/control.ts';
 
@@ -102,9 +103,11 @@ const APPSERVER_REFUSAL: Record<string, LaunchRefusal> = { capacity: 'protocol-c
 const CHANGED: Record<Field, string> = { exe: 'the executable path', 'exe-hash': "the executable's contents", entry: 'its interpreter', template: 'the argument template', env: 'the environment keys' };
 
 /** The native grant (or renewal) confirmation; the executable as fingerprinted before the dialog opens. */
-export function launchDialog(name: string, agent: string, fp: Fingerprint, args: readonly string[], check: Check, cwd: string, envKeys: readonly string[] = [], embedded: boolean | 'protocol' = false): LaunchDialog {
+export function launchDialog(name: string, agent: string, fp: Fingerprint, args: readonly string[], check: Check, cwd: string, envKeys: readonly string[] = [], embedded: boolean | 'protocol' = false,
+  linux = process.platform === 'linux'): LaunchDialog {
+  const t = terminalWords(linux); // XAIBO-PROD-796 (L05c-F4): Linux opens x-terminal-emulator, not Terminal
   // XAIBO-PROD-709 (T05b review L4): the Agent protocol (Codex app-server) wording
-  const where = embedded === 'protocol' ? 'for Owned controls' : embedded ? 'in an embedded terminal' : 'in Terminal';
+  const where = embedded === 'protocol' ? 'for Owned controls' : embedded ? 'in an embedded terminal' : t.in;
   const renew = !check.ok && check.blocked === 'renewal required' ? check.field : null;
   const detail = [
     `Agent: ${q(name)} (${agent})`,
@@ -116,7 +119,7 @@ export function launchDialog(name: string, agent: string, fp: Fingerprint, args:
     `In: ${q(cwd)}`, // 623 security review: the working directory of this launch
     ...(renew ? [`Changed: ${CHANGED[renew]}`] : []),
     '', embedded === 'protocol' ? 'Starts Codex app-server for Owned controls in Xaibo. Xaibo holds the connection; it is not a sandbox.'
-      : embedded ? 'Starts the interactive CLI in an embedded terminal in Xaibo. Xaibo holds the terminal; it is not a sandbox.' : 'Starts the interactive CLI in Terminal. Xaibo observes the session; Terminal keeps control.', '', SANDBOX,
+      : embedded ? 'Starts the interactive CLI in an embedded terminal in Xaibo. Xaibo holds the terminal; it is not a sandbox.' : `Starts the interactive CLI ${t.in}. Xaibo observes the session; ${t.name} keeps control.`, '', SANDBOX,
   ].join('\n');
   return renew
     ? { type: 'warning', title: 'Renew launch grant', message: `This agent's launch changed since you granted it. Allow launching it as shown?\n\n${SANDBOX}`, detail, buttons: ['Cancel', 'Renew grant'], defaultId: 0, cancelId: 0, noLink: true }

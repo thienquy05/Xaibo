@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LaunchDestination, ResumeOptionsReply, SessionRow } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
-import { CANCELLED_TEXT, FAILED_TEXT, lastKnownLine, REFUSAL_TEXT, type LaunchApi } from './launch.ts';
+import { CANCELLED_TEXT, FAILED_TEXT, lastKnownLine, REFUSAL_TEXT, TERM, type LaunchApi } from './launch.ts';
 import { Icon } from '../status/StatusBadge.tsx';
 import { IconButton } from '../components/IconButton.tsx';
 
@@ -46,7 +46,7 @@ export function SessionActions({ row, api, onStarted, onOptions, lock = '' }: { 
   const closeWarn = (focusResume: boolean) => { setWarn(false); setNote(''); dialog.current?.close(); if (focusResume) requestAnimationFrame(() => resumeBtn.current?.focus()); };
   const go = async (mode: 'resume' | 'fork', confirmed: boolean, dest: LaunchDestination = destRef.current) => {
     if (busy) return;
-    const where = dest === 'embedded' ? 'starting the embedded terminal' : 'opening Terminal';
+    const where = dest === 'embedded' ? 'starting the embedded terminal' : `opening ${TERM.name}`; // XAIBO-PROD-796
     setBusy(true); setNote(mode === 'resume' ? `Resuming… Xaibo is checking the agent and ${where}.` : `Forking… Xaibo is checking the agent and ${where}.`);
     const p = await api.resumePreview(row.id, mode, confirmed, dest);
     const r = p.status === 'ok' ? await api.launch(p.previewId) : p;

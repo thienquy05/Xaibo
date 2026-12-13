@@ -77,6 +77,13 @@ export function summaryText(status: 'loading' | 'ok' | 'failed' | 'gone', applie
   return data && status !== 'gone' ? `${data.scope} · Calculated ${clock(data.asOf)}` : applied;
 }
 
+/** XAIBO-PROD-796 (V1D, L05a-F1): the service answers one Compare at a time and refuses an overlap as busy, so each job starts only
+ *  after the one in flight settles (resolved or not). A job superseded while it waited returns nothing and sends nothing. */
+export function oneInFlight(): (job: () => Promise<unknown> | undefined) => Promise<void> {
+  let tail: Promise<void> = Promise.resolve();
+  return (job) => (tail = tail.then(job).then(() => undefined, () => undefined));
+}
+
 export function barsOf(rows: CompareRow[], id: CompareMetricId, plot: number): { agent: string; height: number | null; zero: boolean; text: string; mark: string }[] {
   const max = rows.reduce((a, r) => Math.max(a, r.metrics[id].value ?? 0), 0);
   return rows.map((r) => {

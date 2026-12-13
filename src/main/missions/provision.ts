@@ -134,6 +134,8 @@ export interface ProvisionDeps {
   secure(p: string): boolean;
   /** XAIBO-PROD-651: a check's bare name resolved once in fixed root-owned folders to its real path (checks.ts resolveTool). */
   resolve(name: string): string | null;
+  /** XAIBO-PROD-796: tests only (default process.platform). */
+  platform?: NodeJS.Platform;
 }
 export type ProvisionState = 'unavailable' | 'needs-setup' | 'needs-baseline' | 'problems' | 'admitted';
 
@@ -142,7 +144,9 @@ export function createProvision(o: ProvisionDeps) {
   let sup: AuthoritySupervisor | null = null;
   let last: AdmissionResult | null = null;
   let state: ProvisionState = 'unavailable';
-  let problems: string[] = [];
+  // XAIBO-PROD-796 (V1D, L05c-F4): Linux has no check containment (setupPlan), so the first read says why, before ready() has planned
+  const linux = (o.platform ?? process.platform) === 'linux';
+  let problems: string[] = linux ? ['linux-unsupported'] : [];
   let plan: Plan | null = null;
   let gen = 0;
   let chain: Promise<void> = Promise.resolve(); // code review 2: one serial chain; a stale run never writes state or sends
@@ -192,7 +196,7 @@ export function createProvision(o: ProvisionDeps) {
       if (!live()) return;
       set(r.problems.length ? 'problems' : 'admitted', [...new Set(r.problems.map((x) => x.code))], r);
       send(r.problems.length ? NO_ADMISSION : r.admission);
-    } catch { set('unavailable', ['unavailable']); } finally { if (!sent) send(NO_ADMISSION); } // code review 8: a transient failure fails closed
+    } catch { set('unavailable', [linux ? 'linux-unsupported' : 'unavailable']); } finally { if (!sent) send(NO_ADMISSION); } // code review 8: a transient failure fails closed
   }
   const enqueue = (fn: () => Promise<void>) => { const run = chain.then(fn, fn); chain = run.catch(() => undefined); return run; };
   // review 11: coalesced only while still queued; once a run starts, a new recheck queues its own (re-review 3)

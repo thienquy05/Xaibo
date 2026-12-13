@@ -78,7 +78,7 @@ export function SetupView(p: { status: Setup | null | 'failed'; busy: boolean; n
           <div className="x-save-row">
             <button type="button" className="x-btn x-btn-secondary" disabled={p.busy} onClick={p.onRecheck}>Recheck</button>
             {s.state === 'needs-baseline' && <button type="button" className="x-btn x-btn-primary" disabled={p.busy} onClick={p.onBaseline}>Record baseline</button>}
-            <button type="button" className="x-btn x-btn-secondary" disabled={p.busy} onClick={p.onContainment}>Run containment check</button>
+            {!s.problems.includes('linux-unsupported') && <button type="button" className="x-btn x-btn-secondary" disabled={p.busy} onClick={p.onContainment}>Run containment check</button>}{/* XAIBO-PROD-796 (L05c-F4) */}
             <span aria-live="polite">{p.busy ? 'Working…' : p.note}</span>
           </div>
         </>}

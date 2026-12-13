@@ -11,14 +11,14 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { LaunchDestination, LaunchOption, LaunchPreviewReply, SessionRow } from '../../shared/ipc.ts';
 import { visible } from '../text.ts';
 import { Icon } from '../status/StatusBadge.tsx';
-import { CANCELLED_TEXT, cwdChoices, envHint, FAILED_TEXT, REFUSAL_TEXT, type LaunchApi } from './launch.ts';
+import { CANCELLED_TEXT, cwdChoices, envHint, FAILED_TEXT, previewText, REFUSAL_TEXT, TERM, type LaunchApi } from './launch.ts';
 import { WorktreeSection } from './WorktreeSection.tsx';
 
 export interface Prefill { agent: string; profileId: string; cwd: string }
 /** key: the provisional row of an accepted launch; null when closed without one. */
 /** XAIBO-PROD-709: owned: key is an Owned controls channel handle (Codex app-server; XAIBO-PROD-710: or an ACP channel), not a provisional row. */
 export type LaunchDone = { key: string; note: string | null; owned?: true } | null;
-const LAUNCHING = 'Launching… Xaibo is checking the agent and opening Terminal.';
+const LAUNCHING = `Launching… Xaibo is checking the agent and opening ${TERM.name}.`; // XAIBO-PROD-796: TERM
 const LAUNCHING_EMBEDDED = 'Launching… Xaibo is checking the agent and starting the embedded terminal.';
 const LAUNCHING_PROTOCOL = 'Launching… Xaibo is checking the agent and starting Codex app-server.'; // XAIBO-PROD-709
 const LAUNCHING_ACP = 'Launching… Xaibo is checking the agent and starting it over the Agent protocol.'; // XAIBO-PROD-710
@@ -120,7 +120,6 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
     setAgain((x) => x + 1); // a preview is used once: ask again for the current choices
   };
   const cwdBad = touched && (!cwd.startsWith('/') || (preview?.status === 'refused' && preview.code === 'cwd'));
-  const refusal = preview?.status === 'refused' ? REFUSAL_TEXT[preview.code] : null;
   const capability = !opt ? 'Choose an agent.' : dest === 'protocol' ? (codex ? 'Codex app-server thread: prompts, approvals and input go through Owned controls in Xaibo. Never headless.'
     : 'Agent protocol session: prompts and permission requests go through Owned controls in Xaibo. Never headless.') : opt.preallocatedId
     ? 'Interactive session with a new session ID, so Xaibo can match it when it starts. Never headless.'
@@ -135,7 +134,7 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
         <h2 id="launch-title">Launch an agent</h2>
         <p id="launch-desc" className="x-hint">{dest === 'protocol' ? (codex ? 'Starts Codex app-server for Owned controls in Xaibo. Xaibo holds the connection; it is not a sandbox.'
           : 'Starts the agent over the Agent protocol for Owned controls in Xaibo. Xaibo holds the connection; it is not a sandbox.') : dest === 'embedded' ? "Starts the agent's own interactive CLI in an embedded terminal in Xaibo. Input starts once its session is matched."
-          : "Starts the agent's own interactive CLI in Terminal. Xaibo observes it; Terminal keeps control."}</p>
+          : `Starts the agent's own interactive CLI ${TERM.in}. Xaibo observes it; ${TERM.name} keeps control.`}</p>
         <div className="x-form">
           <div className="x-field">
             <label htmlFor="launch-agent">Agent</label>
@@ -191,7 +190,7 @@ export function LaunchDialog({ open, api, rows, refresh, onDone }: {
           <div className="x-field">
             <span className="x-label" id="launch-preview-label">Command preview</span>
             <pre className="x-code x-code-region" role="region" aria-labelledby="launch-preview-label" tabIndex={0}>
-              {preview?.status === 'ok' ? visible(preview.command) : refusal ?? 'No command yet.'}
+              {visible(previewText(preview))}
             </pre>
             {preview?.status === 'ok' ? <span className="x-hint">In: {visible(preview.cwd)} · {envHint(preview.env)}</span> : null}
           </div>

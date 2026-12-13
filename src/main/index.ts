@@ -683,6 +683,7 @@ function start(dataDir: string) {
         status: 'ok', value: { ...await provision.status(), ...containmentSummary(readContainment(dataDir!), await containmentNow()) } };
       case 'missionContainment': { // XAIBO-PROD-654 (V1M-T15i): the owner-started evidence run; one at a time; names and booleans only
         if (evidenceBusy) { out = { status: 'refused', code: 'busy' }; break; }
+        if (process.platform === 'linux') { out = { status: 'refused', code: 'unavailable' }; break; } // XAIBO-PROD-796 review 2: no check containment on Linux
         evidenceBusy = true;
         try {
           // T15i security review M1: the run removes any old record first, so only a native owner confirmation starts it

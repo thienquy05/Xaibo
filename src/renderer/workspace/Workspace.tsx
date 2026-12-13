@@ -13,7 +13,7 @@ import type { ListState } from '../model.ts';
 import { OpenSession, type WorkspaceApi } from './OpenSession.tsx';
 import { openChange, type SessionChanges } from './view.ts';
 import { LaunchDialog, type LaunchDone, type Prefill } from './LaunchDialog.tsx';
-import { elapsed, FAILED_TEXT, minutes, type LaunchApi } from './launch.ts';
+import { elapsed, FAILED_TEXT, minutes, TERM, type LaunchApi } from './launch.ts';
 import { visible } from '../text.ts';
 import { OwnershipBadge } from '../status/Ownership.tsx';
 import { TerminalPanel, useLaunchTerminal } from '../terminal/TerminalPanel.tsx';
@@ -267,7 +267,7 @@ function ProvisionalPane({ row, name, binding, onBack, onRemove, onRetry, term: 
       {failed ? null : !row && term ? <p className="x-hint">Its launch row is gone, so no session can be matched and input stays off. {term.running ? 'Read it or end it here.' : 'Read its last output here.'}</p>
         : term && !termRunning ? <p className="x-hint">The embedded terminal exited before a session was matched.</p>
         : term ? <p className="x-hint">Running in an embedded terminal. Input starts once this row becomes the session (matched by the session ID). End it here; the row stays while it runs.</p>
-        : <p className="x-hint">Opened in Terminal. This row becomes the session once its first evidence arrives ({row?.nativeId ? 'matched by the session ID' : 'matched by its first start in this folder'}). Sessions launched in a terminal are observed externally.</p>}
+        : <p className="x-hint">Opened {TERM.in}. This row becomes the session once its first evidence arrives ({row?.nativeId ? 'matched by the session ID' : 'matched by its first start in this folder'}). Sessions launched in a terminal are observed externally.</p>}
       <div className="x-dialog-actions x-provisional-actions">
         {failed ? <button type="button" className="x-btn x-btn-primary" onClick={onRetry}>Retry launch</button> : null}
         {/* T07 review H1: removing the row of a running embedded terminal would orphan it and release its lock: End it instead */}

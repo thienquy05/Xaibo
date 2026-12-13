@@ -4,6 +4,15 @@
 // evidenced in (never guessed from a title or content) and stays editable.
 import { BASE_ENV, parseLaunchOptionsReply, parseLaunchPreviewReply, parseLaunchReply, parseResumeOptionsReply, parseVsCodeReply, type LaunchDestination, type LaunchOptionsReply, type LaunchPreviewReply, type LaunchRefusal, type LaunchReply, type LiveStatus,
   type ResumeOptionsReply, type SessionRow, type VsCodeReply } from '../../shared/ipc.ts';
+import { terminalWords } from '../../shared/terminal-words.ts';
+
+/** XAIBO-PROD-796 (V1D, L05c-F4): the renderer has no process.platform; Chromium's user agent names Linux there. */
+export const linuxUA = (ua: string) => /\bLinux\b/.test(ua);
+export const TERM = terminalWords(typeof navigator !== 'undefined' && linuxUA(navigator.userAgent));
+/** XAIBO-PROD-796: the command region; a refusal's reason shows once, in the dialog's status line, except a folder refusal, which the
+ *  status line holds back until the field is left (review 1). */
+export const previewText = (p: LaunchPreviewReply | null): string =>
+  (p?.status === 'ok' ? p.command : p?.status === 'refused' && p.code === 'cwd' ? REFUSAL_TEXT.cwd : 'No command yet.');
 
 export interface LaunchApi {
   options(): Promise<LaunchOptionsReply>;
@@ -63,7 +72,7 @@ export const REFUSAL_TEXT: Record<LaunchRefusal, string> = {
   appserver: 'Codex app-server did not start. Nothing is running.', // XAIBO-PROD-709 (T05b review L2)
   'protocol-capacity': 'Agent protocol limit reached. End an owned channel first.',
 };
-export const FAILED_TEXT = { write: 'Xaibo could not write the launch script.', open: 'Terminal did not open the launch script.', spawn: 'The embedded terminal could not start the agent.' } as const;
+export const FAILED_TEXT = { write: 'Xaibo could not write the launch script.', open: `${TERM.Name} did not open the launch script.`, spawn: 'The embedded terminal could not start the agent.' } as const;
 export const CANCELLED_TEXT = 'Launch grant not given. Nothing was started.';
 /** 627 review: main refused a resume as concurrent (the session became live since the options were read): show the warning. */
 
@@ -81,7 +90,7 @@ export function cwdChoices(rows: readonly SessionRow[], agent: string | null): {
 /** The preview's environment line: the fixed set, plus a profile variable read in Terminal when one is passed through. */
 export function envHint(env: readonly string[]): string {
   const extra = env.filter((k) => !(BASE_ENV as readonly string[]).includes(k));
-  return `Environment: ${env.join(', ')} (${extra.length ? `${extra.join(', ')} as set in Terminal's environment` : 'no granted keys'})`;
+  return `Environment: ${env.join(', ')} (${extra.length ? `${extra.join(', ')} as set in ${TERM.name}'s environment` : 'no granted keys'})`;
 }
 /** A coarse elapsed label for list rows (an accessible name that changes once a minute, not every second). */
 export function minutes(ms: number): string { const m = Math.floor(Math.max(0, ms) / 60_000); return m < 1 ? 'under 1 min' : `${m} min`; }
