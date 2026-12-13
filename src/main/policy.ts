@@ -60,6 +60,13 @@ export function quietRtc(wc: Pick<WebContents, 'setWebRTCIPHandlingPolicy'>): vo
   wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
 }
 
+/** XAIBO-PROD-797 (V1D, L05d-F1 option 1): the network service resolves remote ICE candidates and STUN/TURN hostnames (system DNS, and an mDNS
+ *  query carrying a .local label). Every name maps to NOTFOUND. Measured: MAP * maps IP literals too, so the loopback ones stay (the dead end, the
+ *  dev origin: devOrigin accepts IP literals only), and resolveHost sees ::1 bare (both forms listed). Any future Chromium-side networking
+ *  (Electron net, session.fetch) cannot resolve names. Residual measured in V1D-T05d with MAP *: a constant 27-byte mDNS query for ~NOTFOUND
+ *  (no label; its sender not identified). */
+export const RESOLVER_RULES = 'MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE ::1, EXCLUDE [::1]';
+
 /** Everything but 127.0.0.1 and [::1] (the only dev origins devOrigin accepts) goes to the dead end. '<-loopback>' drops Chromium's implicit
  *  bypass, which also covers link-local (measured: TURN-TCP to 169.254.169.254 went direct; review H1). One server, no DIRECT fallback. */
 export const proxyConfig = (port: number) => ({ mode: 'fixed_servers' as const, proxyRules: `http://127.0.0.1:${port}`, proxyBypassRules: '<-loopback>,127.0.0.1,[::1]' });

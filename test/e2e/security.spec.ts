@@ -56,3 +56,21 @@ test('WebRTC: policy on every webContents, session proxied to the loopback dead 
   expect(r.policies.length).toBeGreaterThan(0);
   expect(new Set(r.policies)).toEqual(new Set(['disable_non_proxied_udp']));
 });
+
+// XAIBO-PROD-797 (V1D, L05d-F1): host-resolver-rules: the network service resolves no name (localhost included); loopback IP literals
+// still resolve (the dead-end proxy and the dev origin). Only local lookups here: a failed rule must not send a DNS query from a test.
+// The test's own resolveHost calls start Chromium's resolver, which makes its connect-only IPv6 reachability probe (NetLog UDP_CONNECT, the
+// trace on Linux) and on macOS opens the system resolver, which the audit profile kills (measured): unaudited, and that attempt is expected.
+test('names: the network service resolves no name; 127.0.0.1 and ::1 still do', async ({ xaibo }) => {
+  const run = await xaibo.launch({ unaudited: true, expectAttempt: true });
+  await xaibo.window(run);
+  const r = await run.app!.evaluate(async ({ app, session }) => {
+    const q = (h: string) => session.defaultSession.resolveHost(h, { source: 'localOnly', cacheUsage: 'disallowed' })
+      .then((x) => 'ok:' + x.endpoints.map((e) => e.address).join(','), (e: Error) => String(e?.message));
+    return { sw: app.commandLine.getSwitchValue('host-resolver-rules'), localhost: await q('localhost'), v4: await q('127.0.0.1'), v6: await q('::1') };
+  });
+  expect(r.sw).toBe('MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE ::1, EXCLUDE [::1]');
+  expect(r.localhost).toMatch(/ERR_NAME_NOT_RESOLVED/);
+  expect(r.v4).toBe('ok:127.0.0.1');
+  expect(r.v6).toBe('ok:::1');
+});

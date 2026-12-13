@@ -27,7 +27,7 @@ import { forwardPower } from './power.ts';
 import { fromOurWindow, revealOverride } from './reveal.ts';
 import { answerStartup, stubLoginItems, type LoginItems } from './startup.ts';
 import { APP_ORIGIN, devOrigin } from './policy.ts';
-import { lockDown, quietSessions, registerAppScheme, webPreferences } from './security.ts';
+import { lockDown, quietResolver, quietSessions, registerAppScheme, webPreferences } from './security.ts';
 import { Supervisor } from './service-supervisor.ts';
 import { createTray } from './tray.ts';
 import { hideWindow, showWindow } from './window.ts';
@@ -76,6 +76,7 @@ else {
   app.setPath('logs', path.join(dataDir, 'logs'));
   registerAppScheme();
   quietSessions();
+  quietResolver(); // XAIBO-PROD-797: before ready, so the network service starts with it
   if (!app.requestSingleInstanceLock()) app.exit(0); // second instance; the first gets 'second-instance'
   else start(dataDir);
 }

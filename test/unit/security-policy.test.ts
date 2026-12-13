@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { connect } from 'node:net';
 import { deadEndProxy } from '../../src/main/dead-end.ts';
-import { CSP, devOrigin, isAllowedRequest, proxyConfig, proxyInEffect, quietRtc, quietSpellcheck, resolveAppFile } from '../../src/main/policy.ts';
+import { CSP, devOrigin, isAllowedRequest, proxyConfig, proxyInEffect, quietRtc, quietSpellcheck, resolveAppFile, RESOLVER_RULES } from '../../src/main/policy.ts';
 
 const root = '/tmp/xaibo-fixture/renderer';
 const dead = 4321; // the dead end's port in the pure tests, joined at runtime too
@@ -117,4 +117,20 @@ test('lockDown proxies the default session only, never app.setProxy', async () =
   const src = await import('node:fs').then((fs) => fs.readFileSync(join(import.meta.dirname, '..', '..', 'src', 'main', 'security.ts'), 'utf8'));
   assert.match(src, /ses\.setProxy\(config\)/);
   assert.doesNotMatch(src, /app\.(setProxy|resolveProxy)\(/);
+});
+
+// XAIBO-PROD-797 (V1D, L05d-F1): the network service resolves no names (remote ICE candidates, STUN/TURN hostnames, .local mDNS labels)
+test('RESOLVER_RULES maps every name to NOTFOUND and leaves only the loopback IP literals (design review 1); a dev origin is never a name', () => {
+  assert.equal(RESOLVER_RULES, 'MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE ::1, EXCLUDE [::1]'); // measured: MAP * also maps IP literals; resolveHost sees ::1 bare
+  assert.equal(devOrigin({ XAIBO_DEV_SERVER_URL: `http://localhost:${port}` }, false), undefined);
+});
+
+test('the switch is appended before ready and lockDown fails closed on the read-back', async () => {
+  const fs = await import('node:fs');
+  const sec = fs.readFileSync(join(import.meta.dirname, '..', '..', 'src', 'main', 'security.ts'), 'utf8');
+  const idx = fs.readFileSync(join(import.meta.dirname, '..', '..', 'src', 'main', 'index.ts'), 'utf8');
+  assert.match(sec, /app\.commandLine\.appendSwitch\('host-resolver-rules', RESOLVER_RULES\)/);
+  assert.match(sec, /if \(app\.commandLine\.getSwitchValue\('host-resolver-rules'\) !== RESOLVER_RULES\) throw new Error\('resolver'\)/);
+  assert.doesNotMatch(sec, /resolveHost\(/, 'no runtime probe: it opens the system resolver (killed under the audit on macOS)');
+  assert.ok(idx.indexOf('quietResolver();') > 0 && idx.indexOf('quietResolver();') < idx.indexOf('app.whenReady()'), 'before ready');
 });
